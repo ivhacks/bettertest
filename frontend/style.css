@@ -310,7 +310,6 @@ main {
 .grid {
     display: grid;
     row-gap: 3px;
-    width: 100%;
     font: 500 20px/1.2 var(--font);
     font-stretch: 62%;
 }
@@ -336,18 +335,15 @@ main {
     padding-left: 2px;
 }
 
-.grid .dense {
-    padding-left: 0;
-}
-
 /* Hidden, the names still have their size, for measuring, but take no room: a row of only hidden
    names is no taller than nothing. */
-.grid .task.dense {
+.grid .dense {
     height: 0;
+    padding-left: 0;
     overflow: hidden;
 }
 
-.grid .task.dense span {
+.grid .dense span {
     visibility: hidden;
 }
 
@@ -359,12 +355,18 @@ main {
 .grid .stage {
     margin-left: min(10px, 10% / var(--tasks, 1));
     background: linear-gradient(var(--line) 0 0) bottom / 100% 1px no-repeat;
+    container-type: inline-size;
 }
 
 .grid .stage span {
     padding-bottom: 1px;
     color: var(--text);
     font-weight: 700;
+
+    /* A stage narrower than a line hides its name, which measure_grid sees as 0 wide. */
+    @container (width < 1.2em) {
+        display: none;
+    }
 }
 
 .grid .stage,
@@ -372,10 +374,6 @@ main {
     position: relative;
     white-space: nowrap;
     text-align: center;
-}
-
-.grid .task {
-    align-self: end;
 }
 
 .grid th span {

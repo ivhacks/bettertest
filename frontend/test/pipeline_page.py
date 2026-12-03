@@ -2,7 +2,8 @@
 and a dozen tabs:
 
 - at 320, 375, 390, 768, 1024 and 1440px, neither the page nor anything on it scrolls sideways or reaches
-  past the screen, the grid and a run's results alike, and every stage name shows whole;
+  past the screen, the grid and a run's results alike, and every stage name shows whole and clear
+  of its neighbours', or is hidden because its stage is narrower than a line;
 - a skipped task's cell is no link and does not answer the pointer;
 - every other run cell lights up when hovered, turns white when pressed and fades back once
   released, like a button (brand guide, "Hover, press, release");
@@ -143,10 +144,32 @@ SIDEWAYS = """() => {
             problems.push(`${name(e)} reaches ${box.left.toFixed(1)}..${box.right.toFixed(1)}px`);
         }
     }
+    const line = document.querySelector('.grid th.task span')?.offsetHeight;
+    let before = null;
     for (const stage of document.querySelectorAll('.grid th.stage span')) {
-        if (stage.scrollWidth > stage.clientWidth) {
+        if (stage.scrollWidth > stage.clientWidth || getComputedStyle(stage).textOverflow !== 'clip') {
             problems.push(`stage ${stage.textContent} is cut off`);
         }
+        const width = stage.offsetWidth;
+        if (!width) {
+            if (stage.parentElement.getBoundingClientRect().width >= line) {
+                problems.push(`stage ${stage.textContent} hides its name, which has room`);
+            }
+            continue;
+        }
+        // Each name, tilted up by `angle` about its bottom left corner, starts `start` px across.
+        const [a, b] = new DOMMatrix(getComputedStyle(stage).transform).toFloat64Array();
+        const angle = Math.atan2(-b, a);
+        const start = stage.getBoundingClientRect().left + line * Math.sin(angle);
+        // Parallel neighbours are apart when they are a line apart across, or one ends before the next
+        // starts along them.
+        if (before) {
+            const apart = start - before.start;
+            if (apart * Math.sin(angle) < line - 0.5 && apart * Math.cos(angle) < before.width - 0.5) {
+                problems.push(`stage ${stage.textContent} overlaps ${before.name}`);
+            }
+        }
+        before = {start, width, name: stage.textContent};
     }
     return problems;
 }"""
@@ -219,7 +242,8 @@ def switching_pipelines_draws_at_once(browser, base):
             took.append(page.evaluate(SWITCH, "big_ish"))
             assert not isinstance(took[-1], str), took[-1]
             page.locator(".tab", has_text="many_stages").click()
-            page.wait_for_selector(".grid th.stage >> text=VerifyEverythingInStep00")
+            # Stage 7 is wide enough at any width to show its name.
+            page.wait_for_selector(".grid th.stage >> text=VerifyEverythingInStep07")
         print(f"switching to big_ish took {[round(t) for t in took]} ms")
         assert min(took) < SWITCH_MS, f"switching to big_ish took {min(took):.0f} ms at best"
     finally:
