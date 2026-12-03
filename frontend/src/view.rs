@@ -106,9 +106,9 @@ pub fn stage_weight(tasks: usize) -> f64 {
 /// How names `labels` px long lie, each centered on a column `columns` px wide, with lines `line`
 /// px tall; a name a dense stage hides is None. Flat when every name fits its column. Otherwise
 /// every name tilts by the one angle that keeps them as flat as possible while neighbours stay a
-/// full line apart across, a clear gap over the letters, so they never run together into one word,
-/// and none reaches past the grid's right edge.
-pub fn label_layout(columns: &[f64], labels: &[Option<f64>], line: f64) -> Tilt {
+/// line and a margin apart across, so they never run together, and none reaches past the grid's
+/// right edge. A tilted name rises from `from` across its column: 0.5 its middle, 0 its start.
+pub fn label_layout(columns: &[f64], labels: &[Option<f64>], line: f64, from: f64) -> Tilt {
     // Room on either side of a name, so neighbours never touch.
     const MARGIN: f64 = 8.0;
     let shown = || (columns.iter().zip(labels)).filter_map(|(c, l)| Some((*c, (*l)?)));
@@ -117,13 +117,13 @@ pub fn label_layout(columns: &[f64], labels: &[Option<f64>], line: f64) -> Tilt 
     }
     let narrowest = shown().map(|(c, _)| c).fold(f64::INFINITY, f64::min);
     // Neighbouring names are parallel, one column apart: `narrowest * sin(angle)` apart across.
-    let mut angle = (line / narrowest).clamp(0.0, 1.0).asin();
-    // A name rises to the right from the middle of its column, `label * cos(angle)` across.
+    let mut angle = ((line + MARGIN) / narrowest).clamp(0.0, 1.0).asin();
+    // A name rises to the right, `label * cos(angle)` across.
     let mut room = -MARGIN / 2.0;
     for (column, label) in columns.iter().zip(labels).rev() {
-        room += column / 2.0;
+        room += column * (1.0 - from);
         angle = angle.max(label.map_or(0.0, |label| (room / label).clamp(0.0, 1.0).acos()));
-        room += column / 2.0;
+        room += column * from;
     }
     let tallest = shown().map(|(_, l)| l).fold(0.0, f64::max);
     let height = tallest * angle.sin() + line * angle.cos() + 4.0;
@@ -291,10 +291,10 @@ fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
     }
 }
 
-/// The path to a run, at the left of the header: its pipeline, the run and what it tested. A
-/// running run's id has a red X before it, which cancels the run, all of it, at once: `cancel`
-/// gets the run's id.
-fn run_crumbs(run: &Run, cancel: &Callback<String>) -> Html {
+/// The path to a run, at the left of the header: its pipeline, the run (on its `own` page with its
+/// state, so the path fits two lines of a phone) and what it tested. A running run's id has a red
+/// X before it, which cancels the run, all of it, at once: `cancel` gets the run's id.
+pub fn run_crumbs(run: &Run, cancel: &Callback<String>, own: bool) -> Html {
     let id = run.id;
     html! {
         <>
@@ -308,6 +308,9 @@ fn run_crumbs(run: &Run, cancel: &Callback<String>) -> Html {
                 }
                 <a href={run_href(run)}>{ run.short_id() }</a>
             </span>
+            if own {
+                <span class={classes!("state", run.state.as_str())}>{ run.state.as_str() }</span>
+            }
             { for run.commit.iter().map(|c| html! { <span class="commit">{ c.label() }</span> }) }
         </>
     }
@@ -316,7 +319,7 @@ fn run_crumbs(run: &Run, cancel: &Callback<String>) -> Html {
 pub fn task_crumbs(snapshot: &TaskSnapshot, cancel: &Callback<String>) -> Html {
     html! {
         <>
-            { run_crumbs(&snapshot.run, cancel) }
+            { run_crumbs(&snapshot.run, cancel, false) }
             <span>{ &snapshot.stage }</span>
             <span>{ &snapshot.task.name }</span>
             <span class={classes!("state", snapshot.task.state.as_str())}>{ snapshot.task.state.as_str() }</span>
@@ -327,15 +330,6 @@ pub fn task_crumbs(snapshot: &TaskSnapshot, cancel: &Callback<String>) -> Html {
 /// Where a run's results are: on its pipeline's page, in place of the grid.
 fn run_href(run: &Run) -> String {
     format!("/pipeline/{}?run={}", run.pipeline, run.id)
-}
-
-pub fn run_page_crumbs(run: &Run, cancel: &Callback<String>) -> Html {
-    html! {
-        <>
-            { run_crumbs(run, cancel) }
-            <span class={classes!("state", run.state.as_str())}>{ run.state.as_str() }</span>
-        </>
-    }
 }
 
 /// What the tasks of a run came to: how many of them passed, failed and so on, and how many tests

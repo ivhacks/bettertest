@@ -202,29 +202,42 @@ fn names_lie_as_flat_as_they_can() {
     let all = |labels: &[f64]| labels.iter().copied().map(Some).collect::<Vec<_>>();
     // Every name fits its column: flat.
     assert_eq!(
-        label_layout(&[100.0, 100.0], &all(&[60.0, 90.0]), 24.0),
+        label_layout(&[100.0, 100.0], &all(&[60.0, 90.0]), 24.0, 0.5),
         Tilt::default()
     );
-    // One does not: all tilt, by the angle that puts neighbours a line apart across.
-    let tilt = label_layout(&[100.0, 100.0, 300.0], &all(&[60.0, 150.0, 10.0]), 24.0);
-    assert!((tilt.angle - 13.9).abs() < 0.1, "{}", tilt.angle);
-    assert_eq!(tilt.height, 64.0);
+    // One does not: all tilt, by the angle that puts neighbours a line and a margin apart across,
+    // 32px over 100.
+    let tilt = label_layout(
+        &[100.0, 100.0, 300.0],
+        &all(&[60.0, 150.0, 10.0]),
+        24.0,
+        0.5,
+    );
+    assert!((tilt.angle - 18.7).abs() < 0.1, "{}", tilt.angle);
+    assert_eq!(tilt.height, 75.0);
     // The narrowest column sets the angle for all of them.
-    let narrow = label_layout(&[100.0, 50.0, 300.0], &all(&[60.0, 150.0, 10.0]), 24.0);
-    assert!((narrow.angle - 28.7).abs() < 0.1, "{}", narrow.angle);
+    let narrow = label_layout(&[100.0, 50.0, 300.0], &all(&[60.0, 150.0, 10.0]), 24.0, 0.5);
+    assert!((narrow.angle - 39.8).abs() < 0.1, "{}", narrow.angle);
     // Columns narrower than the spacing stand the names upright.
-    let upright = label_layout(&[20.0], &all(&[150.0]), 24.0);
+    let upright = label_layout(&[20.0], &all(&[150.0]), 24.0, 0.5);
     assert_eq!(upright.angle, 90.0);
     // A name near the right edge tilts them all further, to stay inside the grid.
-    let edge = label_layout(&[100.0, 100.0], &all(&[60.0, 150.0]), 24.0);
+    let edge = label_layout(&[100.0, 100.0], &all(&[60.0, 150.0]), 24.0, 0.5);
     assert!((edge.angle - 72.1).abs() < 0.1, "{}", edge.angle);
+    // Rising from the start of its column rather than the middle, a name has the whole column
+    // before the edge: 96px of its 120 across rather than 46.
+    let middle = label_layout(&[100.0, 100.0], &all(&[60.0, 120.0]), 24.0, 0.5);
+    assert!((middle.angle - 67.5).abs() < 0.1, "{}", middle.angle);
+    let start = label_layout(&[100.0, 100.0], &all(&[60.0, 120.0]), 24.0, 0.0);
+    assert!((start.angle - 36.9).abs() < 0.1, "{}", start.angle);
     // A dense stage's hidden names neither tilt the others nor need room, but leave theirs.
     let hidden = label_layout(
         &[100.0, 10.0, 300.0],
         &[Some(150.0), None, Some(10.0)],
         24.0,
+        0.5,
     );
-    assert!((hidden.angle - 13.9).abs() < 0.1, "{}", hidden.angle);
+    assert!((hidden.angle - 18.7).abs() < 0.1, "{}", hidden.angle);
 }
 
 #[test]
@@ -1051,7 +1064,7 @@ fn run_page_says_how_the_run_went() {
         commit: None,
     };
     assert_eq!(
-        to_html(&run_page_crumbs(&run, &Callback::noop())),
+        to_html(&run_crumbs(&run, &Callback::noop(), true)),
         concat!(
             r#"<a href="/pipeline/sqlite">sqlite</a><span class="run"><a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
             r#"<span class="state pass">pass</span>"#,
@@ -1080,24 +1093,25 @@ fn a_running_run_can_be_cancelled_from_its_id() {
         r#"<button title="Cancel this run: every task, now" aria-label="Cancel run" class="cancel">"#,
         r#"<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8"></path></svg></button>"#,
     );
+    // On the run's own page its state follows its id, before the commit.
     let expected = |button: &str, state: &str| {
         [
             r#"<a href="/pipeline/sqlite">sqlite</a><span class="run">"#,
             button,
             link,
             "</span>",
-            r#"<span class="commit">main @ 3fe66e3</span>"#,
             &format!(r#"<span class="state {state}">{state}</span>"#),
+            r#"<span class="commit">main @ 3fe66e3</span>"#,
         ]
         .concat()
     };
     assert_eq!(
-        to_html(&run_page_crumbs(&run, &cancel)),
+        to_html(&run_crumbs(&run, &cancel, true)),
         expected(button, "running")
     );
     run.state = RunState::Fail;
     assert_eq!(
-        to_html(&run_page_crumbs(&run, &cancel)),
+        to_html(&run_crumbs(&run, &cancel, true)),
         expected("", "fail")
     );
     assert!(cancelled.borrow().is_empty());
