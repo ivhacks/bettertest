@@ -379,6 +379,8 @@ class C(Stage):
 #[tokio::test]
 async fn the_container_never_reads_its_commands_as_ended() {
     // Its loop would close and reopen the FIFO at the end, throwing away a name written between.
+    // And start-container returns only once the loop holds it: docker run alone returns before
+    // that, and this read then found no writer about once in 500 runs under load.
     let url = worker(1).await;
     let client = reqwest::Client::new();
     let id = start_container(&client, &url, "debian:trixie").await;

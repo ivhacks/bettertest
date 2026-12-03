@@ -96,8 +96,8 @@ struct StartTask {
 
 /// A task's files on this worker: `src/` is where it runs, holding the commit its run tests,
 /// `inputs/` holds the artifacts it fetched from the boss, and `outputs/` is where artifact() puts
-/// what it publishes. The caller fetches those before it hangs
-/// up. Removed when dropped, so a worker keeps nothing once the task is over.
+/// what it publishes. The caller fetches those before it hangs up. Removed when dropped, so a
+/// worker keeps nothing once the task is over.
 struct TaskFiles {
     id: Uuid,
     dir: PathBuf,
@@ -107,10 +107,9 @@ impl TaskFiles {
     fn create() -> io::Result<Self> {
         let id = Uuid::new_v4();
         let dir = workdir::dir("tasks")?.join(id.to_string());
-        workdir::shared_dir(&dir)?;
-        workdir::shared_dir(&dir.join("inputs"))?;
-        workdir::shared_dir(&dir.join("outputs"))?;
-        workdir::shared_dir(&dir.join("src"))?;
+        for sub in ["", "inputs", "outputs", "src"] {
+            workdir::shared_dir(&dir.join(sub))?;
+        }
         Ok(Self { id, dir })
     }
 
@@ -289,7 +288,12 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
     run.args(["run", "--detach", "--init", "--label", CONTAINER_LABEL])
         .args(["--name", &id, "--volume", &mount])
         .args(["--entrypoint", "/bin/sh", &image, "-c", SERVE_COMMANDS]);
-    if let Err(e) = output(&mut run).await {
+    // docker run returns before the loop opens `commands`, which run() needs open.
+    let started = async {
+        output(&mut run).await?;
+        docker(&["exec", &id, "sh", "-c", ": >/.bettertest/commands"]).await
+    };
+    if let Err(e) = started.await {
         let _ = fs::remove_dir_all(&channel);
         return Err(internal(e));
     }
@@ -297,19 +301,17 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
 }
 
 /// The container's main process, from start to delete: it runs each command run() names in
-/// `commands`, in the background, so tasks of a parallel stage run at the same time, without a
-/// docker exec each (60 ms). The outer subshell exits at once, so tini reaps the command.
-/// Opened for writing too, the FIFO never reads as ended: closing it to reopen would throw away a
-/// name written in between.
+/// `commands` in the background, so a parallel stage's tasks run at once, with no docker exec each
+/// (60 ms). The outer subshell exits at once, so tini reaps the command. Open for writing too, the
+/// FIFO never reads as ended: reopening it would lose a name written in between.
 const SERVE_COMMANDS: &str = r#"while read -r name; do
     d=/.bettertest/$name
     ( { sh "$d/command" < /dev/null > "$d/out" 2> "$d/err"; echo $? > "$d/exit"; } & )
 done 0<> /.bettertest/commands"#;
 
 /// The directory on the worker a container shares with the tasks that run commands in it.
-fn channel(id: &str) -> Result<PathBuf, String> {
-    let containers = workdir::dir("containers").map_err(|e| e.to_string())?;
-    Ok(containers.join(id))
+fn channel(id: &str) -> io::Result<PathBuf> {
+    Ok(workdir::dir("containers")?.join(id))
 }
 
 async fn delete_container(Path(id): Path<Uuid>) -> Result<(), Failure> {
@@ -317,8 +319,7 @@ async fn delete_container(Path(id): Path<Uuid>) -> Result<(), Failure> {
     docker(&["rm", "--force", "--volumes", &id])
         .await
         .map_err(internal)?;
-    fs::remove_dir_all(channel(&id).map_err(internal)?).map_err(internal)?;
-    Ok(())
+    fs::remove_dir_all(channel(&id).map_err(internal)?).map_err(internal)
 }
 
 async fn remove_leftover_containers() -> Result<(), String> {
@@ -332,7 +333,6 @@ async fn remove_leftover_containers() -> Result<(), String> {
     Ok(())
 }
 
-/// Runs docker to completion, as `output` does.
 async fn docker(args: &[&str]) -> Result<String, String> {
     output(Command::new("docker").args(args)).await
 }
@@ -416,8 +416,8 @@ async fn check_out(
     }
     let mut tar = Command::new("tar");
     tar.args(["-x", "-C"]).arg(dir);
-    let unpacked = feed(response, url, &mut tar).await;
-    unpacked
+    feed(response, url, &mut tar)
+        .await
         .map(drop)
         .map_err(|e| format!("could not unpack {url}: {e}"))
 }
