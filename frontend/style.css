@@ -109,9 +109,10 @@ header .context {
     overflow-wrap: anywhere;
 }
 
-header .context > :not(:first-child, .state, .actions)::before {
+/* After a crumb, not before the next, so no line starts with one. A state badge needs none. */
+header .context > :not(.actions, .state, :has(+ .state, + .actions))::after {
     content: "/";
-    margin-right: 10px;
+    margin-left: 10px;
     color: var(--muted);
 }
 
@@ -346,14 +347,14 @@ main {
     visibility: hidden;
 }
 
-.grid .first,
-.grid .stage {
+.grid .first {
     padding-left: min(10px, 10% / var(--tasks, 1));
 }
 
-/* A line under each stage, its tasks' width, past the gap before it. */
+/* A line under each stage, its tasks' width, past the gap before it: a margin, not padding. */
 .grid .stage {
-    background: linear-gradient(var(--line) 0 0) bottom / 100% 1px no-repeat content-box;
+    margin-left: min(10px, 10% / var(--tasks, 1));
+    background: linear-gradient(var(--line) 0 0) bottom / 100% 1px no-repeat;
 }
 
 .grid .stage span {
@@ -377,12 +378,16 @@ main {
     display: inline-block;
 }
 
-/* Tilted names rise to the right from the middle of their column, all at one angle. */
+/* Tilted names rise right at one angle, from the middle of their column or the start of a stage. */
 .grid .tilted span {
     position: absolute;
     left: calc(50% + 1px);
     bottom: 2px;
     transform-origin: 0 100%;
+}
+
+.grid .tilted .stage span {
+    left: 0;
 }
 
 /* As wide as a run's id whether or not any rows are in yet, so they move no column. */
@@ -579,7 +584,8 @@ input:focus {
     overflow-wrap: anywhere;
 }
 
-:is(.workers, .users, .results) th {
+:is(.workers, .users, .results) th,
+.view figcaption {
     padding: 4px 16px 4px 0;
     color: var(--muted);
     font: 500 16px/1.2 var(--font);
@@ -610,15 +616,16 @@ input:focus {
     text-align: right;
 }
 
-/* A run's views, above its tasks: as many columns as fit, a wide view taking a row. */
+/* A run's views, above its tasks: as many to a row as fit, filling it; a wide view takes a row. */
 .views {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: 16px;
     margin: 0 0 24px;
 }
 
 .view {
+    flex: 1 1 360px;
     min-width: 0;
     margin: 0;
     padding: 12px;
@@ -626,16 +633,11 @@ input:focus {
 }
 
 .view.wide {
-    grid-column: 1 / -1;
+    flex-basis: 100%;
 }
 
 .view figcaption {
-    margin-bottom: 8px;
-    color: var(--muted);
-    font: 500 16px/1.2 var(--font);
-    font-stretch: 70%;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    padding: 0 0 8px;
 }
 
 .view .figure {
@@ -856,9 +858,19 @@ select {
         font-family: var(--font);
     }
 
+    /* Every task's row alike: outcome, stage and name, then how long it took and its tests. */
+    .results tr::after {
+        content: "";
+        flex-basis: 100%;
+    }
+
+    .results .number {
+        order: 1;
+    }
+
     /* The red square stays 18px, drawn by ::before. The clear 44px button around it is what a
        finger hits, no taller than the square. It ends where the run's id starts, so neither
-       takes the other's taps. Rows sit further apart so that pad stays off the next run's id. */
+       takes the other's taps. */
     button.cancel {
         width: 44px;
         height: 44px;
@@ -882,14 +894,10 @@ select {
     button.cancel:active::before {
         background: #ffffff;
     }
-
-    .grid {
-        row-gap: 10px;
-    }
 }
 
-/* A finger needs 44px to hit what it aims at. */
-@media (pointer: coarse) {
+/* A finger needs 44px to hit what it aims at: on a touch screen, and at a phone's width anyway. */
+@media (pointer: coarse), (max-width: 640px) {
     header a,
     .tab,
     .artifacts a,

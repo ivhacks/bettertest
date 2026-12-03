@@ -33,6 +33,11 @@ fn tap_targets_take_a_finger() {
 }
 
 #[test]
+fn run_page_and_grid_fit_a_phone() {
+    playwright("test/run_page.py");
+}
+
+#[test]
 fn try_now_panel_follows_the_architecture() {
     playwright_at(&repo(), "/repo", "site/try_now.py");
 }

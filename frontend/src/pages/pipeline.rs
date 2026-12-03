@@ -258,7 +258,7 @@ impl Component for PipelinePage {
             (Some(snapshot), Some(id)) => {
                 match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
                     Some(run) => {
-                        crumbs = view::run_page_crumbs(run, &self.cancel);
+                        crumbs = view::run_crumbs(run, &self.cancel, true);
                         let figure = |figure: &serde_json::Value| {
                             html! { <Figure figure={figure.to_string()} /> }
                         };
@@ -358,13 +358,9 @@ impl PipelinePage {
     fn measure_staged(&self, pipeline: &Pipeline) -> Option<view::GridLayout> {
         let stage = self.staging.cast::<Element>()?;
         let main = self.main.cast::<Element>()?;
-        let width = main
-            .query_selector(".grid")
-            .ok()
-            .flatten()
-            .filter(|grid| grid.client_width() > 0)
-            .map(|grid| grid.client_width())
-            .unwrap_or_else(|| main.client_width().saturating_sub(32).max(1));
+        let grid = main.query_selector(".grid").ok().flatten();
+        let width = grid.map(|grid| grid.client_width()).filter(|w| *w > 0);
+        let width = width.unwrap_or_else(|| main.client_width().saturating_sub(32).max(1));
         let _ = stage.set_attribute("style", &format!("{STAGING};width:{width}px"));
         Some(measure_grid(&stage, pipeline))
     }
@@ -403,9 +399,9 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     let stage_labels = sizes(".grid th.stage span", |e| e.offset_width());
     let stage_labels: Vec<_> = stage_labels.into_iter().map(Some).collect();
     view::GridLayout {
-        // Stage names are as tall as task names.
-        stages: view::label_layout(&stage_columns, &stage_labels, line),
-        tasks: view::label_layout(&columns, &shown, line),
+        // Stage names are as tall as task names. A stage's rises from where the stage starts.
+        stages: view::label_layout(&stage_columns, &stage_labels, line, 0.0),
+        tasks: view::label_layout(&columns, &shown, line, 0.5),
         dense,
     }
 }
@@ -448,7 +444,9 @@ export function plot(element, figure) {
                 // Not pass green or fail red: a series in either would read as an outcome.
                 colorway: [color("--highlight"), "#ffb700", color("--muted"), color("--text")],
                 margin: { l: 16, r: 16, t: 16, b: 16 },
-                xaxis: axis,
+                // Category labels as far apart as numeric ones, flat or upright: slanted, long ones
+                // run into each other. Left to itself Plotly labels every category, 20px apart.
+                xaxis: { ...axis, nticks: Math.min(Math.max(Math.round(element.clientWidth / 80), 4), 9) + 1, autotickangles: [0, 90] },
                 yaxis: axis,
                 hoverlabel: { bgcolor: color("--surface"), bordercolor: color("--line"), font: text },
             },
