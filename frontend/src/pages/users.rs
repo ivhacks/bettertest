@@ -49,14 +49,11 @@ impl UsersPage {
     fn change(ctx: &Context<Self>, url: &'static str, body: serde_json::Value) {
         let link = ctx.link().clone();
         spawn_local(async move {
-            match send(Request::post(url).json(&body)).await {
-                Ok(_) => link.send_message(UsersMsg::Load),
-                Err(e) => {
-                    link.send_message(UsersMsg::Notice(e));
-                    // The page may show a choice the boss refused: show what really is.
-                    link.send_message(UsersMsg::Load);
-                }
+            if let Err(e) = send(Request::post(url).json(&body)).await {
+                link.send_message(UsersMsg::Notice(e));
             }
+            // The page may show a choice the boss refused: show what really is.
+            link.send_message(UsersMsg::Load);
         });
     }
 

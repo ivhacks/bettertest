@@ -19,6 +19,8 @@ and the document check does not fail for them. What it does demand:
 - before the wasm loads, the document has already painted that route's frame: the real header,
   nav and account control, not a blank page and not the wordmark alone. Releasing the wasm mounts
   the app in that same header. The document's transfer, headers included, stays inside the burst
+- with every response a long round trip away, a cold load shows the grid after three of them
+  (document, shell, snapshot): the app waits on nothing else before it opens the page's stream
 
 The server is local and speaks the same cache and gzip rules as the boss's embedded files.
 It never talks to a live bettertest. Syeve is not in the product yet, so this file serves a
@@ -1076,12 +1078,55 @@ def test_views_draw_and_only_they_load_plotly(browser, base):
         page.close()
 
 
+# Added to every response, as a far boss's round trip, so waiting shows up as whole round trips
+# and not as CPU time, which is a fraction of one.
+ROUND_TRIP_MS = 1500
+
+
+def test_the_grid_is_three_round_trips_away(browser, base):
+    """A cold load shows the grid after three round trips: the document, then the shell (CSS, JS
+    and wasm together, all named by the document), then the pipeline's snapshot. Anything the app
+    asks for and waits on before it opens the stream is a fourth: on a phone far from the boss,
+    a few hundred milliseconds of skeleton for nothing."""
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        cdp = context.new_cdp_session(page)
+        cdp.send("Network.enable")
+        cdp.send(
+            "Network.emulateNetworkConditions",
+            {
+                "offline": False,
+                "latency": ROUND_TRIP_MS,
+                "downloadThroughput": -1,
+                "uploadThroughput": -1,
+            },
+        )
+        page.add_init_script(
+            f"""(function check() {{
+                if (document.querySelector("a[href='/task/{TASK}']")) window.gridAt = performance.now();
+                else requestAnimationFrame(check);
+            }})();"""
+        )
+        page.goto(base + "/pipeline/app", wait_until="commit")
+        grid = page.wait_for_function("window.gridAt", timeout=60_000).json_value()
+        trips = grid / ROUND_TRIP_MS
+        MEASUREMENTS["cold_grid_round_trips"] = round(trips, 2)
+        assert trips < 3.5, (
+            f"the grid took {grid:.0f} ms, {trips:.2f} round trips of {ROUND_TRIP_MS} ms; "
+            "the document, the shell and the snapshot are three"
+        )
+    finally:
+        context.close()
+
+
 TESTS = [
     test_views_draw_and_only_they_load_plotly,
     test_in_app_navigation_does_not_redownload_the_shell,
     test_back_and_forward_restore_the_page_without_a_shell_reload,
     test_repeat_visit_uses_the_cache_for_the_shell,
     test_transfer_sizes_stay_within_the_first_burst_rule,
+    test_the_grid_is_three_round_trips_away,
 ]
 
 
