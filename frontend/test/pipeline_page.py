@@ -269,7 +269,8 @@ SWITCH_FRAMES = """(name) => new Promise(done => {
 def loaded_tabs_switch_from_memory(browser, base):
     """Once the page has loaded every pipeline behind the first, a tab paints its pipeline in the
     next frame and asks the network for nothing, whether it has shown that pipeline before (its
-    layout kept) or not (measured off-screen first)."""
+    layout kept) or not (measured first). Under load too: a Yew that yields to the browser once it
+    has worked 16 ms painted the old grid between those steps."""
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
     context = browser.new_context(viewport={"width": 1440, "height": 900})
@@ -471,7 +472,6 @@ RED = expect("red", RED_STAGES, 3)
 BLUE = expect("blue", BLUE_STAGES, 1)
 
 # Samples every mutation and every frame. `target` is the pipeline that must end up showing.
-# A hidden staging grid, if one is ever mounted, is not the page.
 WATCH = r"""(target) => {
     if (window.__btStop) window.__btStop();
     const state = {
@@ -481,7 +481,6 @@ WATCH = r"""(target) => {
     window.__bt = state;
     const visible = (el) => {
         for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
-            if (n.classList && n.classList.contains("staging")) return false;
             const style = getComputedStyle(n);
             if (style.display === "none" || style.visibility === "hidden") return false;
         }

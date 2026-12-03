@@ -1,9 +1,8 @@
 // The pipeline page: the run grid, newest run on top, with New Run and the pipeline tabs. With
 // ?run=<id>, what the tasks of that run came to instead of the grid, under the pipedef's views.
 // One page stays mounted across pipelines and holds them all, kept live: it opens on the one the
-// URL names, then loads every pipeline in one stream behind it, so a tab paints from memory. A
-// pipeline shown for the first time is measured off-screen while the grid that is up stays:
-// painting it before its columns were measured would paint the header alone.
+// URL names, then loads every pipeline in one stream behind it, so a tab paints from memory. A grid
+// shows its header, is measured, then gets its rows, before the browser paints (not_browser_env).
 
 use crate::{act, cancel_run, follow, load, top, view};
 use bettertest_shared::*;
@@ -30,7 +29,7 @@ pub struct PipelinePage {
     // screen is, its grid is only its header: the rows go in after, laid out once, rather than
     // laid out and then restyled for the measured layout.
     layouts: HashMap<String, view::GridLayout>,
-    // The pipeline on screen. Behind the URL while the one a tab chose loads or is measured.
+    // The pipeline on screen. Behind the URL while the one a tab chose loads.
     shown: Option<String>,
     notice: Option<String>,
     // The views of the run whose results show, once the boss has drawn them.
@@ -38,8 +37,6 @@ pub struct PipelinePage {
     // A live event moves no column, so only a render after anything else measures again.
     measure: bool,
     main: NodeRef,
-    // The off-screen grid a pipeline is measured in before it shows.
-    staging: NodeRef,
     // Made once: a new callback would differ from the old one, and render every row again.
     cancel: Callback<String>,
     // The run whose results show instead of the grid.
@@ -92,7 +89,6 @@ impl Component for PipelinePage {
             views: vec![],
             measure: true,
             main: NodeRef::default(),
-            staging: NodeRef::default(),
             cancel: link.callback(PipelineMsg::Cancel),
             run,
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
@@ -171,14 +167,6 @@ impl Component for PipelinePage {
             }
             PipelineMsg::Measured(name, layout) => {
                 self.layouts.insert(name, layout);
-                let before = self.shown.clone();
-                self.settle(ctx);
-                if self.shown != before {
-                    // The off-screen measurement is the one this grid is drawn with. Measuring
-                    // it on screen again would move it a frame later.
-                    self.measure = false;
-                    return true;
-                }
             }
             PipelineMsg::Resized => {
                 // The others were measured at the old size: each is measured again before it shows.
@@ -203,15 +191,6 @@ impl Component for PipelinePage {
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
         // Hidden, everything measures 0 wide. It measures once shown again.
         if !ctx.props().shown {
-            return;
-        }
-        // The next pipeline is in the page, hidden, at the width the grid will have. Measuring it
-        // here and swapping on the next render is one visible frame: the grid that is up stays
-        // until then.
-        if let Some(pipeline) = self.staged(ctx) {
-            let layout = self.measure_staged(pipeline).unwrap_or_default();
-            ctx.link()
-                .send_message(PipelineMsg::Measured(ctx.props().id.clone(), layout));
             return;
         }
         if !std::mem::take(&mut self.measure) || self.run.is_some() {
@@ -279,31 +258,15 @@ impl Component for PipelinePage {
                 Err(e) => view::notice(&Some(format!("the pipedef does not parse:\n{e}"))),
             },
         };
-        // Off-screen, so the columns can be measured at the width the visible grid has. Nothing
-        // on screen moves while it is here.
-        let staging = match self.staged(ctx) {
-            Some(pipeline) => html! {
-                <div class="staging" aria-hidden="true" ref={self.staging.clone()}
-                    style={STAGING}>
-                    { view::grid(pipeline, &view::GridLayout::default(), html! {}) }
-                </div>
-            },
-            None => html! {},
-        };
         html! {
             <>
                 { top(crumbs, start, &self.notice) }
                 <main ref={self.main.clone()}>{ body }</main>
                 { tabs }
-                { staging }
             </>
         }
     }
 }
-
-/// Where the next grid is measured: off-screen, out of sight and out of reach.
-const STAGING: &str =
-    "position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;overflow:hidden";
 
 impl PipelinePage {
     /// Holds `snapshot` in place of what the page had of its pipeline.
@@ -322,42 +285,18 @@ impl PipelinePage {
         }
     }
 
-    /// Shows the pipeline the URL names once it can paint whole: measured, with nothing to
-    /// measure (its pipedef does not parse), or the first the page shows, whose rows go in once
-    /// it is measured. Until then the grid that is up stays, and the next is measured off-screen.
+    /// Shows the pipeline the URL names once it has loaded. Until then the grid that is up stays.
     fn settle(&mut self, ctx: &Context<Self>) {
         let id = &ctx.props().id;
-        let Some(snapshot) = self.pipelines.get(id) else {
-            return;
-        };
-        if self.shown.as_ref() == Some(id) {
+        if self.shown.as_ref() == Some(id) || !self.pipelines.contains_key(id) {
             return;
         }
-        if self.shown.is_none() || snapshot.pipeline.is_err() || self.layouts.contains_key(id) {
-            self.shown = Some(id.clone());
-            self.run = ctx.props().run.clone();
-            self.notice = None;
-            self.views.clear();
-            draw_views(ctx, self.run.as_deref());
-        }
-    }
-
-    /// The pipeline the URL names, loaded but not shown yet: measured off-screen first.
-    fn staged(&self, ctx: &Context<Self>) -> Option<&Pipeline> {
-        let id = &ctx.props().id;
-        if self.shown.as_ref() == Some(id) {
-            return None;
-        }
-        self.pipelines.get(id)?.pipeline.as_deref().ok()
-    }
-
-    /// The layout `pipeline` will have, measured in a box as wide as the grid on screen.
-    fn measure_staged(&self, pipeline: &Pipeline) -> Option<view::GridLayout> {
-        let stage = self.staging.cast::<Element>()?;
-        let main = self.main.cast::<Element>()?;
-        let width = main.client_width().saturating_sub(32).max(1);
-        let _ = stage.set_attribute("style", &format!("{STAGING};width:{width}px"));
-        Some(measure_grid(&stage, pipeline))
+        self.shown = Some(id.clone());
+        self.measure = true;
+        self.run = ctx.props().run.clone();
+        self.notice = None;
+        self.views.clear();
+        draw_views(ctx, self.run.as_deref());
     }
 }
 
@@ -507,9 +446,7 @@ impl Component for Figure {
 
 /// One run's row of the grid. A live event changes one run, so only its row renders again: with
 /// thousands of tasks, rendering every row for every event kept the browser busy. Its cells are
-/// HTML that run_row builds, set in one go. That happens while rendering, not in `rendered`:
-/// Yew may give the browser a frame before calling `rendered`, which painted the next pipeline's
-/// header over the previous one's rows.
+/// HTML that run_row builds, set in one go as the row is made.
 struct RunRow;
 
 #[derive(Properties)]
