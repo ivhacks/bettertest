@@ -307,22 +307,22 @@ pub fn run_crumbs(run: &Run, cancel: &Callback<String>, own: bool) -> Html {
                     </button>
                 }
                 <a href={run_href(run)}>{ run.short_id() }</a>
+                if own {
+                    <span class={classes!("state", run.state.as_str())}>{ run.state.as_str() }</span>
+                }
             </span>
-            if own {
-                <span class={classes!("state", run.state.as_str())}>{ run.state.as_str() }</span>
-            }
             { for run.commit.iter().map(|c| html! { <span class="commit">{ c.label() }</span> }) }
         </>
     }
 }
 
 pub fn task_crumbs(snapshot: &TaskSnapshot, cancel: &Callback<String>) -> Html {
+    let state = snapshot.task.state.as_str();
     html! {
         <>
             { run_crumbs(&snapshot.run, cancel, false) }
             <span>{ &snapshot.stage }</span>
-            <span>{ &snapshot.task.name }</span>
-            <span class={classes!("state", snapshot.task.state.as_str())}>{ snapshot.task.state.as_str() }</span>
+            <span>{ &snapshot.task.name }<span class={classes!("state", state)}>{ state }</span></span>
         </>
     }
 }
