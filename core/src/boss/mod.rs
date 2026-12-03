@@ -423,14 +423,10 @@ fn live<S: Serialize + Send + 'static>(
                     return;
                 }
             }
-            match boss.subscribe(&snapshot) {
-                Ok((Some(fresh), receiver)) => (current, events) = (fresh, receiver),
-                Ok((None, _)) => return,
-                Err(e) => {
-                    eprintln!("could not take a fresh snapshot: {e}");
-                    return;
-                }
-            }
+            let fresh = boss.subscribe(&snapshot);
+            let fresh = fresh.inspect_err(|e| eprintln!("could not take a fresh snapshot: {e}"));
+            let Ok((Some(fresh), rx)) = fresh else { return };
+            (current, events) = (fresh, rx);
         }
     });
 
