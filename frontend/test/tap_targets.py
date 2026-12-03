@@ -5,7 +5,8 @@ Hit area is what the browser hit-tests, not the element's box: how many whole pi
 down, in one unbroken run through the target, a tap lands on it. So padding and pseudo-elements
 count, and a neighbour drawn over it does not. A grid cell's column can be narrower than a finger
 (there is no room for more tasks across a phone without scrolling sideways), so a cell's hit area
-is 44px tall and its whole column wide, gap included, and 44px wide wherever the column is.
+is 44px tall and its whole column wide, gap included, and 44px wide wherever the column is. Its
+color fills at least 32px of that height, so the cell reads as something to tap.
 
 The boss is shell.py's stand-in, with pipeline_page.py's pipeline of 41 stages beside shell.py's
 one-task pipelines. Like shell.py, it runs in Playwright's image (see shell_nav.rs).
@@ -18,6 +19,8 @@ import shell
 
 WIDTHS = [320, 390]
 FINGER = 44
+# How tall a grid cell's color stands on a phone: readable, and plainly the thing to tap.
+COLOR = 32
 
 # For each visible target: its hit area, and how wide its grid column is (null outside the grid).
 HIT_AREAS = """(finger) => {
@@ -130,6 +133,30 @@ def tap_targets_take_a_finger(browsers, base):
     assert not failures, "\n".join(failures)
 
 
+def grid_cells_stand_tall(browsers, base):
+    failures = []
+    for name, browser in browsers:
+        for width in WIDTHS:
+            context = browser.new_context(
+                viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
+            )
+            page = context.new_page()
+            for path in ["/pipeline/app", "/pipeline/many_stages"]:
+                pipeline_page.settle(page, base + path, ".grid tbody td")
+                heights = page.evaluate(
+                    "() => [...document.querySelectorAll('.grid tbody .cell a')]"
+                    ".map(a => a.getBoundingClientRect().height)"
+                )
+                if not heights:
+                    failures.append(f"{name} {width}px {path}: no cells")
+                elif min(heights) < COLOR:
+                    failures.append(
+                        f"{name} {width}px {path}: a cell's color is {min(heights)}px tall, under {COLOR}px"
+                    )
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
 def main():
     if shell.dist_stale():
         raise SystemExit(
@@ -145,19 +172,23 @@ def main():
                 args=["--no-sandbox", "--disable-dev-shm-usage"]
             )
             webkit = playwright.webkit.launch()
+            browsers = [("chromium", chromium), ("webkit", webkit)]
+            failed = False
             try:
-                tap_targets_take_a_finger(
-                    [("chromium", chromium), ("webkit", webkit)], base
-                )
-                print("PASS tap_targets_take_a_finger")
-            except AssertionError as error:
-                print(f"FAIL tap_targets_take_a_finger\n{error}")
-                sys.exit(1)
+                for test in (tap_targets_take_a_finger, grid_cells_stand_tall):
+                    try:
+                        test(browsers, base)
+                        print(f"PASS {test.__name__}")
+                    except AssertionError as error:
+                        print(f"FAIL {test.__name__}\n{error}")
+                        failed = True
             finally:
                 webkit.close()
                 chromium.close()
     finally:
         server.shutdown()
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
