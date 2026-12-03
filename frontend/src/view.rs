@@ -104,28 +104,30 @@ pub fn stage_weight(tasks: usize) -> f64 {
 }
 
 /// How names `labels` px long lie, each centered on a column `columns` px wide, with lines `line`
-/// px tall; a name a dense stage hides is None. Flat when every name fits its column. Otherwise
+/// px tall; a hidden name is 0 long. Flat when every name fits its column. Otherwise
 /// every name tilts by the one angle that keeps them as flat as possible while neighbours stay a
 /// line and a margin apart across, so they never run together, and none reaches past the grid's
 /// right edge. A tilted name rises from `from` across its column: 0.5 its middle, 0 its start.
-pub fn label_layout(columns: &[f64], labels: &[Option<f64>], line: f64, from: f64) -> Tilt {
+pub fn label_layout(columns: &[f64], labels: &[f64], line: f64, from: f64) -> Tilt {
     // Room on either side of a name, so neighbours never touch.
     const MARGIN: f64 = 8.0;
-    let shown = || (columns.iter().zip(labels)).filter_map(|(c, l)| Some((*c, (*l)?)));
-    if shown().all(|(c, l)| l + MARGIN <= c) {
+    let shown = || (columns.iter().zip(labels)).filter(|(_, l)| **l > 0.0);
+    if shown().all(|(c, l)| l + MARGIN <= *c) {
         return Tilt::default();
     }
-    let narrowest = shown().map(|(c, _)| c).fold(f64::INFINITY, f64::min);
+    let narrowest = shown().map(|(c, _)| *c).fold(f64::INFINITY, f64::min);
     // Neighbouring names are parallel, one column apart: `narrowest * sin(angle)` apart across.
     let mut angle = ((line + MARGIN) / narrowest).clamp(0.0, 1.0).asin();
     // A name rises to the right, `label * cos(angle)` across.
     let mut room = -MARGIN / 2.0;
     for (column, label) in columns.iter().zip(labels).rev() {
         room += column * (1.0 - from);
-        angle = angle.max(label.map_or(0.0, |label| (room / label).clamp(0.0, 1.0).acos()));
+        if *label > 0.0 {
+            angle = angle.max((room / label).clamp(0.0, 1.0).acos());
+        }
         room += column * from;
     }
-    let tallest = shown().map(|(_, l)| l).fold(0.0, f64::max);
+    let tallest = labels.iter().copied().fold(0.0, f64::max);
     let height = tallest * angle.sin() + line * angle.cos() + 4.0;
     Tilt {
         angle: angle.to_degrees(),
@@ -194,7 +196,7 @@ impl Tilt {
 
 /// `first` opens a stage, after the wider gap between stages; `dense` packs a stage's tasks.
 fn cell_classes(layout: &GridLayout, stage: usize, task: usize) -> Classes {
-    let dense = layout.dense.get(stage).copied().unwrap_or(false);
+    let dense = layout.dense.get(stage) == Some(&true);
     classes!((task == 0).then_some("first"), dense.then_some("dense"))
 }
 
@@ -276,7 +278,7 @@ fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
     let mut selectors = vec![];
     for (s, stage) in pipeline.stages.iter().enumerate() {
         let tasks = stage.tasks.len();
-        if layout.dense.get(s).copied().unwrap_or(false) && tasks > 1 {
+        if layout.dense.get(s) == Some(&true) && tasks > 1 {
             selectors.push(format!(
                 ".grid tbody td:nth-child(n+{}):nth-child(-n+{})",
                 column + 1,

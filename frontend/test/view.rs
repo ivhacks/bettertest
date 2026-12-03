@@ -199,44 +199,33 @@ fn stages_with_more_tasks_are_wider_but_each_task_narrower() {
 
 #[test]
 fn names_lie_as_flat_as_they_can() {
-    let all = |labels: &[f64]| labels.iter().copied().map(Some).collect::<Vec<_>>();
     // Every name fits its column: flat.
     assert_eq!(
-        label_layout(&[100.0, 100.0], &all(&[60.0, 90.0]), 24.0, 0.5),
+        label_layout(&[100.0, 100.0], &[60.0, 90.0], 24.0, 0.5),
         Tilt::default()
     );
     // One does not: all tilt, by the angle that puts neighbours a line and a margin apart across,
     // 32px over 100.
-    let tilt = label_layout(
-        &[100.0, 100.0, 300.0],
-        &all(&[60.0, 150.0, 10.0]),
-        24.0,
-        0.5,
-    );
+    let tilt = label_layout(&[100.0, 100.0, 300.0], &[60.0, 150.0, 10.0], 24.0, 0.5);
     assert!((tilt.angle - 18.7).abs() < 0.1, "{}", tilt.angle);
     assert_eq!(tilt.height, 75.0);
     // The narrowest column sets the angle for all of them.
-    let narrow = label_layout(&[100.0, 50.0, 300.0], &all(&[60.0, 150.0, 10.0]), 24.0, 0.5);
+    let narrow = label_layout(&[100.0, 50.0, 300.0], &[60.0, 150.0, 10.0], 24.0, 0.5);
     assert!((narrow.angle - 39.8).abs() < 0.1, "{}", narrow.angle);
     // Columns narrower than the spacing stand the names upright.
-    let upright = label_layout(&[20.0], &all(&[150.0]), 24.0, 0.5);
+    let upright = label_layout(&[20.0], &[150.0], 24.0, 0.5);
     assert_eq!(upright.angle, 90.0);
     // A name near the right edge tilts them all further, to stay inside the grid.
-    let edge = label_layout(&[100.0, 100.0], &all(&[60.0, 150.0]), 24.0, 0.5);
+    let edge = label_layout(&[100.0, 100.0], &[60.0, 150.0], 24.0, 0.5);
     assert!((edge.angle - 72.1).abs() < 0.1, "{}", edge.angle);
     // Rising from the start of its column rather than the middle, a name has the whole column
     // before the edge: 96px of its 120 across rather than 46.
-    let middle = label_layout(&[100.0, 100.0], &all(&[60.0, 120.0]), 24.0, 0.5);
+    let middle = label_layout(&[100.0, 100.0], &[60.0, 120.0], 24.0, 0.5);
     assert!((middle.angle - 67.5).abs() < 0.1, "{}", middle.angle);
-    let start = label_layout(&[100.0, 100.0], &all(&[60.0, 120.0]), 24.0, 0.0);
+    let start = label_layout(&[100.0, 100.0], &[60.0, 120.0], 24.0, 0.0);
     assert!((start.angle - 36.9).abs() < 0.1, "{}", start.angle);
     // A dense stage's hidden names neither tilt the others nor need room, but leave theirs.
-    let hidden = label_layout(
-        &[100.0, 10.0, 300.0],
-        &[Some(150.0), None, Some(10.0)],
-        24.0,
-        0.5,
-    );
+    let hidden = label_layout(&[100.0, 10.0, 300.0], &[150.0, 0.0, 10.0], 24.0, 0.5);
     assert!((hidden.angle - 18.7).abs() < 0.1, "{}", hidden.angle);
 }
 

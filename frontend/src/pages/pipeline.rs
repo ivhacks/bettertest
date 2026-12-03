@@ -70,7 +70,7 @@ impl Component for PipelinePage {
         let link = ctx.link();
         let resized = link.callback(|()| PipelineMsg::Resized);
         // Names are measured in the embedded font, which may arrive after the first render.
-        let fonts_loaded = link.callback(|()| PipelineMsg::Resized);
+        let fonts_loaded = resized.clone();
         let fonts = gloo::utils::document().fonts();
         let run = ctx.props().run.clone();
         draw_views(ctx, run.as_deref());
@@ -280,7 +280,7 @@ impl PipelinePage {
             self.layouts.remove(&name);
         }
         // Unchanged, the rows on screen stay as they are rather than render again.
-        if self.pipelines.get(&name) != Some(&snapshot) {
+        if old != Some(&snapshot) {
             self.pipelines.insert(name, snapshot);
         }
     }
@@ -326,12 +326,11 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
         dense.push(packed);
         let end = (at + stage.tasks.len()).min(labels.len());
         let names = labels.get(at..end).unwrap_or_default();
-        shown.extend(names.iter().map(|label| (!packed).then_some(*label)));
+        shown.extend(names.iter().map(|&label| if packed { 0.0 } else { label }));
         at += stage.tasks.len();
     }
     let stage_columns = sizes(".grid th.stage", |e| e.get_bounding_client_rect().width());
     let stage_labels = sizes(".grid th.stage span", |e| e.offset_width().into());
-    let stage_labels: Vec<_> = stage_labels.into_iter().map(Some).collect();
     view::GridLayout {
         // Stage names are as tall as task names. A stage's rises from where the stage starts.
         stages: view::label_layout(&stage_columns, &stage_labels, line, 0.0),
