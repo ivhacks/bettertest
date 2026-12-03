@@ -355,9 +355,7 @@ impl PipelinePage {
     fn measure_staged(&self, pipeline: &Pipeline) -> Option<view::GridLayout> {
         let stage = self.staging.cast::<Element>()?;
         let main = self.main.cast::<Element>()?;
-        let grid = main.query_selector(".grid").ok().flatten();
-        let width = grid.map(|grid| grid.client_width()).filter(|w| *w > 0);
-        let width = width.unwrap_or_else(|| main.client_width().saturating_sub(32).max(1));
+        let width = main.client_width().saturating_sub(32).max(1);
         let _ = stage.set_attribute("style", &format!("{STAGING};width:{width}px"));
         Some(measure_grid(&stage, pipeline))
     }
@@ -366,18 +364,18 @@ impl PipelinePage {
 /// How the grid in `root` lays its names out. Rotation leaves offset sizes alone, so these are the
 /// flat sizes whatever the angle.
 fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
-    let sizes = |selector: &str, size: fn(&HtmlElement) -> i32| -> Vec<f64> {
+    let sizes = |selector: &str, size: fn(&HtmlElement) -> f64| -> Vec<f64> {
         let Ok(list) = root.query_selector_all(selector) else {
             return vec![];
         };
         (0..list.length())
             .filter_map(|i| list.item(i)?.dyn_into::<HtmlElement>().ok())
-            .map(|e| size(&e) as f64)
+            .map(|e| size(&e))
             .collect()
     };
-    let columns = sizes(".grid th.task", |e| e.client_width());
-    let labels = sizes(".grid th.task span", |e| e.offset_width());
-    let line = sizes(".grid th.task span", |e| e.offset_height());
+    let columns = sizes(".grid th.task", |e| e.get_bounding_client_rect().width());
+    let labels = sizes(".grid th.task span", |e| e.offset_width().into());
+    let line = sizes(".grid th.task span", |e| e.offset_height().into());
     let line = line.first().copied().unwrap_or(0.0);
     // A stage whose columns are narrower than a line cannot show its tasks' names, even
     // upright: its tasks run together and leave their names to the tooltips.
@@ -392,8 +390,8 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
         shown.extend(names.iter().map(|label| (!packed).then_some(*label)));
         at += stage.tasks.len();
     }
-    let stage_columns = sizes(".grid th.stage", |e| e.client_width());
-    let stage_labels = sizes(".grid th.stage span", |e| e.offset_width());
+    let stage_columns = sizes(".grid th.stage", |e| e.get_bounding_client_rect().width());
+    let stage_labels = sizes(".grid th.stage span", |e| e.offset_width().into());
     let stage_labels: Vec<_> = stage_labels.into_iter().map(Some).collect();
     view::GridLayout {
         // Stage names are as tall as task names. A stage's rises from where the stage starts.

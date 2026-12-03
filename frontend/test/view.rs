@@ -296,8 +296,9 @@ fn runs_show_their_commit() {
         to_html(&task_crumbs(&snapshot, &Callback::noop())),
         concat!(
             r#"<a href="/pipeline/app">app</a><span class="run"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
-            r#"<span class="commit">main @ 3fe66e3</span><span>Build</span><span>compile</span>"#,
-            r#"<span class="state pass">pass</span>"#,
+            // The task's state shares its name's crumb, so it never starts a line of the path.
+            r#"<span class="commit">main @ 3fe66e3</span><span>Build</span><span>compile"#,
+            r#"<span class="state pass">pass</span></span>"#,
         )
     );
 }
@@ -1066,8 +1067,8 @@ fn run_page_says_how_the_run_went() {
     assert_eq!(
         to_html(&run_crumbs(&run, &Callback::noop(), true)),
         concat!(
-            r#"<a href="/pipeline/sqlite">sqlite</a><span class="run"><a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
-            r#"<span class="state pass">pass</span>"#,
+            r#"<a href="/pipeline/sqlite">sqlite</a><span class="run"><a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001">000000</a>"#,
+            r#"<span class="state pass">pass</span></span>"#,
         )
     );
 }
@@ -1093,14 +1094,14 @@ fn a_running_run_can_be_cancelled_from_its_id() {
         r#"<button title="Cancel this run: every task, now" aria-label="Cancel run" class="cancel">"#,
         r#"<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8"></path></svg></button>"#,
     );
-    // On the run's own page its state follows its id, before the commit.
+    // On the run's own page its state follows its id in the run's crumb, before the commit.
     let expected = |button: &str, state: &str| {
         [
             r#"<a href="/pipeline/sqlite">sqlite</a><span class="run">"#,
             button,
             link,
-            "</span>",
             &format!(r#"<span class="state {state}">{state}</span>"#),
+            "</span>",
             r#"<span class="commit">main @ 3fe66e3</span>"#,
         ]
         .concat()

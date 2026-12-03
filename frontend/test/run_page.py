@@ -3,8 +3,12 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 
 - the grid's cells take a 44px tall tap at a phone's width whatever pointer the browser reports;
 - tilted stage names rise from where their stage starts, a line and a margin apart across;
-- a run's path in the header takes at most two lines on a phone, and no line of it starts with a
-  separator;
+- a run's path in the header takes at most two lines on a phone;
+- no "/" between crumbs starts or ends a line, on a run's page or a task's, at any width;
+- a run's totals each stay on one line, whole, and its page never scrolls sideways, at 320 and 390
+  with the scrollbars a desktop browser draws (Playwright hides them by default) and on a phone;
+- the grid's scrollbar keeps a lane of its own: the cells are as wide whether or not the grid
+  scrolls, never under it, and the last row shows whole once scrolled to the end;
 - a chart's category labels sit at least LABELS_APART px apart on a phone, and all of them show at
   1280;
 - every task's row of the results lays out alike: its outcome, stage and name on one line, how long
@@ -57,6 +61,11 @@ STAGES = [
         ],
     ),
 ]
+# Two running runs as the 12/3 QA met them: one just started, all pending, whose task page broke
+# its path with a "/" left at a line's end; one under way, whose totals were squeezed.
+STARTED = "23fef063-a115-4052-9e46-925914a09cc4"
+UNDER_WAY = "75d7a9c1-8b42-401d-bc3c-4db2dcbd6cfa"
+WAITING = "c2872d3b-6e5e-4bce-95c2-ad5370f2434f"
 PHONES = [320, 390]
 FINGER = 44
 LABELS_APART = 30
@@ -115,11 +124,83 @@ def body():
                 "stages": ran,
             }
         )
+    runs[:0] = [running(STARTED, lambda s, t: "pending"), running(UNDER_WAY, under_way)]
     return {
         "name": "selftest",
         "pipelines": ["selftest", "app"],
         "pipeline": {"Ok": {"stages": stages, "sandboxes": {}}},
         "runs": runs,
+    }
+
+
+def under_way(s, t):
+    """Prepare and three of Build passed, Build's fourth is running, the rest wait: 7 pass, 1
+    running, 23 pending, as 75d7a9 stood."""
+    if s == 0 or (s == 1 and t < 3):
+        return "pass"
+    return "running" if (s, t) == (1, 3) else "pending"
+
+
+def task_run(task_id, name, state):
+    return {
+        "id": task_id,
+        "name": name,
+        "state": state,
+        "worker": None if state == "pending" else "http://worker:7358",
+        "started": None if state == "pending" else 1_000,
+        "ended": 2_000 if state == "pass" else None,
+        "carried_from": None,
+        "tests": None,
+    }
+
+
+def running(run_id, state):
+    stages = [
+        {
+            "name": stage,
+            "tasks": [
+                task_run(
+                    WAITING
+                    if (run_id, s, t) == (STARTED, 0, 0)
+                    else f"{run_id[:8]}-0000-4000-8{s:03x}-{t:012x}",
+                    task,
+                    state(s, t),
+                )
+                for t, task in enumerate(tasks)
+            ],
+        }
+        for s, (stage, tasks) in enumerate(STAGES)
+    ]
+    return {
+        "id": run_id,
+        "pipeline": "selftest",
+        "state": "running",
+        "commit": {
+            "sha": "16f5794a2b3c4d5e6f708192a3b4c5d6e7f80912",
+            "branch": "master",
+        },
+        "stages": stages,
+    }
+
+
+def waiting_task():
+    """The started run's first task, waiting for a worker, as its page loads it."""
+    run = running(STARTED, lambda s, t: "pending")
+    return {
+        "now": 10_000,
+        "run": run,
+        "carried_from": None,
+        "log_deleted": None,
+        "artifacts_deleted": None,
+        "stage": "Prepare",
+        "task": run["stages"][0]["tasks"][0],
+        "lines": [
+            {
+                "stream": "bettertest",
+                "line": "waiting: every worker with labels x86 is running as many tasks as it takes",
+            }
+        ],
+        "artifacts": [],
     }
 
 
@@ -224,8 +305,8 @@ def stage_names_rise_from_their_stage(browser, base):
     assert not failures, "\n".join(failures)
 
 
-# The header's path and buttons: each child's line (by its middle), what it shows before it, and
-# where the context starts across.
+# The header's path and buttons: each child's line (by its middle) and where the context starts
+# across.
 HEADER = """() => {
     const context = document.querySelector('header .context');
     const left = context.getBoundingClientRect().left;
@@ -234,8 +315,7 @@ HEADER = """() => {
         height: document.querySelector('header').getBoundingClientRect().height,
         items: children.map(c => {
             const box = c.getBoundingClientRect();
-            return {text: c.textContent, middle: box.top + box.height / 2, left: box.left - left,
-                    before: getComputedStyle(c, '::before').content};
+            return {text: c.textContent, middle: box.top + box.height / 2, left: box.left - left};
         }),
     };
 }"""
@@ -267,15 +347,186 @@ def run_path_takes_two_lines(browser, base):
                 failures.append(
                     f"{where}: the path takes {len(taken)} lines: {header['items']}"
                 )
-            for item in header["items"]:
-                if item["before"] not in ("none", "normal"):
-                    failures.append(
-                        f"{where}: {item['text']!r} starts with {item['before']}"
-                    )
             # The icons' row, then two lines of 44px buttons, 10px apart, over a 1px border.
             if header["height"] > 10 + 3 * (FINGER + 10) + 1:
                 failures.append(f"{where}: the header is {header['height']}px tall")
             context.close()
+    assert not failures, "\n".join(failures)
+
+
+# Every "/" the header's path shows: whether a crumb is beside it on its line, before and after.
+# A separator is a crumb's ::before or ::after; one wholly outside the path's clipped box is not
+# shown. Crumbs on one line overlap down the page.
+SEPARATORS = """() => {
+    const context = document.querySelector('header .context');
+    const clips = getComputedStyle(context).overflowX !== 'visible';
+    const edge = context.getBoundingClientRect();
+    const items = [...context.children].map(e => ({e, box: e.getBoundingClientRect()}))
+        .filter(({box}) => box.width > 0);
+    const together = (a, b) => a.top < b.bottom - 1 && b.top < a.bottom - 1;
+    const found = [];
+    for (const {e, box} of items) {
+        const own = getComputedStyle(e);
+        for (const side of ['::before', '::after']) {
+            const style = getComputedStyle(e, side);
+            if (!style.content.includes('/')) continue;
+            const width = parseFloat(style.width) || 1;
+            const left = side === '::before'
+                ? box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) + (parseFloat(style.marginLeft) || 0)
+                : box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight) - width;
+            const right = left + width;
+            if (clips && (right <= edge.left + 0.5 || left >= edge.right - 0.5)) continue;
+            const others = items.filter(o => o.e !== e && together(o.box, box));
+            found.push({
+                crumb: e.textContent,
+                side,
+                before: side === '::after' || others.some(o => o.box.right <= left + 0.5),
+                after: side === '::before' || others.some(o => o.box.left >= right - 0.5),
+            });
+        }
+    }
+    return found;
+}"""
+
+
+def separators_never_dangle(browser, base):
+    failures = []
+    pages = [
+        f"/pipeline/selftest?run={STARTED}",
+        f"/pipeline/selftest?run={RUN}",
+        f"/task/{WAITING}",
+    ]
+    for width in PHONES + [1280]:
+        for touch in (False, True):
+            context = browser.new_context(
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
+            )
+            page = context.new_page()
+            for path in pages:
+                settle(page, f"{base}{path}", "header .context")
+                separators = page.evaluate(SEPARATORS)
+                where = f"{width}px{' touch' if touch else ''} {path}"
+                if not separators:
+                    failures.append(f"{where}: no separators, so this checks nothing")
+                for s in separators:
+                    if not s["before"]:
+                        failures.append(
+                            f"{where}: the {s['side']} of {s['crumb']!r} starts a line"
+                        )
+                    if not s["after"]:
+                        failures.append(
+                            f"{where}: the {s['side']} of {s['crumb']!r} ends a line"
+                        )
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+# A run's totals: each one's lines and whether it is cut off, and how wide main scrolls.
+TOTALS = """() => {
+    const main = document.querySelector('main');
+    const edge = main.getBoundingClientRect().left + main.clientWidth - parseFloat(getComputedStyle(main).paddingRight);
+    return {
+        scroll: main.scrollWidth, room: main.clientWidth,
+        totals: [...document.querySelectorAll('.totals > *')].map(t => {
+            const text = document.createRange();
+            text.selectNodeContents(t);
+            const lines = new Set([...text.getClientRects()].map(r => Math.round(r.top)));
+            return {text: t.textContent, lines: lines.size, cut: t.scrollWidth > t.clientWidth,
+                    past: t.getBoundingClientRect().right - edge};
+        }),
+    };
+}"""
+
+
+def totals_stay_whole(scrollbars, base):
+    failures = []
+    for width in PHONES + [1280]:
+        for touch in (False, True):
+            context = scrollbars.new_context(
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
+            )
+            page = context.new_page()
+            settle(page, f"{base}/pipeline/selftest?run={UNDER_WAY}", ".results")
+            found = page.evaluate(TOTALS)
+            where = f"{width}px{' touch' if touch else ''}"
+            texts = [t["text"] for t in found["totals"]]
+            if texts != ["1 running", "23 pending", "7 pass", "0 tests, 0 failed"]:
+                failures.append(
+                    f"{where}: totals {texts}, so this checks the wrong run"
+                )
+            if found["scroll"] > found["room"]:
+                failures.append(
+                    f"{where}: main scrolls sideways, {found['scroll']}px in {found['room']}px"
+                )
+            for t in found["totals"]:
+                if t["lines"] != 1:
+                    failures.append(f"{where}: {t['text']!r} takes {t['lines']} lines")
+                if t["cut"] or t["past"] > 0.5:
+                    failures.append(
+                        f"{where}: {t['text']!r} is cut off, {t['past']:.0f}px past the edge"
+                    )
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+# The grid against its pane: how wide it is, how far its cells stay from the pane's edge and its
+# scrollbar, and where the last row ends once scrolled to the end.
+GRID_PANE = """() => {
+    const main = document.querySelector('main');
+    const pane = main.getBoundingClientRect();
+    const cells = [...main.querySelectorAll('.grid td.cell')].map(c => c.getBoundingClientRect());
+    const right = Math.max(...cells.map(c => c.right));
+    const scrolls = main.scrollHeight > main.clientHeight;
+    main.scrollTop = main.scrollHeight;
+    const rows = [...main.querySelectorAll('.grid tbody th.run')];
+    return {
+        width: main.querySelector('.grid').getBoundingClientRect().width,
+        scrolls,
+        bar: pane.left + main.clientWidth - right,
+        edge: pane.right - right,
+        lastRow: rows[rows.length - 1].getBoundingClientRect().bottom - (pane.top + main.clientHeight),
+    };
+}"""
+
+
+def grid_scrollbar_keeps_its_own_lane(scrollbars, base):
+    failures = []
+    for width in PHONES + [1280]:
+        for touch in (False, True):
+            widths = {}
+            for height in (2000, 400):
+                context = scrollbars.new_context(
+                    viewport={"width": width, "height": height},
+                    is_mobile=touch,
+                    has_touch=touch,
+                )
+                page = context.new_page()
+                settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell a")
+                pane = page.evaluate(GRID_PANE)
+                where = f"{width}x{height}{' touch' if touch else ''}"
+                if pane["scrolls"] != (height == 400):
+                    failures.append(
+                        f"{where}: the grid {'scrolls' if pane['scrolls'] else 'does not scroll'}, so this checks nothing"
+                    )
+                widths[height] = pane["width"]
+                # Clear of a desktop scrollbar's lane, and of a phone's, which floats over the pane.
+                if pane["bar"] < 0 or pane["edge"] < 8:
+                    failures.append(
+                        f"{where}: the cells reach {pane['bar']:.0f}px from the scrollbar, {pane['edge']:.0f}px from the edge"
+                    )
+                if pane["lastRow"] > 0.5:
+                    failures.append(
+                        f"{where}: scrolled to the end, the last row is cut off by {pane['lastRow']:.0f}px"
+                    )
+                context.close()
+            if abs(widths[2000] - widths[400]) > 0.5:
+                failures.append(
+                    f"{width}px{' touch' if touch else ''}: the grid is {widths[2000]:.0f}px wide, {widths[400]:.0f}px once it scrolls"
+                )
     assert not failures, "\n".join(failures)
 
 
@@ -375,6 +626,7 @@ def main():
             "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
         )
     shell.PIPELINES["selftest"] = shell.snapshot(body())
+    shell.TASKS[WAITING] = shell.snapshot(waiting_task())
     shell.RUN = RUN
     shell.VIEWS = json.dumps(VIEWS).encode()
     server, base = shell.start_server()
@@ -386,21 +638,30 @@ def main():
             browser = playwright.chromium.launch(
                 args=["--no-sandbox", "--disable-dev-shm-usage"]
             )
+            # Playwright hides scrollbars; these see the ones a desktop browser draws.
+            scrollbars = playwright.chromium.launch(
+                args=["--no-sandbox", "--disable-dev-shm-usage"],
+                ignore_default_args=["--hide-scrollbars"],
+            )
             tests = [
-                cells_take_a_finger_at_a_phones_width,
-                stage_names_rise_from_their_stage,
-                run_path_takes_two_lines,
-                chart_labels_keep_apart,
-                task_rows_lay_out_alike,
-                views_leave_no_gap,
+                (cells_take_a_finger_at_a_phones_width, browser),
+                (stage_names_rise_from_their_stage, browser),
+                (run_path_takes_two_lines, browser),
+                (separators_never_dangle, browser),
+                (totals_stay_whole, scrollbars),
+                (grid_scrollbar_keeps_its_own_lane, scrollbars),
+                (chart_labels_keep_apart, browser),
+                (task_rows_lay_out_alike, browser),
+                (views_leave_no_gap, browser),
             ]
-            for test in tests:
+            for test, engine in tests:
                 try:
-                    test(browser, base)
+                    test(engine, base)
                     print(f"PASS {test.__name__}")
                 except AssertionError as error:
                     failed += 1
                     print(f"FAIL {test.__name__}\n{error}")
+            scrollbars.close()
             browser.close()
     finally:
         server.shutdown()
