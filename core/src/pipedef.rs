@@ -40,13 +40,19 @@ pub fn glue_stdin(
 }
 
 /// glue.py, started to do `command` with the pipedef, its pipes ready to talk to.
-fn glue(command: &str) -> Result<Child, String> {
+pub fn glue(command: &str) -> Result<Child, String> {
     Command::new("python3")
-        .args(["-c", GLUE, command])
+        // -u: unbuffered, so lines show up as a task prints them, not in bursts.
+        .args(["-u", "-c", GLUE, command])
+        // Tracebacks are read in the UI: plain, though Python 3.13+ colors them wherever the
+        // machine sets FORCE_COLOR (to anything, even 0).
+        .env("PYTHON_COLORS", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
+        // A group of its own, so whatever a task starts can be killed with it.
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("could not start python3: {e}"))
 }
