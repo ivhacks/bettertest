@@ -65,16 +65,12 @@ pub async fn parse(pipedef: &str) -> Result<Pipeline, String> {
     };
     let line = glue_stdin(pipedef, Value::Null, Value::Null, None, None, None);
     let input = [library_line(), line].concat();
-    stdin
-        .write_all(&input)
-        .await
-        .map_err(|e| format!("could not send the pipedef to python3: {e}"))?;
+    let sent = stdin.write_all(&input).await;
+    sent.map_err(|e| format!("could not send the pipedef to python3: {e}"))?;
     drop(stdin);
 
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| format!("python3 failed: {e}"))?;
+    let output = child.wait_with_output().await;
+    let output = output.map_err(|e| format!("python3 failed: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }

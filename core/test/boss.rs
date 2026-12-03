@@ -948,6 +948,22 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
         .await
         .expect("twice runs");
     boss.worker_stopping(&url);
+    // The run goes on, and waits for the worker, down since it said so, until it is back.
+    let connecting = format!("waiting: {url} is connecting");
+    let waiting = async {
+        loop {
+            if let Ok(Event::Log { line, .. }) = events.recv().await
+                && line.line == connecting
+            {
+                return;
+            }
+        }
+    };
+    timeout(Duration::from_secs(20), waiting)
+        .await
+        .expect("twice waits");
+    let info = workers(&[(&url, &["x86"], 0, 1)])[&url].worker.info.clone();
+    boss.change_worker(&url, |w| (w.info, w.problem) = (info, None));
     assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
     // First.once ran once. Second.twice was cut short, and ran again.
     assert_eq!(calls.load(Ordering::SeqCst), 3);
@@ -959,6 +975,7 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
             "first try",
             &restarting,
             &format!("{restarting}: running this again"),
+            &connecting,
             "exit code 0"
         ]
     );

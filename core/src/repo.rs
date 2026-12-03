@@ -126,25 +126,20 @@ impl Repo {
     pub async fn head(&self) -> Result<Commit, String> {
         let sha = self.git(&["rev-parse", "HEAD"]).await?.trim().to_string();
         let branch = self.git(&["symbolic-ref", "--short", "HEAD"]).await?;
-        Ok(Commit {
-            sha,
-            branch: branch.trim().to_string(),
-        })
+        let branch = branch.trim().to_string();
+        Ok(Commit { sha, branch })
     }
 
     /// The pipedefs in commit `sha` (or `HEAD`), as (pipeline name, path in the repo).
     pub async fn pipedefs(&self, sha: &str) -> Result<Vec<(String, String)>, String> {
         let rev = checked(sha)?;
-        let listing = self
-            .git(&["ls-tree", "--name-only", rev, "--", PIPEDEFS])
-            .await?;
-        Ok(listing
-            .lines()
-            .filter_map(|path| {
-                let name = path.strip_prefix(PIPEDEFS)?.strip_suffix(".py")?;
-                Some((name.to_string(), path.to_string()))
-            })
-            .collect())
+        let ls_tree = ["ls-tree", "--name-only", rev, "--", PIPEDEFS];
+        let listing = self.git(&ls_tree).await?;
+        let pipedef = |path: &str| {
+            let name = path.strip_prefix(PIPEDEFS)?.strip_suffix(".py")?;
+            Some((name.to_string(), path.to_string()))
+        };
+        Ok(listing.lines().filter_map(pipedef).collect())
     }
 
     /// The file at `path` in commit `sha` (or `HEAD`).
