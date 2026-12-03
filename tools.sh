@@ -36,7 +36,7 @@ fetch() { # url, sha256, directory under src/ to unpack it into
     local file=$root/target/tools-build/sources/${1##*/}
     mkdir -p "${file%/*}"
     if ! echo "$2  $file" | sha256sum -c --status 2>/dev/null; then
-        curl -sSfL -o "$file.part" "$1"
+        curl -sSfL --retry 5 --retry-all-errors --retry-delay 2 -o "$file.part" "$1"
         echo "$2  $file.part" | sha256sum -c --quiet
         mv "$file.part" "$file"
     fi
