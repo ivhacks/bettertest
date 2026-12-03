@@ -1295,13 +1295,24 @@ fn big_pipedef(stages: usize, tasks: usize) -> String {
     source
 }
 
+/// How long this thread has waited for a CPU while it could have run: the second number of its
+/// schedstat, in nanoseconds. That time is the machine's load, not the code's.
+fn waited_for_cpu() -> Duration {
+    let schedstat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("schedstat");
+    let waited = schedstat.split(' ').nth(1).expect("time waiting to run");
+    Duration::from_nanos(waited.parse().expect("nanoseconds"))
+}
+
 /// What a browser waits for before it can draw a pipeline page: its stream's first message, the
 /// snapshot. Times `boss` answering for pipeline `name`, as a browser asks (taking gzip), up to
-/// that message, and returns it with how many bytes it took on the wire.
+/// that message, and returns it with how many bytes it took on the wire. The time leaves out
+/// what this thread spent waiting for a CPU, so other processes' load does not count. A test's
+/// runtime has this one thread, which does all of the boss's work here (were some of it on
+/// another thread, that thread's waiting would count, which can only make the time longer).
 async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, PipelineSnapshot) {
     use std::io::Write;
     use tokio_stream::StreamExt;
-    let started = std::time::Instant::now();
+    let (started, waited) = (std::time::Instant::now(), waited_for_cpu());
     let headers = HeaderMap::from_iter([(
         header::ACCEPT_ENCODING,
         "gzip, deflate, br".parse().unwrap(),
@@ -1318,7 +1329,7 @@ async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, Pipeline
         gunzip.write_all(&bytes).expect("gzip");
         gunzip.flush().expect("gzip");
     }
-    let took = started.elapsed();
+    let took = started.elapsed() - (waited_for_cpu() - waited);
     let text = String::from_utf8(gunzip.get_ref().clone()).expect("utf-8");
     let data = text.trim().strip_prefix("data: ").expect("data");
     match serde_json::from_str(data).expect("json") {
@@ -1376,7 +1387,10 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
         db.set_run_state(run.id, RunState::Pass).expect("state");
         newest.insert(0, run.id);
     }
-    // The quickest of a few, so a test running alongside cannot make it fail.
+    // The quickest of a few. Idle, it is about 55 ms. With twice as many busy processes as CPUs, it
+    // waits for a CPU most of the time (taken out, see first_snapshot), and what remains still
+    // takes up to 112 ms: it shares a core, or gets an efficiency core and a cache other processes
+    // keep emptying. Hence 150 ms, which still fails replaying history (300 runs here, not 50).
     let mut quickest = Duration::MAX;
     for _ in 0..5 {
         let (took, wire, snapshot) = first_snapshot(&boss, "big").await;
@@ -1390,7 +1404,7 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
     }
     std::fs::remove_file(&file).expect("remove pipedef");
     assert!(
-        quickest < Duration::from_millis(100),
+        quickest < Duration::from_millis(150),
         "the snapshot took {quickest:?}"
     );
 }

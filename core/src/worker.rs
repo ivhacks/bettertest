@@ -698,18 +698,7 @@ async fn start_task(
 /// A python that has the library and waits for the rest of glue.py's input, to start a task. Most of
 /// starting a task is starting python and the library.
 async fn ready_python() -> Result<Child, String> {
-    // python -u: unbuffered, so lines show up as the task prints them, not in bursts.
-    let mut child = Command::new("python3")
-        .args(["-u", "-c", pipedef::GLUE, "start"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // If the caller hangs up, the stream below is dropped, and with it the task.
-        .kill_on_drop(true)
-        // A group of its own, so whatever python starts can be killed with it.
-        .process_group(0)
-        .spawn()
-        .map_err(|e| format!("could not start python3: {e}"))?;
+    let mut child = pipedef::glue("start")?;
     let stdin = child.stdin.as_mut().ok_or("python3 is missing a pipe")?;
     // Fits in the pipe, so this does not wait for python.
     let library = pipedef::library_line();

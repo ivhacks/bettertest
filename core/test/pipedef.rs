@@ -239,6 +239,19 @@ fn views_of_a_broken_pipedef_say_why() {
     );
 }
 
+/// Python 3.13+ colors a traceback wherever FORCE_COLOR is set, even to 0, unless NO_COLOR is.
+/// The UI shows it as text, so it stays plain whatever the boss's environment says.
+#[test]
+fn a_traceback_is_plain_wherever_color_is_forced() {
+    let source =
+        "import os\nos.environ.pop('NO_COLOR', None)\nos.environ['FORCE_COLOR'] = '1'\n1 / 0";
+    let err = run(parse(source)).expect_err("broken");
+    assert!(
+        err.ends_with("\nZeroDivisionError: division by zero\n"),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn a_log_that_cannot_be_read_ends_the_views() {
     let source = r#"
