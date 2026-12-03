@@ -924,16 +924,17 @@ select {
         vertical-align: middle;
     }
 
-    /* A grid row is 44px tall with its color in the middle half, and a cell's link takes taps
-       anywhere in its cell, the gap before it too. A column narrower than a finger can give no
-       more: wider would land taps on the neighbour, and the grid never scrolls sideways. */
+    /* A grid row is 44px tall, 32 of it color; a cell's link takes taps anywhere in it, gap too. A
+       column narrower than a finger can give no more: wider would land taps on the neighbour, and
+       the grid never scrolls sideways. */
     .grid {
         row-gap: 0;
     }
 
     .grid .cell {
         position: relative;
-        padding-block: 11px;
+        height: 32px;
+        padding-block: 6px;
     }
 
     .cell a::after {
