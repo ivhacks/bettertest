@@ -281,7 +281,7 @@ async fn start_task(
         let body = sent.text().await.unwrap_or_default();
         return Err(StartError::Busy(format!("{url} said 409 Conflict: {body}")));
     }
-    let mut response = check_response(&url, sent).await?;
+    let mut response = check(&url, Ok(sent)).await?;
 
     let mut events = SseDecoder::default();
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
@@ -436,10 +436,6 @@ pub fn why(e: &reqwest::Error) -> String {
 /// Turns a failed request or an error status into a message worth putting in a task log.
 pub async fn check(url: &str, sent: reqwest::Result<Response>) -> Result<Response, String> {
     let response = sent.map_err(|e| format!("could not reach {url}: {}", why(&e)))?;
-    check_response(url, response).await
-}
-
-async fn check_response(url: &str, response: Response) -> Result<Response, String> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);

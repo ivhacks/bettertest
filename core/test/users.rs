@@ -520,3 +520,261 @@ fn passkey_ceremonies_are_bounded_and_expire() {
     assert!(matches!(boss.end_ceremony(&made), Ok(Ceremony::Login(_))));
     assert!(boss.end_ceremony(&made).is_err());
 }
+
+/// URL-safe base64 without padding, as WebAuthn's JSON forms carry bytes.
+fn b64(bytes: &[u8]) -> String {
+    let plain = openssl::base64::encode_block(bytes);
+    plain
+        .replace('+', "-")
+        .replace('/', "_")
+        .trim_end_matches('=')
+        .to_string()
+}
+
+/// A passkey in a software authenticator, as a security key or a phone keeps one: a P-256 key, its
+/// credential id and its signature counter. It answers the boss's ceremonies the way a browser
+/// hands them over (PublicKeyCredential.toJSON()), so the boss's whole passkey path runs.
+struct SoftKey {
+    key: openssl::pkey::PKey<openssl::pkey::Private>,
+    id: Vec<u8>,
+    counter: u32,
+    // The user handle the boss gave it, as base64url.
+    handle: String,
+}
+
+/// The origin the Caller reaches the boss at (its Host header), and the relying party it is for.
+const ORIGIN: &str = "http://localhost:7357";
+
+impl SoftKey {
+    fn new() -> SoftKey {
+        let group = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1);
+        let key = openssl::ec::EcKey::generate(&group.unwrap()).unwrap();
+        let mut id = [0u8; 16];
+        openssl::rand::rand_bytes(&mut id).unwrap();
+        SoftKey {
+            key: openssl::pkey::PKey::from_ec_key(key).unwrap(),
+            id: id.to_vec(),
+            counter: 0,
+            handle: String::new(),
+        }
+    }
+
+    fn client_data(kind: &str, challenge: &Value) -> String {
+        let data =
+            json!({"type": kind, "challenge": challenge, "origin": ORIGIN, "crossOrigin": false});
+        data.to_string()
+    }
+
+    /// The authenticator's data: the relying party's hash, its flags (user present and verified,
+    /// and `more` on top), and the counter, now one higher.
+    fn authenticator_data(&mut self, more: u8) -> Vec<u8> {
+        self.counter += 1;
+        let mut data = openssl::sha::sha256(b"localhost").to_vec();
+        data.push(0x01 | 0x04 | more);
+        data.extend(self.counter.to_be_bytes());
+        data
+    }
+
+    /// What navigator.credentials.create() makes of the boss's creation options: a new passkey
+    /// with no attestation, as the boss asks.
+    fn create(&mut self, options: &Value) -> Value {
+        let public_key = &options["publicKey"];
+        self.handle = public_key["user"]["id"].as_str().unwrap().to_string();
+        let client_data = Self::client_data("webauthn.create", &public_key["challenge"]);
+        let ec = self.key.ec_key().unwrap();
+        let (mut x, mut y) = (
+            openssl::bn::BigNum::new().unwrap(),
+            openssl::bn::BigNum::new().unwrap(),
+        );
+        let mut context = openssl::bn::BigNumContext::new().unwrap();
+        ec.public_key()
+            .affine_coordinates(ec.group(), &mut x, &mut y, &mut context)
+            .unwrap();
+        // The public key as COSE has it, in CBOR: {kty: EC2, alg: ES256, crv: P-256, x, y}.
+        let mut cose = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
+        cose.extend(x.to_vec_padded(32).unwrap());
+        cose.extend([0x22, 0x58, 0x20]);
+        cose.extend(y.to_vec_padded(32).unwrap());
+        // Attested credential data follows: an all-zero AAGUID, the id's length and the id.
+        let mut data = self.authenticator_data(0x40);
+        data.extend([0; 16]);
+        data.extend(u16::try_from(self.id.len()).unwrap().to_be_bytes());
+        data.extend(&self.id);
+        data.extend(cose);
+        // {"fmt": "none", "attStmt": {}, "authData": data}, in CBOR.
+        let mut attestation = vec![0xa3, 0x63];
+        attestation.extend(b"fmt");
+        attestation.push(0x64);
+        attestation.extend(b"none");
+        attestation.push(0x67);
+        attestation.extend(b"attStmt");
+        attestation.extend([0xa0, 0x68]);
+        attestation.extend(b"authData");
+        attestation.push(0x59);
+        attestation.extend(u16::try_from(data.len()).unwrap().to_be_bytes());
+        attestation.extend(data);
+        json!({
+            "id": b64(&self.id),
+            "rawId": b64(&self.id),
+            "response": {
+                "attestationObject": b64(&attestation),
+                "clientDataJSON": b64(client_data.as_bytes()),
+            },
+            "extensions": {},
+            "type": "public-key",
+        })
+    }
+
+    /// What navigator.credentials.get() signs for the boss's request options.
+    fn get(&mut self, options: &Value) -> Value {
+        let client_data = Self::client_data("webauthn.get", &options["publicKey"]["challenge"]);
+        let data = self.authenticator_data(0);
+        let mut signed = data.clone();
+        signed.extend(openssl::sha::sha256(client_data.as_bytes()));
+        let digest = openssl::hash::MessageDigest::sha256();
+        let mut signer = openssl::sign::Signer::new(digest, &self.key).unwrap();
+        let signature = signer.sign_oneshot_to_vec(&signed).unwrap();
+        json!({
+            "id": b64(&self.id),
+            "rawId": b64(&self.id),
+            "response": {
+                "authenticatorData": b64(&data),
+                "clientDataJSON": b64(client_data.as_bytes()),
+                "signature": b64(&signature),
+                "userHandle": self.handle,
+            },
+            "extensions": {},
+            "type": "public-key",
+        })
+    }
+}
+
+/// Adds `key` as a passkey of whoever `caller` is. What the boss answered.
+async fn add_passkey(caller: &Caller, key: &mut SoftKey) -> Answer {
+    let options = caller
+        .post("/api/new-passkey-options", json!({"id": null}))
+        .await;
+    assert_eq!(options.status, StatusCode::OK, "{}", options.body);
+    let options = options.json();
+    let credential = key.create(&options);
+    let finish = json!({"ceremony": options["ceremony"], "credential": credential});
+    caller.post("/api/new-passkey", finish).await
+}
+
+/// Logs in with `key`, asking no name. What the boss answered.
+async fn passkey_login(anyone: &Caller, key: &mut SoftKey) -> Answer {
+    let options = anyone.post("/api/passkey-login-options", json!({})).await;
+    let options = options.json();
+    let credential = key.get(&options);
+    let finish = json!({"ceremony": options["ceremony"], "credential": credential});
+    anyone.post("/api/passkey-login", finish).await
+}
+
+/// A passkey from start to end, with an authenticator that really signs: added by its user, logging
+/// in with no name, refused once its counter goes back (a copied key) and once revoked, and at most
+/// MOST_PASSKEYS a user.
+#[tokio::test]
+async fn a_passkey_logs_its_user_in_until_copied_or_revoked() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    add_user(&anyone, "iv", "admin").await;
+    let iv = anyone.log_in("iv", "correct horse").await;
+    let mut key = SoftKey::new();
+    let added = add_passkey(&iv, &mut key).await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+    assert_eq!(added.json(), json!({"label": "iv 1"}));
+
+    // The same authenticator again: the options name the passkey it has, and webauthn-rs refuses
+    // it if it is offered anyway.
+    let options = iv
+        .post("/api/new-passkey-options", json!({"id": null}))
+        .await
+        .json();
+    let excluded = &options["publicKey"]["excludeCredentials"];
+    assert_eq!(excluded[0]["id"], b64(&key.id), "{options}");
+    let finish = json!({"ceremony": options["ceremony"], "credential": key.create(&options)});
+    let again = iv.post("/api/new-passkey", finish).await;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST, "{}", again.body);
+    assert!(
+        again.body.starts_with("the passkey does not check out: "),
+        "{}",
+        again.body
+    );
+    // Nor may another user have it: logging in with it would be either of them.
+    add_user(&iv, "ci", "write").await;
+    let ci_id = user_id(&boss, "ci");
+    let iv_handle = key.handle.clone();
+    let options = iv
+        .post("/api/new-passkey-options", json!({"id": ci_id}))
+        .await
+        .json();
+    let finish = json!({"ceremony": options["ceremony"], "credential": key.create(&options)});
+    let theirs = iv.post("/api/new-passkey", finish).await;
+    assert_eq!(
+        (theirs.status, theirs.body.as_str()),
+        (StatusCode::CONFLICT, "that passkey is added already")
+    );
+    key.handle = iv_handle;
+
+    // Logging in needs no name: the passkey says whose it is.
+    let login = passkey_login(&anyone, &mut key).await;
+    assert_eq!(login.status, StatusCode::NO_CONTENT, "{}", login.body);
+    let cookie = login.cookie.unwrap();
+    let session = anyone.with_cookie(cookie.split(';').next().unwrap());
+    let me = session.get("/api/me").await.json();
+    assert_eq!(me["name"], "iv");
+    assert_eq!(me["logged_in"], true);
+
+    // A copy of the key, its counter behind the one the boss saw last, logs nobody in.
+    let mut copy = SoftKey {
+        key: key.key.clone(),
+        id: key.id.clone(),
+        counter: 0,
+        handle: key.handle.clone(),
+    };
+    let copied = passkey_login(&anyone, &mut copy).await;
+    assert_eq!(copied.status, StatusCode::UNAUTHORIZED, "{}", copied.body);
+    assert!(
+        copied.body.starts_with("the passkey does not check out: "),
+        "{}",
+        copied.body
+    );
+    assert_eq!(copied.cookie, None);
+    // The real key still does.
+    let login = passkey_login(&anyone, &mut key).await;
+    assert_eq!(login.status, StatusCode::NO_CONTENT, "{}", login.body);
+
+    // At most MOST_PASSKEYS a user.
+    for n in 2..=MOST_PASSKEYS {
+        let added = add_passkey(&iv, &mut SoftKey::new()).await;
+        assert_eq!(added.json(), json!({"label": format!("iv {n}")}));
+    }
+    let full = iv
+        .post("/api/new-passkey-options", json!({"id": null}))
+        .await;
+    assert_eq!(
+        (full.status, full.body.as_str()),
+        (
+            StatusCode::CONFLICT,
+            "iv has 5 passkeys already: revoke one first"
+        )
+    );
+
+    // Revoked, it logs nobody in, and makes room for another.
+    let iv_id = user_id(&boss, "iv");
+    let first = boss.db().passkeys(iv_id).unwrap()[0].id;
+    let revoked = iv
+        .post("/api/revoke-credential", json!({"id": first}))
+        .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
+    let login = passkey_login(&anyone, &mut key).await;
+    assert_eq!(
+        (login.status, login.body.as_str()),
+        (
+            StatusCode::UNAUTHORIZED,
+            "that passkey is not, or no longer, anyone's"
+        )
+    );
+    let added = add_passkey(&iv, &mut SoftKey::new()).await;
+    assert_eq!(added.json(), json!({"label": "iv 6"}));
+}

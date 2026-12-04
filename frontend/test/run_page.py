@@ -13,7 +13,9 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   1280;
 - every task's row of the results lays out alike: its outcome, stage and name on one line, how long
   it took below;
-- views leave no gap: each row of them fills the width, a lone view included.
+- views leave no gap: each row of them fills the width, a lone view included;
+- a finished task's page (worker, time, three restart buttons, artifacts, notes and a log line
+  longer than any phone) fits: nothing past the window's edge or cut off, nothing scrolls sideways.
 
 The boss is shell.py's stand-in with this pipeline and its views. Like shell.py, it runs in
 Playwright's image (see shell_nav.rs, which runs it in cargo test).
@@ -620,6 +622,114 @@ def views_leave_no_gap(browser, base):
     assert not failures, "\n".join(failures)
 
 
+FINISHED = "f1a15ed0-0000-4000-8000-000000000001"
+
+
+def finished_task():
+    """A task of a run that is over, as bettertest's own Install.artifact_mistakes ends up: carried
+    over from an earlier run, on a worker with a long host name, three artifacts, and a log with a
+    path too long for any phone. Its page has all three restart buttons."""
+    run = running(UNDER_WAY, lambda s, t: "pass")
+    run["state"] = "pass"
+    task = run["stages"][2]["tasks"][7]
+    task.update(
+        id=FINISHED,
+        worker="http://ci-worker-03.lab.example.com:7358",
+        started=1_000,
+        ended=1_000 + 9 * 60_000 + 10_000,
+        carried_from="5e1f7e57-0000-4000-8002-000000000007",
+        tests={"total": 1520, "failed": 0},
+    )
+    path = (
+        "/var/tmp/bettertest/tasks/"
+        + FINISHED
+        + "/src/target/x86_64-unknown-linux-musl/release/"
+    )
+    return {
+        "now": 10_000_000,
+        "run": run,
+        "carried_from": RUN,
+        "log_deleted": None,
+        "artifacts_deleted": None,
+        "stage": "Install",
+        "task": task,
+        "lines": [
+            {
+                "stream": "bettertest",
+                "line": "started container 3f1c2a9b8d7e6f5a4b3c2d1e0f9a8b7c",
+            },
+            {
+                "stream": "stdout",
+                "line": "copied " + path + "bettertest to /usr/local/bin/bettertest",
+            },
+            {
+                "stream": "stderr",
+                "line": "LookupError: " + "no_such_artifact_" * 12 + "here",
+            },
+            {"stream": "bettertest", "line": "exit code 0"},
+        ],
+        "artifacts": [
+            {"name": "bettertest_0.2.1_amd64.deb", "size": 7_340_032},
+            {"name": "bettertest-0.2.1-1.x86_64.rpm", "size": 7_400_112},
+            {
+                "name": "playwright-report-chromium-and-webkit-at-320-and-390px.html",
+                "size": 912,
+            },
+        ],
+    }
+
+
+# What on the task page does not fit: anything past the right edge of the window or of the header's
+# path (which clips), anything cut off within itself, and main or the page scrolling sideways.
+TASK_PAGE_MISFITS = """() => {
+    const misfits = [];
+    const width = document.documentElement.clientWidth;
+    if (document.documentElement.scrollWidth > width) {
+        misfits.push(`the page is ${document.documentElement.scrollWidth}px wide in ${width}px`);
+    }
+    const main = document.querySelector('main');
+    if (main.scrollWidth > main.clientWidth) {
+        misfits.push(`main scrolls sideways: ${main.scrollWidth}px in ${main.clientWidth}px`);
+    }
+    const context = document.querySelector('header .context').getBoundingClientRect();
+    const shown = 'header .context *, .artifacts a, .artifacts a *, .note, .note *, .log > div';
+    for (const e of document.querySelectorAll(shown)) {
+        const box = e.getBoundingClientRect();
+        if (box.width === 0) continue;
+        const what = `${e.tagName.toLowerCase()}.${e.className} ${JSON.stringify(e.textContent.slice(0, 40))}`;
+        const edge = e.closest('header') ? context.right : width;
+        if (box.right > edge + 0.5) misfits.push(`${what} reaches ${box.right}px, past ${edge}px`);
+        if (e.scrollWidth > e.clientWidth + 0.5 && getComputedStyle(e).display !== 'inline') {
+            misfits.push(`${what} is cut off: ${e.scrollWidth}px in ${e.clientWidth}px`);
+        }
+    }
+    return misfits;
+}"""
+
+
+def task_page_fits_a_phone(browser, base):
+    failures = []
+    for width in PHONES + [1280]:
+        for touch in (False, True):
+            context = browser.new_context(
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
+            )
+            page = context.new_page()
+            settle(page, f"{base}/task/{FINISHED}", ".artifacts")
+            where = f"{width}px{' touch' if touch else ''}"
+            buttons = page.locator("header .actions button").all_inner_texts()
+            if buttons != ["Restart Task", "Restart Stage", "Restart Run"]:
+                failures.append(f"{where}: restart buttons {buttons}")
+            for shown in ["on ci-worker-03.lab.example.com:7358", "9m 10s"]:
+                if page.locator("header .actions", has_text=shown).count() != 1:
+                    failures.append(f"{where}: no {shown!r} in the header")
+            failures += [f"{where}: {m}" for m in page.evaluate(TASK_PAGE_MISFITS)]
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
 def main():
     if shell.dist_stale():
         raise SystemExit(
@@ -627,6 +737,7 @@ def main():
         )
     shell.PIPELINES["selftest"] = shell.snapshot(body())
     shell.TASKS[WAITING] = shell.snapshot(waiting_task())
+    shell.TASKS[FINISHED] = shell.snapshot(finished_task())
     shell.RUN = RUN
     shell.VIEWS = json.dumps(VIEWS).encode()
     server, base = shell.start_server()
@@ -653,6 +764,7 @@ def main():
                 (chart_labels_keep_apart, browser),
                 (task_rows_lay_out_alike, browser),
                 (views_leave_no_gap, browser),
+                (task_page_fits_a_phone, browser),
             ]
             for test, engine in tests:
                 try:
