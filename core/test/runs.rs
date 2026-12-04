@@ -661,3 +661,176 @@ async fn a_run_restarts_once_over_carrying_over_what_passed() {
         Some(whole.stages[0].tasks[0].id)
     );
 }
+
+/// Cancels run `id` as the red X on its page does.
+async fn cancel(boss: &Shared, id: Uuid) -> Result<StatusCode, Failure> {
+    let peer = ConnectInfo(tls::Peer { certificate: None });
+    cancel_run(
+        State(boss.clone()),
+        AxumPath(id.to_string()),
+        peer,
+        HeaderMap::new(),
+    )
+    .await
+}
+
+/// Waits up to 20 s for a line of task `task`'s log that starts with `start`, from `events`.
+async fn until_logged(events: &mut broadcast::Receiver<Event>, task: Uuid, start: &str) {
+    let logged = async {
+        loop {
+            if let Ok(Event::Log { task: t, line }) = events.recv().await
+                && t == task
+                && line.line.starts_with(start)
+            {
+                return;
+            }
+        }
+    };
+    timeout(Duration::from_secs(20), logged)
+        .await
+        .unwrap_or_else(|_| panic!("task {task} never logged {start:?}"));
+}
+
+/// A run whose task waits for a full worker can be cancelled: the wait ends, its tasks are skipped,
+/// and it holds no place in the queue, so the slot goes to the next run once it frees.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_run_ends_its_wait_for_a_worker() {
+    let url = quick_worker().await;
+    let (boss, pipeline, source) = two_stages_on(&url).await;
+    // The worker takes one task at a time, and runs one that never ends.
+    *lock(&boss.workers) = workers(&[(&url, &["x86"], 1, 1)]);
+    let mut events = boss.events.subscribe();
+    let start = |source: &str| {
+        let loaded = (source.to_string(), Ok(pipeline.clone()));
+        begin_run(
+            &boss,
+            &HeaderMap::new(),
+            "app",
+            loaded,
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap()
+    };
+    let run = start(&source);
+    let once = run.stages[0].tasks[0].id;
+    until_logged(&mut events, once, "waiting: ").await;
+    assert_eq!(lock(&boss.waiting).len(), 1);
+
+    assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[("First.once", Skipped), ("Second.twice", Skipped)])
+    );
+    let log = log_text(&boss, once);
+    assert_eq!(
+        log.last().map(String::as_str),
+        Some("cancelled from the web ui"),
+        "{log:?}"
+    );
+    assert!(lock(&boss.waiting).is_empty());
+    assert!(
+        lock(&boss.workers)[&url]
+            .worker
+            .tasks
+            .iter()
+            .all(|t| t.id == Uuid::nil())
+    );
+
+    // The slot frees: the next run gets it, and passes.
+    boss.task_ended(Uuid::nil());
+    let next = start(&source);
+    assert_eq!(finished(&mut events, next.id).await, RunState::Pass);
+}
+
+/// A stand-in worker whose containers take until `up` is notified to start. `calls` is what it
+/// was asked, in order.
+async fn slow_sandbox_worker(up: Arc<Notify>) -> (String, Calls) {
+    let calls: Calls = Arc::default();
+    let (heard_start, heard_task, heard_stop) = (calls.clone(), calls.clone(), calls.clone());
+    let start_container = move || async move {
+        lock(&heard_start).push("starting c1".to_string());
+        up.notified().await;
+        Json(json!({ "id": "c1" }))
+    };
+    let start_task = move || async move {
+        lock(&heard_task).push("start-task".to_string());
+        (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            "event: exit\ndata: 0\n\n",
+        )
+    };
+    let delete = move |AxumPath(id): AxumPath<String>| async move {
+        lock(&heard_stop).push(format!("stop {id}"));
+        StatusCode::NO_CONTENT
+    };
+    let app = Router::new()
+        .route("/start-container", post(start_container))
+        .route("/start-task", post(start_task))
+        .route("/container/{id}", axum::routing::delete(delete));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, calls)
+}
+
+/// Cancelling a run whose sandbox is still starting (a big image pulling, a vm booting) stops the
+/// wait for it at once. The worker finishes starting it, and the boss stops it as soon as it is up,
+/// so nothing is left running on the worker.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up() {
+    let up = Arc::new(Notify::new());
+    let (url, calls) = slow_sandbox_worker(up.clone()).await;
+    let file = std::env::temp_dir().join(format!("starting-{}.py", Uuid::new_v4()));
+    fs::write(&file, SHARED_STAGE.replace("WORKER", &url)).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let loaded = runs::load_pipeline(&boss, "app", None).await.unwrap();
+    let mut events = boss.events.subscribe();
+    let run = begin_run(
+        &boss,
+        &HeaderMap::new(),
+        "app",
+        loaded,
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    fs::remove_file(&file).unwrap();
+    let push = run.stages[0].tasks[0].id;
+    let asked = async {
+        while lock(&calls).is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), asked).await.unwrap();
+
+    assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    let skipped = [
+        ("Deploy.push", Skipped),
+        ("Deploy.smoke", Skipped),
+        ("Deploy.check", Skipped),
+    ];
+    assert_eq!(states(&kept), named(&skipped));
+    let log = log_text(&boss, push);
+    assert_eq!(
+        log.last().map(String::as_str),
+        Some("cancelled from the web ui"),
+        "{log:?}"
+    );
+    assert_eq!(*lock(&calls), ["starting c1"]);
+
+    // Once up, it goes again, and no task ran in it.
+    up.notify_one();
+    let stopped = async {
+        while lock(&calls).len() < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), stopped).await.unwrap();
+    assert_eq!(*lock(&calls), ["starting c1", "stop c1"]);
+}
