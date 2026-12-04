@@ -575,14 +575,10 @@ pub(super) fn carry_over(
         return Err(not_found(format!("task {stage}.{task} in {pipeline_name}")));
     }
     let (at, task) = restart_start(pipeline, at, task);
-    let earlier_task = |stage: &str, task: &str| {
-        let stage = earlier.stages.iter().find(|s| s.name == stage)?;
-        stage.tasks.iter().find(|t| t.name == task)
-    };
     for (index, this) in pipeline.stages.iter().enumerate().take(at + 1) {
         let mut carried_here = vec![];
         for t in &this.tasks {
-            let Some(was) = earlier_task(&this.name, &t.name) else {
+            let Some(was) = earlier.task(&this.name, &t.name) else {
                 continue;
             };
             if index == at {
@@ -745,8 +741,7 @@ impl Running {
             return true;
         };
         if let Some(last) = last {
-            self.boss.log(last, LogStream::Bettertest, e);
-            self.end(last, false);
+            self.refuse(last, e);
         }
         false
     }
@@ -760,7 +755,7 @@ impl Running {
         task: &Task,
         target: &client::Target,
     ) -> bool {
-        let mut io = BossTask::new(&self.boss, &self.run, id, self.cancelled.clone());
+        let mut io = BossTask::new(self, id);
         let http = &self.boss.http;
         client::run_task(http, worker, &self.source, stage, task, target, &mut io).await
     }
@@ -796,7 +791,7 @@ pub(super) async fn run_parallel_stage(
                 Ok(worker) => worker,
                 Err(e) => return r.refuse(id, e),
             };
-            let mut io = BossTask::new(&r.boss, &r.run, id, r.cancelled.clone());
+            let mut io = BossTask::new(&r, id);
             let http = &r.boss.http;
             let passed =
                 client::execute_task(http, &worker, &r.source, &stage, &task, &mut io).await;
@@ -963,9 +958,12 @@ pub(super) async fn run_shared_stage(
             r.skip(task_run.id);
             continue;
         }
-        // The first one is running already: it started the sandbox. The rest run where it does.
+        // The first one is running already: it started the sandbox. The rest run where it does,
+        // on the slot the caller already holds.
         if task_run.id != first.id {
-            r.boss.continue_on(&r.run, task_run.id, &worker);
+            let (db, mut workers) = (r.boss.db(), lock(&r.boss.workers));
+            r.boss
+                .start_task_on(&db, &mut workers, &r.run, task_run.id, &worker);
         }
         if let Some((id, passed)) = ended.take() {
             r.end(id, passed);
@@ -1034,57 +1032,50 @@ pub(super) async fn run_together(
 /// A task of a run, as the client sees it: its log, its artifacts, and the artifacts of the rest
 /// of its run.
 pub(super) struct BossTask<'a> {
-    pub(super) boss: &'a Boss,
-    pub(super) run: &'a Run,
-    pub(super) id: Uuid,
-    pub(super) cancelled: Cancelled,
+    r: &'a Running,
+    id: Uuid,
     // What the task shows the boss when it fetches its checkout and artifacts. Good for as long
     // as this lives, which is as long as the task runs.
-    pub(super) token: Option<String>,
+    token: Option<String>,
 }
 
 impl<'a> BossTask<'a> {
-    fn new(boss: &'a Boss, run: &'a Run, id: Uuid, cancelled: Cancelled) -> Self {
+    fn new(r: &'a Running, id: Uuid) -> Self {
         // Without a token (no randomness to be had) the task acts as logged out, as it used to.
         let token = auth::new_token().ok().map(|(token, hash)| {
-            lock(&boss.task_tokens).insert(hash, id);
+            lock(&r.boss.task_tokens).insert(hash, id);
             token
         });
-        BossTask {
-            boss,
-            run,
-            id,
-            cancelled,
-            token,
-        }
+        BossTask { r, id, token }
     }
 }
 
 impl Drop for BossTask<'_> {
     fn drop(&mut self) {
         if let Some(token) = &self.token {
-            lock(&self.boss.task_tokens).remove(&auth::token_hash(token));
+            lock(&self.r.boss.task_tokens).remove(&auth::token_hash(token));
         }
     }
 }
 
 impl client::TaskIo for BossTask<'_> {
     fn log(&mut self, stream: LogStream, line: String) {
-        self.boss.log(self.id, stream, line);
+        self.r.boss.log(self.id, stream, line);
     }
 
     fn log_lines(&mut self, lines: Vec<LogLine>) {
-        self.boss.log_lines(self.id, lines);
+        self.r.boss.log_lines(self.id, lines);
     }
 
     fn tests(&mut self, tests: Tests) {
         let event = Event::TaskTests {
-            pipeline: self.run.pipeline.clone(),
-            run: self.run.id,
+            pipeline: self.r.run.pipeline.clone(),
+            run: self.r.run.id,
             task: self.id,
             tests,
         };
         let written = self
+            .r
             .boss
             .record(|db| Ok((event, db.set_tests(self.id, tests)?)));
         if let Err(e) = written {
@@ -1097,16 +1088,16 @@ impl client::TaskIo for BossTask<'_> {
     }
 
     fn saved(&mut self, artifact: Artifact) {
-        self.boss.add_artifact(self.id, artifact);
+        self.r.boss.add_artifact(self.id, artifact);
     }
 
     fn boss(&self) -> Option<client::FromBoss<'_>> {
         Some(client::FromBoss {
-            run: self.run,
-            name: self.boss.tls.as_ref().map(|tls| tls.name.as_str()),
-            port: self.boss.port,
+            run: &self.r.run,
+            name: self.r.boss.tls.as_ref().map(|tls| tls.name.as_str()),
+            port: self.r.boss.port,
             token: self.token.as_deref(),
-            cancelled: self.cancelled.clone(),
+            cancelled: self.r.cancelled.clone(),
         })
     }
 }

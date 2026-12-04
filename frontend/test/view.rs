@@ -442,16 +442,16 @@ fn stages_after_a_failure_only_restart_the_run() {
         "<button>Restart Task</button><button>Restart Stage</button><button>Restart Run</button>";
     // The stage that failed, and the ones before it, can restart from there.
     assert_eq!(
-        to_html(&restart_buttons(&run, "Build", &Callback::noop())),
+        to_html(&restart_buttons(&run, "Build", "unit", &Callback::noop())),
         all
     );
     assert_eq!(
-        to_html(&restart_buttons(&run, "Test", &Callback::noop())),
+        to_html(&restart_buttons(&run, "Test", "unit", &Callback::noop())),
         all
     );
     // Deploy never ran.
     assert_eq!(
-        to_html(&restart_buttons(&run, "Deploy", &Callback::noop())),
+        to_html(&restart_buttons(&run, "Deploy", "unit", &Callback::noop())),
         "<button>Restart Run</button>"
     );
 }

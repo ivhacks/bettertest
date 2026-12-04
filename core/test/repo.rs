@@ -1,7 +1,7 @@
 // Tests of repo.rs, a child module of it (see the #[path] at its end), so they
 // reach what it keeps private.
 
-use super::{credential, status_call, status_request};
+use super::{Repo, credential, status_call, status_request};
 use reqwest::Url;
 
 fn url(text: &str) -> Url {
@@ -166,4 +166,27 @@ fn status_refuses_a_sha_git_could_read_as_an_option() {
     )
     .unwrap_err();
     assert!(err.contains("not a commit id"), "{err}");
+}
+
+#[test]
+fn a_status_without_a_link_sends_null_to_gitea_and_nothing_to_github() {
+    let gitea = url("http://ci:secret@forge.example/team/app.git");
+    let github = url("https://token@github.com/team/app.git");
+    let call = status_call(&gitea, "abc", "app", "success", "passed", None).unwrap();
+    assert_eq!(call.body.get("target_url"), Some(&serde_json::Value::Null));
+    let call = status_call(&github, "abc", "app", "success", "passed", None).unwrap();
+    assert_eq!(call.body.get("target_url"), None);
+    for repo in [gitea, github] {
+        let call =
+            status_call(&repo, "abc", "app", "success", "passed", Some("http://b/p")).unwrap();
+        assert_eq!(call.body["target_url"], "http://b/p");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_git_command_hides_the_password() {
+    let repo = Repo::new("http://ci:hunter2@127.0.0.1:1/team/app.git").unwrap();
+    let failed = repo.git(&["log", "hunter2"]).await.unwrap_err();
+    assert!(failed.starts_with("git log *** failed: "), "{failed}");
+    assert!(!failed.contains("hunter2"), "{failed}");
 }

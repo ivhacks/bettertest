@@ -307,7 +307,6 @@ impl Component for App {
             }
             AppMsg::Home(ticket, _) if ticket != self.home_gen => false,
             AppMsg::Home(_, Ok(name)) => {
-                self.notice = None;
                 let replace = self.url.split('?').next() == Some("/");
                 self.show(format!("/pipeline/{name}"), replace);
                 true
@@ -346,7 +345,7 @@ impl App {
     fn go(&mut self, ctx: &Context<Self>, url: String, replace: bool) -> bool {
         self.home_gen = self.home_gen.wrapping_add(1);
         self.notice = None;
-        let path = url.split('?').next().unwrap_or_default().to_string();
+        let path = url.split('?').next().unwrap_or_default();
         if path != "/login" && locked_out() {
             self.show(format!("/login?next={path}"), replace);
             return true;
@@ -369,7 +368,7 @@ impl App {
     /// Puts the page at `url` on screen, in the place of the page of its kind; pages that are not
     /// kept go once left.
     fn show(&mut self, url: String, replace: bool) {
-        let to = kind(&url).to_string();
+        let to = kind(&url);
         if to != kind(&self.url) {
             unmark_released();
         }
@@ -396,11 +395,13 @@ impl App {
     }
 }
 
-/// Cancels run `run`, all of it. What happens to its tasks arrives through the live stream like
-/// any other change; `notice` hears why the boss refused.
-fn cancel_run(run: String, notice: Callback<String>) {
-    let request = Request::post(&format!("/api/cancel-run/{run}")).build();
-    act(request, "could not cancel the run", notice);
+/// Cancels the run it is given the id of, all of it. What happens to its tasks arrives through the
+/// live stream like any other change; `notice` hears why the boss refused.
+fn cancel_run(notice: Callback<String>) -> Callback<String> {
+    Callback::from(move |run| {
+        let request = Request::post(&format!("/api/cancel-run/{run}")).build();
+        act(request, "could not cancel the run", notice.clone());
+    })
 }
 
 /// The top of every page: its header, ending in who is logged in or a way to log in, then what went

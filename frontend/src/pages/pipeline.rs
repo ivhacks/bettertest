@@ -56,7 +56,6 @@ pub enum PipelineMsg {
     // The run the views were drawn for, so a late reply cannot land on another.
     Views(String, Vec<view::View>),
     StartRun,
-    Cancel(String),
     // How the named pipeline's grid lays out, measured on screen or off.
     Measured(String, view::GridLayout),
     Resized,
@@ -89,7 +88,7 @@ impl Component for PipelinePage {
             views: vec![],
             measure: true,
             main: NodeRef::default(),
-            cancel: link.callback(PipelineMsg::Cancel),
+            cancel: cancel_run(link.callback(PipelineMsg::Notice)),
             run,
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
@@ -123,12 +122,12 @@ impl Component for PipelinePage {
             PipelineMsg::First(Live::Snapshot(snapshot)) => {
                 self.keep(snapshot);
                 // Once there is a pipeline to show, every other loads behind it.
-                if self.all.is_none() {
+                self.all.get_or_insert_with(|| {
                     let link = ctx.link();
                     let on_live = link.callback(PipelineMsg::All);
                     let on_notice = link.callback(PipelineMsg::Notice);
-                    self.all = Some(follow("/api/pipelines/events", on_live, on_notice));
-                }
+                    follow("/api/pipelines/events", on_live, on_notice)
+                });
                 self.settle(ctx);
             }
             PipelineMsg::All(Live::Snapshot(snapshots)) => {
@@ -172,10 +171,6 @@ impl Component for PipelinePage {
                 // The others were measured at the old size: each is measured again before it shows.
                 self.layouts
                     .retain(|name, _| Some(name) == self.shown.as_ref());
-            }
-            PipelineMsg::Cancel(run) => {
-                cancel_run(run, ctx.link().callback(PipelineMsg::Notice));
-                return false;
             }
             PipelineMsg::StartRun => {
                 let request = Request::post(&format!("/api/start-run/{}", ctx.props().id)).build();
@@ -224,10 +219,7 @@ impl Component for PipelinePage {
             <button class="primary" onclick={ctx.link().callback(|_| PipelineMsg::StartRun)}>{ "New Run" }</button>
         };
         let shown = self.shown.as_ref().and_then(|n| self.pipelines.get(n));
-        let tabs = match shown {
-            Some(snapshot) => view::tabs(&snapshot.pipelines, &snapshot.name),
-            None => html! {},
-        };
+        let tabs = shown.map(|snapshot| view::tabs(&snapshot.pipelines, &snapshot.name));
         let mut crumbs = html! {};
         let body = match (shown, &self.run) {
             (None, _) => html! {},
@@ -262,7 +254,7 @@ impl Component for PipelinePage {
             <>
                 { top(crumbs, start, &self.notice) }
                 <main ref={self.main.clone()}>{ body }</main>
-                { tabs }
+                { for tabs }
             </>
         }
     }
@@ -351,6 +343,7 @@ fn draw_views(ctx: &Context<PipelinePage>, run: Option<&str>) {
 }
 
 /// A Plotly figure, drawn by plotly.js into a div of its own.
+#[derive(Default)]
 struct Figure {
     node: NodeRef,
 }
@@ -366,9 +359,7 @@ impl Component for Figure {
     type Properties = FigureProps;
 
     fn create(_ctx: &Context<Self>) -> Self {
-        Self {
-            node: NodeRef::default(),
-        }
+        Self::default()
     }
 
     fn view(&self, _ctx: &Context<Self>) -> Html {

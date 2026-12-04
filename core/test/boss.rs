@@ -1161,7 +1161,7 @@ async fn an_html_artifact_shows_sandboxed_and_the_rest_downloads() {
         )
     };
     let sandbox = Some("sandbox allow-scripts".to_string());
-    let html = artifacts::file_response(&dir.join("report.html"), "report.html", None).await;
+    let html = artifacts::file_response(&dir.join("report.html"), "report.html", false).await;
     let html = headers(html.expect("html"));
     assert_eq!(
         html,
@@ -1170,7 +1170,7 @@ async fn an_html_artifact_shows_sandboxed_and_the_rest_downloads() {
             sandbox.clone()
         )
     );
-    let deb = artifacts::file_response(&dir.join("app.deb"), "app.deb", None).await;
+    let deb = artifacts::file_response(&dir.join("app.deb"), "app.deb", false).await;
     let deb = headers(deb.expect("deb"));
     assert_eq!(
         deb,

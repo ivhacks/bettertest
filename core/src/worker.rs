@@ -157,13 +157,17 @@ impl FromRef<Shared> for Arc<vm::Vms> {
 /// `labels` are what tasks can pick this worker by, besides its architecture's. `capacity` is how
 /// many tasks it runs at once. `port` is where it listens (`--worker-port`, 7358 unless told
 /// otherwise).
-pub async fn entry(labels: Vec<String>, capacity: u32, port: u16) -> Result<(), Box<dyn Error>> {
+pub async fn entry(
+    mut labels: Vec<String>,
+    capacity: u32,
+    port: u16,
+) -> Result<(), Box<dyn Error>> {
     // Labels go into pipedefs as enum values and onto the workers page: keep them plain names.
     if let Some(bad) = labels.iter().find(|l| !valid_artifact_name(l)) {
         return Err(format!("label {bad:?}: labels are letters, digits, '.', '-' and '_'").into());
     }
     let native = vm::NATIVE.label().to_string();
-    let mut labels: Vec<String> = labels.into_iter().filter(|l| *l != native).collect();
+    labels.retain(|l| *l != native);
     labels.insert(0, native);
     // Anything left over is from a worker process that died. Nothing will ever stop it otherwise.
     // Failing to clean up is worth a warning, not worth refusing to start.
@@ -271,7 +275,7 @@ async fn events(
 }
 
 async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>, Failure> {
-    let image = if is_url(&req.image) {
+    let image = if req.image.starts_with("http://") || req.image.starts_with("https://") {
         load_image(&req.image).await?
     } else {
         req.image
@@ -353,10 +357,6 @@ pub async fn output(command: &mut Command) -> Result<String, String> {
         return Err(format!("{program} failed: {stderr}"));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn is_url(image: &str) -> bool {
-    image.starts_with("http://") || image.starts_with("https://")
 }
 
 /// FNV-1a. A stable name for a cached download, derived from its URL. The pipedef names the source;

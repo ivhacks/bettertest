@@ -17,8 +17,3 @@ fn webauthn_is_for_the_host_the_browser_reached() {
     assert!(webauthn(&headers, false).is_ok());
     assert!(webauthn(&HeaderMap::new(), true).is_err());
 }
-
-#[test]
-fn credential_keys_are_hex() {
-    assert_eq!(credential_key(&[0x0b, 0xff, 0xfe]), "0bfffe");
-}

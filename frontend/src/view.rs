@@ -446,29 +446,23 @@ pub fn task_facts(task: &TaskRun, now: u64) -> Html {
     html! { <>{ for worker }{ for runtime }</> }
 }
 
-/// What a restart can run again, from the task page. Each button restarts that much of the run, and
-/// every stage after it.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Restart {
-    Task,
-    Stage,
-    Run,
-}
-
-/// The restart buttons for a task of `run` in `stage`. A stage after one that failed never ran, so
-/// there is nothing to restart from it: only the whole run.
-pub fn restart_buttons(run: &Run, stage: &str, restart: &Callback<Restart>) -> Html {
-    let button = |what: Restart, label: &str| {
-        let onclick = restart.reform(move |_| what);
+/// The restart buttons for task `task` of `run` in `stage`, from the task page. Each restarts that
+/// much of the run, and every stage after it: `restart` gets the request's path. A stage after one
+/// that failed never ran, so there is nothing to restart from it: only the whole run.
+pub fn restart_buttons(run: &Run, stage: &str, task: &str, restart: &Callback<String>) -> Html {
+    let whole = format!("/api/restart/{}", run.id);
+    let from_stage = format!("{whole}/{stage}");
+    let button = |url: String, label: &str| {
+        let onclick = restart.reform(move |_| url.clone());
         html! { <button {onclick}>{ label }</button> }
     };
     html! {
         <>
             if run.passed_before(stage) {
-                { button(Restart::Task, "Restart Task") }
-                { button(Restart::Stage, "Restart Stage") }
+                { button(format!("{from_stage}/{task}"), "Restart Task") }
+                { button(from_stage, "Restart Stage") }
             }
-            { button(Restart::Run, "Restart Run") }
+            { button(whole, "Restart Run") }
         </>
     }
 }

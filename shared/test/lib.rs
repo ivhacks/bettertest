@@ -378,3 +378,22 @@ fn a_pipedef_names_each_worker_once() {
     assert_eq!(Arch::Aarch64.label(), "arm");
     assert_eq!(Arch::X86_64.label(), "x86");
 }
+
+#[test]
+fn a_task_is_found_by_its_stage_and_name() {
+    let mut run = run(1);
+    let mut build = run.stages[0].clone();
+    build.name = "Build".into();
+    build.tasks[0].id = Uuid::from_u128(7);
+    run.stages.insert(0, build);
+    assert_eq!(
+        run.task("Test", "unit").map(|t| t.id),
+        Some(Uuid::from_u128(101))
+    );
+    assert_eq!(
+        run.task("Build", "unit").map(|t| t.id),
+        Some(Uuid::from_u128(7))
+    );
+    assert!(run.task("Test", "lint").is_none());
+    assert!(run.task("Deploy", "unit").is_none());
+}

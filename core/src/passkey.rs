@@ -1,7 +1,6 @@
 // Passkeys, through webauthn-rs (Kanidm's WebAuthn library, which checks every step of the
 // ceremonies with the OpenSSL compiled in). This file only fits it to the boss: which origin a
-// request came to, how a user id becomes WebAuthn's user handle, and how a credential is named in
-// the db.
+// request came to, and how a user id becomes WebAuthn's user handle.
 
 use axum::http::{HeaderMap, header};
 use uuid::Uuid;
@@ -33,11 +32,6 @@ pub fn handle(user: i64) -> Uuid {
 /// The user id a user handle is for.
 pub fn user(handle: Uuid) -> i64 {
     handle.as_u64_pair().1.cast_signed()
-}
-
-/// A credential id (the authenticator's name for a passkey) as the db finds it: hex.
-pub fn credential_key(id: &[u8]) -> String {
-    crate::auth::hex(id)
 }
 
 #[cfg(test)]
