@@ -9,7 +9,7 @@ use bettertest_shared::*;
 use gloo::{events::EventListener, utils::window};
 use gloo_net::http::Request;
 use std::{collections::HashMap, sync::Arc};
-use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement};
 use yew::prelude::*;
 
@@ -350,61 +350,6 @@ fn draw_views(ctx: &Context<PipelinePage>, run: Option<&str>) {
     });
 }
 
-// Plotly is big, so only a page with a figure on it loads it, once. It draws in the page's own
-// colors and type, which CSS variables hold for either color scheme.
-#[wasm_bindgen(inline_js = r##"
-let plotly;
-export function plot(element, figure) {
-    plotly ??= new Promise((loaded, failed) => {
-        const script = document.createElement("script");
-        script.src = "/assets/plotly.v1.min.js";
-        script.onload = loaded;
-        script.onerror = () => failed("could not load /assets/plotly.v1.min.js");
-        document.head.append(script);
-    });
-    plotly.then(() => {
-        const css = getComputedStyle(element);
-        const color = (name) => css.getPropertyValue(name).trim();
-        const text = { family: css.fontFamily, color: color("--text"), size: 14 };
-        const mono = { family: color("--mono"), color: color("--text"), size: 11 };
-        const clear = "rgba(0,0,0,0)";
-        const axis = { gridcolor: color("--line"), linecolor: color("--line"), zerolinecolor: color("--line"), automargin: true };
-        const template = {
-            layout: {
-                font: text,
-                paper_bgcolor: clear,
-                plot_bgcolor: clear,
-                // Not pass green or fail red: a series in either would read as an outcome.
-                colorway: [color("--highlight"), "#ffb700", color("--muted"), color("--text")],
-                margin: { l: 16, r: 16, t: 16, b: 16 },
-                // Category labels as far apart as numeric ones, flat or upright: slanted, long ones
-                // run into each other. Left to itself Plotly labels every category, 20px apart.
-                xaxis: { ...axis, nticks: Math.min(Math.max(Math.round(element.clientWidth / 80), 4), 9) + 1, autotickangles: [0, 90] },
-                yaxis: axis,
-                hoverlabel: { bgcolor: color("--surface"), bordercolor: color("--line"), font: text },
-            },
-            data: {
-                pie: [{ marker: { line: { color: color("--background"), width: 2 } } }],
-                table: [{
-                    header: { fill: { color: color("--surface") }, line: { color: color("--line") }, font: { ...mono, color: color("--muted") }, align: "left" },
-                    cells: { fill: { color: clear }, line: { color: color("--line") }, font: mono, align: "left" },
-                }],
-            },
-        };
-        const { data, layout } = JSON.parse(figure);
-        const config = { responsive: true, displayModeBar: false };
-        Plotly.react(element, data, { ...layout, template }, config);
-    }, (problem) => { element.textContent = problem; });
-}
-export function purge(element) {
-    window.Plotly?.purge(element);
-}
-"##)]
-extern "C" {
-    fn plot(element: &Element, figure: &str);
-    fn purge(element: &Element);
-}
-
 /// A Plotly figure, drawn by plotly.js into a div of its own.
 struct Figure {
     node: NodeRef,
@@ -432,13 +377,13 @@ impl Component for Figure {
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
         if let Some(element) = self.node.cast::<Element>() {
-            plot(&element, &ctx.props().figure);
+            crate::plot(&element, &ctx.props().figure);
         }
     }
 
     fn destroy(&mut self, _ctx: &Context<Self>) {
         if let Some(element) = self.node.cast::<Element>() {
-            purge(&element);
+            crate::purge(&element);
         }
     }
 }

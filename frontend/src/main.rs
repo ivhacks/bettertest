@@ -18,9 +18,9 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use wasm_bindgen::JsValue;
+use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{Element, Event, HtmlAnchorElement, MouseEvent, wasm_bindgen::JsCast};
+use web_sys::{Element, Event, HtmlAnchorElement, MouseEvent};
 use yew::prelude::*;
 
 // The shell (this wasm, its JS, the CSS) stays loaded. Links between pages push history and show
@@ -60,6 +60,78 @@ fn main() {
             yew::Renderer::<App>::with_root(body.into()).render();
         }
     });
+}
+
+// The JS the app calls, as one file: the browser fetches each inline_js block before the app
+// starts, and HTTP/1.1 gives it six connections to the boss. Plotly is big, so only a page with
+// a figure on it loads it, once, drawing in the page's own colors and type (CSS variables).
+#[wasm_bindgen(inline_js = r##"
+export async function passkey(options, create) {
+    if (!window.PublicKeyCredential) {
+        throw "this page cannot use passkeys: browsers allow them over HTTPS, or at localhost";
+    }
+    try {
+        const json = JSON.parse(options);
+        const credential = create
+            ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(json) })
+            : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(json) });
+        return JSON.stringify(credential.toJSON());
+    } catch (e) {
+        throw e && e.message ? e.message : String(e);
+    }
+}
+let plotly;
+export function plot(element, figure) {
+    plotly ??= new Promise((loaded, failed) => {
+        const script = document.createElement("script");
+        script.src = "/assets/plotly.v1.min.js";
+        script.onload = loaded;
+        script.onerror = () => failed("could not load /assets/plotly.v1.min.js");
+        document.head.append(script);
+    });
+    plotly.then(() => {
+        const css = getComputedStyle(element);
+        const color = (name) => css.getPropertyValue(name).trim();
+        const text = { family: css.fontFamily, color: color("--text"), size: 14 };
+        const mono = { family: color("--mono"), color: color("--text"), size: 11 };
+        const clear = "rgba(0,0,0,0)";
+        const axis = { gridcolor: color("--line"), linecolor: color("--line"), zerolinecolor: color("--line"), automargin: true };
+        const template = {
+            layout: {
+                font: text,
+                paper_bgcolor: clear,
+                plot_bgcolor: clear,
+                // Not pass green or fail red: a series in either would read as an outcome.
+                colorway: [color("--highlight"), "#ffb700", color("--muted"), color("--text")],
+                margin: { l: 16, r: 16, t: 16, b: 16 },
+                // Category labels as far apart as numeric ones, flat or upright: slanted, long ones
+                // run into each other. Left to itself Plotly labels every category, 20px apart.
+                xaxis: { ...axis, nticks: Math.min(Math.max(Math.round(element.clientWidth / 80), 4), 9) + 1, autotickangles: [0, 90] },
+                yaxis: axis,
+                hoverlabel: { bgcolor: color("--surface"), bordercolor: color("--line"), font: text },
+            },
+            data: {
+                pie: [{ marker: { line: { color: color("--background"), width: 2 } } }],
+                table: [{
+                    header: { fill: { color: color("--surface") }, line: { color: color("--line") }, font: { ...mono, color: color("--muted") }, align: "left" },
+                    cells: { fill: { color: clear }, line: { color: color("--line") }, font: mono, align: "left" },
+                }],
+            },
+        };
+        const { data, layout } = JSON.parse(figure);
+        const config = { responsive: true, displayModeBar: false };
+        Plotly.react(element, data, { ...layout, template }, config);
+    }, (problem) => { element.textContent = problem; });
+}
+export function purge(element) {
+    window.Plotly?.purge(element);
+}
+"##)]
+extern "C" {
+    #[wasm_bindgen(catch)]
+    async fn passkey(options: String, create: bool) -> Result<JsValue, JsValue>;
+    fn plot(element: &Element, figure: &str);
+    fn purge(element: &Element);
 }
 
 /// Asks the boss who this browser is and remembers the answer for the header.

@@ -403,7 +403,7 @@ const CMDLINE_STAMP: &str =
 /// this see it. Two boots of one image must not both rewrite it.
 fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock(&LOCK);
     let marker = sibling(image, "emulated-cmdline")?;
     if marker_is_current(image, &marker) {
         return Ok(());
