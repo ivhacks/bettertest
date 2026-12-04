@@ -568,11 +568,10 @@ async fn start_task(
             "this worker is busy: it runs as many tasks at once as it was started to (worker --tasks)",
         ));
     };
-    let vms = shared.vms;
     let req = read_start_task(form).await?;
     let files = TaskFiles::create().map_err(internal)?;
 
-    let target = python_target(&vms, req.target.as_deref())?;
+    let target = python_target(&shared.vms, req.target.as_deref())?;
     // A task of a run talks to the boss, which is whoever just called: IP from this connection,
     // listen port from the form (TCP's source port is ephemeral).
     let address = SocketAddr::new(
@@ -632,8 +631,6 @@ async fn start_task(
     let (tx, rx) = mpsc::channel::<Event>(64);
     let mut quit = shared.quit;
     spawn(async move {
-        let _group = group;
-        let slot = slot;
         // A failed write means python died early. Its stderr and exit code will say why.
         let _ = stdin.write_all(&payload).await;
         drop(stdin);
@@ -641,8 +638,13 @@ async fn start_task(
             tokio::try_join!(
                 pump(stdout, tx.clone(), "stdout"),
                 pump(stderr, tx.clone(), "stderr"),
-            )?;
-            Ok::<_, ()>(child.wait().await)
+                async {
+                    let status = child.wait().await;
+                    // What python left running would hold its pipes open.
+                    drop(group);
+                    Ok(status)
+                },
+            )
         };
         // Returning early drops `child`, which kills the task, and `slot`.
         let status = tokio::select! {
@@ -655,8 +657,8 @@ async fn start_task(
         drop(slot);
         // No exit code means a signal killed it.
         let code = match status {
-            Ok(Ok(status)) => status.code().unwrap_or(-1),
-            Ok(Err(_)) => -1,
+            Ok((.., Ok(status))) => status.code().unwrap_or(-1),
+            Ok((.., Err(_))) => -1,
             Err(()) => return, // The caller hung up mid-line.
         };
         let published = match files.published() {

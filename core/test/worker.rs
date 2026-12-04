@@ -548,3 +548,168 @@ async fn a_missing_program_is_named_as_not_installed() {
         "bettertest-no-such-program is not installed on this worker"
     );
 }
+
+/// Tasks that start a process of their own and print its pid: one waits for it, one leaves it
+/// running, and one waits for it longer than its timeout lets it.
+const STARTS_A_PROCESS: &str = "
+import subprocess
+from bettertest import Stage, task
+
+class T(Stage):
+    @task()
+    def waits():
+        child = subprocess.Popen([\"sleep\", \"300\"])
+        print(child.pid, flush=True)
+        child.wait()
+
+    @task()
+    def leaves():
+        child = subprocess.Popen([\"sleep\", \"300\"])
+        print(child.pid, flush=True)
+
+    @task()
+    def slow():
+        child = subprocess.Popen([\"sleep\", \"300\"])
+        print(child.pid, flush=True)
+        child.wait()
+";
+
+fn form(pipedef: &str, task: &str) -> reqwest::multipart::Form {
+    reqwest::multipart::Form::new()
+        .text("pipedef", pipedef.to_string())
+        .text("stage", "T")
+        .text("task", task.to_string())
+}
+
+/// Reads `response` until it has said `event`, within 10 s. What it said so far.
+async fn until_event(response: &mut reqwest::Response, event: &str) -> String {
+    let mut said = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while events(&said, event).is_empty() {
+        let chunk = tokio::time::timeout_at(deadline, response.chunk()).await;
+        let Ok(Some(chunk)) = chunk.unwrap_or_else(|_| panic!("no {event} in 10s: {said}")) else {
+            panic!("the stream ended without {event}: {said}");
+        };
+        said.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    said
+}
+
+/// Whether process `pid` is still running: not gone, and not a zombie waiting to be reaped.
+fn running(pid: &str) -> bool {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    // "pid (comm) state ...": the state follows the command's closing parenthesis.
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.trim().chars().next());
+    state.is_some_and(|state| state != 'Z')
+}
+
+/// Waits up to 10 s for process `pid` to end.
+async fn until_gone(pid: &str) {
+    for _ in 0..100 {
+        if !running(pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("process {pid} is still running");
+}
+
+/// Cancelling a run, a newer commit replacing it, and the boss restarting all come to the worker as
+/// the boss hanging up: the task ends, and so does every process it started.
+#[tokio::test]
+async fn hanging_up_kills_the_task_and_what_it_started() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let mut response = client
+        .post(format!("{url}/start-task"))
+        .multipart(form(STARTS_A_PROCESS, "waits"))
+        .send()
+        .await
+        .unwrap();
+    let said = until_event(&mut response, "stdout").await;
+    let pid = events(&said, "stdout").remove(0);
+    assert!(running(&pid), "{said}");
+    drop(response);
+    until_gone(&pid).await;
+    // And its slot is free again.
+    let next = client
+        .post(format!("{url}/start-task"))
+        .multipart(task_form("noop"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(next.status(), StatusCode::OK);
+}
+
+/// A task that starts a server and returns has ended: the process it left running holds the
+/// task's stdout open, and must not keep its run waiting until that process exits on its own.
+#[tokio::test]
+async fn a_task_that_leaves_a_process_running_still_ends() {
+    let url = worker(1).await;
+    let mut response = reqwest::Client::new()
+        .post(format!("{url}/start-task"))
+        .multipart(form(STARTS_A_PROCESS, "leaves"))
+        .send()
+        .await
+        .unwrap();
+    let said = until_event(&mut response, "exit").await;
+    assert_eq!(events(&said, "exit"), ["0"], "{said}");
+    let pid = events(&said, "stdout").remove(0);
+    // A worker keeps nothing of a task once it is over, a process included.
+    until_gone(&pid).await;
+}
+
+/// What the boss logs of a task's lines.
+struct Lines(Vec<String>);
+
+impl client::TaskIo for Lines {
+    fn log(&mut self, _stream: bettertest_shared::LogStream, line: String) {
+        self.0.push(line);
+    }
+
+    fn outputs(&self) -> Result<PathBuf, String> {
+        Err("this task publishes nothing".into())
+    }
+}
+
+/// `@task(timeout=0.5)`: the caller gives up on the task after half a second, which kills it and
+/// what it started, and the task fails saying so.
+#[tokio::test]
+async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
+    let url = worker(1).await;
+    let http = reqwest::Client::new();
+    let slow = bettertest_shared::Task {
+        name: "slow".into(),
+        worker: Some(url.clone()),
+        labels: vec![],
+        image: None,
+        vm: None,
+        arch: None,
+        timeout: Some(0.5),
+        sandbox: None,
+    };
+    let mut lines = Lines(vec![]);
+    let target = client::Target::None;
+    let started = std::time::Instant::now();
+    let passed = client::run_task(
+        &http,
+        &url,
+        STARTS_A_PROCESS,
+        "T",
+        &slow,
+        &target,
+        &mut lines,
+    )
+    .await;
+    assert!(!passed);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let pid = lines.0.first().unwrap().clone();
+    assert_eq!(lines.0, [pid.clone(), "timed out after 0.5s".to_string()]);
+    until_gone(&pid).await;
+}
