@@ -143,7 +143,14 @@ pub async fn start_sandbox(
     log(LogStream::Bettertest, format!("starting {kind} {image}"));
     let url = format!("{worker}/start-{kind}");
     let (image, arch) = (image.clone(), sandbox.arch);
-    let mut starting = tokio::spawn(start(http.clone(), url, StartSandbox { image, arch }));
+    let request = http.post(&url).json(&StartSandbox { image, arch });
+    // Ok is the sandbox's id, once it is up.
+    let mut starting = tokio::spawn(async move {
+        let response = check(&url, request.send().await).await?;
+        let started: Started =
+            (response.json().await).map_err(|e| format!("bad response from {url}: {e}"))?;
+        Ok::<_, String>(started.id)
+    });
     let id = tokio::select! {
         started = &mut starting => started.map_err(|e| e.to_string())??,
         reason = cancellation(&mut cancelled) => {
@@ -158,14 +165,6 @@ pub async fn start_sandbox(
     };
     log(LogStream::Bettertest, format!("started {kind} {id}"));
     Ok(target(id))
-}
-
-/// Asks the worker at `url` for the sandbox and waits until it is up. Ok is its id.
-async fn start(http: Client, url: String, sandbox: StartSandbox) -> Result<String, String> {
-    let response = check(&url, http.post(&url).json(&sandbox).send().await).await?;
-    let started: Started =
-        (response.json().await).map_err(|e| format!("bad response from {url}: {e}"))?;
-    Ok(started.id)
 }
 
 pub async fn stop_sandbox(http: &Client, worker: &str, target: &Target) -> Result<(), String> {
@@ -277,7 +276,7 @@ async fn start_task(
         .multipart(form)
         .send()
         .await
-        .map_err(|e| StartError::Failed(format!("could not reach {url}: {}", why(&e))))?;
+        .map_err(|e| format!("could not reach {url}: {}", why(&e)))?;
     if sent.status() == reqwest::StatusCode::CONFLICT {
         let body = sent.text().await.unwrap_or_default();
         return Err(StartError::Busy(format!("{url} said 409 Conflict: {body}")));
@@ -339,7 +338,7 @@ async fn start_task(
                 "tests" => {
                     io.log_lines(std::mem::take(&mut lines));
                     let tests: Tests = serde_json::from_str(&data)
-                        .map_err(|e| StartError::Failed(format!("bad tests {data:?}: {e}")))?;
+                        .map_err(|e| format!("bad tests {data:?}: {e}"))?;
                     let said = format!("{} tests, {} failed", tests.total, tests.failed);
                     io.log(LogStream::Bettertest, said);
                     io.tests(tests);

@@ -86,3 +86,8 @@ fn the_session_cookie_among_others() {
     );
     assert_eq!(session_token("a=1"), None);
 }
+
+#[test]
+fn hex_is_lowercase_two_digits_a_byte() {
+    assert_eq!(hex(&[0x0b, 0xff, 0xfe]), "0bfffe");
+}

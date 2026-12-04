@@ -191,35 +191,37 @@ impl Component for UsersPage {
                 </div>
             }
         });
-        let done = html! { <div class="buttons"><button class="primary" onclick={link.callback(|_| UsersMsg::Cancel)}>{ "Done" }</button></div> };
-        let token_window = self.new_token.as_ref().map(|(name, NewToken { token })| {
+        // A secret the boss hands over this once.
+        let once = |title: String, about: Html, secret: &str| {
             html! {
                 <div class="backdrop">
                     <div class="window" role="dialog">
-                        <h2>{ format!("A token for {name}") }</h2>
-                        <p>{ "Shown this once: copy it now. Scripts and curl send it as" }</p>
-                        <pre class="token">{ format!("Authorization: Bearer {token}") }</pre>
-                        { done.clone() }
+                        <h2>{ title }</h2>
+                        <p>{ about }</p>
+                        <pre class="token">{ secret }</pre>
+                        <div class="buttons"><button class="primary" onclick={link.callback(|_| UsersMsg::Cancel)}>{ "Done" }</button></div>
                     </div>
                 </div>
             }
+        };
+        let token_window = self.new_token.as_ref().map(|(name, NewToken { token })| {
+            let about = html! { "Shown this once: copy it now. Scripts and curl send it as" };
+            once(
+                format!("A token for {name}"),
+                about,
+                &format!("Authorization: Bearer {token}"),
+            )
         });
         let certificate_window = self.new_certificate.as_ref().map(|NewCertificate { label, p12, password }| {
-            html! {
-                <div class="backdrop">
-                    <div class="window" role="dialog">
-                        <h2>{ format!("Certificate {label}") }</h2>
-                        <p>
-                            <a href={format!("data:application/x-pkcs12;base64,{p12}")} download={format!("{label}.p12")}>
-                                { format!("Download {label}.p12") }
-                            </a>
-                            { ", then import it into the browser (Settings, Certificates, Import) with this password. Both are shown this once." }
-                        </p>
-                        <pre class="token">{ password }</pre>
-                        { done.clone() }
-                    </div>
-                </div>
-            }
+            let about = html! {
+                <>
+                    <a href={format!("data:application/x-pkcs12;base64,{p12}")} download={format!("{label}.p12")}>
+                        { format!("Download {label}.p12") }
+                    </a>
+                    { ", then import it into the browser (Settings, Certificates, Import) with this password. Both are shown this once." }
+                </>
+            };
+            once(format!("Certificate {label}"), about, password)
         });
         let actions = view::UserActions {
             change: link.callback(|(id, role)| UsersMsg::Role(id, role)),

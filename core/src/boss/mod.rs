@@ -19,6 +19,7 @@ use axum::{
     routing::{get, post},
 };
 use bettertest_shared::*;
+use flate2::{Compression, write::GzEncoder};
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -392,7 +393,9 @@ fn live<S: Serialize + Send + 'static>(
         return Err((StatusCode::NOT_FOUND, "not found".into()));
     };
     let gzip = accepts_gzip(text_header(headers, header::ACCEPT_ENCODING));
-    let mut wire = Wire::new(gzip);
+    // One gzip stream for the whole connection, at the fastest level: a snapshot is mostly ids
+    // and repeated names, which compress anyway.
+    let mut wire = gzip.then(|| GzEncoder::new(vec![], Compression::fast()));
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     spawn(async move {
@@ -440,12 +443,24 @@ fn live<S: Serialize + Send + 'static>(
     Ok((sse, encoded, body).into_response())
 }
 
-/// Sends `message` down a live stream, through `wire`. False once the browser is gone.
-async fn send(tx: &mpsc::Sender<Vec<u8>>, wire: &mut Wire, message: &[u8]) -> bool {
-    match wire.pack(message) {
-        Some(bytes) => tx.send(bytes).await.is_ok(),
-        None => false,
-    }
+/// Sends `message` down a live stream, as it is or through `gzip`, all of it, so the browser can
+/// read it now. False once the browser is gone, or if gzip failed, which ends the stream; the
+/// browser reconnects and starts over.
+async fn send(
+    tx: &mpsc::Sender<Vec<u8>>,
+    gzip: &mut Option<GzEncoder<Vec<u8>>>,
+    message: &[u8],
+) -> bool {
+    use std::io::Write;
+    let bytes = match gzip {
+        None => message.to_vec(),
+        // A sync flush: everything written so far comes out, and the stream goes on after it.
+        Some(gzip) => match gzip.write_all(message).and_then(|()| gzip.flush()) {
+            Ok(()) => std::mem::take(gzip.get_mut()),
+            Err(_) => return false,
+        },
+    };
+    tx.send(bytes).await.is_ok()
 }
 
 /// How often a live stream says it is still there when there is nothing else to say.
@@ -457,30 +472,6 @@ fn sse_message(data: &impl Serialize) -> Vec<u8> {
     // harmless.
     let json = serde_json::to_vec(data).unwrap_or_default();
     [b"data: ".as_slice(), &json, b"\n\n"].concat()
-}
-
-/// The bytes of a stream as they go on the wire: as they are, or gzipped as one gzip stream for
-/// the whole connection.
-struct Wire(Option<flate2::write::GzEncoder<Vec<u8>>>);
-
-impl Wire {
-    fn new(gzip: bool) -> Self {
-        // The fastest level: a snapshot is mostly ids and repeated names, which compress anyway.
-        Wire(gzip.then(|| flate2::write::GzEncoder::new(vec![], flate2::Compression::fast())))
-    }
-
-    /// `message`'s bytes on the wire, all of them, so the browser can read it now. None if gzip
-    /// failed, which ends the stream; the browser reconnects and starts over.
-    fn pack(&mut self, message: &[u8]) -> Option<Vec<u8>> {
-        use std::io::Write;
-        let Some(gzip) = &mut self.0 else {
-            return Some(message.to_vec());
-        };
-        // A sync flush: everything written so far comes out, and the stream goes on after it.
-        gzip.write_all(message).ok()?;
-        gzip.flush().ok()?;
-        Some(std::mem::take(gzip.get_mut()))
-    }
 }
 
 /// What valid_pipeline_name lets through, for whoever named one it does not.
@@ -647,7 +638,7 @@ fn text_header(headers: &HeaderMap, name: header::HeaderName) -> &str {
 /// document still answers, and a Vec encode does not fail short of memory.
 fn gzip_smaller(plain: &[u8]) -> Option<Vec<u8>> {
     use std::io::Write;
-    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
     enc.write_all(plain).ok()?;
     let gzip = enc.finish().ok()?;
     (gzip.len() < plain.len()).then_some(gzip)

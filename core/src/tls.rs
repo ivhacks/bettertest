@@ -86,9 +86,7 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
     let mut names: Vec<String> = sans.filter_map(|n| n.dnsname().map(String::from)).collect();
     if names.is_empty() {
         let common = leaf.subject_name().entries_by_nid(Nid::COMMONNAME).next();
-        if let Some(name) = common.and_then(|e| e.data().to_string().ok()) {
-            names.push(name);
-        }
+        names.extend(common.and_then(|e| e.data().to_string().ok()));
     }
     let Some(first) = names.first() else {
         return Err(format!("{} names no host", cert.display()));

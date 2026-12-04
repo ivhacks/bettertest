@@ -59,14 +59,6 @@ impl Boss {
         }
     }
 
-    /// Marks task `task` of `run` as running on `worker`, which the caller already holds: the next
-    /// task of a stage that shares a sandbox, taking over the slot of the one before.
-    pub(super) fn continue_on(&self, run: &Run, task: Uuid, worker: &str) {
-        let db = self.db();
-        let mut workers = lock(&self.workers);
-        self.start_task_on(&db, &mut workers, run, task, worker);
-    }
-
     /// Records that task `task` of `run` runs on `worker` now, under the locks the caller holds.
     pub(super) fn start_task_on(
         &self,

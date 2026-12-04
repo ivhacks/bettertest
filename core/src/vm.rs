@@ -181,13 +181,9 @@ impl Vms {
 
     /// Reboots the vm cleanly and waits until it has finished booting again.
     pub async fn reboot(&self, id: &str) -> Result<(), String> {
-        let (ssh_port, key, timeout) = {
-            let running = lock(&self.running);
-            let Some(vm) = running.get(id) else {
-                return Err(format!("no vm {id}"));
-            };
-            (vm.ssh_port, vm.dir.join("key"), vm.boot_timeout)
-        };
+        let found = (lock(&self.running).get(id))
+            .map(|vm| (vm.ssh_port, vm.dir.join("key"), vm.boot_timeout));
+        let (ssh_port, key, timeout) = found.ok_or_else(|| format!("no vm {id}"))?;
         let booted = self.wait_for_boot(id);
         // --no-block returns once systemd has queued the reboot. Without it, systemctl waits out
         // the shutdown and the ssh session dies with the guest. Dropping that wait kills ssh,
@@ -396,8 +392,9 @@ pub fn remove_leftovers() -> std::io::Result<()> {
 /// count, so removing the temporary name deletes the inode while the directory entry stays. The
 /// first boot still reads the old blocks. The guest then reuses that inode (its journal directory)
 /// and the next boot stops at `grub>` with `can't find command ''`.
-const CMDLINE_STAMP: &str =
-    "v2\nsystemd.default_device_timeout_sec=900 systemd.default_timeout_start_sec=900\n";
+fn cmdline_stamp() -> String {
+    format!("v2\n{EMULATED_KERNEL_ARGS}\n")
+}
 
 /// Puts `EMULATED_KERNEL_ARGS` on the image's kernel command line, once. Overlays created after
 /// this see it. Two boots of one image must not both rewrite it.
@@ -450,7 +447,7 @@ fn marker_is_current(image: &Path, marker: &Path) -> bool {
     let (Some(image_time), Some(marker_time)) = (modified(image), modified(marker)) else {
         return false;
     };
-    marker_time >= image_time && fs::read_to_string(marker).ok().as_deref() == Some(CMDLINE_STAMP)
+    marker_time >= image_time && fs::read_to_string(marker).ok() == Some(cmdline_stamp())
 }
 
 fn write_marker(marker: &Path) -> Result<(), String> {
@@ -460,7 +457,7 @@ fn write_marker(marker: &Path) -> Result<(), String> {
         .truncate(true)
         .mode(0o666)
         .open(marker)
-        .and_then(|mut file| file.write_all(CMDLINE_STAMP.as_bytes()))
+        .and_then(|mut file| file.write_all(cmdline_stamp().as_bytes()))
         .map_err(|e| e.to_string())
 }
 
@@ -503,12 +500,10 @@ fn largest_partition_offset(disk: &[u8]) -> Result<u64, String> {
             best = Some((first, last - first + 1));
         }
     }
-    let Some((first, _)) = best else {
-        return Err("vm image GPT has no partitions".to_string());
-    };
-    first
+    let (first, _) = best.ok_or("vm image GPT has no partitions")?;
+    Ok(first
         .checked_mul(512)
-        .ok_or_else(|| "vm image partition offset overflows".to_string())
+        .ok_or("vm image partition offset overflows")?)
 }
 
 /// The `N` bytes at `at`, for from_le_bytes.

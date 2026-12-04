@@ -59,8 +59,11 @@ impl Repo {
             .map_err(|e| format!("could not run git: {e}"))?;
         if !output.status.success() {
             let complaint = String::from_utf8_lossy(&output.stderr);
-            let failed = format!("git {} failed: {complaint}", args.join(" "));
-            return Err(self.hide_credentials(&failed));
+            let mut failed = format!("git {} failed: {complaint}", args.join(" "));
+            if let Some(password) = self.url.password().filter(|p| !p.is_empty()) {
+                failed = failed.replace(password, "***");
+            }
+            return Err(failed);
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -69,8 +72,7 @@ impl Repo {
     /// process list: git finds them through its `store` helper, in a file only this user can read,
     /// written for this one call and removed after it.
     async fn remote(&self, args: &[&str]) -> Result<String, String> {
-        let password = self.url.password().unwrap_or_default();
-        if self.url.username().is_empty() && password.is_empty() {
+        if credential(&self.url).is_none() {
             return self.git(args).await;
         }
         let mut forge = self.url.clone();
@@ -81,13 +83,6 @@ impl Repo {
         let mut with_helper = vec!["-c", &helper];
         with_helper.extend_from_slice(args);
         self.git(&with_helper).await
-    }
-
-    fn hide_credentials(&self, text: &str) -> String {
-        match self.url.password() {
-            Some(password) if !password.is_empty() => text.replace(password, "***"),
-            _ => text.to_string(),
-        }
     }
 
     /// Brings the mirror up to date with every branch, and its HEAD with the default branch.
@@ -262,10 +257,8 @@ fn status_call(
         "context": format!("bettertest/{context}"),
         "description": description,
     });
-    if let Some(link) = link {
-        body["target_url"] = serde_json::Value::String(link.to_string());
-    } else if !github {
-        body["target_url"] = serde_json::Value::Null;
+    if link.is_some() || !github {
+        body["target_url"] = link.into();
     }
     Ok(StatusCall { url, body, github })
 }

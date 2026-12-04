@@ -36,9 +36,8 @@ impl Boss {
             let run_name = format!("run {} of {}", run.short_id(), run.pipeline);
             (run_name.clone(), format!(" in {run_name}"), String::new())
         };
-        let stage_run = run.stages.iter().find(|s| s.name == stage);
-        let found = stage_run.and_then(|s| s.tasks.iter().find(|t| t.name == task));
         // A task a restart carried over published nothing itself: the run it came from did.
+        let found = run.task(stage, task);
         let Some(id) = found.map(|t| t.carried_from.unwrap_or(t.id)) else {
             return Err(format!("{cant}: {run_name} has no task {producer}."));
         };
@@ -143,7 +142,7 @@ pub(super) fn artifact_path(name: &str) -> Result<PathBuf, Failure> {
 
 pub(super) async fn get_artifact(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
     let path = artifact_path(&name)?;
-    file_response(&path, &name, None).await
+    file_response(&path, &name, false).await
 }
 
 // Artifacts tasks published with artifact(). Each task has a directory of its own, so names only
@@ -159,9 +158,7 @@ pub(super) async fn get_task_artifact(
     let id = parse_id(&id)?;
     check_artifact_name(&name)?;
     let path = task_artifacts_dir(id).map_err(internal)?.join(&name);
-    // Names are plain ascii without quotes, so they fit in the header as they are.
-    let disposition = format!("attachment; filename=\"{name}\"");
-    file_response(&path, &name, Some(disposition)).await
+    file_response(&path, &name, true).await
 }
 
 /// Artifact `name` of task `stage.task` in run `id`, for a later task of that run. 404 says why
@@ -175,7 +172,7 @@ pub(super) async fn get_run_artifact(
     let path = boss
         .find_artifact(&run, true, &stage, &task, &name)
         .map_err(|reason| (StatusCode::NOT_FOUND, reason))?;
-    file_response(&path, &name, None).await
+    file_response(&path, &name, false).await
 }
 
 /// Artifact `name` of task `stage.task` in a run of `pipeline`: `latest` (the newest run in which
@@ -193,17 +190,17 @@ pub(super) async fn get_pipeline_artifact(
     let path = boss
         .find_artifact(&run, false, &stage, &task, &name)
         .map_err(not_there)?;
-    let file = file_response(&path, &name, None).await?;
+    let file = file_response(&path, &name, false).await?;
     Ok(([("bettertest-run", run.id.to_string())], file).into_response())
 }
 
-/// Streams the file at `path`, artifact `name`. With a `disposition`, browsers save it rather than
+/// Streams the file at `path`, artifact `name`. As an `attachment`, browsers save it rather than
 /// show it. An HTML page shows (a test report, in a view), but sandboxed in an origin of its own:
 /// what a task made must not act as whoever looks at it.
 pub(super) async fn file_response(
     path: &std::path::Path,
     name: &str,
-    disposition: Option<String>,
+    attachment: bool,
 ) -> Result<Response, Failure> {
     let (length, body) = file_body(path).await.map_err(|e| match e.kind() {
         ErrorKind::NotFound => not_found(format!("artifact {name}")),
@@ -213,7 +210,6 @@ pub(super) async fn file_response(
         true => "text/html; charset=utf-8",
         false => "application/octet-stream",
     };
-    let disposition = disposition.and_then(|d| header::HeaderValue::from_str(&d).ok());
     let headers = [
         (header::CONTENT_TYPE, kind.to_string()),
         (header::CONTENT_LENGTH, length.to_string()),
@@ -222,7 +218,10 @@ pub(super) async fn file_response(
             "sandbox allow-scripts".into(),
         ),
     ];
-    let saved = disposition.map(|d| [(header::CONTENT_DISPOSITION, d)]);
+    // Names are plain ascii without quotes (check_artifact_name), so they fit in the header as
+    // they are.
+    let disposition = format!("attachment; filename=\"{name}\"");
+    let saved = attachment.then_some([(header::CONTENT_DISPOSITION, disposition)]);
     Ok((headers, saved, body).into_response())
 }
 

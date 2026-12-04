@@ -541,6 +541,12 @@ impl Run {
             .all(|t| t.state == TaskState::Pass)
     }
 
+    /// Task `task` of stage `stage`.
+    pub fn task(&self, stage: &str, task: &str) -> Option<&TaskRun> {
+        let stage = self.stages.iter().find(|s| s.name == stage)?;
+        stage.tasks.iter().find(|t| t.name == task)
+    }
+
     /// The names of task `id` and of its stage.
     pub fn locate(&self, id: Uuid) -> Option<(&str, &str)> {
         self.stages.iter().find_map(|stage| {

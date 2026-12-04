@@ -800,7 +800,6 @@ select {
 .token {
     margin: 0 0 20px;
     padding: 8px;
-    overflow-wrap: anywhere;
     white-space: pre-wrap;
     background: var(--background);
     font: 400 12px/1.5 var(--mono);

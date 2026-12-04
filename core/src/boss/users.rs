@@ -487,7 +487,7 @@ pub(super) async fn new_passkey(
     let made = webauthn
         .finish_passkey_registration(&finish.credential, &state)
         .map_err(|e| bad_request(format!("the passkey does not check out: {e}")))?;
-    let credential = passkey::credential_key(made.cred_id());
+    let credential = auth::hex(made.cred_id());
     let record = serde_json::to_value(&made).map_err(internal)?;
     let db = boss.db();
     let Some(name) = db.user_name(user).map_err(internal)? else {
@@ -535,7 +535,7 @@ pub(super) async fn passkey_login(
     let (handle, id) = webauthn
         .identify_discoverable_authentication(&finish.credential)
         .map_err(|e| unauthorized(format!("the passkey says nothing of whose it is: {e}")))?;
-    let credential = passkey::credential_key(id);
+    let credential = auth::hex(id);
     let found = boss.db().passkey(&credential).map_err(internal)?;
     let found = found.filter(|(_, user, _)| passkey::user(handle) == *user);
     let Some((row, user, record)) = found else {

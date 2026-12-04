@@ -22,8 +22,8 @@ pub enum TaskMsg {
     Live(Box<Live<TaskSnapshot>>),
     Notice(String),
     Tick,
-    Restart(view::Restart),
-    Cancel(String),
+    // The request's path.
+    Restart(String),
 }
 
 impl Component for TaskPage {
@@ -50,33 +50,17 @@ impl Component for TaskPage {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            TaskMsg::Cancel(run) => {
-                cancel_run(run, ctx.link().callback(TaskMsg::Notice));
-                return false;
-            }
-            TaskMsg::Restart(what) => {
+            TaskMsg::Restart(url) => {
                 let Some(snapshot) = &self.snapshot else {
                     return false;
                 };
-                let (run, stage, task) = (
-                    snapshot.run.id,
-                    snapshot.stage.clone(),
-                    snapshot.task.name.clone(),
-                );
-                let url = match what {
-                    view::Restart::Task => format!("/api/restart/{run}/{stage}/{task}"),
-                    view::Restart::Stage => format!("/api/restart/{run}/{stage}"),
-                    view::Restart::Run => format!("/api/restart/{run}"),
-                };
+                let (stage, task) = (snapshot.stage.clone(), snapshot.task.name.clone());
                 let link = ctx.link().clone();
                 // Off to this task in the new run, to watch it run again.
                 spawn_local(async move {
                     match fetch::<Run>(Request::post(&url).build()).await {
                         Ok(restart) => {
-                            let same = (restart.stages.iter().filter(|s| s.name == stage))
-                                .flat_map(|s| &s.tasks)
-                                .find(|t| t.name == task);
-                            let page = match same {
+                            let page = match restart.task(&stage, &task) {
                                 Some(t) => format!("/task/{}", t.id),
                                 None => format!("/pipeline/{}", restart.pipeline),
                             };
@@ -123,12 +107,13 @@ impl Component for TaskPage {
                     _ => view::restart_buttons(
                         &snapshot.run,
                         &snapshot.stage,
+                        &snapshot.task.name,
                         &ctx.link().callback(TaskMsg::Restart),
                     ),
                 };
                 let right = html! { <>{ view::task_facts(&snapshot.task, now) }{ restart }</> };
                 (
-                    view::task_crumbs(snapshot, &ctx.link().callback(TaskMsg::Cancel)),
+                    view::task_crumbs(snapshot, &cancel_run(ctx.link().callback(TaskMsg::Notice))),
                     right,
                     html! { <>{ view::carried(snapshot) }{ view::retention_note(snapshot) }</> },
                     view::artifacts(&snapshot.task, &snapshot.artifacts),

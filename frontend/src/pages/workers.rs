@@ -88,7 +88,6 @@ impl Component for WorkersPage {
                 let notice = ctx.link().callback(WorkersMsg::Notice);
                 act(request, "could not forget it", notice);
                 // The window closes now; the worker leaves through the live stream.
-                return true;
             }
         }
         true
