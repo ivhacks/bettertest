@@ -520,6 +520,7 @@ header .runtime {
 .artifacts .size {
     margin-left: 6px;
     color: var(--muted);
+    white-space: nowrap;
 }
 
 /* column-reverse keeps the newest lines in view while the reader is at the bottom, and leaves

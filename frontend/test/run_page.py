@@ -781,6 +781,11 @@ def task_page_fits_a_phone(browser, base):
                 if page.locator("header .actions", has_text=shown).count() != 1:
                     failures.append(f"{where}: no {shown!r} in the header")
             failures += [f"{where}: {m}" for m in page.evaluate(TASK_PAGE_MISFITS)]
+            # A size is one figure: "912 B" broke into "91" and "2 B" at 320px.
+            sizes = page.locator(".artifacts .size").evaluate_all(
+                "sizes => sizes.map(s => [s.textContent, s.getClientRects().length])"
+            )
+            failures += [f"{where}: {s} takes {n} lines" for s, n in sizes if n != 1]
             context.close()
     assert not failures, "\n".join(failures)
 
