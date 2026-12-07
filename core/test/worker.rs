@@ -674,8 +674,10 @@ impl client::TaskIo for Lines {
     }
 }
 
-/// `@task(timeout=0.5)`: the caller gives up on the task after half a second, which kills it and
-/// what it started, and the task fails saying so.
+/// `@task(timeout=2.5)`: the caller gives up on the task after 2.5 seconds, which kills it and what
+/// it started, and the task fails saying so. The limit counts from the request, so it covers the
+/// worker handing the task to python and python reading the pipedef: at 0.5s a busy machine (the
+/// whole suite at once) timed the task out before it named its child.
 #[tokio::test]
 async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
     let url = worker(1).await;
@@ -687,7 +689,7 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
         image: None,
         vm: None,
         arch: None,
-        timeout: Some(0.5),
+        timeout: Some(2.5),
         sandbox: None,
     };
     let mut lines = Lines(vec![]);
@@ -705,11 +707,11 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
     .await;
     assert!(!passed);
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(10),
         "{:?}",
         started.elapsed()
     );
     let pid = lines.0.first().unwrap().clone();
-    assert_eq!(lines.0, [pid.clone(), "timed out after 0.5s".to_string()]);
+    assert_eq!(lines.0, [pid.clone(), "timed out after 2.5s".to_string()]);
     until_gone(&pid).await;
 }
