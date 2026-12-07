@@ -482,7 +482,7 @@ pub fn carried(snapshot: &TaskSnapshot) -> Html {
     html! {
         <p class="note">
             { "Carried over from run " }<a href={format!("/task/{task}")}>{ short_id(run) }</a>
-            { ", not started again." }
+            { "." }
         </p>
     }
 }

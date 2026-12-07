@@ -94,13 +94,16 @@ impl Component for SettingsPage {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let onsubmit = submit(ctx.link(), || SettingsMsg::Save);
-        let form = (self.settings.as_ref())
-            .map(|settings| view::settings(settings, &self.artifacts, &self.logs, onsubmit));
+        let form = match &self.settings {
+            Some(settings) => view::settings(settings, &self.artifacts, &self.logs, onsubmit),
+            None if self.notice.is_none() => view::loading(),
+            None => html! {},
+        };
         let saved = (self.saved.iter()).map(|text| html! { <p class="saved">{ text }</p> });
         html! {
             <>
                 { top(html! {}, html! {}, &self.notice) }
-                <main>{ for form }{ for saved }{ for self.https.as_ref().map(view::https) }</main>
+                <main>{ form }{ for saved }{ for self.https.as_ref().map(view::https) }</main>
             </>
         }
     }

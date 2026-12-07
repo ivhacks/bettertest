@@ -963,9 +963,12 @@ def test_the_frame_matches_the_app_before_wasm_loads(browser, webkit, playwright
                             assert "New Worker" in frame["text"], frame["text"]
                         elif kind == "login":
                             assert "Log In" in frame["text"], frame["text"]
-                        # Words for what is coming, not grey bars that look like an empty grid.
-                        if kind in ("pipeline", "workers", "task"):
+                        # Words for what is coming, not grey bars that look like an empty grid, nor
+                        # a form whose values are not in yet ("forever" for 30 days), nor one the
+                        # boss may refuse this browser.
+                        if kind != "login":
                             assert "Loading…" in frame["text"], frame["text"]
+                            assert "<form" not in page.inner_html("main"), page.inner_html("main")
                         shot(page, shots, f"frame-{name}-{width}-{kind}.png")
                         release_wasm(held)
                         settled(page, kind)

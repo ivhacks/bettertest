@@ -232,17 +232,17 @@ impl Component for UsersPage {
             revoke: link.callback(UsersMsg::Revoke),
             remove: link.callback(UsersMsg::Remove),
         };
-        // Only an admin gets the users (there is always logged out), so only an admin gets the form.
-        let body = match (self.users.is_empty(), &self.notice) {
-            (false, _) => html! {
+        // Only an admin gets the users, logged out among them: no one else gets the form.
+        let body = match self.users.is_empty() {
+            false => html! {
                 <>
                     { add }
                     <div key={self.loads.to_string()}>{ view::users(&self.users, &actions) }</div>
                     <p class="hint">{ "To lock the boss down: add an admin with a password, then lower logged out." }</p>
                 </>
             },
-            (true, None) => view::loading(),
-            (true, Some(_)) => html! {},
+            true if self.notice.is_none() => view::loading(),
+            true => html! {},
         };
         html! {
             <>

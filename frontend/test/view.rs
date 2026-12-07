@@ -512,7 +512,7 @@ fn carried_over_tasks_say_where_from() {
         concat!(
             r#"<p class="note">Carried over from run "#,
             r#"<a href="/task/00000000-0000-0000-0000-000000000004">6dfde7</a>"#,
-            r#", not started again.</p>"#,
+            r#".</p>"#,
         )
     );
 }

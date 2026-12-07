@@ -713,7 +713,6 @@ input:focus {
     margin: 0 0 8px;
     font: 700 24px/1 var(--font);
     font-stretch: 62%;
-    text-transform: uppercase;
 }
 
 .https p {
