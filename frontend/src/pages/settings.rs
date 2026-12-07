@@ -33,7 +33,7 @@ impl SettingsPage {
             ctx.link(),
             Request::get("/api/settings").build(),
             SettingsMsg::Loaded,
-            |e| SettingsMsg::Notice(format!("could not load them: {e}")),
+            |e| SettingsMsg::Notice(format!("could not load settings: {e}")),
         );
         load(
             ctx.link(),
