@@ -1089,7 +1089,7 @@ fn a_running_run_can_be_cancelled_from_its_id() {
     let cancel = Callback::from(move |id: String| heard.borrow_mut().push(id));
     let link = r#"<a href="/pipeline/sqlite?run=abcdef00-0000-0000-0000-000000000000">abcdef</a>"#;
     let button = concat!(
-        r#"<button title="Cancel this run: every task, now" aria-label="Cancel run" class="cancel">"#,
+        r#"<button title="Cancel Run" class="cancel">"#,
         r#"<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8"></path></svg></button>"#,
     );
     // On the run's own page its state follows its id in the run's crumb, before the commit.

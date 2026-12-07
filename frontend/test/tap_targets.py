@@ -10,16 +10,28 @@ color fills at least 32px of that height, so the cell reads as something to tap.
 takes taps 44px across, over its neighbours, whose taps there are its.
 
 The boss is shell.py's stand-in, with pipeline_page.py's pipeline of 41 stages beside shell.py's
-one-task pipelines. Like shell.py, it runs in Playwright's image (see shell_nav.rs).
+one-task pipelines, a worker up and one down, and a user with a certificate and a passkey. Like shell.py, it runs in Playwright's image (see shell_nav.rs).
 """
 
+import json
 import sys
 
 import pipeline_page
+import run_page
 import shell
 
 WIDTHS = [320, 390]
 FINGER = 44
+USER = {
+    "id": 1,
+    "name": "alice",
+    "role": "write",
+    "builtin": False,
+    "passwords": 1,
+    "tokens": 2,
+    "certs": [{"id": 7, "label": "alice-1", "expires": "2028-12-07"}],
+    "keys": [{"id": 8, "label": "YubiKey 5"}],
+}
 # How tall a grid cell's color stands on a phone: readable, and plainly the thing to tap.
 COLOR = 32
 
@@ -95,9 +107,9 @@ def pages():
         (f"/pipeline/app?run={shell.RUN}", ".results"),
         (f"/pipeline/many_stages?run={many}", ".results"),
         (f"/task/{task}", ".log"),
-        ("/workers", "main"),
+        ("/workers", "table.workers button"),
         ("/settings", "input"),
-        ("/users", "main"),
+        ("/users", "table.users .cert button"),
         ("/login", "input"),
     ]
 
@@ -170,6 +182,9 @@ def main():
             "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
         )
     shell.PIPELINES["many_stages"] = shell.snapshot(pipeline_page.body())
+    # Rows, so their buttons are measured too: Forget on each worker, a user's on theirs.
+    shell.WORKERS = shell.snapshot(run_page.WORKERS)
+    shell.USERS = json.dumps([shell.LOGGED_OUT, USER]).encode()
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 

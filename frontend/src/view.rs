@@ -308,7 +308,7 @@ pub fn run_crumbs(run: &Run, cancel: &Callback<String>, own: bool) -> Html {
             <a href={format!("/pipeline/{}", run.pipeline)}>{ &run.pipeline }</a>
             <span class="run">
                 if run.state == RunState::Running {
-                    <button class="cancel" title="Cancel this run: every task, now" aria-label="Cancel run"
+                    <button class="cancel" title="Cancel Run"
                         onclick={cancel.reform(move |_| id.to_string())}>
                         <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8" /></svg>
                     </button>
