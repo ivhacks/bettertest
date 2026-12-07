@@ -1,4 +1,4 @@
-/* The brand guide (brand/style_guide.pdf): black ground, white type, red and orange accents,
+/* The brand guide (brand/style_guide.pdf): black ground, white type, one red accent,
    Archivo for words moving along its width axis, Martian Mono for code. Pass green and fail red are
    the product's own, not the brand's. */
 
@@ -25,8 +25,7 @@
     --text: #ffffff;
     --muted: #8a8a8a;
     --accent: #ff0000;
-    --highlight: #ff6e00;
-    --link: #ffb700;
+    --link: #ff0000;
     --pass: #2ea44f;
     --fail: #e5484d;
     --running: #ff6e00;
@@ -181,8 +180,7 @@ button,
 }
 
 button::before,
-.icon::before,
-.window::before {
+.icon::before {
     --inner: calc(var(--cut) - 0.586px);
     content: "";
     position: absolute;
@@ -199,17 +197,14 @@ button.primary {
 }
 
 button.primary::before,
-button.small::before,
 button.cancel::before {
     content: none;
 }
 
 button.small {
     --cut: 6px;
-    --fill: var(--highlight);
     height: 30px;
     padding: 0 12px;
-    color: #000000;
     font-size: 16px;
 }
 
@@ -298,7 +293,6 @@ main {
 }
 
 .tab.current {
-    background: var(--surface);
     color: var(--text);
     box-shadow: inset 0 -2px var(--accent);
 }
@@ -354,12 +348,11 @@ main {
 /* A line under each stage, its tasks' width, past the gap before it: a margin, not padding. */
 .grid .stage {
     margin-left: min(10px, 10% / var(--tasks, 1));
-    background: linear-gradient(var(--line) 0 0) bottom / 100% 1px no-repeat;
+    border-bottom: 1px solid var(--line);
     container-type: inline-size;
 }
 
 .grid .stage span {
-    padding-bottom: 1px;
     color: var(--text);
     font-weight: 700;
 
@@ -479,18 +472,9 @@ header .runtime {
     font: 400 13px/1 var(--mono);
 }
 
+/* Only what needs attention is a badge: a failure, or a task still running. */
 .state {
-    padding: 2px 8px;
-    background: var(--surface);
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    font-size: 15px;
-}
-
-.state.pass {
-    background: var(--pass);
-    color: #ffffff;
+    padding: 0 6px;
 }
 
 .state.fail,
@@ -502,7 +486,11 @@ header .runtime {
 .state.running {
     background: var(--running);
     color: #000000;
-    animation: pulse 1.2s ease-in-out infinite;
+}
+
+.state.pending,
+.state.skipped {
+    color: var(--muted);
 }
 
 .note {
@@ -570,12 +558,12 @@ input {
     border: 1px solid var(--line);
     background: var(--background);
     color: var(--text);
-    font: 400 13px var(--mono);
+    font: inherit;
 }
 
 input:focus {
     outline: none;
-    border-color: var(--highlight);
+    border-color: var(--text);
 }
 
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
@@ -592,9 +580,7 @@ input:focus {
     color: var(--muted);
     font: 500 16px/1.2 var(--font);
     font-stretch: 70%;
-    letter-spacing: 0.06em;
     text-align: left;
-    text-transform: uppercase;
 }
 
 :is(.workers, .users, .results) td {
@@ -625,8 +611,6 @@ input:focus {
     flex: 1 1 360px;
     min-width: 0;
     margin: 0;
-    padding: 12px;
-    border: 1px solid var(--line);
 }
 
 .view.wide {
@@ -650,7 +634,7 @@ input:focus {
 
 .workers .url {
     padding-left: 10px;
-    border-left: 4px solid var(--pass);
+    border-left: 4px solid transparent;
     font: 400 13px/1.5 var(--mono);
 }
 
@@ -680,17 +664,11 @@ input:focus {
 
 .window {
     --cut: 16px;
-    position: relative;
-    isolation: isolate;
     box-sizing: border-box;
     width: 616px;
     max-width: calc(100% - 32px);
     padding: 28px;
     overflow-wrap: anywhere;
-    background: var(--line);
-}
-
-.window::before {
     background: var(--surface);
 }
 
@@ -763,11 +741,6 @@ main > .hint {
 
 /* Users and logging in */
 
-.users .name {
-    font-family: var(--mono);
-    font-size: 14px;
-}
-
 /* They wrap onto more lines where the page is too narrow for one. */
 .users .actions button {
     margin: 3px 6px 3px 0;
@@ -810,13 +783,18 @@ select {
     white-space: nowrap;
 }
 
-/* Phones. The icons fill the row, so the page's own path and buttons take a line below them. */
+/* Phones. The mark goes, since the Pipelines icon goes home too. A page's path takes a line of its
+   own below the icons; a button alone stays beside them, down to where it no longer fits. */
 @media (max-width: 640px) {
     header {
         flex-wrap: wrap;
     }
 
-    header .context {
+    header .home {
+        display: none;
+    }
+
+    header .context:has(> :not(.actions)) {
         order: 1;
         flex-basis: 100%;
     }
@@ -892,6 +870,13 @@ select {
     }
 }
 
+@media (max-width: 389px) {
+    header .context {
+        order: 1;
+        flex-basis: 100%;
+    }
+}
+
 /* A finger needs 44px to hit what it aims at: on a touch screen, and at a phone's width anyway. */
 @media (pointer: coarse), (max-width: 640px) {
     header a,
@@ -938,5 +923,22 @@ select {
         content: "";
         position: absolute;
         inset: 0;
+    }
+
+    /* A failure stands full height, at least 10px wide, and takes taps 44px across, over its
+       neighbours: its column may be a few pixels. */
+    .grid .cell.fail {
+        height: 44px;
+        padding-block: 0;
+    }
+
+    .cell.fail a {
+        position: relative;
+        z-index: 1;
+        margin-inline: min(0px, 50% - 5px);
+    }
+
+    .cell.fail a::after {
+        inset: 0 min(0px, 50% - 22px);
     }
 }

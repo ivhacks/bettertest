@@ -943,6 +943,9 @@ def test_the_frame_matches_the_app_before_wasm_loads(browser, webkit, playwright
                             assert "New Worker" in frame["text"], frame["text"]
                         elif kind == "login":
                             assert "Log In" in frame["text"], frame["text"]
+                        # Words for what is coming, not grey bars that look like an empty grid.
+                        if kind in ("pipeline", "workers", "task"):
+                            assert "Loading…" in frame["text"], frame["text"]
                         shot(page, shots, f"frame-{name}-{width}-{kind}.png")
                         release_wasm(held)
                         settled(page, kind)

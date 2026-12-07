@@ -727,7 +727,7 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
     let log = log_text(&boss, once);
     assert_eq!(
         log.last().map(String::as_str),
-        Some("cancelled from the web ui"),
+        Some("cancelled"),
         "{log:?}"
     );
     assert!(lock(&boss.waiting).is_empty());
@@ -819,7 +819,7 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
     let log = log_text(&boss, push);
     assert_eq!(
         log.last().map(String::as_str),
-        Some("cancelled from the web ui"),
+        Some("cancelled"),
         "{log:?}"
     );
     assert_eq!(*lock(&calls), ["starting c1"]);

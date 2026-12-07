@@ -2,7 +2,7 @@
 timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 
 - the grid's cells take a 44px tall tap at a phone's width whatever pointer the browser reports;
-- tilted stage names rise from where their stage starts, a line and a margin apart across;
+- tilted stage names rise from where their stage starts, half a line clear of each other across;
 - a run's path in the header takes at most two lines on a phone;
 - no "/" between crumbs starts or ends a line, on a run's page or a task's, at any width;
 - a run's totals each stay on one line, whole, and its page never scrolls sideways, at 320 and 390
@@ -15,7 +15,13 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   it took below;
 - views leave no gap: each row of them fills the width, a lone view included;
 - a finished task's page (worker, time, three restart buttons, artifacts, notes and a log line
-  longer than any phone) fits: nothing past the window's edge or cut off, nothing scrolls sideways.
+  longer than any phone) fits: nothing past the window's edge or cut off, nothing scrolls sideways;
+- on a phone a failed task's cell stands the row's full height, at least 10px wide where its column
+  is narrower, and takes a tap 44px across (the 12/6 QA found a thin red sliver);
+- New Run and New Worker sit beside the header's icons at 390px, and on a line below them at 320px,
+  with no mark beside them; the icons are 44px squares in the same place on every page;
+- until the runs arrive the page says "Loading…", and nothing else: no empty grid, no skeleton;
+- no page, at 320 or 390px, has anything past the window's edge or cut off within itself.
 
 The boss is shell.py's stand-in with this pipeline and its views. Like shell.py, it runs in
 Playwright's image (see shell_nav.rs, which runs it in cargo test).
@@ -126,6 +132,14 @@ def body():
                 "stages": ran,
             }
         )
+    failed = runs[2]
+    failed["state"] = "fail"
+    for s, stage in enumerate(failed["stages"]):
+        for task in stage["tasks"]:
+            if (s, task["name"]) == (2, "intern"):
+                task["state"] = "fail"
+            elif s > 2:
+                task.update(state="skipped", worker=None, started=None, ended=None)
     runs[:0] = [running(STARTED, lambda s, t: "pending"), running(UNDER_WAY, under_way)]
     return {
         "name": "selftest",
@@ -247,10 +261,15 @@ def settle(page, url, ready):
     page.wait_for_timeout(500)
 
 
-# Each cell's link: how many whole pixels down the middle of its column a tap lands on it.
-CELL_HEIGHTS = """() => [...document.querySelectorAll('.grid tbody td.cell a')].map(a => {
-    const box = a.closest('td').getBoundingClientRect();
+# Each cell's link: how many whole pixels down the middle of its column a tap lands on it. A failed
+# cell takes the taps 22px either side of its middle: the cells there are left out.
+CELL_HEIGHTS = """() => [...document.querySelectorAll('.grid tbody td.cell a')].flatMap(a => {
+    const cell = a.closest('td');
+    const box = cell.getBoundingClientRect();
     const x = box.left + box.width / 2;
+    const failed = cell.parentElement.querySelector('td.cell.fail');
+    const middle = failed && failed.getBoundingClientRect().left + failed.getBoundingClientRect().width / 2;
+    if (failed && failed !== cell && Math.abs(middle - x) < 22) return [];
     let n = 0;
     for (let y = Math.floor(box.top) - 30; y < box.bottom + 30; y++) {
         if (a.contains(document.elementFromPoint(x, y))) n++;
@@ -299,7 +318,8 @@ def stage_names_rise_from_their_stage(browser, base):
                 failures.append(
                     f"{where}: rises {name['offset']}px from where its stage starts"
                 )
-            if name["across"] is not None and name["across"] < name["line"] + 8 - 0.5:
+            # Upright, they are as far apart as their stages allow.
+            if name["across"] is not None and name["across"] < 1.5 * name["line"] - 0.5 and name["angle"] < 89.9:
                 failures.append(
                     f"{where}: {name['across']:.1f}px from the next across, its line is {name['line']}px"
                 )
@@ -730,6 +750,175 @@ def task_page_fits_a_phone(browser, base):
     assert not failures, "\n".join(failures)
 
 
+# The failed cell: its column, the color's box, how tall the cells beside it stand, and how many
+# whole pixels across the middle of the row a tap lands on it.
+FAILED_CELL = """() => {
+    const cell = document.querySelector('.grid tbody td.cell.fail');
+    const a = cell.querySelector('a');
+    const box = cell.getBoundingClientRect();
+    const color = a.getBoundingClientRect();
+    const beside = cell.previousElementSibling.querySelector('a').getBoundingClientRect();
+    const y = box.top + box.height / 2;
+    let across = 0;
+    for (let x = Math.floor(box.left) - 40; x < box.right + 40; x++) {
+        if (a.contains(document.elementFromPoint(x, y))) across++;
+    }
+    return {column: box.width, row: box.height, width: color.width, height: color.height, beside: beside.height, across};
+}"""
+
+
+def failures_stand_out_on_a_phone(browser, base):
+    failures = []
+    for width in PHONES:
+        for touch in (False, True):
+            context = browser.new_context(
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
+            )
+            page = context.new_page()
+            settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell.fail a")
+            cell = page.evaluate(FAILED_CELL)
+            where = f"{width}px{' touch' if touch else ''}: {cell}"
+            if cell["column"] >= FINGER:
+                failures.append(f"{where}: the column is a finger wide, so this checks nothing")
+            if cell["width"] < 10 - 0.5:
+                failures.append(f"{where}: its red is under 10px wide")
+            if cell["height"] < cell["row"] - 0.5 or cell["beside"] >= cell["height"]:
+                failures.append(f"{where}: it does not stand taller than the cells beside it")
+            if cell["across"] < FINGER - 1:
+                failures.append(f"{where}: a tap lands on it {cell['across']}px across")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+# The header: the icons' boxes, New Run's or New Worker's, the mark's (null when hidden) and its own.
+HEADER_ROW = """() => {
+    const box = (e) => {
+        const r = e && e.getBoundingClientRect();
+        return r && r.width ? [r.left, r.top, r.width, r.height] : null;
+    };
+    return {
+        icons: [...document.querySelectorAll('header .links .icon')].map(box),
+        button: box(document.querySelector('header .actions button.primary')),
+        home: box(document.querySelector('header .home')),
+        header: box(document.querySelector('header')),
+    };
+}"""
+
+
+def buttons_sit_beside_the_icons_where_they_fit(browser, base):
+    failures = []
+    for touch in (False, True):
+        for width, beside in ((390, True), (320, False)):
+            context = browser.new_context(
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
+            )
+            page = context.new_page()
+            settle(page, f"{base}/settings", "form.settings")
+            icons = page.evaluate(HEADER_ROW)["icons"]
+            for path in ["/pipeline/selftest", "/workers"]:
+                settle(page, f"{base}{path}", "header .actions button.primary")
+                got = page.evaluate(HEADER_ROW)
+                where = f"{width}px{' touch' if touch else ''} {path}: {got}"
+                if got["home"] is not None:
+                    failures.append(f"{where}: the mark takes room on a phone")
+                for icon, before in zip(got["icons"], icons):
+                    if icon[2] < FINGER or icon[3] < FINGER:
+                        failures.append(f"{where}: an icon is under {FINGER}px")
+                    if any(abs(a - b) > 0.5 for a, b in zip(icon, before)):
+                        failures.append(f"{where}: an icon moved from {before} on /settings")
+                button, first = got["button"], got["icons"][0]
+                middle = lambda b: b[1] + b[3] / 2
+                if beside and (
+                    abs(middle(button) - middle(first)) > 1
+                    or button[0] + button[2] > first[0]
+                ):
+                    failures.append(f"{where}: the button is not beside the icons")
+                if not beside and button[1] < first[1] + first[3]:
+                    failures.append(f"{where}: the button is not below the icons")
+                if beside and got["header"][3] > 10 + FINGER + 10 + 1:
+                    failures.append(f"{where}: the header takes more than one row")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+def loading_says_so_until_the_runs_arrive(browser, base):
+    failures = []
+    for width in PHONES:
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        held = []
+        page.route("**/api/pipeline*/**events", lambda route: held.append(route))
+        page.goto(f"{base}/pipeline/selftest")
+        page.wait_for_selector("body[data-started] main .empty")
+        page.wait_for_timeout(300)
+        main = page.inner_text("main")
+        if main != "Loading…":
+            failures.append(f"{width}px: main says {main!r}")
+        if page.locator(".grid").count():
+            failures.append(f"{width}px: an empty grid shows")
+        if not held:
+            failures.append(f"{width}px: the snapshot was not held, so this checks nothing")
+        for route in held:
+            route.abort()
+        page.close()
+    assert not failures, "\n".join(failures)
+
+
+# Anything shown past the window's right edge (or the header path's, which clips), cut off within
+# itself, or the page scrolling sideways. The grid's names and the charts have checks of their own.
+MISFITS = """() => {
+    const misfits = [];
+    const width = document.documentElement.clientWidth;
+    if (document.documentElement.scrollWidth > width) {
+        misfits.push(`the page is ${document.documentElement.scrollWidth}px wide in ${width}px`);
+    }
+    const context = document.querySelector('header .context')?.getBoundingClientRect();
+    for (const e of document.querySelectorAll('header *, main *, nav.tabs *')) {
+        if (!e.textContent.trim() || !e.checkVisibility() || e.closest('svg, .grid thead, .view')) continue;
+        const box = e.getBoundingClientRect();
+        if (box.width === 0) continue;
+        const what = `${e.tagName.toLowerCase()}.${e.className} ${JSON.stringify(e.textContent.slice(0, 40))}`;
+        const edge = e.closest('header .context') ? context.right : width;
+        if (box.right > edge + 0.5) misfits.push(`${what} reaches ${box.right}px, past ${edge}px`);
+        if (e.scrollWidth > e.clientWidth + 0.5 && getComputedStyle(e).display !== 'inline') {
+            misfits.push(`${what} is cut off: ${e.scrollWidth}px in ${e.clientWidth}px`);
+        }
+    }
+    return misfits;
+}"""
+
+
+def no_page_is_cut_off_on_a_phone(browser, base):
+    pages = [
+        ("/pipeline/selftest", ".grid tbody td.cell a"),
+        (f"/pipeline/selftest?run={RUN}", ".results"),
+        (f"/pipeline/selftest?run={UNDER_WAY}", ".results"),
+        (f"/task/{FINISHED}", ".artifacts"),
+        ("/workers", "main .empty"),
+        ("/settings", "form.settings"),
+        ("/users", "form.add"),
+        ("/login", "form.login"),
+    ]
+    failures = []
+    for width in PHONES:
+        for touch in (False, True):
+            context = browser.new_context(
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
+            )
+            page = context.new_page()
+            for path, ready in pages:
+                settle(page, f"{base}{path}", ready)
+                where = f"{width}px{' touch' if touch else ''} {path}"
+                failures += [f"{where}: {m}" for m in page.evaluate(MISFITS)]
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
 def main():
     if shell.dist_stale():
         raise SystemExit(
@@ -765,6 +954,10 @@ def main():
                 (task_rows_lay_out_alike, browser),
                 (views_leave_no_gap, browser),
                 (task_page_fits_a_phone, browser),
+                (failures_stand_out_on_a_phone, browser),
+                (buttons_sit_beside_the_icons_where_they_fit, browser),
+                (loading_says_so_until_the_runs_arrive, browser),
+                (no_page_is_cut_off_on_a_phone, browser),
             ]
             for test, engine in tests:
                 try:

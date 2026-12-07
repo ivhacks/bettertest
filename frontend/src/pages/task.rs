@@ -120,7 +120,7 @@ impl Component for TaskPage {
                     view::log(&snapshot.lines),
                 )
             }
-            None => (html! {}, html! {}, html! {}, html! {}, html! {}),
+            None => (html! {}, html! {}, html! {}, html! {}, view::loading()),
         };
         html! {
             <>

@@ -102,7 +102,7 @@ export function plot(element, figure) {
                 paper_bgcolor: clear,
                 plot_bgcolor: clear,
                 // Not pass green or fail red: a series in either would read as an outcome.
-                colorway: [color("--highlight"), "#ffb700", color("--muted"), color("--text")],
+                colorway: ["#ff6e00", "#ffb700", color("--muted"), color("--text")],
                 margin: { l: 16, r: 16, t: 16, b: 16 },
                 // Category labels as far apart as numeric ones, flat or upright: slanted, long ones
                 // run into each other. Left to itself Plotly labels every category, 20px apart.

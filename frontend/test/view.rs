@@ -204,14 +204,14 @@ fn names_lie_as_flat_as_they_can() {
         label_layout(&[100.0, 100.0], &[60.0, 90.0], 24.0, 0.5),
         Tilt::default()
     );
-    // One does not: all tilt, by the angle that puts neighbours a line and a margin apart across,
-    // 32px over 100.
+    // One does not: all tilt, by the angle that leaves neighbours half a line clear across, 36px
+    // over 100.
     let tilt = label_layout(&[100.0, 100.0, 300.0], &[60.0, 150.0, 10.0], 24.0, 0.5);
-    assert!((tilt.angle - 18.7).abs() < 0.1, "{}", tilt.angle);
-    assert_eq!(tilt.height, 75.0);
+    assert!((tilt.angle - 21.1).abs() < 0.1, "{}", tilt.angle);
+    assert_eq!(tilt.height, 81.0);
     // The narrowest column sets the angle for all of them.
     let narrow = label_layout(&[100.0, 50.0, 300.0], &[60.0, 150.0, 10.0], 24.0, 0.5);
-    assert!((narrow.angle - 39.8).abs() < 0.1, "{}", narrow.angle);
+    assert!((narrow.angle - 46.1).abs() < 0.1, "{}", narrow.angle);
     // Columns narrower than the spacing stand the names upright.
     let upright = label_layout(&[20.0], &[150.0], 24.0, 0.5);
     assert_eq!(upright.angle, 90.0);
@@ -226,7 +226,7 @@ fn names_lie_as_flat_as_they_can() {
     assert!((start.angle - 36.9).abs() < 0.1, "{}", start.angle);
     // A dense stage's hidden names neither tilt the others nor need room, but leave theirs.
     let hidden = label_layout(&[100.0, 10.0, 300.0], &[150.0, 0.0, 10.0], 24.0, 0.5);
-    assert!((hidden.angle - 18.7).abs() < 0.1, "{}", hidden.angle);
+    assert!((hidden.angle - 21.1).abs() < 0.1, "{}", hidden.angle);
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn task_page_names_the_worker() {
     assert_eq!(
         to_html(&task_facts(&task, 1_042_500)),
         concat!(
-            r#"<span title="worker http://worker-a:7358" class="worker">on worker-a:7358</span>"#,
+            r#"<span class="worker">on worker-a:7358</span>"#,
             r#"<span class="runtime">42s</span>"#,
         )
     );
@@ -333,7 +333,7 @@ fn finished_tasks_keep_their_runtime() {
     assert_eq!(
         to_html(&task_facts(&compile, 9_000_000)),
         concat!(
-            r#"<span title="worker http://worker:7358" class="worker">on worker:7358</span>"#,
+            r#"<span class="worker">on worker:7358</span>"#,
             r#"<span class="runtime">1m 23s</span>"#,
         )
     );
@@ -676,8 +676,8 @@ fn workers_show_what_runs_where() {
     assert_eq!(
         to_html(&super::workers(&workers, 1_083_000, &Callback::noop())),
         concat!(
-            r#"<table class="workers"><thead><tr><th>worker</th><th>host</th><th>arch</th><th>labels</th>"#,
-            r#"<th>version</th><th>busy</th><th>for</th><th>running</th><th></th></tr></thead><tbody>"#,
+            r#"<table class="workers"><thead><tr><th>Worker</th><th>Host</th><th>Arch</th><th>Labels</th>"#,
+            r#"<th>Version</th><th>Busy</th><th>For</th><th>Running</th><th></th></tr></thead><tbody>"#,
             r#"<tr class="down"><td class="url">http://worker-b:7358</td>"#,
             r#"<td colspan="5" class="problem">could not reach http://worker-b:7358/events</td>"#,
             r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td><button class="small">Forget</button></td></tr>"#,
@@ -689,7 +689,7 @@ fn workers_show_what_runs_where() {
     );
     assert_eq!(
         to_html(&super::workers(&[], 0, &Callback::noop())),
-        r#"<p class="empty">No workers yet. A pipedef that names one adds it, or New Worker does.</p>"#
+        r#"<p class="empty">No workers yet. A pipedef that names one adds it.</p>"#
     );
 }
 
@@ -923,6 +923,12 @@ fn not_recent_names_the_run() {
         to_html(&not_recent("6dfde7")),
         r#"<pre class="notice">run 6dfde7 is not one of the 50 newest</pre>"#
     );
+}
+
+/// Until its data arrives, a page says so in words: no skeleton, no spinner.
+#[test]
+fn loading_says_so() {
+    assert_eq!(to_html(&loading()), r#"<p class="empty">Loading…</p>"#);
 }
 
 #[test]

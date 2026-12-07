@@ -84,7 +84,7 @@ impl Component for SettingsPage {
                 self.settings = Some(settings);
                 self.notice = None;
                 self.saved = Some(format!(
-                    "Saved. Deleted the logs of {} tasks and the artifacts of {} just now.",
+                    "Saved. Deleted the logs of {} tasks and the artifacts of {}.",
                     swept.logs, swept.artifacts
                 ));
             }
