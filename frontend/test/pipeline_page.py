@@ -13,7 +13,7 @@ and a dozen tabs:
 - once the page has loaded every pipeline behind the first, a tab paints its pipeline in the next
   frame and fetches nothing;
 - switching tabs, and going back and forward, never paints an intermediate frame: the grid does
-  not empty, no skeleton appears, and the other pipeline is not shown half-drawn. The first
+  not empty, "Loading…" never shows, and the other pipeline is not shown half-drawn. The first
   switch is to a pipeline the stand-in holds back, so the wait is real. Chromium (on a CPU slowed
   20 times) and WebKit, at 390 and 1280.
 
@@ -524,7 +524,7 @@ WATCH = r"""(target) => {
         return {
             why,
             t: Math.round(performance.now() - state.t0),
-            skel: !!document.querySelector(".frame-skel"),
+            loading: [...document.querySelectorAll("main .empty")].some(visible),
             visibleGrids: grids.length,
             stages: grid ? [...grid.querySelectorAll("th.stage span")].map((e) => e.textContent) : [],
             tasks: grid ? [...grid.querySelectorAll("th.task span")].map((e) => e.textContent) : [],
@@ -564,7 +564,7 @@ WATCH = r"""(target) => {
 def matches(sample, ident):
     box = sample["grid"]
     return (
-        not sample["skel"]
+        not sample["loading"]
         and sample["visibleGrids"] == 1
         and sample["current"] == ident["current"]
         and sample["tabs"] == ident["tabs"]
@@ -590,7 +590,7 @@ def summarize(sample):
         f"t={sample['t']} {sample['why']} current={sample['current']!r} "
         f"stages={sample['stages']} tasks={sample['tasks']} "
         f"rows={sample['rows']} cells={sample['cells']} tabs={sample['tabs']} "
-        f"grids={sample['visibleGrids']} skel={sample['skel']} "
+        f"grids={sample['visibleGrids']} loading={sample['loading']} "
         f"header={sample['header']} grid={sample['grid']}"
     )
 
@@ -608,8 +608,8 @@ def assert_no_flicker(samples, before, after, action_at, waits):
             continue
         which = "before" if matches(sample, before) else "after" if matches(sample, after) else None
         problems = []
-        if sample["skel"]:
-            problems.append("skeleton is showing")
+        if sample["loading"]:
+            problems.append("Loading… is showing")
         if which is None:
             problems.append("not a complete pipeline")
         elif which == "before" and seen_after:

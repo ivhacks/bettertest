@@ -33,7 +33,7 @@ impl SettingsPage {
             ctx.link(),
             Request::get("/api/settings").build(),
             SettingsMsg::Loaded,
-            |e| SettingsMsg::Notice(format!("could not load them: {e}")),
+            |e| SettingsMsg::Notice(format!("could not load settings: {e}")),
         );
         load(
             ctx.link(),
@@ -84,7 +84,7 @@ impl Component for SettingsPage {
                 self.settings = Some(settings);
                 self.notice = None;
                 self.saved = Some(format!(
-                    "Saved. Deleted the logs of {} tasks and the artifacts of {} just now.",
+                    "Saved. Deleted the logs of {} tasks and the artifacts of {}.",
                     swept.logs, swept.artifacts
                 ));
             }
@@ -94,13 +94,16 @@ impl Component for SettingsPage {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let onsubmit = submit(ctx.link(), || SettingsMsg::Save);
-        let form = (self.settings.as_ref())
-            .map(|settings| view::settings(settings, &self.artifacts, &self.logs, onsubmit));
+        let form = match &self.settings {
+            Some(settings) => view::settings(settings, &self.artifacts, &self.logs, onsubmit),
+            None if self.notice.is_none() => view::loading(),
+            None => html! {},
+        };
         let saved = (self.saved.iter()).map(|text| html! { <p class="saved">{ text }</p> });
         html! {
             <>
                 { top(html! {}, html! {}, &self.notice) }
-                <main>{ for form }{ for saved }{ for self.https.as_ref().map(view::https) }</main>
+                <main>{ form }{ for saved }{ for self.https.as_ref().map(view::https) }</main>
             </>
         }
     }

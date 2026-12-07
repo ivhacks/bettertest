@@ -477,7 +477,7 @@ pub(super) async fn cancel_run(
     let (me, _) = who(&boss, &headers, Some(&peer))?;
     let reason = match me.logged_in {
         true => format!("cancelled by {}", me.name),
-        false => "cancelled from the web ui".to_string(),
+        false => "cancelled".to_string(),
     };
     match lock(&boss.going).get_mut(&id) {
         Some(going) => {

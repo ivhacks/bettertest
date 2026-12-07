@@ -101,8 +101,8 @@ export function plot(element, figure) {
                 font: text,
                 paper_bgcolor: clear,
                 plot_bgcolor: clear,
-                // Not pass green or fail red: a series in either would read as an outcome.
-                colorway: [color("--highlight"), "#ffb700", color("--muted"), color("--text")],
+                // Not green, red or orange: a series in one would read as a task's state.
+                colorway: [color("--text"), "#ffb700", color("--muted")],
                 margin: { l: 16, r: 16, t: 16, b: 16 },
                 // Category labels as far apart as numeric ones, flat or upright: slanted, long ones
                 // run into each other. Left to itself Plotly labels every category, 20px apart.
@@ -325,7 +325,7 @@ impl Component for App {
             .map(|url| {
                 let shown = *url == self.url;
                 let page = page(url, shown)
-                    .unwrap_or_else(|| html! { <pre class="notice">{ "not found" }</pre> });
+                    .unwrap_or_else(|| html! { <pre class="notice">{ "Not found" }</pre> });
                 html! { <div class="page" key={kind(url).to_string()} hidden={!shown}>{ page }</div> }
             })
             .collect();

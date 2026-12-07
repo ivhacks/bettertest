@@ -6,19 +6,32 @@ down, in one unbroken run through the target, a tap lands on it. So padding and 
 count, and a neighbour drawn over it does not. A grid cell's column can be narrower than a finger
 (there is no room for more tasks across a phone without scrolling sideways), so a cell's hit area
 is 44px tall and its whole column wide, gap included, and 44px wide wherever the column is. Its
-color fills at least 32px of that height, so the cell reads as something to tap.
+color fills at least 32px of that height, so the cell reads as something to tap. A failed cell
+takes taps 44px across, over its neighbours, whose taps there are its.
 
 The boss is shell.py's stand-in, with pipeline_page.py's pipeline of 41 stages beside shell.py's
-one-task pipelines. Like shell.py, it runs in Playwright's image (see shell_nav.rs).
+one-task pipelines, a worker up and one down, and a user with a certificate and a passkey. Like shell.py, it runs in Playwright's image (see shell_nav.rs).
 """
 
+import json
 import sys
 
 import pipeline_page
+import run_page
 import shell
 
 WIDTHS = [320, 390]
 FINGER = 44
+USER = {
+    "id": 1,
+    "name": "alice",
+    "role": "write",
+    "builtin": False,
+    "passwords": 1,
+    "tokens": 2,
+    "certs": [{"id": 7, "label": "alice-1", "expires": "2028-12-07"}],
+    "keys": [{"id": 8, "label": "YubiKey 5"}],
+}
 # How tall a grid cell's color stands on a phone: readable, and plainly the thing to tap.
 COLOR = 32
 
@@ -30,6 +43,12 @@ HIT_AREAS = """(finger) => {
         const shown = target.getBoundingClientRect();
         if (!shown.width || !shown.height || getComputedStyle(target).visibility === 'hidden') continue;
         const cell = target.closest('.grid td');
+        // A failed cell takes the taps 22px either side of its middle, over the cells there.
+        const failed = cell && cell.parentElement.querySelector('td.cell.fail');
+        if (failed && failed !== cell) {
+            const [a, b] = [failed, cell].map(c => c.getBoundingClientRect()).map(r => r.left + r.width / 2);
+            if (Math.abs(a - b) < finger / 2) continue;
+        }
         let box = (cell || target).getBoundingClientRect();
         // main scrolls under the header and above the tabs.
         const view = target.closest('main')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight};
@@ -88,9 +107,9 @@ def pages():
         (f"/pipeline/app?run={shell.RUN}", ".results"),
         (f"/pipeline/many_stages?run={many}", ".results"),
         (f"/task/{task}", ".log"),
-        ("/workers", "main"),
+        ("/workers", "table.workers button"),
         ("/settings", "input"),
-        ("/users", "main"),
+        ("/users", "table.users .cert button"),
         ("/login", "input"),
     ]
 
@@ -163,6 +182,9 @@ def main():
             "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
         )
     shell.PIPELINES["many_stages"] = shell.snapshot(pipeline_page.body())
+    # Rows, so their buttons are measured too: Forget on each worker, a user's on theirs.
+    shell.WORKERS = shell.snapshot(run_page.WORKERS)
+    shell.USERS = json.dumps([shell.LOGGED_OUT, USER]).encode()
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 

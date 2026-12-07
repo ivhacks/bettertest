@@ -107,7 +107,7 @@ impl Component for TaskPage {
                     _ => view::restart_buttons(
                         &snapshot.run,
                         &snapshot.stage,
-                        &snapshot.task.name,
+                        &snapshot.task,
                         &ctx.link().callback(TaskMsg::Restart),
                     ),
                 };
@@ -120,7 +120,7 @@ impl Component for TaskPage {
                     view::log(&snapshot.lines),
                 )
             }
-            None => (html! {}, html! {}, html! {}, html! {}, html! {}),
+            None => (html! {}, html! {}, html! {}, html! {}, view::loading()),
         };
         html! {
             <>

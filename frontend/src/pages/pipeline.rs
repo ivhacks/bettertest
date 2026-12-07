@@ -222,7 +222,7 @@ impl Component for PipelinePage {
         let tabs = shown.map(|snapshot| view::tabs(&snapshot.pipelines, &snapshot.name));
         let mut crumbs = html! {};
         let body = match (shown, &self.run) {
-            (None, _) => html! {},
+            (None, _) => view::loading(),
             (Some(snapshot), Some(id)) => {
                 match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
                     Some(run) => {

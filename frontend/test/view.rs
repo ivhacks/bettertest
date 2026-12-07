@@ -204,14 +204,14 @@ fn names_lie_as_flat_as_they_can() {
         label_layout(&[100.0, 100.0], &[60.0, 90.0], 24.0, 0.5),
         Tilt::default()
     );
-    // One does not: all tilt, by the angle that puts neighbours a line and a margin apart across,
-    // 32px over 100.
+    // One does not: all tilt, by the angle that leaves neighbours half a line clear across, 36px
+    // over 100.
     let tilt = label_layout(&[100.0, 100.0, 300.0], &[60.0, 150.0, 10.0], 24.0, 0.5);
-    assert!((tilt.angle - 18.7).abs() < 0.1, "{}", tilt.angle);
-    assert_eq!(tilt.height, 75.0);
+    assert!((tilt.angle - 21.1).abs() < 0.1, "{}", tilt.angle);
+    assert_eq!(tilt.height, 81.0);
     // The narrowest column sets the angle for all of them.
     let narrow = label_layout(&[100.0, 50.0, 300.0], &[60.0, 150.0, 10.0], 24.0, 0.5);
-    assert!((narrow.angle - 39.8).abs() < 0.1, "{}", narrow.angle);
+    assert!((narrow.angle - 46.1).abs() < 0.1, "{}", narrow.angle);
     // Columns narrower than the spacing stand the names upright.
     let upright = label_layout(&[20.0], &[150.0], 24.0, 0.5);
     assert_eq!(upright.angle, 90.0);
@@ -226,7 +226,7 @@ fn names_lie_as_flat_as_they_can() {
     assert!((start.angle - 36.9).abs() < 0.1, "{}", start.angle);
     // A dense stage's hidden names neither tilt the others nor need room, but leave theirs.
     let hidden = label_layout(&[100.0, 10.0, 300.0], &[150.0, 0.0, 10.0], 24.0, 0.5);
-    assert!((hidden.angle - 18.7).abs() < 0.1, "{}", hidden.angle);
+    assert!((hidden.angle - 21.1).abs() < 0.1, "{}", hidden.angle);
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn task_page_names_the_worker() {
     assert_eq!(
         to_html(&task_facts(&task, 1_042_500)),
         concat!(
-            r#"<span title="worker http://worker-a:7358" class="worker">on worker-a:7358</span>"#,
+            r#"<span class="worker">on worker-a:7358</span>"#,
             r#"<span class="runtime">42s</span>"#,
         )
     );
@@ -333,7 +333,7 @@ fn finished_tasks_keep_their_runtime() {
     assert_eq!(
         to_html(&task_facts(&compile, 9_000_000)),
         concat!(
-            r#"<span title="worker http://worker:7358" class="worker">on worker:7358</span>"#,
+            r#"<span class="worker">on worker:7358</span>"#,
             r#"<span class="runtime">1m 23s</span>"#,
         )
     );
@@ -438,22 +438,32 @@ fn stages_after_a_failure_only_restart_the_run() {
         ],
         commit: None,
     };
-    let all =
-        "<button>Restart Task</button><button>Restart Stage</button><button>Restart Run</button>";
-    // The stage that failed, and the ones before it, can restart from there.
+    let restart = |stage: usize, t: usize| {
+        let task = &run.stages[stage].tasks[t];
+        to_html(&restart_buttons(
+            &run,
+            &run.stages[stage].name,
+            task,
+            &Callback::noop(),
+        ))
+    };
+    let group = |buttons: &str| {
+        format!(
+            r#"<span role="group" aria-label="Restart" class="restart">Restart{buttons}</span>"#
+        )
+    };
+    // The stage that failed, and the ones before it, can restart from there. A failed task's own
+    // restart is the one to press.
     assert_eq!(
-        to_html(&restart_buttons(&run, "Build", "unit", &Callback::noop())),
-        all
+        restart(0, 0),
+        group("<button>Task</button><button>Stage</button><button>Run</button>")
     );
     assert_eq!(
-        to_html(&restart_buttons(&run, "Test", "unit", &Callback::noop())),
-        all
+        restart(1, 1),
+        group(r#"<button class="primary">Task</button><button>Stage</button><button>Run</button>"#)
     );
     // Deploy never ran.
-    assert_eq!(
-        to_html(&restart_buttons(&run, "Deploy", "unit", &Callback::noop())),
-        "<button>Restart Run</button>"
-    );
+    assert_eq!(restart(2, 0), group("<button>Run</button>"));
 }
 
 #[test]
@@ -509,7 +519,7 @@ fn carried_over_tasks_say_where_from() {
         concat!(
             r#"<p class="note">Carried over from run "#,
             r#"<a href="/task/00000000-0000-0000-0000-000000000004">6dfde7</a>"#,
-            r#", not started again.</p>"#,
+            r#".</p>"#,
         )
     );
 }
@@ -575,9 +585,9 @@ fn settings_show_days_or_forever() {
         )),
         concat!(
             r#"<form class="settings">"#,
-            r#"<label>Keep task artifacts for <input type="number" min="1" max="36500" placeholder="forever" value="30"></input> days</label>"#,
-            r#"<label>Keep task logs for <input type="number" min="1" max="36500" placeholder="forever" value=""></input> days</label>"#,
-            r#"<p class="hint">Counted from when each task ends. Empty keeps them forever. The boss deletes what is past its days once an hour, and as soon as you save.</p>"#,
+            r#"<label>Keep artifacts for <input type="number" min="1" max="36500" placeholder="forever" value="30"></input> days</label>"#,
+            r#"<label>Keep logs for <input type="number" min="1" max="36500" placeholder="forever" value=""></input> days</label>"#,
+            r#"<p class="hint">Counted from when each task ends.</p>"#,
             r#"<button type="submit" class="primary">Save</button></form>"#,
         )
     );
@@ -676,8 +686,8 @@ fn workers_show_what_runs_where() {
     assert_eq!(
         to_html(&super::workers(&workers, 1_083_000, &Callback::noop())),
         concat!(
-            r#"<table class="workers"><thead><tr><th>worker</th><th>host</th><th>arch</th><th>labels</th>"#,
-            r#"<th>version</th><th>busy</th><th>for</th><th>running</th><th></th></tr></thead><tbody>"#,
+            r#"<table class="workers"><thead><tr><th>Worker</th><th>Host</th><th>Arch</th><th>Labels</th>"#,
+            r#"<th>Version</th><th>Busy</th><th>For</th><th>Running</th><th></th></tr></thead><tbody>"#,
             r#"<tr class="down"><td class="url">http://worker-b:7358</td>"#,
             r#"<td colspan="5" class="problem">could not reach http://worker-b:7358/events</td>"#,
             r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td><button class="small">Forget</button></td></tr>"#,
@@ -689,7 +699,7 @@ fn workers_show_what_runs_where() {
     );
     assert_eq!(
         to_html(&super::workers(&[], 0, &Callback::noop())),
-        r#"<p class="empty">No workers yet. A pipedef that names one adds it, or New Worker does.</p>"#
+        r#"<p class="empty">No workers yet. A pipedef that names one adds it.</p>"#
     );
 }
 
@@ -925,6 +935,12 @@ fn not_recent_names_the_run() {
     );
 }
 
+/// Until its data arrives, a page says so in words: no skeleton, no spinner.
+#[test]
+fn loading_says_so() {
+    assert_eq!(to_html(&loading()), r#"<p class="empty">Loading…</p>"#);
+}
+
 #[test]
 fn results_put_failures_first_then_the_slowest() {
     let task = |n: u128, name: &str, state, seconds: u64, tests: Option<(u64, u64)>| TaskRun {
@@ -1080,7 +1096,7 @@ fn a_running_run_can_be_cancelled_from_its_id() {
     let cancel = Callback::from(move |id: String| heard.borrow_mut().push(id));
     let link = r#"<a href="/pipeline/sqlite?run=abcdef00-0000-0000-0000-000000000000">abcdef</a>"#;
     let button = concat!(
-        r#"<button title="Cancel this run: every task, now" aria-label="Cancel run" class="cancel">"#,
+        r#"<button title="Cancel Run" class="cancel">"#,
         r#"<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8"></path></svg></button>"#,
     );
     // On the run's own page its state follows its id in the run's crumb, before the commit.

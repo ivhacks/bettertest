@@ -54,6 +54,11 @@ fn icon(name: &str, href: Option<&str>, shapes: Html) -> Html {
     }
 }
 
+/// Until a page's data arrives.
+pub fn loading() -> Html {
+    html! { <p class="empty">{ "Loading…" }</p> }
+}
+
 pub fn notice(text: &Option<String>) -> Html {
     html! { { for text.iter().map(|text| html! { <pre class="notice">{ text }</pre> }) } }
 }
@@ -105,8 +110,8 @@ pub fn stage_weight(tasks: usize) -> f64 {
 
 /// How names `labels` px long lie, each centered on a column `columns` px wide, with lines `line`
 /// px tall; a hidden name is 0 long. Flat when every name fits its column. Otherwise
-/// every name tilts by the one angle that keeps them as flat as possible while neighbours stay a
-/// line and a margin apart across, so they never run together, and none reaches past the grid's
+/// every name tilts by the one angle that keeps them as flat as possible while neighbours keep half
+/// a line clear between them across, so they never run together, and none reaches past the grid's
 /// right edge. A tilted name rises from `from` across its column: 0.5 its middle, 0 its start.
 pub fn label_layout(columns: &[f64], labels: &[f64], line: f64, from: f64) -> Tilt {
     // Room on either side of a name, so neighbours never touch.
@@ -117,7 +122,7 @@ pub fn label_layout(columns: &[f64], labels: &[f64], line: f64, from: f64) -> Ti
     }
     let narrowest = shown().map(|(c, _)| *c).fold(f64::INFINITY, f64::min);
     // Neighbouring names are parallel, one column apart: `narrowest * sin(angle)` apart across.
-    let mut angle = ((line + MARGIN) / narrowest).clamp(0.0, 1.0).asin();
+    let mut angle = (1.5 * line / narrowest).clamp(0.0, 1.0).asin();
     // A name rises to the right, `label * cos(angle)` across.
     let mut room = -MARGIN / 2.0;
     for (column, label) in columns.iter().zip(labels).rev() {
@@ -303,7 +308,7 @@ pub fn run_crumbs(run: &Run, cancel: &Callback<String>, own: bool) -> Html {
             <a href={format!("/pipeline/{}", run.pipeline)}>{ &run.pipeline }</a>
             <span class="run">
                 if run.state == RunState::Running {
-                    <button class="cancel" title="Cancel this run: every task, now" aria-label="Cancel run"
+                    <button class="cancel" title="Cancel Run"
                         onclick={cancel.reform(move |_| id.to_string())}>
                         <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8" /></svg>
                     </button>
@@ -438,7 +443,7 @@ pub fn task_facts(task: &TaskRun, now: u64) -> Html {
             .strip_prefix("http://")
             .or_else(|| worker.strip_prefix("https://"))
             .unwrap_or(worker);
-        html! { <span class="worker" title={format!("worker {worker}")}>{ "on " }{ host }</span> }
+        html! { <span class="worker">{ "on " }{ host }</span> }
     });
     let runtime = task
         .runtime(now)
@@ -446,24 +451,26 @@ pub fn task_facts(task: &TaskRun, now: u64) -> Html {
     html! { <>{ for worker }{ for runtime }</> }
 }
 
-/// The restart buttons for task `task` of `run` in `stage`, from the task page. Each restarts that
-/// much of the run, and every stage after it: `restart` gets the request's path. A stage after one
-/// that failed never ran, so there is nothing to restart from it: only the whole run.
-pub fn restart_buttons(run: &Run, stage: &str, task: &str, restart: &Callback<String>) -> Html {
+/// The restart buttons for task `task` of `run` in `stage`, from the task page, under one label.
+/// Each restarts that much of the run, and every stage after it: `restart` gets the request's path.
+/// A failed task's own is the one to press. A stage after one that failed never ran, so there is
+/// nothing to restart from it: only the whole run.
+pub fn restart_buttons(run: &Run, stage: &str, task: &TaskRun, restart: &Callback<String>) -> Html {
     let whole = format!("/api/restart/{}", run.id);
     let from_stage = format!("{whole}/{stage}");
-    let button = |url: String, label: &str| {
+    let button = |url: String, label: &str, primary: bool| {
         let onclick = restart.reform(move |_| url.clone());
-        html! { <button {onclick}>{ label }</button> }
+        html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
     };
     html! {
-        <>
+        <span class="restart" role="group" aria-label="Restart">
+            { "Restart" }
             if run.passed_before(stage) {
-                { button(format!("{from_stage}/{task}"), "Restart Task") }
-                { button(from_stage, "Restart Stage") }
+                { button(format!("{from_stage}/{}", task.name), "Task", task.state == TaskState::Fail) }
+                { button(from_stage, "Stage", false) }
             }
-            { button(whole, "Restart Run") }
-        </>
+            { button(whole, "Run", false) }
+        </span>
     }
 }
 
@@ -475,7 +482,7 @@ pub fn carried(snapshot: &TaskSnapshot) -> Html {
     html! {
         <p class="note">
             { "Carried over from run " }<a href={format!("/task/{task}")}>{ short_id(run) }</a>
-            { ", not started again." }
+            { "." }
         </p>
     }
 }
@@ -509,17 +516,17 @@ pub fn settings(
     html! {
         <form class="settings" {onsubmit}>
             <label>
-                { "Keep task artifacts for " }
+                { "Keep artifacts for " }
                 <input ref={artifacts} type="number" min="1" max="36500" placeholder="forever" value={days(settings.artifact_days)} />
                 { " days" }
             </label>
             <label>
-                { "Keep task logs for " }
+                { "Keep logs for " }
                 <input ref={logs} type="number" min="1" max="36500" placeholder="forever" value={days(settings.log_days)} />
                 { " days" }
             </label>
             <p class="hint">
-                { "Counted from when each task ends. Empty keeps them forever. The boss deletes what is past its days once an hour, and as soon as you save." }
+                { "Counted from when each task ends." }
             </p>
             <button class="primary" type="submit">{ "Save" }</button>
         </form>
@@ -702,13 +709,13 @@ pub fn artifacts(task: &TaskRun, artifacts: &[Artifact]) -> Html {
 pub fn workers(workers: &[Worker], now: u64, forget: &Callback<String>) -> Html {
     if workers.is_empty() {
         return html! {
-            <p class="empty">{ "No workers yet. A pipedef that names one adds it, or New Worker does." }</p>
+            <p class="empty">{ "No workers yet. A pipedef that names one adds it." }</p>
         };
     }
     html! {
         <table class="workers">
             <thead>
-                <tr><th>{ "worker" }</th><th>{ "host" }</th><th>{ "arch" }</th><th>{ "labels" }</th><th>{ "version" }</th><th>{ "busy" }</th><th>{ "for" }</th><th>{ "running" }</th><th></th></tr>
+                <tr><th>{ "Worker" }</th><th>{ "Host" }</th><th>{ "Arch" }</th><th>{ "Labels" }</th><th>{ "Version" }</th><th>{ "Busy" }</th><th>{ "For" }</th><th>{ "Running" }</th><th></th></tr>
             </thead>
             <tbody>
                 { for workers.iter().map(|w| worker_row(w, now, forget)) }

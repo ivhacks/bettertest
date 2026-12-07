@@ -1742,10 +1742,7 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
     );
     let log = log_text(&boss, once);
     assert_eq!(log.first().map(String::as_str), Some("first try"));
-    assert!(
-        log.iter().any(|l| l.contains("cancelled from the web ui")),
-        "{log:?}"
-    );
+    assert!(log.iter().any(|l| l == "cancelled"), "{log:?}");
 
     let again = cancel(run.id.to_string()).await.unwrap_err();
     assert_eq!(again, conflict(format!("run {} is not running", run.id)));
