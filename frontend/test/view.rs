@@ -438,22 +438,25 @@ fn stages_after_a_failure_only_restart_the_run() {
         ],
         commit: None,
     };
-    let all =
-        "<button>Restart Task</button><button>Restart Stage</button><button>Restart Run</button>";
-    // The stage that failed, and the ones before it, can restart from there.
+    let restart = |stage: usize, t: usize| {
+        let task = &run.stages[stage].tasks[t];
+        to_html(&restart_buttons(&run, &run.stages[stage].name, task, &Callback::noop()))
+    };
+    let group = |buttons: &str| {
+        format!(r#"<span role="group" aria-label="Restart" class="restart">Restart{buttons}</span>"#)
+    };
+    // The stage that failed, and the ones before it, can restart from there. A failed task's own
+    // restart is the one to press.
     assert_eq!(
-        to_html(&restart_buttons(&run, "Build", "unit", &Callback::noop())),
-        all
+        restart(0, 0),
+        group("<button>Task</button><button>Stage</button><button>Run</button>")
     );
     assert_eq!(
-        to_html(&restart_buttons(&run, "Test", "unit", &Callback::noop())),
-        all
+        restart(1, 1),
+        group(r#"<button class="primary">Task</button><button>Stage</button><button>Run</button>"#)
     );
     // Deploy never ran.
-    assert_eq!(
-        to_html(&restart_buttons(&run, "Deploy", "unit", &Callback::noop())),
-        "<button>Restart Run</button>"
-    );
+    assert_eq!(restart(2, 0), group("<button>Run</button>"));
 }
 
 #[test]
@@ -575,9 +578,9 @@ fn settings_show_days_or_forever() {
         )),
         concat!(
             r#"<form class="settings">"#,
-            r#"<label>Keep task artifacts for <input type="number" min="1" max="36500" placeholder="forever" value="30"></input> days</label>"#,
-            r#"<label>Keep task logs for <input type="number" min="1" max="36500" placeholder="forever" value=""></input> days</label>"#,
-            r#"<p class="hint">Counted from when each task ends. Empty keeps them forever. The boss deletes what is past its days once an hour, and as soon as you save.</p>"#,
+            r#"<label>Keep artifacts for <input type="number" min="1" max="36500" placeholder="forever" value="30"></input> days</label>"#,
+            r#"<label>Keep logs for <input type="number" min="1" max="36500" placeholder="forever" value=""></input> days</label>"#,
+            r#"<p class="hint">Counted from when each task ends.</p>"#,
             r#"<button type="submit" class="primary">Save</button></form>"#,
         )
     );

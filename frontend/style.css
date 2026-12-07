@@ -466,6 +466,14 @@ button.cancel svg {
 
 /* Task logs */
 
+/* Its label, then how much of the run to restart: one line, set apart from the facts by the label. */
+.restart {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--muted);
+}
+
 header .worker,
 header .runtime {
     color: var(--muted);
@@ -725,7 +733,7 @@ input:focus {
 
 /* Room for "forever", the placeholder, beside the number input's arrows. */
 .settings input {
-    width: 130px;
+    width: 110px;
 }
 
 .hint,
@@ -784,10 +792,13 @@ select {
 }
 
 /* Phones. The mark goes, since the Pipelines icon goes home too. A page's path takes a line of its
-   own below the icons; a button alone stays beside them, down to where it no longer fits. */
+   own; a button alone stays beside the icons where it fits. Either way a line that wraps goes below
+   the icons, which stay put. */
 @media (max-width: 640px) {
     header {
-        flex-wrap: wrap;
+        flex-wrap: wrap-reverse;
+        gap: 10px 4px;
+        padding-right: 6px;
     }
 
     header .home {
@@ -795,8 +806,13 @@ select {
     }
 
     header .context:has(> :not(.actions)) {
-        order: 1;
         flex-basis: 100%;
+    }
+
+    /* The labels' width, so New Run fits beside the icons at 320px. */
+    header .actions button {
+        padding: 0 10px;
+        font-stretch: 62%;
     }
 
     :is(.workers, .users, .results),
@@ -867,13 +883,6 @@ select {
 
     button.cancel:active::before {
         background: #ffffff;
-    }
-}
-
-@media (max-width: 389px) {
-    header .context {
-        order: 1;
-        flex-basis: 100%;
     }
 }
 

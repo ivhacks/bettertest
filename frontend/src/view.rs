@@ -451,24 +451,26 @@ pub fn task_facts(task: &TaskRun, now: u64) -> Html {
     html! { <>{ for worker }{ for runtime }</> }
 }
 
-/// The restart buttons for task `task` of `run` in `stage`, from the task page. Each restarts that
-/// much of the run, and every stage after it: `restart` gets the request's path. A stage after one
-/// that failed never ran, so there is nothing to restart from it: only the whole run.
-pub fn restart_buttons(run: &Run, stage: &str, task: &str, restart: &Callback<String>) -> Html {
+/// The restart buttons for task `task` of `run` in `stage`, from the task page, under one label.
+/// Each restarts that much of the run, and every stage after it: `restart` gets the request's path.
+/// A failed task's own is the one to press. A stage after one that failed never ran, so there is
+/// nothing to restart from it: only the whole run.
+pub fn restart_buttons(run: &Run, stage: &str, task: &TaskRun, restart: &Callback<String>) -> Html {
     let whole = format!("/api/restart/{}", run.id);
     let from_stage = format!("{whole}/{stage}");
-    let button = |url: String, label: &str| {
+    let button = |url: String, label: &str, primary: bool| {
         let onclick = restart.reform(move |_| url.clone());
-        html! { <button {onclick}>{ label }</button> }
+        html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
     };
     html! {
-        <>
+        <span class="restart" role="group" aria-label="Restart">
+            { "Restart" }
             if run.passed_before(stage) {
-                { button(format!("{from_stage}/{task}"), "Restart Task") }
-                { button(from_stage, "Restart Stage") }
+                { button(format!("{from_stage}/{}", task.name), "Task", task.state == TaskState::Fail) }
+                { button(from_stage, "Stage", false) }
             }
-            { button(whole, "Restart Run") }
-        </>
+            { button(whole, "Run", false) }
+        </span>
     }
 }
 
@@ -514,12 +516,12 @@ pub fn settings(
     html! {
         <form class="settings" {onsubmit}>
             <label>
-                { "Keep task artifacts for " }
+                { "Keep artifacts for " }
                 <input ref={artifacts} type="number" min="1" max="36500" placeholder="forever" value={days(settings.artifact_days)} />
                 { " days" }
             </label>
             <label>
-                { "Keep task logs for " }
+                { "Keep logs for " }
                 <input ref={logs} type="number" min="1" max="36500" placeholder="forever" value={days(settings.log_days)} />
                 { " days" }
             </label>

@@ -18,10 +18,15 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   longer than any phone) fits: nothing past the window's edge or cut off, nothing scrolls sideways;
 - on a phone a failed task's cell stands the row's full height, at least 10px wide where its column
   is narrower, and takes a tap 44px across (the 12/6 QA found a thin red sliver);
-- New Run and New Worker sit beside the header's icons at 390px, and on a line below them at 320px,
-  with no mark beside them; the icons are 44px squares in the same place on every page;
+- New Run sits beside the header's icons at 320 and 390px, New Worker at 390px and on a line below
+  them at 320px, with no mark beside them; the icons are labelled 44px squares in the same place on
+  every page;
+- a task page's restart buttons sit on one line under their label, each 44px tall on a phone;
 - until the runs arrive the page says "Loading…", and nothing else: no empty grid, no skeleton;
-- no page, at 320 or 390px, has anything past the window's edge or cut off within itself.
+- no page, at 320 or 390px, has anything past the window's edge or cut off within itself;
+- each settings row keeps to one line at 320px; Forget is a 44px target;
+- logged out below admin, the users page shows the boss's refusal and no form;
+- where the grid has no room for task names, each cell still names its task and opens its page.
 
 The boss is shell.py's stand-in with this pipeline and its views. Like shell.py, it runs in
 Playwright's image (see shell_nav.rs, which runs it in cargo test).
@@ -727,6 +732,19 @@ TASK_PAGE_MISFITS = """() => {
 }"""
 
 
+# The restart group's own text and each of its buttons' boxes.
+RESTART_GROUP = """() => {
+    const group = document.querySelector('header .restart');
+    return {
+        label: group.firstChild.textContent,
+        buttons: [...group.querySelectorAll('button')].map(b => {
+            const r = b.getBoundingClientRect();
+            return [r.left, r.top, r.width, r.height];
+        }),
+    };
+}"""
+
+
 def task_page_fits_a_phone(browser, base):
     failures = []
     for width in PHONES + [1280]:
@@ -739,9 +757,18 @@ def task_page_fits_a_phone(browser, base):
             page = context.new_page()
             settle(page, f"{base}/task/{FINISHED}", ".artifacts")
             where = f"{width}px{' touch' if touch else ''}"
-            buttons = page.locator("header .actions button").all_inner_texts()
-            if buttons != ["Restart Task", "Restart Stage", "Restart Run"]:
+            buttons = page.locator("header .restart button").all_inner_texts()
+            if buttons != ["Task", "Stage", "Run"]:
                 failures.append(f"{where}: restart buttons {buttons}")
+            # One line under their label, each a finger tall on a phone (the 12/7 QA found them
+            # 30-35px, crowded, Restart Run wrapping onto a line of its own).
+            group = page.evaluate(RESTART_GROUP)
+            if not group["label"].startswith("Restart"):
+                failures.append(f"{where}: the buttons have no label: {group}")
+            if len({round(b[1]) for b in group["buttons"]}) != 1:
+                failures.append(f"{where}: the restart buttons take more than one line: {group}")
+            if width in PHONES and any(b[3] < FINGER - 0.5 for b in group["buttons"]):
+                failures.append(f"{where}: a restart button is under {FINGER}px tall: {group}")
             for shown in ["on ci-worker-03.lab.example.com:7358", "9m 10s"]:
                 if page.locator("header .actions", has_text=shown).count() != 1:
                     failures.append(f"{where}: no {shown!r} in the header")
@@ -800,6 +827,7 @@ HEADER_ROW = """() => {
     };
     return {
         icons: [...document.querySelectorAll('header .links .icon')].map(box),
+        labels: [...document.querySelectorAll('header .links .icon')].map(e => e.getAttribute('aria-label')),
         button: box(document.querySelector('header .actions button.primary')),
         home: box(document.querySelector('header .home')),
         header: box(document.querySelector('header')),
@@ -807,10 +835,21 @@ HEADER_ROW = """() => {
 }"""
 
 
+# Where the button alone sits beside the icons: New Run always (the 12/7 QA found it on a line of
+# its own, the header 80px taller), New Worker from 390px.
+BESIDE = {
+    ("/pipeline/selftest", 390): True,
+    ("/pipeline/selftest", 320): True,
+    ("/workers", 390): True,
+    ("/workers", 320): False,
+}
+ICONS = ["Pipelines", "Workers", "Settings", "Users", "Log In"]
+
+
 def buttons_sit_beside_the_icons_where_they_fit(browser, base):
     failures = []
     for touch in (False, True):
-        for width, beside in ((390, True), (320, False)):
+        for width in PHONES:
             context = browser.new_context(
                 viewport={"width": width, "height": 800},
                 is_mobile=touch,
@@ -820,11 +859,15 @@ def buttons_sit_beside_the_icons_where_they_fit(browser, base):
             settle(page, f"{base}/settings", "form.settings")
             icons = page.evaluate(HEADER_ROW)["icons"]
             for path in ["/pipeline/selftest", "/workers"]:
+                beside = BESIDE[path, width]
                 settle(page, f"{base}{path}", "header .actions button.primary")
                 got = page.evaluate(HEADER_ROW)
                 where = f"{width}px{' touch' if touch else ''} {path}: {got}"
                 if got["home"] is not None:
                     failures.append(f"{where}: the mark takes room on a phone")
+                # A drawing alone says nothing to a screen reader: each icon names its page.
+                if got["labels"] != ICONS:
+                    failures.append(f"{where}: the icons are labelled {got['labels']}")
                 for icon, before in zip(got["icons"], icons):
                     if icon[2] < FINGER or icon[3] < FINGER:
                         failures.append(f"{where}: an icon is under {FINGER}px")
@@ -897,7 +940,7 @@ def no_page_is_cut_off_on_a_phone(browser, base):
         (f"/pipeline/selftest?run={RUN}", ".results"),
         (f"/pipeline/selftest?run={UNDER_WAY}", ".results"),
         (f"/task/{FINISHED}", ".artifacts"),
-        ("/workers", "main .empty"),
+        ("/workers", "table.workers .url"),
         ("/settings", "form.settings"),
         ("/users", "form.add"),
         ("/login", "form.login"),
@@ -919,6 +962,139 @@ def no_page_is_cut_off_on_a_phone(browser, base):
     assert not failures, "\n".join(failures)
 
 
+# Up and down, so the workers page has its table, and a Forget button on each row.
+WORKERS = {
+    "now": 10_000_000,
+    "workers": [
+        {
+            "url": "http://ci-worker-03.lab.example.com:7358",
+            "info": {
+                "hostname": "ci-worker-03.lab.example.com",
+                "arch": "x86_64",
+                "version": "0.2.1",
+                "labels": ["x86", "kvm", "playwright"],
+                "capacity": 8,
+            },
+            "since": 1_000,
+            "problem": None,
+            "tasks": [],
+        },
+        {
+            "url": "http://gpio-rig-02:7358",
+            "info": None,
+            "since": 9_000_000,
+            "problem": "could not reach http://gpio-rig-02:7358/events: connection refused",
+            "tasks": [],
+        },
+    ],
+}
+
+# Each settings row: how many lines its words take, from the tops of its text and input.
+SETTINGS_ROWS = """() => [...document.querySelectorAll('form.settings label')].map(label => {
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const tops = new Set([...range.getClientRects()].map(r => Math.round(r.top + r.height / 2)));
+    return {text: label.textContent, lines: tops.size, height: label.getBoundingClientRect().height};
+})"""
+
+
+def settings_rows_keep_one_line(browser, base):
+    """The 12/7 QA found "days" of the artifacts row on a line of its own at 320px."""
+    failures = []
+    for width in PHONES:
+        for touch in (False, True):
+            context = browser.new_context(
+                viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
+            )
+            page = context.new_page()
+            settle(page, f"{base}/settings", "form.settings")
+            rows = page.evaluate(SETTINGS_ROWS)
+            if len(rows) != 2:
+                failures.append(f"{width}px: {rows}")
+            for row in rows:
+                if row["height"] > FINGER + 1:
+                    failures.append(f"{width}px{' touch' if touch else ''}: {row}")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+def forget_takes_a_finger(browser, base):
+    """The 12/7 QA found Forget 40x30px on a phone."""
+    failures = []
+    for width in PHONES:
+        for touch in (False, True):
+            context = browser.new_context(
+                viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
+            )
+            page = context.new_page()
+            settle(page, f"{base}/workers", "table.workers .url")
+            boxes = page.locator("table.workers button", has_text="Forget").evaluate_all(
+                "buttons => buttons.map(b => [b.getBoundingClientRect().width, b.getBoundingClientRect().height])"
+            )
+            if len(boxes) != 2:
+                failures.append(f"{width}px: {len(boxes)} Forget buttons")
+            for w, h in boxes:
+                if w < FINGER - 0.5 or h < FINGER - 0.5:
+                    failures.append(f"{width}px{' touch' if touch else ''}: Forget is {w}x{h}px")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+def users_form_only_for_admins(browser, base):
+    """Logged out below admin, the boss refuses the users. The page says why, and offers no form it
+    would refuse too (the 12/7 QA found Add User under the error)."""
+    failures = []
+    me, users = shell.ME, shell.USERS
+    shell.ME = b'{"name":"logged out","role":"read","logged_in":false}'
+    shell.USERS = None
+    try:
+        for width in PHONES:
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/users", "pre.notice")
+            notice = page.inner_text("pre.notice")
+            if "admin" not in notice:
+                failures.append(f"{width}px: the notice says {notice!r}")
+            shown = page.locator("main :is(form, input, select, button, table)").count()
+            if shown:
+                failures.append(f"{width}px: {shown} form controls or tables under the refusal")
+            if page.inner_text("main").strip():
+                failures.append(f"{width}px: main says {page.inner_text('main')!r}")
+            page.close()
+    finally:
+        shell.ME, shell.USERS = me, users
+    page = browser.new_page(viewport={"width": 390, "height": 800})
+    settle(page, f"{base}/users", "form.add button.primary")
+    page.close()
+    assert not failures, "\n".join(failures)
+
+
+# Every cell that has a page: its link's name, and where it goes.
+CELL_LINKS = """() => [...document.querySelectorAll('.grid tbody td.cell a')].map(a => ({
+    name: a.title, href: a.getAttribute('href'), column: a.closest('td').getBoundingClientRect().width,
+}))"""
+
+
+def hidden_task_names_are_a_tap_away(browser, base):
+    """At 320 and 390 the stages are too narrow to name their tasks. Each cell still names its task
+    (the link's title, its accessible name) and opens the task's page, which shows the name."""
+    failures = []
+    for width in PHONES:
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell a")
+        if page.locator(".grid th.task span:visible").count():
+            failures.append(f"{width}px: task names show, so this checks nothing")
+        tasks = [t for _, names in STAGES for t in names]
+        for link in page.evaluate(CELL_LINKS):
+            name = link["name"].split(":")[0]
+            if name not in tasks or not link["href"].startswith("/task/"):
+                failures.append(f"{width}px: {link}")
+        failed = page.locator(".grid tbody td.cell.fail a")
+        if not failed.get_attribute("title").startswith("intern: fail in "):
+            failures.append(f"{width}px: the failed cell is {failed.get_attribute('title')!r}")
+        page.close()
+    assert not failures, "\n".join(failures)
+
+
 def main():
     if shell.dist_stale():
         raise SystemExit(
@@ -929,6 +1105,7 @@ def main():
     shell.TASKS[FINISHED] = shell.snapshot(finished_task())
     shell.RUN = RUN
     shell.VIEWS = json.dumps(VIEWS).encode()
+    shell.WORKERS = shell.snapshot(WORKERS)
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 
@@ -958,6 +1135,10 @@ def main():
                 (buttons_sit_beside_the_icons_where_they_fit, browser),
                 (loading_says_so_until_the_runs_arrive, browser),
                 (no_page_is_cut_off_on_a_phone, browser),
+                (settings_rows_keep_one_line, browser),
+                (forget_takes_a_finger, browser),
+                (users_form_only_for_admins, browser),
+                (hidden_task_names_are_a_tap_away, browser),
             ]
             for test, engine in tests:
                 try:

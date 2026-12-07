@@ -82,9 +82,7 @@
         if (kind === "login") {
           main.innerHTML = '<form class="login" onsubmit="return false"><input type="text" placeholder="name" autocomplete="username"><input type="password" placeholder="password" autocomplete="current-password"><button class="primary" type="button">Log In</button><button type="button">Log In With Passkey</button></form>';
         } else if (kind === "settings") {
-          main.innerHTML = '<form class="settings" onsubmit="return false"><label>Keep task artifacts for <input type="number" placeholder="forever"> days</label><label>Keep task logs for <input type="number" placeholder="forever"> days</label><p class="hint">Counted from when each task ends.</p><button class="primary" type="button">Save</button></form>';
-        } else if (kind === "users") {
-          main.innerHTML = '<form class="add" onsubmit="return false"><input type="text" placeholder="name"><select><option>read</option><option selected>write</option><option>admin</option></select><input type="password" placeholder="password, 8 or more" autocomplete="new-password"><button class="primary" type="button">Add User</button></form>';
+          main.innerHTML = '<form class="settings" onsubmit="return false"><label>Keep artifacts for <input type="number" placeholder="forever"> days</label><label>Keep logs for <input type="number" placeholder="forever"> days</label><p class="hint">Counted from when each task ends.</p><button class="primary" type="button">Save</button></form>';
         } else if (kind === "other") {
           main.firstChild.textContent = "Not found";
         }
