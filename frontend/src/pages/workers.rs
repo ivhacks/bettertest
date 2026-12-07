@@ -101,16 +101,19 @@ impl Component for WorkersPage {
             let cancel = link.callback(|_| WorkersMsg::Cancel);
             view::forget_window(url, cancel, link.callback(|_| WorkersMsg::Forget))
         });
-        let add = html! {
-            <button class="primary" onclick={link.callback(|_| WorkersMsg::Add)}>{ "New Worker" }</button>
-        };
         let forget = link.callback(WorkersMsg::AskForget);
         let body = (self.snapshot.as_ref())
             .map_or_else(view::loading, |s| view::workers(&s.workers, now, &forget));
+        // Above the list, as on the users page: in the header, a phone had no room for it.
         html! {
             <>
-                { top(html! {}, add, &self.notice) }
-                <main>{ body }</main>
+                { top(html! {}, html! {}, &self.notice) }
+                <main>
+                    <div class="add">
+                        <button class="primary" onclick={link.callback(|_| WorkersMsg::Add)}>{ "New Worker" }</button>
+                    </div>
+                    { body }
+                </main>
                 { for window }
             </>
         }

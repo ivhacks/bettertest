@@ -959,8 +959,6 @@ def test_the_frame_matches_the_app_before_wasm_loads(browser, webkit, playwright
                         )
                         if kind == "pipeline":
                             assert "New Run" in frame["text"], frame["text"]
-                        elif kind == "workers":
-                            assert "New Worker" in frame["text"], frame["text"]
                         elif kind == "login":
                             assert "Log In" in frame["text"], frame["text"]
                         # Words for what is coming, not grey bars that look like an empty grid, nor
@@ -1146,7 +1144,40 @@ def test_the_grid_is_three_round_trips_away(browser, base):
         context.close()
 
 
+def test_six_tabs_load_at_once(browser, base):
+    """A browser opens six connections to the boss, for all its tabs, and a page holds one for its
+    live stream. Six pipeline pages opened at once each get every pipeline's stream. The 12/7 QA
+    found pages stuck on "Loading…" in a harness of frames: each page held its own pipeline's
+    stream while it waited for a connection for every pipeline's, so six pages held all six and
+    waited forever (the real boss, in eight frames: six grids that never got the other pipelines,
+    one page stuck on "Loading…" and one never started)."""
+    context = browser.new_context()
+    streamed = set()
+    try:
+        pages = []
+        for n in range(6):
+            page = context.new_page()
+            page.on(
+                "response",
+                lambda r, n=n: r.url.endswith("/api/pipelines/events") and streamed.add(n),
+            )
+            pages.append(page)
+        for page in pages:
+            page.goto(base + "/pipeline/app", wait_until="commit")
+        for page in pages:
+            page.wait_for_selector(f"a[href='/task/{TASK}']", timeout=15_000)
+        for _ in range(150):
+            if len(streamed) == len(pages):
+                break
+            pages[0].wait_for_timeout(100)
+        waiting = len(pages) - len(streamed)
+        assert not waiting, f"{waiting} of {len(pages)} pages never got every pipeline's stream"
+    finally:
+        context.close()
+
+
 TESTS = [
+    test_six_tabs_load_at_once,
     test_views_draw_and_only_they_load_plotly,
     test_in_app_navigation_does_not_redownload_the_shell,
     test_back_and_forward_restore_the_page_without_a_shell_reload,

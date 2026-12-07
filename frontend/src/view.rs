@@ -228,6 +228,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     row.push_str(r#"><a href=""#);
     escape(&mut row, &run_href(run));
     let _ = write!(row, r#"">{}</a></th>"#, run.short_id());
+    let mut failed = vec![];
     for stage in &pipeline.stages {
         for (t, task) in stage.tasks.iter().enumerate() {
             let first = if t == 0 { " first" } else { "" };
@@ -236,6 +237,9 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
                 continue;
             };
             let state = task_run.state.as_str();
+            if task_run.state == TaskState::Fail {
+                failed.push(format!("{}.{}", stage.name, task.name));
+            }
             let carried = task_run.carried_from.is_some();
             let carried_class = if carried { " carried" } else { "" };
             let _ = write!(row, r#"<td class="cell {state}{carried_class}{first}">"#);
@@ -256,6 +260,12 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
             }
             row.push_str("</td>");
         }
+    }
+    // Under the cells, for where they cannot show their names (see style.css).
+    if !failed.is_empty() {
+        row.push_str(r#"<td class="failed">"#);
+        escape(&mut row, &failed.join(", "));
+        row.push_str("</td>");
     }
     row
 }
@@ -298,38 +308,40 @@ fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
     }
 }
 
-/// The path to a run, at the left of the header: its pipeline, the run (on its `own` page with its
-/// state, so the path fits two lines of a phone) and what it tested. A running run's id has a red
-/// X before it, which cancels the run, all of it, at once: `cancel` gets the run's id.
-pub fn run_crumbs(run: &Run, cancel: &Callback<String>, own: bool) -> Html {
-    let id = run.id;
+/// A run in the header's path. On its own page that is the whole path: the tab names its pipeline,
+/// as on the grid.
+pub fn run_crumb(run: &Run) -> Html {
+    html! { <span class="run"><a href={run_href(run)}>{ run.short_id() }</a></span> }
+}
+
+/// What a run tested, a fact about it rather than a step of the path, and while it runs, a button
+/// that cancels all of it at once: `cancel` gets the run's id.
+pub fn run_facts(run: &Run, cancel: &Callback<String>) -> Html {
+    let id = run.id.to_string();
     html! {
         <>
-            <a href={format!("/pipeline/{}", run.pipeline)}>{ &run.pipeline }</a>
-            <span class="run">
-                if run.state == RunState::Running {
-                    <button class="cancel" title="Cancel Run"
-                        onclick={cancel.reform(move |_| id.to_string())}>
-                        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8" /></svg>
-                    </button>
-                }
-                <a href={run_href(run)}>{ run.short_id() }</a>
-                if own {
-                    <span class={classes!("state", run.state.as_str())}>{ run.state.as_str() }</span>
-                }
-            </span>
             { for run.commit.iter().map(|c| html! { <span class="commit">{ c.label() }</span> }) }
+            if run.state == RunState::Running {
+                <button onclick={cancel.reform(move |_| id.clone())}>{ "Cancel Run" }</button>
+            }
         </>
     }
 }
 
-pub fn task_crumbs(snapshot: &TaskSnapshot, cancel: &Callback<String>) -> Html {
-    let state = snapshot.task.state.as_str();
+/// The path to a task. Its state shows unless it passed, the usual end.
+pub fn task_crumbs(snapshot: &TaskSnapshot) -> Html {
+    let state = snapshot.task.state;
     html! {
         <>
-            { run_crumbs(&snapshot.run, cancel, false) }
+            <a href={format!("/pipeline/{}", snapshot.run.pipeline)}>{ &snapshot.run.pipeline }</a>
+            { run_crumb(&snapshot.run) }
             <span>{ &snapshot.stage }</span>
-            <span>{ &snapshot.task.name }<span class={classes!("state", state)}>{ state }</span></span>
+            <span>
+                { &snapshot.task.name }
+                if state != TaskState::Pass {
+                    <span class={classes!("state", state.as_str())}>{ state.as_str() }</span>
+                }
+            </span>
         </>
     }
 }
