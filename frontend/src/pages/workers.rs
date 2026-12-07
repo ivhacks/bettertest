@@ -105,9 +105,8 @@ impl Component for WorkersPage {
             <button class="primary" onclick={link.callback(|_| WorkersMsg::Add)}>{ "New Worker" }</button>
         };
         let forget = link.callback(WorkersMsg::AskForget);
-        let body = (self.snapshot.as_ref()).map_or_else(view::loading, |s| {
-            view::workers(&s.workers, now, &forget)
-        });
+        let body = (self.snapshot.as_ref())
+            .map_or_else(view::loading, |s| view::workers(&s.workers, now, &forget));
         html! {
             <>
                 { top(html! {}, add, &self.notice) }

@@ -725,11 +725,7 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
         named(&[("First.once", Skipped), ("Second.twice", Skipped)])
     );
     let log = log_text(&boss, once);
-    assert_eq!(
-        log.last().map(String::as_str),
-        Some("cancelled"),
-        "{log:?}"
-    );
+    assert_eq!(log.last().map(String::as_str), Some("cancelled"), "{log:?}");
     assert!(lock(&boss.waiting).is_empty());
     assert!(
         lock(&boss.workers)[&url]
@@ -817,11 +813,7 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
     ];
     assert_eq!(states(&kept), named(&skipped));
     let log = log_text(&boss, push);
-    assert_eq!(
-        log.last().map(String::as_str),
-        Some("cancelled"),
-        "{log:?}"
-    );
+    assert_eq!(log.last().map(String::as_str), Some("cancelled"), "{log:?}");
     assert_eq!(*lock(&calls), ["starting c1"]);
 
     // Once up, it goes again, and no task ran in it.

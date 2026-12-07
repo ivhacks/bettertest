@@ -440,10 +440,17 @@ fn stages_after_a_failure_only_restart_the_run() {
     };
     let restart = |stage: usize, t: usize| {
         let task = &run.stages[stage].tasks[t];
-        to_html(&restart_buttons(&run, &run.stages[stage].name, task, &Callback::noop()))
+        to_html(&restart_buttons(
+            &run,
+            &run.stages[stage].name,
+            task,
+            &Callback::noop(),
+        ))
     };
     let group = |buttons: &str| {
-        format!(r#"<span role="group" aria-label="Restart" class="restart">Restart{buttons}</span>"#)
+        format!(
+            r#"<span role="group" aria-label="Restart" class="restart">Restart{buttons}</span>"#
+        )
     };
     // The stage that failed, and the ones before it, can restart from there. A failed task's own
     // restart is the one to press.

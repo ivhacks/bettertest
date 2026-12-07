@@ -324,7 +324,11 @@ def stage_names_rise_from_their_stage(browser, base):
                     f"{where}: rises {name['offset']}px from where its stage starts"
                 )
             # Upright, they are as far apart as their stages allow.
-            if name["across"] is not None and name["across"] < 1.5 * name["line"] - 0.5 and name["angle"] < 89.9:
+            if (
+                name["across"] is not None
+                and name["across"] < 1.5 * name["line"] - 0.5
+                and name["angle"] < 89.9
+            ):
                 failures.append(
                     f"{where}: {name['across']:.1f}px from the next across, its line is {name['line']}px"
                 )
@@ -766,9 +770,13 @@ def task_page_fits_a_phone(browser, base):
             if not group["label"].startswith("Restart"):
                 failures.append(f"{where}: the buttons have no label: {group}")
             if len({round(b[1]) for b in group["buttons"]}) != 1:
-                failures.append(f"{where}: the restart buttons take more than one line: {group}")
+                failures.append(
+                    f"{where}: the restart buttons take more than one line: {group}"
+                )
             if width in PHONES and any(b[3] < FINGER - 0.5 for b in group["buttons"]):
-                failures.append(f"{where}: a restart button is under {FINGER}px tall: {group}")
+                failures.append(
+                    f"{where}: a restart button is under {FINGER}px tall: {group}"
+                )
             for shown in ["on ci-worker-03.lab.example.com:7358", "9m 10s"]:
                 if page.locator("header .actions", has_text=shown).count() != 1:
                     failures.append(f"{where}: no {shown!r} in the header")
@@ -808,11 +816,15 @@ def failures_stand_out_on_a_phone(browser, base):
             cell = page.evaluate(FAILED_CELL)
             where = f"{width}px{' touch' if touch else ''}: {cell}"
             if cell["column"] >= FINGER:
-                failures.append(f"{where}: the column is a finger wide, so this checks nothing")
+                failures.append(
+                    f"{where}: the column is a finger wide, so this checks nothing"
+                )
             if cell["width"] < 10 - 0.5:
                 failures.append(f"{where}: its red is under 10px wide")
             if cell["height"] < cell["row"] - 0.5 or cell["beside"] >= cell["height"]:
-                failures.append(f"{where}: it does not stand taller than the cells beside it")
+                failures.append(
+                    f"{where}: it does not stand taller than the cells beside it"
+                )
             if cell["across"] < FINGER - 1:
                 failures.append(f"{where}: a tap lands on it {cell['across']}px across")
             context.close()
@@ -872,11 +884,12 @@ def buttons_sit_beside_the_icons_where_they_fit(browser, base):
                     if icon[2] < FINGER or icon[3] < FINGER:
                         failures.append(f"{where}: an icon is under {FINGER}px")
                     if any(abs(a - b) > 0.5 for a, b in zip(icon, before)):
-                        failures.append(f"{where}: an icon moved from {before} on /settings")
+                        failures.append(
+                            f"{where}: an icon moved from {before} on /settings"
+                        )
                 button, first = got["button"], got["icons"][0]
-                middle = lambda b: b[1] + b[3] / 2
                 if beside and (
-                    abs(middle(button) - middle(first)) > 1
+                    abs(button[1] + button[3] / 2 - (first[1] + first[3] / 2)) > 1
                     or button[0] + button[2] > first[0]
                 ):
                     failures.append(f"{where}: the button is not beside the icons")
@@ -903,7 +916,9 @@ def loading_says_so_until_the_runs_arrive(browser, base):
         if page.locator(".grid").count():
             failures.append(f"{width}px: an empty grid shows")
         if not held:
-            failures.append(f"{width}px: the snapshot was not held, so this checks nothing")
+            failures.append(
+                f"{width}px: the snapshot was not held, so this checks nothing"
+            )
         for route in held:
             route.abort()
         page.close()
@@ -1004,7 +1019,9 @@ def settings_rows_keep_one_line(browser, base):
     for width in PHONES:
         for touch in (False, True):
             context = browser.new_context(
-                viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
             )
             page = context.new_page()
             settle(page, f"{base}/settings", "form.settings")
@@ -1024,18 +1041,24 @@ def forget_takes_a_finger(browser, base):
     for width in PHONES:
         for touch in (False, True):
             context = browser.new_context(
-                viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
             )
             page = context.new_page()
             settle(page, f"{base}/workers", "table.workers .url")
-            boxes = page.locator("table.workers button", has_text="Forget").evaluate_all(
+            boxes = page.locator(
+                "table.workers button", has_text="Forget"
+            ).evaluate_all(
                 "buttons => buttons.map(b => [b.getBoundingClientRect().width, b.getBoundingClientRect().height])"
             )
             if len(boxes) != 2:
                 failures.append(f"{width}px: {len(boxes)} Forget buttons")
             for w, h in boxes:
                 if w < FINGER - 0.5 or h < FINGER - 0.5:
-                    failures.append(f"{width}px{' touch' if touch else ''}: Forget is {w}x{h}px")
+                    failures.append(
+                        f"{width}px{' touch' if touch else ''}: Forget is {w}x{h}px"
+                    )
             context.close()
     assert not failures, "\n".join(failures)
 
@@ -1056,7 +1079,9 @@ def users_form_only_for_admins(browser, base):
                 failures.append(f"{width}px: the notice says {notice!r}")
             shown = page.locator("main :is(form, input, select, button, table)").count()
             if shown:
-                failures.append(f"{width}px: {shown} form controls or tables under the refusal")
+                failures.append(
+                    f"{width}px: {shown} form controls or tables under the refusal"
+                )
             if page.inner_text("main").strip():
                 failures.append(f"{width}px: main says {page.inner_text('main')!r}")
             page.close()
@@ -1090,7 +1115,9 @@ def hidden_task_names_are_a_tap_away(browser, base):
                 failures.append(f"{width}px: {link}")
         failed = page.locator(".grid tbody td.cell.fail a")
         if not failed.get_attribute("title").startswith("intern: fail in "):
-            failures.append(f"{width}px: the failed cell is {failed.get_attribute('title')!r}")
+            failures.append(
+                f"{width}px: the failed cell is {failed.get_attribute('title')!r}"
+            )
         page.close()
     assert not failures, "\n".join(failures)
 
