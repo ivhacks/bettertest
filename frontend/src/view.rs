@@ -6,15 +6,12 @@ use std::collections::HashMap;
 use yew::prelude::*;
 
 /// The top of every page, one row: the mark, what this page is about and can do, then an icon for
-/// each page and the account. On a phone the page's own things take a line below the icons.
+/// each page and the account. On a phone a page's path takes a line below the icons.
 pub fn header(crumbs: Html, actions: Html, account: Html) -> Html {
-    let context = (crumbs != Html::default() || actions != Html::default()).then(|| {
-        html! { <span class="context">{ crumbs }<span class="actions">{ actions }</span></span> }
-    });
     html! {
         <header>
             <a class="home" href="/"><img src="/assets/mark.v1.svg" alt="bettertest" /></a>
-            { for context }
+            <span class="context">{ crumbs }<span class="actions">{ actions }</span></span>
             <nav class="links">
                 { icon("Pipelines", Some("/"), html! {
                     <><rect x="3.5" y="4.5" width="17" height="15" /><path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10M15 9.5v10" /></>
@@ -314,18 +311,15 @@ pub fn run_crumb(run: &Run) -> Html {
     html! { <span class="run"><a href={run_href(run)}>{ run.short_id() }</a></span> }
 }
 
-/// What a run tested, a fact about it rather than a step of the path, and while it runs, a button
-/// that cancels all of it at once: `cancel` gets the run's id.
-pub fn run_facts(run: &Run, cancel: &Callback<String>) -> Html {
+/// What a run tested, a fact about it rather than a step of the path.
+pub fn commit(run: &Run) -> Html {
+    html! { if let Some(c) = &run.commit { <span class="commit">{ c.label() }</span> } }
+}
+
+/// Cancels all of a running run: `cancel` gets the run's id.
+pub fn cancel_button(run: &Run, cancel: &Callback<String>) -> Html {
     let id = run.id.to_string();
-    html! {
-        <>
-            { for run.commit.iter().map(|c| html! { <span class="commit">{ c.label() }</span> }) }
-            if run.state == RunState::Running {
-                <button onclick={cancel.reform(move |_| id.clone())}>{ "Cancel Run" }</button>
-            }
-        </>
-    }
+    html! { <button onclick={cancel.reform(move |_| id.clone())}>{ "Cancel Run" }</button> }
 }
 
 /// The path to a task. Its state shows unless it passed, the usual end.
@@ -354,7 +348,8 @@ fn run_href(run: &Run) -> String {
 /// What the tasks of a run came to: how many of them passed, failed and so on, and how many tests
 /// they ran, then every task, failures first and the slowest next. A task that failed without
 /// failing a test errored: it crashed, timed out, or never said what its tests did.
-pub fn results(run: &Run, views: Html) -> Html {
+/// Cancel Run heads a running run's: the header has no room for it at 320px.
+pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
     let outcome = |task: &TaskRun| match (task.state, task.tests) {
         (TaskState::Fail, Some(tests)) if tests.failed > 0 => "fail",
         (TaskState::Fail, _) => "error",
@@ -387,6 +382,9 @@ pub fn results(run: &Run, views: Html) -> Html {
     });
     html! {
         <>
+            if run.state == RunState::Running {
+                <div class="add">{ cancel_button(run, cancel) }</div>
+            }
             <p class="totals">
                 { for totals }
                 <span>{ format!("{} tests, {} failed", count(total), count(failed)) }</span>
@@ -767,7 +765,7 @@ fn worker_row(worker: &Worker, now: u64, forget: &Callback<String>) -> Html {
                     </a>
                 }) }
             </td>
-            <td><button class="small" {onclick}>{ "Forget" }</button></td>
+            <td><button {onclick}>{ "Forget" }</button></td>
         </tr>
     }
 }

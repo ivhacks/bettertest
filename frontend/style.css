@@ -127,7 +127,6 @@ header .actions {
     flex-wrap: wrap;
     align-items: center;
     gap: 10px;
-    margin-left: auto;
 }
 
 header .links {
@@ -450,8 +449,6 @@ main {
     }
 }
 
-/* Task logs */
-
 /* Its label, then how much of the run to restart: one line, set apart from the facts by the label. */
 .restart {
     display: flex;
@@ -533,8 +530,6 @@ main.follow > * {
 .log .bettertest {
     color: var(--muted);
 }
-
-/* Workers */
 
 .add {
     display: flex;
@@ -812,7 +807,7 @@ select {
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;
-        gap: 4px 16px;
+        gap: 8px 32px;
         padding: 8px 0;
         border-top: 1px solid var(--line);
     }
@@ -833,6 +828,10 @@ select {
     }
 
     /* Every task's row alike: outcome, stage and name, then how long it took and its tests. */
+    .results tr {
+        gap: 4px 16px;
+    }
+
     .results tr::after {
         content: "";
         flex-basis: 100%;

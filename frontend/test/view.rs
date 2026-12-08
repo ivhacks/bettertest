@@ -336,7 +336,7 @@ fn runs_show_their_commit() {
     );
     assert_eq!(to_html(&task_crumbs(&snapshot)), format!("{path}</span>"));
     assert_eq!(
-        to_html(&run_facts(&snapshot.run, &Callback::noop())),
+        to_html(&commit(&snapshot.run)),
         r#"<span class="commit">main @ 3fe66e3</span>"#
     );
     // Any other state shares its name's crumb, so it never starts a line of the path.
@@ -747,11 +747,11 @@ fn workers_show_what_runs_where() {
             r#"<th>Version</th><th>Busy</th><th>For</th><th>Running</th><th></th></tr></thead><tbody>"#,
             r#"<tr class="down"><td class="url">http://worker-b:7358</td>"#,
             r#"<td colspan="5" class="problem">could not reach http://worker-b:7358/events</td>"#,
-            r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td><button class="small">Forget</button></td></tr>"#,
+            r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td><button>Forget</button></td></tr>"#,
             r#"<tr class="up"><td class="url">http://worker-a:7358</td>"#,
             r#"<td data-label="host">rack-1</td><td data-label="arch">x86_64</td><td data-label="labels">x86</td><td data-label="version">0.1.0</td><td data-label="busy" class="busy">1/2</td><td class="since">up 1m 23s</td>"#,
             r#"<td class="tasks"><a href="/task/00000000-0000-0000-0000-000000000003">app 000000 Test.unit</a></td>"#,
-            r#"<td><button class="small">Forget</button></td></tr></tbody></table>"#,
+            r#"<td><button>Forget</button></td></tr></tbody></table>"#,
         )
     );
     assert_eq!(
@@ -921,11 +921,13 @@ fn header_is_one_row_of_the_mark_the_page_and_icons() {
         ]
         .concat()
     );
-    // A page with nothing of its own has no line for it on a phone.
+    // A page with nothing of its own has an empty part, which takes no line on a phone (run_page.py
+    // holds the header to one row there).
     assert_eq!(
         to_html(&header(html! {}, html! {}, html! { <button class="account">{ "me" }</button> })),
         [
             r#"<header><a href="/" class="home"><img src="/assets/mark.v1.svg" alt="bettertest"></img></a>"#,
+            r#"<span class="context"><span class="actions"></span></span>"#,
             &icons,
             "</header>",
         ]
@@ -1058,7 +1060,10 @@ fn results_put_failures_first_then_the_slowest() {
         row("pass", "Test", 3, "quick", "2.0s", "1,031,284", "0"),
         "</tbody></table>".to_string(),
     ];
-    assert_eq!(to_html(&results(&run, html! {})), expected.concat());
+    assert_eq!(
+        to_html(&results(&run, &Callback::noop(), html! {})),
+        expected.concat()
+    );
 }
 
 #[test]
@@ -1132,12 +1137,13 @@ fn run_page_path_is_the_run() {
         to_html(&run_crumb(&run)),
         r#"<span class="run"><a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
     );
-    assert_eq!(to_html(&run_facts(&run, &Callback::noop())), "");
+    assert_eq!(to_html(&commit(&run)), "");
 }
 
-/// A running run has a Cancel Run button after what it tested, which cancels it all; a finished
-/// one has none. Labelled, where a red X before the run's id said nothing on a phone, which shows
-/// no tooltips.
+/// A running run's results start with a Cancel Run button, which cancels it all; a finished run's
+/// have none. Labelled, where a red X before the run's id said nothing on a phone, which shows no
+/// tooltips. Not in the header beside what the run tested: at 320px that wrapped onto a line of its
+/// own, where at 390 it did not (the 12/7 7pm QA).
 #[test]
 fn a_running_run_can_be_cancelled() {
     let mut run = Run {
@@ -1153,13 +1159,28 @@ fn a_running_run_can_be_cancelled() {
     let cancelled = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
     let heard = cancelled.clone();
     let cancel = Callback::from(move |id: String| heard.borrow_mut().push(id));
-    let commit = r#"<span class="commit">main @ 3fe66e3</span>"#;
+    let totals = r#"<p class="totals"><span>0 tests, 0 failed</span></p>"#;
+    let table = concat!(
+        r#"<table class="results"><thead><tr><th></th><th>Stage</th><th>Task</th><th>Took</th>"#,
+        r#"<th>Tests</th><th>Failed</th></tr></thead><tbody></tbody></table>"#,
+    );
     assert_eq!(
-        to_html(&run_facts(&run, &cancel)),
-        format!("{commit}<button>Cancel Run</button>")
+        to_html(&results(&run, &cancel, html! {})),
+        format!(r#"<div class="add"><button>Cancel Run</button></div>{totals}{table}"#)
+    );
+    assert_eq!(
+        to_html(&cancel_button(&run, &cancel)),
+        "<button>Cancel Run</button>"
+    );
+    assert_eq!(
+        to_html(&commit(&run)),
+        r#"<span class="commit">main @ 3fe66e3</span>"#
     );
     run.state = RunState::Fail;
-    assert_eq!(to_html(&run_facts(&run, &cancel)), commit);
+    assert_eq!(
+        to_html(&results(&run, &cancel, html! {})),
+        format!("{totals}{table}")
+    );
     assert!(cancelled.borrow().is_empty());
 }
 

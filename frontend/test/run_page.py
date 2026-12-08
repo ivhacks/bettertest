@@ -4,9 +4,11 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - the grid's cells take a 44px tall tap at a phone's width whatever pointer the browser reports;
 - tilted stage names rise from where their stage starts, half a line clear of each other across;
 - a run's path in the header (its id: the tab names the pipeline) keeps to one line at 320 and
-  390px, beside the commit, with no state label and no New Run; a passed task's path (pipeline,
-  run, stage, task: the commit is a fact) keeps to one line at 390, two at 320, no crumb broken
-  across lines; a running run's page and task page offer Cancel Run, labelled, in the header;
+  390px, beside the commit, with no state label and no New Run, running or not, the header as tall
+  at both; a passed task's path (pipeline, run, stage, task: the commit is a fact) keeps to one
+  line at 390, two at 320, no crumb broken across lines; a running run's page offers Cancel Run,
+  labelled, at the head of its results, in the same place at every width, and its task page in
+  the header;
 - no "/" between crumbs starts or ends a line on a task's page, at any width;
 - a run's totals each stay on one line, whole, and its page never scrolls sideways, at 320 and 390
   with the scrollbars a desktop browser draws (Playwright hides them by default) and on a phone;
@@ -25,12 +27,18 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   1280, where the cell's tooltip names it, the row says nothing more;
 - New Run sits beside the header's icons at 320 and 390px, with no mark beside them; the icons are
   labelled 44px squares in the same place on every page;
+- New Run starts the page's part of the header at every width, at the left edge on a phone (the
+  12/7 7pm QA found it left at 320px and right at 390);
+- a worker's fields on a phone stand GAP px apart or more, with no box around any; Forget is a
+  44px target in Chromium and WebKit;
+- a log line longer than the window, unbroken, wraps inside the log at 320, 390 and 1280px, in
+  Chromium and WebKit: nothing else scrolls sideways;
 - New Worker heads the workers page, in the same place at 320 and 390px, and the header there is
   the icons alone (the 12/7 QA found it squeezed under them at 320);
 - a task page's restart buttons sit on one line under their label, each 44px tall on a phone;
 - until the runs arrive the page says "Loading…", and nothing else: no empty grid, no skeleton;
 - no page, at 320 or 390px, has anything past the window's edge or cut off within itself;
-- each settings row keeps to one line at 320px; Forget is a 44px target;
+- each settings row keeps to one line at 320px;
 - a running run's page and task page fit a phone with their Cancel Run;
 - logged out below admin, the users page shows the boss's refusal and no form;
 - where the grid has no room for task names, each cell still names its task and opens its page.
@@ -89,6 +97,9 @@ WAITING = "c2872d3b-6e5e-4bce-95c2-ad5370f2434f"
 PHONES = [320, 390]
 FINGER = 44
 LABELS_APART = 30
+# Whitespace between a worker's fields on a phone: far more than between the words of one (the
+# 12/7 7pm QA found 16px too little to tell them apart).
+GAP = 24
 
 
 def body():
@@ -383,10 +394,18 @@ def paths_keep_to_a_line(browser, base):
     it, and the task's breaking mid-path. How many lines each path may take, at each width."""
     pages = [
         (f"/pipeline/selftest?run={RUN}", ".results", {320: 1, 390: 1}),
+        # Running: the 12/7 7pm QA found its commit and Cancel Run on a line of their own at 320px
+        # but beside its id at 390.
+        (f"/pipeline/selftest?run={STARTED}", ".results", {320: 1, 390: 1}),
         (f"/task/{FINISHED}", ".artifacts", {320: 2, 390: 1}),
         # A state that shows (not a pass) rides with the task's name, onto a second line if need be.
         (f"/task/{WAITING}", ".log", {320: 2, 390: 2}),
     ]
+    says = {
+        f"/pipeline/selftest?run={RUN}": ["5e1f7e", "race-1128-wip @ 546b967"],
+        f"/pipeline/selftest?run={STARTED}": ["23fef0", "master @ 16f5794"],
+    }
+    tall = {}
     failures = []
     for width in PHONES:
         for touch in (False, True):
@@ -411,32 +430,54 @@ def paths_keep_to_a_line(browser, base):
                 header = page.evaluate(HEADER)
                 # The icons' row, the path's lines, the facts and buttons: 44px each, 10px apart,
                 # over a 1px border.
-                if path.startswith("/pipeline/"):
+                if path in says:
                     texts = [item["text"] for item in header["items"]]
-                    if texts != ["5e1f7e", "race-1128-wip @ 546b967"]:
+                    if texts != says[path]:
                         failures.append(f"{where}: the header says {texts}")
+                    if len(lines([item["middle"] for item in header["items"]])) != 1:
+                        failures.append(f"{where}: the run's id and commit take more than a line")
                     if header["height"] > 10 + 2 * (FINGER + 10) + 1:
                         failures.append(f"{where}: the header is {header['height']}px tall")
+                    tall.setdefault((path, touch), set()).add(header["height"])
             context.close()
+    for (path, touch), heights in tall.items():
+        if len(heights) != 1:
+            failures.append(f"{path}{' touch' if touch else ''}: the header is {heights}px tall at {PHONES}")
     assert not failures, "\n".join(failures)
 
 
 def running_runs_offer_cancel(browser, base):
-    """A running run is cancelled from its results or a task's page with a labelled button among
-    the header's facts: a phone shows no tooltip, which was all a red X had to say."""
+    """A running run is cancelled with a labelled button: a phone shows no tooltip, which was all a
+    red X had to say. On a task's page it is among the header's facts. On the run's own page it
+    heads the results, in the same place at every width: in the header it fit beside the run's id
+    and commit at 390px but not at 320 (the 12/7 7pm QA)."""
     failures = []
+    places = {}
     for width in PHONES + [1280]:
         page = browser.new_page(viewport={"width": width, "height": 800})
-        for path, ready in [
-            (f"/pipeline/selftest?run={STARTED}", ".results"),
-            (f"/task/{WAITING}", ".log"),
+        for path, ready, header, main in [
+            (f"/pipeline/selftest?run={STARTED}", ".results", [], ["Cancel Run"]),
+            (f"/task/{WAITING}", ".log", ["Cancel Run"], []),
         ]:
             settle(page, f"{base}{path}", ready)
-            buttons = page.locator("header .actions button").all_inner_texts()
-            if buttons != ["Cancel Run"]:
-                failures.append(f"{width}px {path}: the header's buttons are {buttons}")
-            failures += [f"{width}px {path}: {m}" for m in page.evaluate(MISFITS)]
+            where = f"{width}px {path}"
+            got = page.locator("header button:not(.icon)").all_inner_texts()
+            if got != header:
+                failures.append(f"{where}: the header's buttons are {got}")
+            got = page.locator("main button").all_inner_texts()
+            if got != main:
+                failures.append(f"{where}: main's buttons are {got}")
+            if main:
+                places[width] = page.evaluate(MAIN_BUTTON)
+            failures += [f"{where}: {m}" for m in page.evaluate(MISFITS)]
         page.close()
+    # A phone's buttons are taller, for a finger: where one starts is its place.
+    def where(place):
+        return place and (place["text"], place["left"], place["top"], place["first"])
+
+    for width, place in places.items():
+        if where(place) != ("Cancel Run", 16, 16, True) or where(place) != where(places[PHONES[0]]):
+            failures.append(f"{width}px: Cancel Run is at {place}, at {places[PHONES[0]]} at {PHONES[0]}px")
     assert not failures, "\n".join(failures)
 
 
@@ -652,7 +693,7 @@ ROWS = """() => [...document.querySelectorAll('.results tbody tr')].map(row => {
     const name = at(row.querySelector('a'));
     const took = at(row.querySelector('td[data-label="took"]'));
     return {text: row.innerText.replace(/\\s+/g, ' '), nameBottom: name.bottom, tookTop: took.top,
-            tookLeft: took.left - at(row).left};
+            tookLeft: took.left - at(row).left, nameLeft: name.left - at(row).left};
 })"""
 
 
@@ -670,6 +711,10 @@ def task_rows_lay_out_alike(browser, base):
                 failures.append(
                     f"{width}px: {row['text']!r} has its time beside its name, not below"
                 )
+            # Its outcome and stage need no labels, so they stand closer than a worker's fields:
+            # with the gap a worker's take, made_in_container fell to a line of its own at 320px.
+            if row["nameLeft"] < 1:
+                failures.append(f"{width}px: {row['text']!r} has its name on a line of its own")
         page.close()
     assert not failures, "\n".join(failures)
 
@@ -747,6 +792,14 @@ def finished_task():
                 "stream": "stderr",
                 "line": "LookupError: " + "no_such_artifact_" * 12 + "here",
             },
+            # As real-live's Reboot.fedora failed on 12/7, and one with no space in 1280px.
+            {
+                "stream": "stderr",
+                "line": "RuntimeError: http://127.0.0.1:7358/vm/dc2a50f3683b4ff3a892996de40c6ba5/reboot"
+                " said 500 Internal Server Error: vm dc2a50f3683b4ff3a892996de40c6ba5 did not"
+                " reboot: ssh exited exit status: 255",
+            },
+            {"stream": "stderr", "line": "RuntimeError: " + "0123456789abcdef" * 16},
             {"stream": "bettertest", "line": "exit code 0"},
         ],
         "artifacts": [
@@ -977,16 +1030,135 @@ def buttons_sit_beside_the_icons_where_they_fit(browser, base):
     assert not failures, "\n".join(failures)
 
 
-# The workers page's button, against main: where it is, and whether it comes before the list.
+# The first button in main, against main: where it is, and whether it comes before the list.
 MAIN_BUTTON = """() => {
     const main = document.querySelector('main');
-    const button = main.querySelector('button.primary');
+    const button = main.querySelector('button');
     if (!button) return null;
     const [m, b] = [main, button].map(e => e.getBoundingClientRect());
-    const list = main.querySelector('table.workers');
+    const list = main.querySelector('table');
     return {text: button.textContent, left: b.left - m.left, top: b.top - m.top, width: b.width, height: b.height,
             first: Boolean(list && button.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)};
 }"""
+
+
+# New Run against the header's page part (its path and buttons) and the header itself.
+NEW_RUN = """() => {
+    const [button, context, header] = ['header .actions button.primary', 'header .context', 'header']
+        .map(s => document.querySelector(s).getBoundingClientRect());
+    return {start: button.left - context.left, left: button.left - header.left};
+}"""
+
+
+def new_run_starts_the_header(browser, base):
+    """The 12/7 7pm QA found New Run at the left at 320px and the right at 390: with no path before
+    it, it starts the header's page part at every width, at its left edge on a phone, where the
+    mark goes, and right after the mark on a wider screen."""
+    failures = []
+    for width in PHONES + [1280]:
+        for touch in (False, True) if width in PHONES else (False,):
+            context = browser.new_context(
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
+            )
+            page = context.new_page()
+            settle(page, f"{base}/pipeline/selftest", "header .actions button.primary")
+            got = page.evaluate(NEW_RUN)
+            where = f"{width}px{' touch' if touch else ''}: {got}"
+            if abs(got["start"]) > 0.5:
+                failures.append(f"{where}: New Run does not start the header's page part")
+            if width in PHONES and abs(got["left"] - 16) > 0.5:
+                failures.append(f"{where}: New Run is not at the header's left edge")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+# Each field shown in each worker's row after its url, in order: its text and box; and whether
+# anything in the rows draws a box of its own.
+WORKER_FIELDS = """() => [...document.querySelectorAll('table.workers tbody tr')].map(row => {
+    const fields = [...row.querySelectorAll('td:not(.url)')].flatMap(td => {
+        const box = td.getBoundingClientRect();
+        return box.width ? [{text: td.textContent, top: box.top, left: box.left, right: box.right, bottom: box.bottom}] : [];
+    });
+    const boxed = [...row.querySelectorAll('td, td *')].filter(e => {
+        const style = getComputedStyle(e);
+        return e.tagName !== 'BUTTON' &&
+            (parseFloat(style.borderTopWidth) || parseFloat(style.borderBottomWidth) ||
+             parseFloat(style.borderRightWidth) || style.backgroundColor !== 'rgba(0, 0, 0, 0)');
+    }).map(e => e.outerHTML.slice(0, 60));
+    return {fields, boxed};
+})"""
+
+
+def worker_fields_stand_apart(browser, base):
+    """The 12/7 7pm QA found a worker's fields running together at 390px: fields on a line stand at
+    least GAP px apart, far more than the words of one, with whitespace and no box around any."""
+    failures = []
+    for width in PHONES:
+        for touch in (False, True):
+            context = browser.new_context(
+                viewport={"width": width, "height": 800},
+                is_mobile=touch,
+                has_touch=touch,
+            )
+            page = context.new_page()
+            settle(page, f"{base}/workers", "table.workers .url")
+            rows = page.evaluate(WORKER_FIELDS)
+            where = f"{width}px{' touch' if touch else ''}"
+            # Host, arch, labels, version, busy, since and Forget; why it is down, since and Forget.
+            if [len(row["fields"]) for row in rows] != [7, 3]:
+                failures.append(f"{where}: fields {rows}")
+            for row in rows:
+                failures += [f"{where}: {e} draws a box" for e in row["boxed"]]
+                for a, b in zip(row["fields"], row["fields"][1:]):
+                    apart = f"{a['text']!r} and {b['text']!r}"
+                    # The next field starts a line of its own at the left, or follows on this one.
+                    if b["left"] > a["left"] and b["left"] - a["right"] < GAP:
+                        failures.append(f"{where}: {apart} are {b['left'] - a['right']:.1f}px apart")
+                    if b["left"] <= a["left"] and b["top"] - a["bottom"] < 4:
+                        failures.append(f"{where}: {apart} are {b['top'] - a['bottom']:.1f}px apart down")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+# What sticks out past the log: the page or main scrolling sideways, or a line of the log past the
+# right edge of main's content; and how tall the longest line stands, in lines.
+LOG_FITS = """() => {
+    const misfits = [];
+    const page = document.documentElement;
+    if (page.scrollWidth > page.clientWidth) misfits.push(`the page is ${page.scrollWidth}px wide in ${page.clientWidth}px`);
+    const main = document.querySelector('main');
+    if (main.scrollWidth > main.clientWidth) misfits.push(`main scrolls sideways: ${main.scrollWidth}px in ${main.clientWidth}px`);
+    const log = document.querySelector('.log');
+    const edge = log.getBoundingClientRect().right;
+    if (edge > main.getBoundingClientRect().left + main.clientWidth) misfits.push(`the log reaches ${edge}px`);
+    let tallest = 0;
+    for (const line of log.children) {
+        const box = line.getBoundingClientRect();
+        if (box.right > edge + 0.5) misfits.push(`${JSON.stringify(line.textContent.slice(0, 30))} reaches ${box.right}px, past ${edge}px`);
+        tallest = Math.max(tallest, Math.round(box.height / parseFloat(getComputedStyle(line).lineHeight)));
+    }
+    return {misfits, tallest};
+}"""
+
+
+def long_log_lines_wrap_in_the_log(engines, base):
+    """The 12/7 7pm QA suspected a long RuntimeError line of the log ran past a 1280px window. At
+    every width, in Chromium and WebKit, every line of the log wraps inside it."""
+    failures = []
+    for name, engine in engines:
+        for width in PHONES + [1280]:
+            page = engine.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/task/{FINISHED}", ".log")
+            got = page.evaluate(LOG_FITS)
+            where = f"{name} {width}px"
+            failures += [f"{where}: {m}" for m in got["misfits"]]
+            # The unbroken line is longer than 1280px of the log's type: it wraps there too.
+            if got["tallest"] < 2:
+                failures.append(f"{where}: no line of the log wraps")
+            page.close()
+    assert not failures, "\n".join(failures)
 
 
 def loading_says_so_until_the_runs_arrive(browser, base):
@@ -1123,31 +1295,32 @@ def settings_rows_keep_one_line(browser, base):
     assert not failures, "\n".join(failures)
 
 
-def forget_takes_a_finger(browser, base):
-    """The 12/7 QA found Forget 40x30px on a phone."""
+def forget_takes_a_finger(engines, base):
+    """The 12/7 QA found Forget 40x30px on a phone, and the 12/7 7pm QA about 58x42px: in Chromium
+    and WebKit (an iPhone's), with a touch screen or a narrow window, it is 44px or more each way."""
     failures = []
-    for width in PHONES:
-        for touch in (False, True):
-            context = browser.new_context(
-                viewport={"width": width, "height": 800},
-                is_mobile=touch,
-                has_touch=touch,
-            )
-            page = context.new_page()
-            settle(page, f"{base}/workers", "table.workers .url")
-            boxes = page.locator(
-                "table.workers button", has_text="Forget"
-            ).evaluate_all(
-                "buttons => buttons.map(b => [b.getBoundingClientRect().width, b.getBoundingClientRect().height])"
-            )
-            if len(boxes) != 2:
-                failures.append(f"{width}px: {len(boxes)} Forget buttons")
-            for w, h in boxes:
-                if w < FINGER - 0.5 or h < FINGER - 0.5:
-                    failures.append(
-                        f"{width}px{' touch' if touch else ''}: Forget is {w}x{h}px"
-                    )
-            context.close()
+    for name, engine in engines:
+        for width in PHONES:
+            for touch in (False, True):
+                context = engine.new_context(
+                    viewport={"width": width, "height": 800},
+                    is_mobile=touch,
+                    has_touch=touch,
+                )
+                page = context.new_page()
+                settle(page, f"{base}/workers", "table.workers .url")
+                boxes = page.locator(
+                    "table.workers button", has_text="Forget"
+                ).evaluate_all(
+                    "buttons => buttons.map(b => [b.getBoundingClientRect().width, b.getBoundingClientRect().height])"
+                )
+                where = f"{name} {width}px{' touch' if touch else ''}"
+                if len(boxes) != 2:
+                    failures.append(f"{where}: {len(boxes)} Forget buttons")
+                for w, h in boxes:
+                    if w < FINGER - 0.5 or h < FINGER - 0.5:
+                        failures.append(f"{where}: Forget is {w}x{h}px")
+                context.close()
     assert not failures, "\n".join(failures)
 
 
@@ -1235,6 +1408,8 @@ def main():
                 args=["--no-sandbox", "--disable-dev-shm-usage"],
                 ignore_default_args=["--hide-scrollbars"],
             )
+            webkit = playwright.webkit.launch()
+            engines = [("chromium", browser), ("webkit", webkit)]
             tests = [
                 (cells_take_a_finger_at_a_phones_width, browser),
                 (stage_names_rise_from_their_stage, browser),
@@ -1249,10 +1424,13 @@ def main():
                 (task_page_fits_a_phone, browser),
                 (failures_stand_out_on_a_phone, browser),
                 (buttons_sit_beside_the_icons_where_they_fit, browser),
+                (new_run_starts_the_header, browser),
+                (worker_fields_stand_apart, browser),
+                (long_log_lines_wrap_in_the_log, engines),
                 (loading_says_so_until_the_runs_arrive, browser),
                 (no_page_is_cut_off_on_a_phone, browser),
                 (settings_rows_keep_one_line, browser),
-                (forget_takes_a_finger, browser),
+                (forget_takes_a_finger, engines),
                 (users_form_only_for_admins, browser),
                 (hidden_task_names_are_a_tap_away, browser),
             ]
@@ -1263,6 +1441,7 @@ def main():
                 except AssertionError as error:
                     failed += 1
                     print(f"FAIL {test.__name__}\n{error}")
+            webkit.close()
             scrollbars.close()
             browser.close()
     finally:

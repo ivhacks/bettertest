@@ -101,9 +101,10 @@ impl Component for TaskPage {
         let now = boss_then + (monotonic() - then).max(0.0) as u64;
         let (crumbs, right, carried, artifacts, lines) = match &self.snapshot {
             Some(snapshot) => {
+                let cancel = cancel_run(ctx.link().callback(TaskMsg::Notice));
                 // Only a run that is over can be restarted.
-                let restart = match snapshot.run.state {
-                    RunState::Running => html! {},
+                let button = match snapshot.run.state {
+                    RunState::Running => view::cancel_button(&snapshot.run, &cancel),
                     _ => view::restart_buttons(
                         &snapshot.run,
                         &snapshot.stage,
@@ -111,12 +112,11 @@ impl Component for TaskPage {
                         &ctx.link().callback(TaskMsg::Restart),
                     ),
                 };
-                let cancel = cancel_run(ctx.link().callback(TaskMsg::Notice));
                 let right = html! {
                     <>
                         { view::task_facts(&snapshot.task, now) }
-                        { view::run_facts(&snapshot.run, &cancel) }
-                        { restart }
+                        { view::commit(&snapshot.run) }
+                        { button }
                     </>
                 };
                 (
