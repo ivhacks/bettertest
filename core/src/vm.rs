@@ -197,24 +197,23 @@ impl Vms {
             .args(["bt@127.0.0.1", "sudo systemctl reboot --no-block"])
             .stdin(Stdio::null())
             .output();
-        let late = format!("vm {id} did not accept reboot within 60s (ssh did not return)");
-        let output = (tokio::time::timeout(Duration::from_secs(60), reboot).await)
-            .map_err(|_| late)?
-            .map_err(|e| format!("could not run ssh to reboot vm {id}: {e}"))?;
-        if !output.status.success() {
-            let mut why = format!("vm {id} did not reboot: ssh exited {}", output.status);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !stderr.trim().is_empty() {
-                why = format!("{why}\n{}", stderr.trim());
-            }
-            return Err(why);
-        }
+        // Only the vm calling from its next boot says it rebooted. A shutdown can end the session
+        // before sshd sends the exit status (Fedora's often does): ssh exits 255 mid-reboot.
+        let ssh = match tokio::time::timeout(Duration::from_secs(60), reboot).await {
+            Ok(Ok(out)) => format!(
+                "ssh {}\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            ),
+            Ok(Err(e)) => format!("could not run ssh: {e}"),
+            Err(_) => "ssh did not return within 60s".into(),
+        };
         tokio::select! {
             _ = booted => Ok(()),
             _ = sleep(timeout) => {
                 lock(&self.waiting).remove(id);
                 let console = console_tail(&key.with_file_name("console.log"));
-                Err(format!("vm {id} did not come back within {timeout:?}{console}"))
+                Err(format!("vm {id} did not come back within {timeout:?}\n{}{console}", ssh.trim()))
             }
         }
     }
