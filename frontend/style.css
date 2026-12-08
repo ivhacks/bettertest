@@ -127,7 +127,6 @@ header .actions {
     flex-wrap: wrap;
     align-items: center;
     gap: 10px;
-    margin-left: auto;
 }
 
 header .links {
@@ -812,7 +811,7 @@ select {
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;
-        gap: 4px 16px;
+        gap: 8px 32px;
         padding: 8px 0;
         border-top: 1px solid var(--line);
     }

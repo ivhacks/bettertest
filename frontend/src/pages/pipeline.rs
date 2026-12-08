@@ -230,11 +230,11 @@ impl Component for PipelinePage {
                 match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
                     Some(run) => {
                         crumbs = view::run_crumb(run);
-                        actions = view::run_facts(run, &self.cancel);
+                        actions = view::commit(run);
                         let figure = |figure: &serde_json::Value| {
                             html! { <Figure figure={figure.to_string()} /> }
                         };
-                        view::results(run, view::views(&self.views, figure))
+                        view::results(run, &self.cancel, view::views(&self.views, figure))
                     }
                     None => view::not_recent(id),
                 }
