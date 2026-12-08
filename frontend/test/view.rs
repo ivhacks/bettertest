@@ -188,6 +188,53 @@ fn tilted_names_and_dense_stages() {
     );
 }
 
+/// A failed run names what failed after its cells, across the task columns: on a phone a stage
+/// cannot name its tasks, and the failed cell alone said nothing of which it was (the 12/7 QA).
+#[test]
+fn a_failed_run_names_what_failed() {
+    let task = |n: u128, name: &str, state| TaskRun {
+        id: id(n),
+        name: name.into(),
+        state,
+        worker: None,
+        started: None,
+        ended: None,
+        carried_from: None,
+        tests: None,
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Fail,
+        stages: vec![
+            StageRun {
+                name: "Build".into(),
+                tasks: vec![task(2, "compile", TaskState::Pass)],
+            },
+            StageRun {
+                name: "Test".into(),
+                tasks: vec![
+                    task(3, "unit", TaskState::Fail),
+                    task(4, "e2e<b>", TaskState::Fail),
+                ],
+            },
+        ],
+        commit: None,
+    };
+    let mut pipeline = pipeline();
+    pipeline.stages[1].tasks[1].name = "e2e<b>".into();
+    assert_eq!(
+        run_row(&pipeline, &run),
+        concat!(
+            r#"<th class="run fail"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th>"#,
+            r#"<td class="cell pass first"><a href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></td>"#,
+            r#"<td class="cell fail first"><a href="/task/00000000-0000-0000-0000-000000000003" title="unit: fail" draggable="false"></a></td>"#,
+            r#"<td class="cell fail"><a href="/task/00000000-0000-0000-0000-000000000004" title="e2e&lt;b&gt;: fail" draggable="false"></a></td>"#,
+            r#"<td class="failed">Test.unit, Test.e2e&lt;b&gt;</td>"#,
+        )
+    );
+}
+
 #[test]
 fn stages_with_more_tasks_are_wider_but_each_task_narrower() {
     let one = stage_weight(1);
@@ -281,14 +328,23 @@ fn runs_show_their_commit() {
         lines: vec![],
         artifacts: vec![],
     };
+    // The path is pipeline, run, stage and task: the commit is a fact beside the worker, and a
+    // pass, the usual end, goes unsaid (the 12/7 QA found the path in three lines at 390px).
+    let path = concat!(
+        r#"<a href="/pipeline/app">app</a><span class="run"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
+        r#"<span>Build</span><span>compile"#,
+    );
+    assert_eq!(to_html(&task_crumbs(&snapshot)), format!("{path}</span>"));
     assert_eq!(
-        to_html(&task_crumbs(&snapshot, &Callback::noop())),
-        concat!(
-            r#"<a href="/pipeline/app">app</a><span class="run"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
-            // The task's state shares its name's crumb, so it never starts a line of the path.
-            r#"<span class="commit">main @ 3fe66e3</span><span>Build</span><span>compile"#,
-            r#"<span class="state pass">pass</span></span>"#,
-        )
+        to_html(&run_facts(&snapshot.run, &Callback::noop())),
+        r#"<span class="commit">main @ 3fe66e3</span>"#
+    );
+    // Any other state shares its name's crumb, so it never starts a line of the path.
+    let mut failed = snapshot.clone();
+    failed.task.state = TaskState::Fail;
+    assert_eq!(
+        to_html(&task_crumbs(&failed)),
+        format!(r#"{path}<span class="state fail">fail</span></span>"#)
     );
 }
 
@@ -360,6 +416,7 @@ fn finished_tasks_keep_their_runtime() {
         concat!(
             r#"<th class="run fail"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th><td class="cell fail first">"#,
             r#"<a href="/task/00000000-0000-0000-0000-000000000002" title="compile: fail in 1m 23s" draggable="false"></a></td>"#,
+            r#"<td class="failed">Build.compile</td>"#,
         )
     );
 }
@@ -1060,8 +1117,10 @@ fn counts_group_their_thousands() {
     assert_eq!(count(1_031_284), "1,031,284");
 }
 
+/// On its own page a run's path is its id: the tab names the pipeline, the totals say how it went
+/// (the 12/7 QA found a "pass" label there, saying nothing), and a run without a commit has no fact.
 #[test]
-fn run_page_says_how_the_run_went() {
+fn run_page_path_is_the_run() {
     let run = Run {
         id: id(1),
         pipeline: "sqlite".into(),
@@ -1070,17 +1129,17 @@ fn run_page_says_how_the_run_went() {
         commit: None,
     };
     assert_eq!(
-        to_html(&run_crumbs(&run, &Callback::noop(), true)),
-        concat!(
-            r#"<a href="/pipeline/sqlite">sqlite</a><span class="run"><a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001">000000</a>"#,
-            r#"<span class="state pass">pass</span></span>"#,
-        )
+        to_html(&run_crumb(&run)),
+        r#"<span class="run"><a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
     );
+    assert_eq!(to_html(&run_facts(&run, &Callback::noop())), "");
 }
 
-/// A running run's id has a red X before it that cancels the run; a finished one has none.
+/// A running run has a Cancel Run button after what it tested, which cancels it all; a finished
+/// one has none. Labelled, where a red X before the run's id said nothing on a phone, which shows
+/// no tooltips.
 #[test]
-fn a_running_run_can_be_cancelled_from_its_id() {
+fn a_running_run_can_be_cancelled() {
     let mut run = Run {
         id: id(0xabcdef << 104),
         pipeline: "sqlite".into(),
@@ -1094,32 +1153,13 @@ fn a_running_run_can_be_cancelled_from_its_id() {
     let cancelled = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
     let heard = cancelled.clone();
     let cancel = Callback::from(move |id: String| heard.borrow_mut().push(id));
-    let link = r#"<a href="/pipeline/sqlite?run=abcdef00-0000-0000-0000-000000000000">abcdef</a>"#;
-    let button = concat!(
-        r#"<button title="Cancel Run" class="cancel">"#,
-        r#"<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8"></path></svg></button>"#,
-    );
-    // On the run's own page its state follows its id in the run's crumb, before the commit.
-    let expected = |button: &str, state: &str| {
-        [
-            r#"<a href="/pipeline/sqlite">sqlite</a><span class="run">"#,
-            button,
-            link,
-            &format!(r#"<span class="state {state}">{state}</span>"#),
-            "</span>",
-            r#"<span class="commit">main @ 3fe66e3</span>"#,
-        ]
-        .concat()
-    };
+    let commit = r#"<span class="commit">main @ 3fe66e3</span>"#;
     assert_eq!(
-        to_html(&run_crumbs(&run, &cancel, true)),
-        expected(button, "running")
+        to_html(&run_facts(&run, &cancel)),
+        format!("{commit}<button>Cancel Run</button>")
     );
     run.state = RunState::Fail;
-    assert_eq!(
-        to_html(&run_crumbs(&run, &cancel, true)),
-        expected("", "fail")
-    );
+    assert_eq!(to_html(&run_facts(&run, &cancel)), commit);
     assert!(cancelled.borrow().is_empty());
 }
 

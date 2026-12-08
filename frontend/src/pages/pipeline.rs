@@ -43,9 +43,9 @@ pub struct PipelinePage {
     run: Option<String>,
     _resize: EventListener,
     _fonts: EventListener,
-    // The stream of the pipeline the page opened on, until `all`'s snapshot has it too.
+    // The stream of the pipeline the page opened on, until its snapshot is in.
     first: Option<crate::Followed>,
-    // Every pipeline's, opened once the first snapshot is in.
+    // Every pipeline's, opened then.
     all: Option<crate::Followed>,
 }
 
@@ -117,21 +117,20 @@ impl Component for PipelinePage {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            // `all` has this pipeline's events now: one from here as well would apply twice.
+            // Already in when `first` closed.
             PipelineMsg::First(_) if self.first.is_none() => return false,
             PipelineMsg::First(Live::Snapshot(snapshot)) => {
                 self.keep(snapshot);
-                // Once there is a pipeline to show, every other loads behind it.
-                self.all.get_or_insert_with(|| {
-                    let link = ctx.link();
-                    let on_live = link.callback(PipelineMsg::All);
-                    let on_notice = link.callback(PipelineMsg::Notice);
-                    follow("/api/pipelines/events", on_live, on_notice)
-                });
+                // Then every pipeline's, in its place: a browser opens six connections to the boss
+                // for all its tabs, and pages holding two each while loading could starve.
+                self.first = None;
+                let link = ctx.link();
+                let on_live = link.callback(PipelineMsg::All);
+                let on_notice = link.callback(PipelineMsg::Notice);
+                self.all = Some(follow("/api/pipelines/events", on_live, on_notice));
                 self.settle(ctx);
             }
             PipelineMsg::All(Live::Snapshot(snapshots)) => {
-                self.first = None;
                 for snapshot in snapshots {
                     self.keep(snapshot);
                 }
@@ -215,8 +214,12 @@ impl Component for PipelinePage {
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
-        let start = html! {
-            <button class="primary" onclick={ctx.link().callback(|_| PipelineMsg::StartRun)}>{ "New Run" }</button>
+        // A run's results start no run: one started there would not show.
+        let mut actions = match self.run {
+            Some(_) => html! {},
+            None => html! {
+                <button class="primary" onclick={ctx.link().callback(|_| PipelineMsg::StartRun)}>{ "New Run" }</button>
+            },
         };
         let shown = self.shown.as_ref().and_then(|n| self.pipelines.get(n));
         let tabs = shown.map(|snapshot| view::tabs(&snapshot.pipelines, &snapshot.name));
@@ -226,7 +229,8 @@ impl Component for PipelinePage {
             (Some(snapshot), Some(id)) => {
                 match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
                     Some(run) => {
-                        crumbs = view::run_crumbs(run, &self.cancel, true);
+                        crumbs = view::run_crumb(run);
+                        actions = view::run_facts(run, &self.cancel);
                         let figure = |figure: &serde_json::Value| {
                             html! { <Figure figure={figure.to_string()} /> }
                         };
@@ -252,7 +256,7 @@ impl Component for PipelinePage {
         };
         html! {
             <>
-                { top(crumbs, start, &self.notice) }
+                { top(crumbs, actions, &self.notice) }
                 <main ref={self.main.clone()}>{ body }</main>
                 { for tabs }
             </>

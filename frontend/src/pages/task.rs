@@ -111,9 +111,16 @@ impl Component for TaskPage {
                         &ctx.link().callback(TaskMsg::Restart),
                     ),
                 };
-                let right = html! { <>{ view::task_facts(&snapshot.task, now) }{ restart }</> };
+                let cancel = cancel_run(ctx.link().callback(TaskMsg::Notice));
+                let right = html! {
+                    <>
+                        { view::task_facts(&snapshot.task, now) }
+                        { view::run_facts(&snapshot.run, &cancel) }
+                        { restart }
+                    </>
+                };
                 (
-                    view::task_crumbs(snapshot, &cancel_run(ctx.link().callback(TaskMsg::Notice))),
+                    view::task_crumbs(snapshot),
                     right,
                     html! { <>{ view::carried(snapshot) }{ view::retention_note(snapshot) }</> },
                     view::artifacts(&snapshot.task, &snapshot.artifacts),

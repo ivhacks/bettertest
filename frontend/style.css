@@ -118,11 +118,8 @@ header .context > :not(.actions)::before {
     color: var(--muted);
 }
 
-/* Beside its run's id or its task's name, in their crumb, not the id's mono. */
 header .state {
     margin-left: 10px;
-    color: var(--text);
-    font-family: var(--font);
 }
 
 header .actions {
@@ -199,8 +196,7 @@ button.primary {
     color: #ffffff;
 }
 
-button.primary::before,
-button.cancel::before {
+button.primary::before {
     content: none;
 }
 
@@ -403,27 +399,6 @@ main {
     white-space: nowrap;
 }
 
-/* The red X that cancels a running run, before its id. */
-button.cancel {
-    --cut: 4px;
-    --fill: var(--fail);
-    width: 18px;
-    height: 18px;
-    margin-right: 6px;
-    padding: 0;
-    vertical-align: middle;
-}
-
-button.cancel svg {
-    display: block;
-    width: 10px;
-    height: 10px;
-    margin: auto;
-    fill: none;
-    stroke: #ffffff;
-    stroke-width: 2;
-}
-
 /* A cell's color is its link's, which lights up and presses like a button. A skipped task has no
    link, so its cell stays still. */
 .cell {
@@ -456,6 +431,14 @@ button.cancel svg {
     opacity: 0.4;
 }
 
+/* What failed in a run, under its row, where no hover shows a cell's name (see below). */
+.grid .failed {
+    display: none;
+    grid-column: 2 / -1;
+    color: var(--fail);
+    overflow-wrap: anywhere;
+}
+
 /* A restart's carried-over result: the same color, faded, so what ran again stands out. */
 .cell.carried {
     opacity: 0.55;
@@ -477,8 +460,7 @@ button.cancel svg {
     color: var(--muted);
 }
 
-header .worker,
-header .runtime {
+header :is(.commit, .worker, .runtime) {
     color: var(--muted);
     font: 400 13px/1 var(--mono);
 }
@@ -859,33 +841,6 @@ select {
     .results .number {
         order: 1;
     }
-
-    /* The red square stays 18px, drawn by ::before. The clear 44px button around it is what a
-       finger hits, no taller than the square. It ends where the run's id starts, so neither
-       takes the other's taps. */
-    button.cancel {
-        width: 44px;
-        height: 44px;
-        margin: -13px 0 -13px -13px;
-        background: none;
-        clip-path: none;
-        animation: none;
-    }
-
-    button.cancel::before {
-        content: "";
-        inset: 13px;
-        background: var(--fill);
-    }
-
-    button.cancel:hover::before,
-    button.cancel:focus-visible::before {
-        background: color-mix(in srgb, var(--fill), #ffffff 22%);
-    }
-
-    button.cancel:active::before {
-        background: #ffffff;
-    }
 }
 
 /* A finger needs 44px to hit what it aims at: on a touch screen, and at a phone's width anyway. */
@@ -896,7 +851,7 @@ select {
     .results a,
     .grid .run a,
     .workers .tasks a,
-    button:not(.grid button),
+    button,
     input,
     select {
         min-width: 44px;
@@ -922,6 +877,10 @@ select {
        the grid never scrolls sideways. */
     .grid {
         row-gap: 0;
+    }
+
+    .grid .failed {
+        display: block;
     }
 
     .grid .cell {

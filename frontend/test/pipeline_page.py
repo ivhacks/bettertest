@@ -219,7 +219,8 @@ SWITCH = """(name) => new Promise(done => {
     [...document.querySelectorAll('.tab')].find(a => a.textContent === name).click();
     const drawn = () => {
         const rows = document.querySelectorAll('.grid tbody tr');
-        const cells = document.querySelectorAll('.grid tbody td');
+        // A failed run's row ends in the name of what failed, after its cells.
+        const cells = document.querySelectorAll('.grid tbody td.cell');
         if (rows.length === %d && cells.length === %d) {
             requestAnimationFrame(() => done(performance.now() - start));
         } else if (performance.now() - start > 5000) {

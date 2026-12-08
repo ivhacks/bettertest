@@ -3,8 +3,11 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 
 - the grid's cells take a 44px tall tap at a phone's width whatever pointer the browser reports;
 - tilted stage names rise from where their stage starts, half a line clear of each other across;
-- a run's path in the header takes at most two lines on a phone;
-- no "/" between crumbs starts or ends a line, on a run's page or a task's, at any width;
+- a run's path in the header (its id: the tab names the pipeline) keeps to one line at 320 and
+  390px, beside the commit, with no state label and no New Run; a passed task's path (pipeline,
+  run, stage, task: the commit is a fact) keeps to one line at 390, two at 320, no crumb broken
+  across lines; a running run's page and task page offer Cancel Run, labelled, in the header;
+- no "/" between crumbs starts or ends a line on a task's page, at any width;
 - a run's totals each stay on one line, whole, and its page never scrolls sideways, at 320 and 390
   with the scrollbars a desktop browser draws (Playwright hides them by default) and on a phone;
 - the grid's scrollbar keeps a lane of its own: the cells are as wide whether or not the grid
@@ -17,14 +20,18 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - a finished task's page (worker, time, three restart buttons, artifacts, notes and a log line
   longer than any phone) fits: nothing past the window's edge or cut off, nothing scrolls sideways;
 - on a phone a failed task's cell stands the row's full height, at least 10px wide where its column
-  is narrower, and takes a tap 44px across (the 12/6 QA found a thin red sliver);
-- New Run sits beside the header's icons at 320 and 390px, New Worker at 390px and on a line below
-  them at 320px, with no mark beside them; the icons are labelled 44px squares in the same place on
-  every page;
+  is narrower, and takes a tap 44px across (the 12/6 QA found a thin red sliver), and the run names
+  the task that failed under its row (the 12/7 QA could not tell which it was); with a mouse at
+  1280, where the cell's tooltip names it, the row says nothing more;
+- New Run sits beside the header's icons at 320 and 390px, with no mark beside them; the icons are
+  labelled 44px squares in the same place on every page;
+- New Worker heads the workers page, in the same place at 320 and 390px, and the header there is
+  the icons alone (the 12/7 QA found it squeezed under them at 320);
 - a task page's restart buttons sit on one line under their label, each 44px tall on a phone;
 - until the runs arrive the page says "Loading…", and nothing else: no empty grid, no skeleton;
 - no page, at 320 or 390px, has anything past the window's edge or cut off within itself;
 - each settings row keeps to one line at 320px; Forget is a 44px target;
+- a running run's page and task page fit a phone with their Cancel Run;
 - logged out below admin, the users page shows the boss's refusal and no form;
 - where the grid has no room for task names, each cell still names its task and opens its page.
 
@@ -360,7 +367,26 @@ def lines(middles):
     return found
 
 
-def run_path_takes_two_lines(browser, base):
+# The header's path, without its facts and buttons: each crumb's text, by the middles of its lines.
+PATH = """() => [...document.querySelector('header .context').children]
+    .filter(crumb => !crumb.classList.contains('actions'))
+    .map(crumb => {
+        const text = document.createRange();
+        text.selectNodeContents(crumb);
+        const lines = [...text.getClientRects()].filter(r => r.width > 0);
+        return {text: crumb.textContent, middles: lines.map(r => r.top + r.height / 2)};
+    })"""
+
+
+def paths_keep_to_a_line(browser, base):
+    """The 12/7 QA found the run's path wrapping at 390px with New Run on a line of its own below
+    it, and the task's breaking mid-path. How many lines each path may take, at each width."""
+    pages = [
+        (f"/pipeline/selftest?run={RUN}", ".results", {320: 1, 390: 1}),
+        (f"/task/{FINISHED}", ".artifacts", {320: 2, 390: 1}),
+        # A state that shows (not a pass) rides with the task's name, onto a second line if need be.
+        (f"/task/{WAITING}", ".log", {320: 2, 390: 2}),
+    ]
     failures = []
     for width in PHONES:
         for touch in (False, True):
@@ -370,18 +396,47 @@ def run_path_takes_two_lines(browser, base):
                 has_touch=touch,
             )
             page = context.new_page()
-            settle(page, f"{base}/pipeline/selftest?run={RUN}", ".results")
-            header = page.evaluate(HEADER)
-            where = f"{width}px{' touch' if touch else ''}"
-            taken = lines([item["middle"] for item in header["items"]])
-            if len(taken) > 2:
-                failures.append(
-                    f"{where}: the path takes {len(taken)} lines: {header['items']}"
-                )
-            # The icons' row, then two lines of 44px buttons, 10px apart, over a 1px border.
-            if header["height"] > 10 + 3 * (FINGER + 10) + 1:
-                failures.append(f"{where}: the header is {header['height']}px tall")
+            for path, ready, most in pages:
+                settle(page, f"{base}{path}", ready)
+                where = f"{width}px{' touch' if touch else ''} {path}"
+                crumbs = page.evaluate(PATH)
+                taken = lines([m for crumb in crumbs for m in crumb["middles"]])
+                if len(taken) > most[width]:
+                    failures.append(
+                        f"{where}: the path takes {len(taken)} lines: {crumbs}"
+                    )
+                for crumb in crumbs:
+                    if len(lines(crumb["middles"])) != 1:
+                        failures.append(f"{where}: {crumb['text']!r} breaks across lines")
+                header = page.evaluate(HEADER)
+                # The icons' row, the path's lines, the facts and buttons: 44px each, 10px apart,
+                # over a 1px border.
+                if path.startswith("/pipeline/"):
+                    texts = [item["text"] for item in header["items"]]
+                    if texts != ["5e1f7e", "race-1128-wip @ 546b967"]:
+                        failures.append(f"{where}: the header says {texts}")
+                    if header["height"] > 10 + 2 * (FINGER + 10) + 1:
+                        failures.append(f"{where}: the header is {header['height']}px tall")
             context.close()
+    assert not failures, "\n".join(failures)
+
+
+def running_runs_offer_cancel(browser, base):
+    """A running run is cancelled from its results or a task's page with a labelled button among
+    the header's facts: a phone shows no tooltip, which was all a red X had to say."""
+    failures = []
+    for width in PHONES + [1280]:
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        for path, ready in [
+            (f"/pipeline/selftest?run={STARTED}", ".results"),
+            (f"/task/{WAITING}", ".log"),
+        ]:
+            settle(page, f"{base}{path}", ready)
+            buttons = page.locator("header .actions button").all_inner_texts()
+            if buttons != ["Cancel Run"]:
+                failures.append(f"{width}px {path}: the header's buttons are {buttons}")
+            failures += [f"{width}px {path}: {m}" for m in page.evaluate(MISFITS)]
+        page.close()
     assert not failures, "\n".join(failures)
 
 
@@ -422,11 +477,8 @@ SEPARATORS = """() => {
 
 def separators_never_dangle(browser, base):
     failures = []
-    pages = [
-        f"/pipeline/selftest?run={STARTED}",
-        f"/pipeline/selftest?run={RUN}",
-        f"/task/{WAITING}",
-    ]
+    # A run's own page has one crumb, its id: nothing to separate.
+    pages = [f"/task/{WAITING}", f"/task/{FINISHED}"]
     for width in PHONES + [1280]:
         for touch in (False, True):
             context = browser.new_context(
@@ -803,7 +855,11 @@ FAILED_CELL = """() => {
     for (let x = Math.floor(box.left) - 40; x < box.right + 40; x++) {
         if (a.contains(document.elementFromPoint(x, y))) across++;
     }
-    return {column: box.width, row: box.height, width: color.width, height: color.height, beside: beside.height, across};
+    const failed = cell.parentElement.querySelector('.failed');
+    const shown = failed && failed.checkVisibility();
+    return {column: box.width, row: box.height, width: color.width, height: color.height, beside: beside.height, across,
+            named: shown ? failed.textContent : null, below: shown ? failed.getBoundingClientRect().top - box.bottom : null,
+            red: shown && getComputedStyle(failed).color === getComputedStyle(a).backgroundColor};
 }"""
 
 
@@ -832,7 +888,17 @@ def failures_stand_out_on_a_phone(browser, base):
                 )
             if cell["across"] < FINGER - 1:
                 failures.append(f"{where}: a tap lands on it {cell['across']}px across")
+            if cell["named"] != "Install.intern" or not cell["red"]:
+                failures.append(f"{where}: the run does not name what failed, in red")
+            elif not -0.5 < cell["below"] < 1:
+                failures.append(f"{where}: the name is not right under the row")
             context.close()
+    # With a mouse, at a width where the cell's tooltip names it, the grid adds nothing.
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell.fail a")
+    if page.locator(".grid .failed").is_visible():
+        failures.append("1280px: the failed task is named under its row as well")
+    page.close()
     assert not failures, "\n".join(failures)
 
 
@@ -852,19 +918,15 @@ HEADER_ROW = """() => {
 }"""
 
 
-# Where the button alone sits beside the icons: New Run always (the 12/7 QA found it on a line of
-# its own, the header 80px taller), New Worker from 390px.
-BESIDE = {
-    ("/pipeline/selftest", 390): True,
-    ("/pipeline/selftest", 320): True,
-    ("/workers", 390): True,
-    ("/workers", 320): False,
-}
 ICONS = ["Pipelines", "Workers", "Settings", "Users", "Log In"]
 
 
 def buttons_sit_beside_the_icons_where_they_fit(browser, base):
+    """New Run beside the icons at both widths (the 12/7 QA found it on a line of its own, the
+    header 80px taller). New Worker, which would not fit there at 320px, heads the page instead,
+    in the same place at both (the 12/7 QA found it squeezed under the icons at 320)."""
     failures = []
+    workers = {}
     for touch in (False, True):
         for width in PHONES:
             context = browser.new_context(
@@ -875,9 +937,11 @@ def buttons_sit_beside_the_icons_where_they_fit(browser, base):
             page = context.new_page()
             settle(page, f"{base}/settings", "form.settings")
             icons = page.evaluate(HEADER_ROW)["icons"]
-            for path in ["/pipeline/selftest", "/workers"]:
-                beside = BESIDE[path, width]
-                settle(page, f"{base}{path}", "header .actions button.primary")
+            for path, ready in [
+                ("/pipeline/selftest", "header .actions button.primary"),
+                ("/workers", "table.workers .url"),
+            ]:
+                settle(page, f"{base}{path}", ready)
                 got = page.evaluate(HEADER_ROW)
                 where = f"{width}px{' touch' if touch else ''} {path}: {got}"
                 if got["home"] is not None:
@@ -892,18 +956,37 @@ def buttons_sit_beside_the_icons_where_they_fit(browser, base):
                         failures.append(
                             f"{where}: an icon moved from {before} on /settings"
                         )
+                if got["header"][3] > 10 + FINGER + 10 + 1:
+                    failures.append(f"{where}: the header takes more than one row")
                 button, first = got["button"], got["icons"][0]
-                if beside and (
+                if path == "/workers":
+                    if button is not None:
+                        failures.append(f"{where}: the header has a button")
+                    workers[width, touch] = page.evaluate(MAIN_BUTTON)
+                elif (
                     abs(button[1] + button[3] / 2 - (first[1] + first[3] / 2)) > 1
                     or button[0] + button[2] > first[0]
                 ):
                     failures.append(f"{where}: the button is not beside the icons")
-                if not beside and button[1] < first[1] + first[3]:
-                    failures.append(f"{where}: the button is not below the icons")
-                if beside and got["header"][3] > 10 + FINGER + 10 + 1:
-                    failures.append(f"{where}: the header takes more than one row")
             context.close()
+    for (width, touch), box in workers.items():
+        if box is None or box["text"] != "New Worker" or box["first"] is not True:
+            failures.append(f"{width}px: the workers page starts with {box}")
+        if box != workers[PHONES[0], touch]:
+            failures.append(f"{width}px: New Worker is at {box}, at {workers[PHONES[0], touch]} at {PHONES[0]}px")
     assert not failures, "\n".join(failures)
+
+
+# The workers page's button, against main: where it is, and whether it comes before the list.
+MAIN_BUTTON = """() => {
+    const main = document.querySelector('main');
+    const button = main.querySelector('button.primary');
+    if (!button) return null;
+    const [m, b] = [main, button].map(e => e.getBoundingClientRect());
+    const list = main.querySelector('table.workers');
+    return {text: button.textContent, left: b.left - m.left, top: b.top - m.top, width: b.width, height: b.height,
+            first: Boolean(list && button.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)};
+}"""
 
 
 def loading_says_so_until_the_runs_arrive(browser, base):
@@ -1155,7 +1238,8 @@ def main():
             tests = [
                 (cells_take_a_finger_at_a_phones_width, browser),
                 (stage_names_rise_from_their_stage, browser),
-                (run_path_takes_two_lines, browser),
+                (paths_keep_to_a_line, browser),
+                (running_runs_offer_cancel, browser),
                 (separators_never_dangle, browser),
                 (totals_stay_whole, scrollbars),
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
