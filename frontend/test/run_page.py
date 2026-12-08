@@ -693,7 +693,7 @@ ROWS = """() => [...document.querySelectorAll('.results tbody tr')].map(row => {
     const name = at(row.querySelector('a'));
     const took = at(row.querySelector('td[data-label="took"]'));
     return {text: row.innerText.replace(/\\s+/g, ' '), nameBottom: name.bottom, tookTop: took.top,
-            tookLeft: took.left - at(row).left};
+            tookLeft: took.left - at(row).left, nameLeft: name.left - at(row).left};
 })"""
 
 
@@ -711,6 +711,10 @@ def task_rows_lay_out_alike(browser, base):
                 failures.append(
                     f"{width}px: {row['text']!r} has its time beside its name, not below"
                 )
+            # Its outcome and stage need no labels, so they stand closer than a worker's fields:
+            # with the gap a worker's take, made_in_container fell to a line of its own at 320px.
+            if row["nameLeft"] < 1:
+                failures.append(f"{width}px: {row['text']!r} has its name on a line of its own")
         page.close()
     assert not failures, "\n".join(failures)
 

@@ -313,7 +313,7 @@ pub fn run_crumb(run: &Run) -> Html {
 
 /// What a run tested, a fact about it rather than a step of the path.
 pub fn commit(run: &Run) -> Html {
-    html! { { for run.commit.iter().map(|c| html! { <span class="commit">{ c.label() }</span> }) } }
+    html! { if let Some(c) = &run.commit { <span class="commit">{ c.label() }</span> } }
 }
 
 /// Cancels all of a running run: `cancel` gets the run's id.

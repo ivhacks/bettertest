@@ -449,8 +449,6 @@ main {
     }
 }
 
-/* Task logs */
-
 /* Its label, then how much of the run to restart: one line, set apart from the facts by the label. */
 .restart {
     display: flex;
@@ -532,8 +530,6 @@ main.follow > * {
 .log .bettertest {
     color: var(--muted);
 }
-
-/* Workers */
 
 .add {
     display: flex;
@@ -832,6 +828,10 @@ select {
     }
 
     /* Every task's row alike: outcome, stage and name, then how long it took and its tests. */
+    .results tr {
+        gap: 4px 16px;
+    }
+
     .results tr::after {
         content: "";
         flex-basis: 100%;
