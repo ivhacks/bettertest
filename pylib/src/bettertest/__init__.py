@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import urllib.parse
 from collections.abc import Callable, Sequence
@@ -590,10 +591,8 @@ def _fetch(url: str, parts: list[str], announce: str | None) -> Path:
     return path
 
 
-# The run views are drawn for, and the pipe to the boss that answers log(). Set by the glue
-# script; None outside views.
+# The run views are drawn for. Set by the glue script; None outside views.
 _run: dict | None = None
-_boss: tuple[Any, Any] | None = None
 
 
 def view(wide: bool = False):
@@ -631,15 +630,13 @@ def _run_task(task: Callable[[], None]) -> tuple[str, str, dict]:
 def log(task: Callable[[], None]) -> str:
     """The log of `task`, like Check.version, in the run the view is drawn for."""
     _, _, task_run = _run_task(task)
-    if _boss is None:
-        raise RuntimeError("only a view can read a log")
-    ask, answer = _boss
+    # To the boss, which answers on stdin: see glue.py.
     print(
         json.dumps({"log": task_run["carried_from"] or task_run["id"]}),
-        file=ask,
+        file=sys.__stdout__,
         flush=True,
     )
-    return json.loads(answer.readline())
+    return json.loads(sys.stdin.readline())
 
 
 def embed(task: Callable[[], None], *, name: str) -> dict:
