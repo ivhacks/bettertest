@@ -840,6 +840,23 @@ select {
     .results .number {
         order: 1;
     }
+
+    /* Cells too narrow to aim at give their taps to the row, which opens its run. */
+    .grid {
+        position: relative;
+    }
+
+    .grid .cell:not(.fail) {
+        pointer-events: none;
+    }
+
+    .grid .run a::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 44px;
+    }
 }
 
 /* A finger needs 44px to hit what it aims at: on a touch screen, and at a phone's width anyway. */

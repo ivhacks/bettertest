@@ -176,6 +176,11 @@ def passed(run):
     passed = sum(t["total"] - t["failed"] for t in tests)
     return {"data": [{"type": "indicator", "value": passed}]}
 
+# Nothing to chart: it shows nothing at all, rather than empty axes.
+@view(wide=True)
+def empty(run):
+    return None
+
 @view(wide=True)
 def logs(run):
     return {"data": [{"type": "table", "cells": {"values": [log(Test.unit), log(Test.e2e)]}}]}
@@ -219,6 +224,7 @@ def broken(run):
         serde_json::json!({"name": "report", "wide": true, "page": page})
     );
     // One view failing shows why, in its place, and the others still draw.
+    assert_eq!(views.as_array().map(Vec::len), Some(4), "{views}");
     assert_eq!(views[3]["name"], "broken");
     let error = views[3]["error"].as_str().expect("error");
     assert!(

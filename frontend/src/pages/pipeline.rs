@@ -1,6 +1,6 @@
 // The pipeline page: the run grid, newest run on top, with New Run and the pipeline tabs. With
 // ?run=<id>, what the tasks of that run came to instead of the grid, under the pipedef's views.
-// One page stays mounted across pipelines and holds them all, kept live: it opens on the one the
+// One page stays mounted across pipelines and holds them all, live: it opens on the one the
 // URL names, then loads every pipeline in one stream behind it, so a tab paints from memory. A grid
 // shows its header, is measured, then gets its rows, before the browser paints (not_browser_env).
 
@@ -18,7 +18,7 @@ pub struct PipelineProps {
     pub id: String,
     // `?run=`, the results to show instead of the grid.
     pub run: Option<String>,
-    // Whether the page is on screen. Left, it stays up, hidden, with every pipeline kept live.
+    // Whether the page is on screen. Left, it stays up, hidden.
     pub shown: bool,
 }
 
@@ -73,13 +73,8 @@ impl Component for PipelinePage {
         let fonts = gloo::utils::document().fonts();
         let run = ctx.props().run.clone();
         draw_views(ctx, run.as_deref());
-        // The streams stop only when the page is destroyed: left for another page, it stays live.
         let url = format!("/api/pipeline/{}/events", ctx.props().id);
-        let first = follow(
-            &url,
-            link.callback(PipelineMsg::First),
-            link.callback(PipelineMsg::Notice),
-        );
+        let first = follow(link, &url, PipelineMsg::First, PipelineMsg::Notice);
         Self {
             pipelines: HashMap::new(),
             layouts: HashMap::new(),
@@ -98,9 +93,12 @@ impl Component for PipelinePage {
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old: &Self::Properties) -> bool {
-        // Hidden, nothing could be measured: the window may have changed size meanwhile.
-        if ctx.props().shown && !old.shown {
+        // Hidden, nothing could be measured: the window may have changed size meanwhile. Nor does
+        // it hold a stream (see WorkersPage).
+        if ctx.props().shown != old.shown {
             self.measure = true;
+            self.first = None;
+            self.all = ctx.props().shown.then(|| follow_all(ctx));
         }
         if ctx.props().id != old.id {
             self.settle(ctx);
@@ -124,10 +122,7 @@ impl Component for PipelinePage {
                 // Then every pipeline's, in its place: a browser opens six connections to the boss
                 // for all its tabs, and pages holding two each while loading could starve.
                 self.first = None;
-                let link = ctx.link();
-                let on_live = link.callback(PipelineMsg::All);
-                let on_notice = link.callback(PipelineMsg::Notice);
-                self.all = Some(follow("/api/pipelines/events", on_live, on_notice));
+                self.all = Some(follow_all(ctx));
                 self.settle(ctx);
             }
             PipelineMsg::All(Live::Snapshot(snapshots)) => {
@@ -333,6 +328,15 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
         tasks: view::label_layout(&columns, &shown, line, 0.5),
         dense,
     }
+}
+
+fn follow_all(ctx: &Context<PipelinePage>) -> crate::Followed {
+    follow(
+        ctx.link(),
+        "/api/pipelines/events",
+        PipelineMsg::All,
+        PipelineMsg::Notice,
+    )
 }
 
 /// Has the boss draw the views of `run` for its results.

@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -242,6 +243,8 @@ PIPELINES = {
 # answers at once.
 RELEASED = threading.Event()
 RELEASED.set()
+# Paths whose next stream opens and then says nothing, not even a ping, as a dead connection does.
+SILENT = set()
 TASKS = {
     TASK: snapshot(task_body(TASK, "unit", "app")),
     OTHER: snapshot(task_body(OTHER, "spell", "docs")),
@@ -391,8 +394,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         # The stream is open and the snapshot has not arrived yet: the page must keep showing
         # what it had, which a test can only see if this wait is long enough to paint.
-        if urlparse(self.path).path == "/api/pipelines/events":
+        path = urlparse(self.path).path
+        if path == "/api/pipelines/events":
             RELEASED.wait()
+        if path in SILENT:
+            SILENT.discard(path)
+            self.wfile.flush()
+            threading.Event().wait(120)
+            return
         try:
             self.wfile.write(b"event: message\ndata: " + body + b"\n\n")
             self.wfile.flush()
@@ -1176,7 +1185,75 @@ def test_six_tabs_load_at_once(browser, base):
         context.close()
 
 
+# The workers page once its snapshot is in: the stand-in's has no workers. Until then it says
+# "Loading…", in a paragraph of the same class.
+NO_WORKERS = "main .empty:has-text('No workers yet')"
+
+
+def test_pages_left_let_go_of_their_streams(browser, base):
+    """The 12/8 QA found /workers on "Loading…" until a reload. A browser opens six connections to
+    the boss for all its tabs, and pages left behind, hidden, held theirs: a tab that had shown the
+    grid and the workers held two, so three such tabs left a fourth on "Loading…" for good. Four
+    tabs that went from the grid to the workers and back, then a fifth opened on the workers, all
+    load, with a connection to spare for what the pages fetch; and a page shown again follows its
+    stream again."""
+    context = browser.new_context()
+    try:
+        pages = [context.new_page() for _ in range(5)]
+        for n, page in enumerate(pages[:4]):
+            try:
+                page.goto(base + "/pipeline/app", timeout=10_000)
+                page.wait_for_selector(f"a[href='/task/{TASK}']", timeout=10_000)
+            except Exception:
+                raise AssertionError(f"tab {n + 1} never showed the grid") from None
+            for icon, ready in [("Workers", NO_WORKERS), ("Pipelines", f"a[href='/task/{TASK}']")]:
+                page.locator(f'header .links > [aria-label="{icon}"]:visible').click()
+                try:
+                    page.wait_for_selector(ready, timeout=10_000)
+                except Exception:
+                    raise AssertionError(f"tab {n + 1}: {icon} stayed on Loading…") from None
+        last = pages[4]
+        streams = []
+        last.on("request", lambda r: r.url.endswith("/events") and streams.append(r.url))
+        last.goto(base + "/workers")
+        try:
+            last.wait_for_selector(NO_WORKERS, timeout=10_000)
+        except Exception:
+            raise AssertionError("a fifth tab, on the workers, stayed on Loading…") from None
+        # Back on the grid, then the workers again: each time the page shown follows its stream.
+        for icon, ready in [("Pipelines", f"a[href='/task/{TASK}']"), ("Workers", NO_WORKERS)]:
+            last.locator(f'header .links > [aria-label="{icon}"]:visible').click()
+            last.wait_for_selector(ready, timeout=10_000)
+        last.wait_for_timeout(300)
+        wanted = ["/api/workers/events", "/api/pipeline/app/events", "/api/pipelines/events", "/api/workers/events"]
+        got = [urlparse(url).path for url in streams]
+        assert got == wanted, f"the fifth tab followed {got}, not {wanted}"
+    finally:
+        context.close()
+
+
+def test_a_stream_that_says_nothing_is_opened_again(browser, base):
+    """A stream that opens and then says nothing, not even the boss's ping every 15s, is dead: left
+    half open by a network change, or never answered. The page used to wait on it forever, on
+    "Loading…". After a minute of silence it opens the stream again, and shows what that says."""
+    SILENT.add("/api/workers/events")
+    page = browser.new_page()
+    streams = []
+    page.on("request", lambda r: r.url.endswith("/api/workers/events") and streams.append(time.monotonic()))
+    try:
+        page.goto(base + "/workers")
+        page.wait_for_selector(NO_WORKERS, timeout=80_000)
+        assert len(streams) == 2, f"the page opened the stream {len(streams)} times"
+        waited = streams[1] - streams[0]
+        assert 59 < waited < 70, f"the page opened the stream again after {waited:.1f}s"
+    finally:
+        SILENT.discard("/api/workers/events")
+        page.close()
+
+
 TESTS = [
+    test_a_stream_that_says_nothing_is_opened_again,
+    test_pages_left_let_go_of_their_streams,
     test_six_tabs_load_at_once,
     test_views_draw_and_only_they_load_plotly,
     test_in_app_navigation_does_not_redownload_the_shell,

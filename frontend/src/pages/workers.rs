@@ -15,7 +15,7 @@ pub struct WorkersPage {
     // The worker the forget window asks about, while it is open.
     forgetting: Option<String>,
     _tick: Interval,
-    _stream: crate::Followed,
+    _stream: Option<crate::Followed>,
 }
 
 pub enum WorkersMsg {
@@ -28,27 +28,27 @@ pub enum WorkersMsg {
     Forget,
 }
 
-// Kept up once left, following the boss's workers all along, so coming back paints them at once.
+// Kept up once left, so coming back paints the workers at once.
 impl Component for WorkersPage {
     type Message = WorkersMsg;
     type Properties = crate::Shown;
 
     fn create(ctx: &Context<Self>) -> Self {
-        let link = ctx.link();
-        let stream = follow(
-            "/api/workers/events",
-            link.callback(WorkersMsg::Live),
-            link.callback(WorkersMsg::Notice),
-        );
-        let tick = link.callback(|()| WorkersMsg::Tick);
+        let tick = ctx.link().callback(|()| WorkersMsg::Tick);
         Self {
             snapshot: None,
             clock: (0, 0.0),
             notice: None,
             forgetting: None,
             _tick: Interval::new(1_000, move || tick.emit(())),
-            _stream: stream,
+            _stream: Some(follow_workers(ctx)),
         }
+    }
+
+    // Hidden, it lets go of its stream: a browser opens six connections to the boss, for all tabs.
+    fn changed(&mut self, ctx: &Context<Self>, _old: &Self::Properties) -> bool {
+        self._stream = ctx.props().shown.then(|| follow_workers(ctx));
+        true
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
@@ -118,4 +118,13 @@ impl Component for WorkersPage {
             </>
         }
     }
+}
+
+fn follow_workers(ctx: &Context<WorkersPage>) -> crate::Followed {
+    follow(
+        ctx.link(),
+        "/api/workers/events",
+        WorkersMsg::Live,
+        WorkersMsg::Notice,
+    )
 }

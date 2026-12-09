@@ -387,7 +387,10 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
             }
             <p class="totals">
                 { for totals }
-                <span>{ format!("{} tests, {} failed", count(total), count(failed)) }</span>
+                // "0 tests" says nothing of tasks that run none.
+                if total > 0 {
+                    <span>{ format!("{} tests, {} failed", count(total), count(failed)) }</span>
+                }
             </p>
             { views }
             <table class="results">
