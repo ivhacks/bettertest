@@ -130,12 +130,12 @@ impl Boss {
 // workers can cache them by URL.
 
 /// 400 for a name that could reach outside the artifact directories.
-pub(super) fn check_artifact_name(name: &str) -> Result<(), Failure> {
+fn check_artifact_name(name: &str) -> Result<(), Failure> {
     let why = "artifact names are letters, digits, '.', '-' and '_', not starting with '.'";
     (valid_artifact_name(name).then_some(())).ok_or_else(|| bad_request(why))
 }
 
-pub(super) fn artifact_path(name: &str) -> Result<PathBuf, Failure> {
+fn artifact_path(name: &str) -> Result<PathBuf, Failure> {
     check_artifact_name(name)?;
     Ok(workdir::dir("artifacts").map_err(internal)?.join(name))
 }
@@ -247,7 +247,7 @@ pub(super) async fn put_artifact(
     }
 }
 
-pub(super) async fn write_body(mut file: tokio::fs::File, body: Body) -> Result<(), String> {
+async fn write_body(mut file: tokio::fs::File, body: Body) -> Result<(), String> {
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("upload interrupted: {e}"))?;

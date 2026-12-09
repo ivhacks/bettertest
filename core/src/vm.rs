@@ -4,7 +4,7 @@
 // unit that calls back every time the vm finishes booting, so nothing waits on a timer or retries
 // ssh until it works.
 
-use crate::{lock, tools, workdir, worker};
+use crate::{client, lock, tools, workdir, worker};
 use bettertest_shared::Arch;
 use std::{
     collections::HashMap,
@@ -17,8 +17,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    fs::File,
-    io::AsyncWriteExt,
     process::{Child, Command},
     sync::oneshot,
     time::sleep,
@@ -345,23 +343,11 @@ async fn cached_image(url: &str) -> Result<PathBuf, String> {
         return Ok(path);
     }
 
-    let mut response = worker::download(url).await?;
-    // Download beside the final name and rename when complete, so a half-written image is never
-    // mistaken for a cached one.
-    let partial = images.join(format!("{}.part", Uuid::new_v4().simple()));
-    let file = workdir::new_shared_file(&partial).map_err(|e| e.to_string())?;
-    let mut file = File::from_std(file);
-    let downloaded = async {
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-        }
-        file.flush().await.map_err(|e| e.to_string())
-    };
-    if let Err(e) = downloaded.await {
-        let _ = fs::remove_file(&partial);
-        return Err(format!("could not download {url}: {e}"));
-    }
-    fs::rename(&partial, &path).map_err(|e| e.to_string())?;
+    let response = client::check(url, reqwest::get(url).await).await?;
+    // A half-written image is never mistaken for a cached one.
+    client::save(response, url, &path)
+        .await
+        .map_err(|e| format!("could not download {url}: {e}"))?;
     Ok(path)
 }
 

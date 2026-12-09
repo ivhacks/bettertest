@@ -72,8 +72,7 @@ impl Boss {
         if let Err(e) = db.start_task(task, worker, at) {
             eprintln!("could not record task {task} as started: {e}");
         }
-        // Err only means nobody is watching right now.
-        let _ = self.events.send(Event::TaskStarted {
+        self.broadcast(Event::TaskStarted {
             pipeline: run.pipeline.clone(),
             run: run.id,
             task,
@@ -89,7 +88,7 @@ impl Boss {
                 stage: stage.to_string(),
                 task: name.to_string(),
             });
-            let _ = self.events.send(Event::Worker(watched.worker.clone()));
+            self.broadcast(Event::Worker(watched.worker.clone()));
         }
     }
 
@@ -103,8 +102,7 @@ impl Boss {
         let mut workers = lock(&self.workers);
         let (event, value) = change(&db, &mut workers)?;
         if let Some(event) = event {
-            // Err only means nobody is watching right now.
-            let _ = self.events.send(event);
+            self.broadcast(event);
             self.freed.notify_waiters();
         }
         Ok(value)
@@ -248,11 +246,11 @@ pub(super) struct Watched {
 }
 
 /// The longest the boss waits before trying a worker it cannot reach again.
-pub(super) const MOST_PATIENT: Duration = Duration::from_secs(30);
+const MOST_PATIENT: Duration = Duration::from_secs(30);
 
 /// How the boss names a worker: the url a pipedef gave, or the one it was added with, without a
 /// trailing slash.
-pub(super) fn worker_key(url: &str) -> &str {
+fn worker_key(url: &str) -> &str {
     url.trim_end_matches('/')
 }
 
@@ -392,7 +390,7 @@ pub(super) fn edit_distance(a: &str, b: &str) -> usize {
 /// Keeps a connection to the worker at `url` (its /events stream) for as long as the boss knows the
 /// worker, and records whether it is connected. A lost connection is tried again, soon at first,
 /// then less and less often.
-pub(super) async fn watch_worker(boss: Shared, url: String) {
+async fn watch_worker(boss: Shared, url: String) {
     let mut pause = Duration::from_secs(1);
     while lock(&boss.workers).contains_key(&url) {
         let started = now();

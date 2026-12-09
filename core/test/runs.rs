@@ -413,7 +413,13 @@ async fn a_push_runs_its_commit_and_a_newer_one_replaces_it() {
     };
     timeout(Duration::from_secs(20), both).await.unwrap();
     assert_eq!(ended[&replaced.id], RunState::Fail);
-    assert_eq!(ended[&newer.id], RunState::Pass);
+    let newer_unit = newer.stages[0].tasks[0].id;
+    assert_eq!(
+        ended[&newer.id],
+        RunState::Pass,
+        "{:?}",
+        log_text(&boss, newer_unit)
+    );
     let label = format!("main @ {}", &second[..7]);
     let cancelled = format!("cancelled: {label} replaced it");
     let unit = replaced.stages[0].tasks[0].id;
@@ -505,7 +511,10 @@ fn tar_names(tar: &[u8]) -> Vec<String> {
 /// and exits 0. It serves the file at /output/<id>/app.deb only.
 async fn worker_publishing(published: String) -> String {
     let stream = format!("event: artifact\ndata: {published}\n\nevent: exit\ndata: 0\n\n");
-    let start_task = move || async move { ([(header::CONTENT_TYPE, "text/event-stream")], stream) };
+    // Reads the form before answering: a worker that hangs up on it first breaks the upload.
+    let start_task = move |_form: axum::body::Bytes| async move {
+        ([(header::CONTENT_TYPE, "text/event-stream")], stream)
+    };
     let output = |AxumPath((_, name)): AxumPath<(String, String)>| async move {
         match name.as_str() {
             "app.deb" => (StatusCode::OK, "deb!"),
@@ -751,7 +760,8 @@ async fn slow_sandbox_worker(up: Arc<Notify>) -> (String, Calls) {
         up.notified().await;
         Json(json!({ "id": "c1" }))
     };
-    let start_task = move || async move {
+    // Reads the form before answering: a worker that hangs up on it first breaks the upload.
+    let start_task = move |_form: axum::body::Bytes| async move {
         lock(&heard_task).push("start-task".to_string());
         (
             [(header::CONTENT_TYPE, "text/event-stream")],

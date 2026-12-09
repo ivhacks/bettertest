@@ -27,8 +27,8 @@ use std::{
     convert::Infallible,
     error::Error,
     fs,
-    io::ErrorKind,
-    path::PathBuf,
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -101,7 +101,6 @@ struct Boss {
 /// in memory, so that a page load starts no python and reads no pipedef. A repo's are parsed again
 /// whenever it is fetched. A file's are parsed again once the file changed: `stamp` is when it was
 /// modified, and its size, as of the parse, which a page load compares with the file's (a stat).
-#[derive(Clone)]
 struct Shown {
     stamp: Option<(SystemTime, u64)>,
     pipeline: Result<Pipeline, String>,
@@ -392,7 +391,7 @@ fn live<S: Serialize + Send + 'static>(
     let Some(mut current) = current else {
         return Err((StatusCode::NOT_FOUND, "not found".into()));
     };
-    let gzip = accepts_gzip(text_header(headers, header::ACCEPT_ENCODING));
+    let gzip = accepts_gzip(headers);
     // One gzip stream for the whole connection, at the fastest level: a snapshot is mostly ids
     // and repeated names, which compress anyway.
     let mut wire = gzip.then(|| GzEncoder::new(vec![], Compression::fast()));
@@ -451,7 +450,6 @@ async fn send(
     gzip: &mut Option<GzEncoder<Vec<u8>>>,
     message: &[u8],
 ) -> bool {
-    use std::io::Write;
     let bytes = match gzip {
         None => message.to_vec(),
         // A sync flush: everything written so far comes out, and the stream goes on after it.
@@ -589,7 +587,7 @@ async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, F
 }
 
 /// The file at `path` as a response body, streamed, and its length.
-pub(crate) async fn file_body(path: &std::path::Path) -> std::io::Result<(u64, Body)> {
+pub(crate) async fn file_body(path: &Path) -> std::io::Result<(u64, Body)> {
     let file = tokio::fs::File::open(path).await?;
     let length = file.metadata().await?.len();
     Ok((length, Body::from_stream(ReaderStream::new(file))))
@@ -612,7 +610,7 @@ async fn home(headers: HeaderMap, State(boss): State<Shared>) -> Response {
 /// The HTML document. Gzipped when the browser asks and that is smaller.
 fn document(headers: &HeaderMap, html: String) -> Response {
     let plain = html.into_bytes();
-    let gzip = accepts_gzip(text_header(headers, header::ACCEPT_ENCODING))
+    let gzip = accepts_gzip(headers)
         .then(|| gzip_smaller(&plain))
         .flatten();
     let common = [
@@ -637,7 +635,6 @@ fn text_header(headers: &HeaderMap, name: header::HeaderName) -> &str {
 /// Gzip of `plain` when it is actually smaller. None leaves the caller sending `plain`: the
 /// document still answers, and a Vec encode does not fail short of memory.
 fn gzip_smaller(plain: &[u8]) -> Option<Vec<u8>> {
-    use std::io::Write;
     let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
     enc.write_all(plain).ok()?;
     let gzip = enc.finish().ok()?;
@@ -666,7 +663,7 @@ fn embedded<Files: rust_embed::RustEmbed>(headers: &HeaderMap, path: &str) -> Re
     let vary = gzip
         .is_some()
         .then_some([(header::VARY, "accept-encoding")]);
-    let accepted = text_header(headers, header::ACCEPT_ENCODING);
+    let gzip = gzip.filter(|_| accepts_gzip(headers));
     // index.html names the hashed shell, so a browser has to recheck it, and so do wasm-bindgen's
     // snippets, whose names stay the same when their code changes. Everything else has a content
     // hash or, under assets/, a version in its name, and can be kept forever.
@@ -678,7 +675,6 @@ fn embedded<Files: rust_embed::RustEmbed>(headers: &HeaderMap, path: &str) -> Re
         (header::CONTENT_TYPE, file.metadata.mimetype()),
         (header::CACHE_CONTROL, cache),
     ];
-    let gzip = gzip.filter(|_| accepts_gzip(accepted));
     let encoded = gzip
         .is_some()
         .then_some([(header::CONTENT_ENCODING, "gzip")]);
@@ -686,19 +682,21 @@ fn embedded<Files: rust_embed::RustEmbed>(headers: &HeaderMap, path: &str) -> Re
 }
 
 /// `gzip;q=0` refuses gzip. Names are matched case-insensitively, as the spec says.
-fn accepts_gzip(header: &str) -> bool {
-    header.split(',').any(|part| {
-        let mut params = part.split(';').map(str::trim);
-        let gzip = params
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case("gzip"));
-        gzip && params.all(|param| match param.split_once('=') {
-            Some((name, q)) if name.trim().eq_ignore_ascii_case("q") => {
-                q.trim().parse::<f64>().ok().is_none_or(|q| q > 0.0)
-            }
-            _ => true,
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    text_header(headers, header::ACCEPT_ENCODING)
+        .split(',')
+        .any(|part| {
+            let mut params = part.split(';').map(str::trim);
+            let gzip = params
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("gzip"));
+            gzip && params.all(|param| match param.split_once('=') {
+                Some((name, q)) if name.trim().eq_ignore_ascii_case("q") => {
+                    q.trim().parse::<f64>().ok().is_none_or(|q| q > 0.0)
+                }
+                _ => true,
+            })
         })
-    })
 }
 
 impl Boss {
@@ -790,9 +788,13 @@ impl Boss {
     ) -> rusqlite::Result<T> {
         let mut db = self.db();
         let (event, value) = write(&mut db)?;
-        // Err only means nobody is watching right now.
-        let _ = self.events.send(event);
+        self.broadcast(event);
         Ok(value)
+    }
+
+    /// Err only means nobody is watching right now.
+    fn broadcast(&self, event: Event) {
+        let _ = self.events.send(event);
     }
 
     /// Takes a snapshot and subscribes to events under the same lock `record` holds. Every event
@@ -831,7 +833,7 @@ impl Boss {
     /// Deletes the logs and artifacts the settings keep no longer, as of `now`, a batch at a time
     /// so that running tasks can log in between. Returns how many tasks lost their log, and how
     /// many their artifacts.
-    fn sweep(&self, now: u64) -> Result<(usize, usize), Box<dyn std::error::Error>> {
+    fn sweep(&self, now: u64) -> Result<(usize, usize), Box<dyn Error>> {
         const BATCH: i64 = 100;
         const DAY: u64 = 24 * 60 * 60 * 1000;
         let settings = self.db().settings()?;
@@ -901,8 +903,7 @@ impl Boss {
             return;
         }
         for line in lines {
-            // Err only means nobody is watching right now.
-            let _ = self.events.send(Event::Log { task, line });
+            self.broadcast(Event::Log { task, line });
         }
     }
 }

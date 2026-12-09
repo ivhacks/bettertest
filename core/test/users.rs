@@ -496,7 +496,7 @@ fn passkey_ceremonies_are_bounded_and_expire() {
     let boss = boss(BTreeMap::new());
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, "localhost:7357".parse().unwrap());
-    let webauthn = boss.webauthn(&headers).unwrap();
+    let webauthn = passkey::webauthn(&headers, false).unwrap();
     let login = || {
         let (_, state) = webauthn.start_discoverable_authentication().unwrap();
         Ceremony::Login(state)

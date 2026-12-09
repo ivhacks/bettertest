@@ -21,13 +21,19 @@ pub struct Repo {
     dir: PathBuf,
 }
 
+/// `url` without credentials.
+fn public(url: &Url) -> Url {
+    let mut public = url.clone();
+    // Only fails for urls that cannot have credentials, which then have none to remove.
+    let _ = public.set_username("");
+    let _ = public.set_password(None);
+    public
+}
+
 impl Repo {
     pub fn new(url: &str) -> Result<Repo, String> {
         let url = Url::parse(url).map_err(|e| format!("{url} is not a url: {e}"))?;
-        let mut public = url.clone();
-        // Only fails for urls that cannot have credentials, which then have none to remove.
-        let _ = public.set_username("");
-        let _ = public.set_password(None);
+        let public = public(&url);
         let full_name = full_name(&url);
         if full_name.split('/').count() != 2 {
             return Err(format!(
@@ -245,9 +251,7 @@ fn status_call(
         let state = if state == "warning" { "failure" } else { state };
         (url, path, state, description.chars().take(140).collect())
     } else {
-        let mut url = repo.clone();
-        let _ = url.set_username("");
-        let _ = url.set_password(None);
+        let url = public(repo);
         let path = format!("/api/v1/repos/{full_name}/statuses/{sha}");
         (url, path, state, description.to_string())
     };

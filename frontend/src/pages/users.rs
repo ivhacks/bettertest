@@ -45,11 +45,11 @@ pub enum UsersMsg {
 }
 
 impl UsersPage {
-    /// POSTs a change, then reloads the users, or shows why it was refused.
-    fn change(ctx: &Context<Self>, url: &'static str, body: serde_json::Value) {
+    /// Sends a change, then reloads the users, or shows why it was refused.
+    fn change(ctx: &Context<Self>, sent: impl Future<Output = Result<String, String>> + 'static) {
         let link = ctx.link().clone();
         spawn_local(async move {
-            if let Err(e) = send(Request::post(url).json(&body)).await {
+            if let Err(e) = sent.await {
                 link.send_message(UsersMsg::Notice(e));
             }
             // The page may show a choice the boss refused: show what really is.
@@ -95,7 +95,10 @@ impl Component for UsersPage {
             UsersMsg::Notice(text) => self.notice = Some(text),
             UsersMsg::Role(id, role) => {
                 self.notice = None;
-                Self::change(ctx, "/api/set-role", json!({ "id": id, "role": role }));
+                Self::change(
+                    ctx,
+                    send(Request::post("/api/set-role").json(&json!({ "id": id, "role": role }))),
+                );
             }
             UsersMsg::AskPassword(id) => self.password_for = Some(id),
             UsersMsg::Cancel => {
@@ -116,18 +119,13 @@ impl Component for UsersPage {
             }
             UsersMsg::NewPasskey(id) => {
                 self.notice = None;
-                let link = ctx.link().clone();
-                spawn_local(async move {
-                    if let Err(e) = passkey::ceremony(true, json!({ "id": id })).await {
-                        link.send_message(UsersMsg::Notice(e));
-                    }
-                    link.send_message(UsersMsg::Load);
-                });
+                Self::change(ctx, passkey::ceremony(true, json!({ "id": id })));
                 return false;
             }
-            UsersMsg::Revoke(id) => {
-                Self::change(ctx, "/api/revoke-credential", json!({ "id": id }))
-            }
+            UsersMsg::Revoke(id) => Self::change(
+                ctx,
+                send(Request::post("/api/revoke-credential").json(&json!({ "id": id }))),
+            ),
             UsersMsg::NewToken(id) => {
                 let name = self.name(id).to_string();
                 let request = Request::post("/api/new-token").json(&json!({ "id": id }));
@@ -142,10 +140,13 @@ impl Component for UsersPage {
             UsersMsg::SetPassword => {
                 if let Some(id) = self.password_for.take() {
                     let body = json!({ "id": id, "password": value(&self.password) });
-                    Self::change(ctx, "/api/set-password", body);
+                    Self::change(ctx, send(Request::post("/api/set-password").json(&body)));
                 }
             }
-            UsersMsg::Remove(id) => Self::change(ctx, "/api/remove-user", json!({ "id": id })),
+            UsersMsg::Remove(id) => Self::change(
+                ctx,
+                send(Request::post("/api/remove-user").json(&json!({ "id": id }))),
+            ),
             UsersMsg::Add => {
                 let role = self.new_role.cast::<web_sys::HtmlSelectElement>();
                 let role = role.map(|s| s.value()).unwrap_or_default();
@@ -156,7 +157,7 @@ impl Component for UsersPage {
                     }
                 }
                 self.notice = None;
-                Self::change(ctx, "/api/add-user", body);
+                Self::change(ctx, send(Request::post("/api/add-user").json(&body)));
             }
         }
         true

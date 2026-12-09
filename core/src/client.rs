@@ -271,17 +271,12 @@ async fn start_task(
     }
 
     let url = format!("{worker}/start-task");
-    let sent = http
-        .post(&url)
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|e| format!("could not reach {url}: {}", why(&e)))?;
-    if sent.status() == reqwest::StatusCode::CONFLICT {
-        let body = sent.text().await.unwrap_or_default();
-        return Err(StartError::Busy(format!("{url} said 409 Conflict: {body}")));
-    }
-    let mut response = check(&url, Ok(sent)).await?;
+    let sent = http.post(&url).multipart(form).send().await;
+    let busy = matches!(&sent, Ok(r) if r.status() == reqwest::StatusCode::CONFLICT);
+    let mut response = match check(&url, sent).await {
+        Err(e) if busy => return Err(StartError::Busy(e)),
+        sent => sent?,
+    };
 
     let mut events = SseDecoder::default();
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
@@ -389,36 +384,40 @@ async fn save_artifact(
         _ => return Err(format!("the worker published a bad artifact {published:?}")),
     };
     let url = format!("{worker}/output/{published}");
-    let mut response = check(&url, http.get(&url).send().await).await?;
+    let response = check(&url, http.get(&url).send().await).await?;
+    let failed = |e| format!("could not save artifact {name}: {e}");
+    workdir::shared_dir(dir).map_err(|e| failed(e.to_string()))?;
+    let size = save(response, &url, &dir.join(name))
+        .await
+        .map_err(failed)?;
+    Ok(Artifact {
+        name: name.to_string(),
+        size,
+    })
+}
 
-    let failed = |e: std::io::Error| format!("could not save artifact {name}: {e}");
-    workdir::shared_dir(dir).map_err(failed)?;
-    let path = dir.join(name);
-    let partial = dir.join(format!(".{name}.{}", Uuid::new_v4().simple()));
-    let file = workdir::new_shared_file(&partial).map_err(failed)?;
+/// Streams the body of `response`, from `url`, into a new file at `path`, through a partial one
+/// beside it, so that `path` never holds half a file. Ok is its size.
+pub async fn save(mut response: Response, url: &str, path: &Path) -> Result<u64, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let partial = path.with_file_name(format!(".{name}.{}", Uuid::new_v4().simple()));
+    let file = workdir::new_shared_file(&partial).map_err(|e| e.to_string())?;
     let mut file = tokio::fs::File::from_std(file);
     let mut size = 0;
     let written = async {
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| format!("lost connection to {url}: {}", why(&e)))?
-        {
-            file.write_all(&chunk).await.map_err(failed)?;
+        let lost = |e| format!("lost connection to {url}: {}", why(&e));
+        while let Some(chunk) = response.chunk().await.map_err(lost)? {
+            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
             size += chunk.len() as u64;
         }
-        file.flush().await.map_err(failed)?;
-        fs::rename(&partial, &path).map_err(failed)
+        file.flush().await.map_err(|e| e.to_string())?;
+        fs::rename(&partial, path).map_err(|e| e.to_string())
     }
     .await;
     if written.is_err() {
         let _ = fs::remove_file(&partial);
     }
-    written?;
-    Ok(Artifact {
-        name: name.to_string(),
-        size,
-    })
+    written.map(|()| size)
 }
 
 /// A reqwest error with its causes: "error sending request" alone does not say that the name did

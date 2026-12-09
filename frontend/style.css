@@ -478,11 +478,6 @@ header :is(.commit, .worker, .runtime) {
     color: #000000;
 }
 
-.state.pending,
-.state.skipped {
-    color: var(--muted);
-}
-
 .note {
     margin: 0;
     padding: 8px 16px;
@@ -538,16 +533,20 @@ main.follow > * {
     margin-bottom: 20px;
 }
 
+input,
+select {
+    border: 1px solid var(--line);
+    background: var(--background);
+    color: var(--text);
+    font: inherit;
+}
+
 input {
     height: 38px;
     box-sizing: border-box;
     width: 260px;
     max-width: 100%;
     padding: 0 10px;
-    border: 1px solid var(--line);
-    background: var(--background);
-    color: var(--text);
-    font: inherit;
 }
 
 input:focus {
@@ -631,9 +630,12 @@ input:focus {
     border-left-color: var(--fail);
 }
 
+.state.pending,
+.state.skipped,
 .workers .problem,
 .workers .since,
-.empty {
+.empty,
+.menu .me {
     color: var(--muted);
 }
 
@@ -740,10 +742,6 @@ main > .hint {
 select {
     height: 32px;
     padding: 0 8px;
-    border: 1px solid var(--line);
-    background: var(--background);
-    color: var(--text);
-    font: inherit;
 }
 
 .login {
@@ -751,10 +749,6 @@ select {
     flex-direction: column;
     align-items: flex-start;
     gap: 10px;
-}
-
-.menu .me {
-    color: var(--muted);
 }
 
 .token {
