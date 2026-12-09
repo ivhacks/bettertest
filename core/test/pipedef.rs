@@ -316,3 +316,82 @@ fn glue_refuses_a_command_it_does_not_know() {
     // It fails before the pipedef runs.
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
 }
+
+/// A debugging print at the top of a pipedef goes to stderr: stdout carries the parse, and the
+/// boss read "debug" in front of it as a pipedef that dumped bad json.
+#[test]
+fn a_pipedef_that_prints_at_its_top_level_still_parses() {
+    let source = r#"
+from bettertest import Labels, Stage, task
+
+print("debug")
+
+class Label(Labels):
+    x86 = "x86"
+
+class Hello(Stage):
+    labels = [Label.x86]
+
+    @task()
+    def world():
+        print("only when it runs")
+"#;
+    let pipeline = run(parse(source)).expect("parses");
+    let tasks: Vec<&str> = pipeline.stages[0].tasks.iter().map(|t| &*t.name).collect();
+    assert_eq!(tasks, ["world"]);
+}
+
+/// Python lets a pipedef define a class again under the same name, and glue starts a task by the
+/// name of its stage, which is the second class. The first is no stage: listed, its tasks could
+/// never start ("type object 'Build' has no attribute 'unit'").
+#[test]
+fn a_stage_defined_again_replaces_the_first() {
+    let source = r#"
+from bettertest import Labels, Stage, task
+
+class Label(Labels):
+    x86 = "x86"
+
+class Build(Stage):
+    labels = [Label.x86]
+
+    @task()
+    def unit():
+        pass
+
+class Test(Stage):
+    labels = [Label.x86]
+
+    @task()
+    def e2e():
+        pass
+
+class Build(Stage):
+    labels = [Label.x86]
+
+    @task()
+    def packages():
+        pass
+"#;
+    let pipeline = run(parse(source)).expect("parses");
+    let stages: Vec<(&str, Vec<&str>)> = (pipeline.stages.iter())
+        .map(|s| (&*s.name, s.tasks.iter().map(|t| &*t.name).collect()))
+        .collect();
+    assert_eq!(stages, [("Test", vec!["e2e"]), ("Build", vec!["packages"])]);
+}
+
+/// A pipedef whose top level never returns (a request to a host that never answers, say) is a
+/// broken pipedef, not a boss that waits forever: the boss parses its repos' pipedefs before it
+/// listens.
+#[test]
+fn a_pipedef_that_hangs_at_its_top_level_fails_to_parse_in_time() {
+    let source = "import time\n\ntime.sleep(3600)\n";
+    let started = std::time::Instant::now();
+    let parsed = run(async {
+        let limit = std::time::Duration::from_secs(90);
+        tokio::time::timeout(limit, parse(source)).await
+    });
+    let err = parsed.expect("parse gave up").expect_err("hangs");
+    assert_eq!(err, "parse took over 60s");
+    assert!(started.elapsed() >= std::time::Duration::from_secs(60));
+}

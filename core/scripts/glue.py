@@ -19,24 +19,23 @@ if payload["cwd"]:
     os.chdir(payload["cwd"])
 library._target = payload["target"]
 library._files = payload["files"]
+library._run = payload["run"]
 
 command = sys.argv[1]
-if command == "views":
-    # Stdout carries the questions for the boss and then the answer, so a view's prints go to
-    # stderr. Set before the pipedef runs: its top level may print too.
-    library._run = payload["run"]
-    sys.stdout = sys.stderr
-elif command not in ("parse", "start"):
+if command not in ("parse", "start", "views"):
     sys.exit(f"unknown command {command!r}")
+if command != "start":
+    # Stdout carries the answer, after a view's questions for the boss, so the pipedef's prints go
+    # to stderr. Set before the pipedef runs: its top level may print too.
+    sys.stdout = sys.stderr
 
 pipedef = types.ModuleType("pipedef")
 # Compiling under a file name makes tracebacks point at the pipedef rather than at this script.
 exec(compile(payload["pipedef"], "pipedef.py", "exec"), pipedef.__dict__)
 
-if command == "parse":
-    print(library.dump_json(pipedef.__dict__))
-elif command == "start":
+if command == "start":
     stage, task = payload["task"]
     getattr(getattr(pipedef, stage), task)()
 else:
-    print(library.views_json(pipedef.__dict__), file=sys.__stdout__)
+    answer = library.dump_json if command == "parse" else library.views_json
+    print(answer(pipedef.__dict__), file=sys.__stdout__)

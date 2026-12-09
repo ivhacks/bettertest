@@ -142,8 +142,6 @@ def task(
             "a task in a Sandbox runs where the Sandbox is: leave out worker, labels, image, vm"
             " and arch"
         )
-    if sandbox is not None and not isinstance(sandbox, Sandbox):
-        raise ValueError(f"sandbox is a Sandbox, not {sandbox!r}")
     if worker is not None and labels:
         raise ValueError("a task names its worker or picks one by labels, not both")
     if arch is not None and vm is None:
@@ -263,6 +261,9 @@ def dump_json(pipedef: dict[str, Any]) -> str:
     stages = []
     for stage in Stage.__subclasses__():
         name = stage.__name__
+        # Tasks run by the name: a stage defined again replaces the first.
+        if pipedef.get(name) is not stage:
+            continue
         # A task may be called after; an `after = ...` attribute is an ordering scheme, refused.
         if "after" in stage.__dict__ and not isinstance(
             stage.__dict__["after"], staticmethod

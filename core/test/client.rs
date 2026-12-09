@@ -118,9 +118,8 @@ fn serve(replies: Vec<Vec<u8>>) -> (String, Arc<Mutex<Vec<String>>>) {
                             None
                         }
                     });
-                    if let Some(length) = length
-                        && got.len() >= end + 4 + length
-                    {
+                    // A request without a body (a DELETE) has no length.
+                    if got.len() >= end + 4 + length.unwrap_or(0) {
                         break;
                     }
                 }
@@ -341,4 +340,48 @@ async fn check_reads_only_the_start_of_an_endless_error_body() {
     let err = checked.expect("check kept reading").expect_err("500");
     let said = format!("{url} said 500 Internal Server Error: ");
     assert_eq!(err, format!("{said}{}", "x".repeat(4096)));
+}
+
+/// `dispatch` of a task in one of the pipeline's sandboxes: the task gets one of its own, on the
+/// worker that sandbox names, rather than running with none (where run() says it has no sandbox).
+#[tokio::test]
+async fn dispatch_runs_a_task_of_a_pipeline_sandbox_in_one() {
+    let (url, seen) = serve(vec![
+        http_reply("200 OK", r#"{"id":"c1"}"#),
+        http_reply("200 OK", "event: exit\ndata: 0\n\n"),
+        http_reply("200 OK", ""),
+    ]);
+    let source = r#"
+from bettertest import Sandbox, Stage, run, task
+
+DEBIAN = Sandbox(worker="WORKER", image="debian:trixie")
+
+class Install(Stage):
+    @task(sandbox=DEBIAN)
+    def package():
+        run("apt-get install -y curl")
+"#
+    .replace("WORKER", &url);
+    let file = std::env::temp_dir().join(format!("dispatch-{}.py", uuid::Uuid::new_v4()));
+    fs::write(&file, source).unwrap();
+    let ended = crate::dispatch::entry(&file, "Install", "package", None).await;
+    fs::remove_file(&file).unwrap();
+    assert_eq!(ended.unwrap(), std::process::ExitCode::SUCCESS);
+    let seen = seen.lock().unwrap();
+    let lines: Vec<&str> = seen.iter().filter_map(|r| r.lines().next()).collect();
+    assert_eq!(
+        lines,
+        [
+            "POST /start-container HTTP/1.1",
+            "POST /start-task HTTP/1.1",
+            "DELETE /container/c1 HTTP/1.1"
+        ]
+    );
+    assert!(
+        seen[0].ends_with(r#"{"image":"debian:trixie","arch":null}"#),
+        "{}",
+        seen[0]
+    );
+    let target = ("target".to_string(), "container:c1".to_string());
+    assert!(form_fields(&seen[1]).contains(&target));
 }

@@ -363,9 +363,6 @@ pub(super) const COMEBACK: u64 = 2 * 60 * 1000;
 /// Whether label `b` looks like a typo of `a`: the same but for case, or one or two letters off
 /// (one, for labels of three letters or fewer, where two would make most labels alike).
 pub(super) fn similar_label(a: &str, b: &str) -> bool {
-    if a.eq_ignore_ascii_case(b) {
-        return true;
-    }
     let most = 1 + usize::from(a.chars().count().min(b.chars().count()) > 3);
     edit_distance(&a.to_lowercase(), &b.to_lowercase()) <= most
 }

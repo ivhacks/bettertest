@@ -2,14 +2,14 @@
 // reach what it keeps private.
 
 use super::{
-    EMULATED_KERNEL_ARGS, Vm, Vms, console_excerpt, ensure_emulated_cmdline, extend_linux_cmdline,
-    largest_partition_offset,
+    EMULATED_KERNEL_ARGS, Vm, Vms, cmdline_stamp, console_excerpt, ensure_emulated_cmdline,
+    extend_linux_cmdline, largest_partition_offset, write_marker,
 };
 use crate::lock;
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -410,4 +410,22 @@ fn gpt(parts: &[(u64, u64)]) -> Vec<u8> {
         disk[at + 40..at + 48].copy_from_slice(&last.to_le_bytes());
     }
     disk
+}
+
+/// The marker beside a cached vm image is rewritten when the image is: by intern 2's worker too,
+/// whose marker is intern 1's, which intern 2 may replace (the directory is 0777) but not write.
+/// The new one is 0666 whatever the umask, so whoever comes next can do the same.
+#[test]
+fn a_marker_someone_else_wrote_is_replaced_and_left_for_anyone() {
+    let dir = std::env::temp_dir().join(format!("bettertest-marker-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    let marker = dir.join(".image.qcow2.emulated-cmdline");
+    fs::write(&marker, "v1\n").unwrap();
+    // As intern 1's file is to intern 2: there, but not theirs to write.
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o444)).unwrap();
+    write_marker(&marker).unwrap();
+    assert_eq!(fs::read_to_string(&marker).unwrap(), cmdline_stamp());
+    let mode = fs::metadata(&marker).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o666, "{mode:o}");
+    fs::remove_dir_all(dir).unwrap();
 }

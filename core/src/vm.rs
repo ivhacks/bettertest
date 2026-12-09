@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
@@ -435,15 +435,12 @@ fn marker_is_current(image: &Path, marker: &Path) -> bool {
     marker_time >= image_time && fs::read_to_string(marker).ok() == Some(cmdline_stamp())
 }
 
+/// A new file: another user's can be replaced, not written.
 fn write_marker(marker: &Path) -> Result<(), String> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o666)
-        .open(marker)
-        .and_then(|mut file| file.write_all(cmdline_stamp().as_bytes()))
-        .map_err(|e| e.to_string())
+    let _ = fs::remove_file(marker);
+    let file = workdir::new_shared_file(marker);
+    let written = file.and_then(|mut file| file.write_all(cmdline_stamp().as_bytes()));
+    written.map_err(|e| e.to_string())
 }
 
 fn sibling(image: &Path, suffix: &str) -> Result<PathBuf, String> {
