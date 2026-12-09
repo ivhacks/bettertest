@@ -565,13 +565,10 @@ def page_timings(mode: str) -> None:
 # The views: each page timing as a bar, its limit as an orange line across it.
 
 
-def timing_chart(shown) -> dict | None:
+def timing_chart(shown) -> dict:
     timings = [
         (what, int(ms), int(limit)) for what, ms, limit in TIMING.findall(log(shown))
     ]
-    # A run that never got to time the pages has nothing to chart, so no empty axes above its tasks.
-    if not timings:
-        return None
     bar = {
         "type": "bar",
         "x": [what for what, _, _ in timings],

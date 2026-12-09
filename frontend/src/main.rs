@@ -14,7 +14,7 @@ use gloo::{
 };
 use gloo_net::{eventsource::futures::EventSource, http::Request};
 use serde::de::DeserializeOwned;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, pin::pin, rc::Rc};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, Event, HtmlAnchorElement, MouseEvent};
@@ -503,7 +503,8 @@ impl Drop for Followed {
 /// Follows a live stream from the boss: a snapshot first, then events, until `Followed` is
 /// dropped. Hearing nothing for `SILENCE_MS`, not even a ping, shows a notice until the next
 /// snapshot clears it, and opens the stream again: the browser would wait forever on one that
-/// silent (half open after a network change, or never answered).
+/// silent (half open after a network change, or never answered). A tab out of sight lets go of
+/// it, as a page left does: a browser opens six connections to the boss for all its tabs.
 fn follow<C: Component, S: DeserializeOwned + 'static>(
     link: &yew::html::Scope<C>,
     url: &str,
@@ -515,6 +516,10 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
     let read = async move {
         let mut heard = monotonic();
         loop {
+            if document().hidden() {
+                tab_hidden(false).await;
+                heard = monotonic();
+            }
             let subscribed = EventSource::new(&url).and_then(|mut source| {
                 let messages = source.subscribe("message")?;
                 let pings = source.subscribe("ping")?;
@@ -523,9 +528,13 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
             match subscribed {
                 // Dropping the EventSource closes it, so it lives while its messages are read.
                 Ok((_source, mut messages)) => {
-                    // Until an error, say from a restarting boss, or a silence.
-                    while let Either::Left((Some(Ok((event, message))), _)) =
-                        select(messages.next(), TimeoutFuture::new(SILENCE_MS)).await
+                    let mut hidden = pin!(tab_hidden(true));
+                    // Until an error, say from a restarting boss, a silence or the tab hidden.
+                    while let Either::Left((Some(Ok((event, message))), _)) = select(
+                        messages.next(),
+                        select(TimeoutFuture::new(SILENCE_MS), hidden.as_mut()),
+                    )
+                    .await
                     {
                         heard = monotonic();
                         if event == "ping" {
@@ -548,7 +557,9 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
                 heard = monotonic();
             }
             // So a boss answering with errors is not asked as fast as the browser can ask.
-            TimeoutFuture::new(2_000).await;
+            if !document().hidden() {
+                TimeoutFuture::new(2_000).await;
+            }
         }
     };
     let (following, stop) = abortable(read);
@@ -556,6 +567,17 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
         let _ = following.await;
     });
     Followed(stop)
+}
+
+/// Waits until the tab is hidden, or shown.
+async fn tab_hidden(hidden: bool) {
+    while document().hidden() != hidden {
+        let (changed, change) = futures::channel::oneshot::channel();
+        let _listener = EventListener::once(&document(), "visibilitychange", |_| {
+            let _ = changed.send(());
+        });
+        let _ = change.await;
+    }
 }
 
 /// Milliseconds on the browser's monotonic clock.

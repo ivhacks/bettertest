@@ -1232,6 +1232,44 @@ def test_pages_left_let_go_of_their_streams(browser, base):
         context.close()
 
 
+def hide_tab(page, hidden):
+    """Hides the tab or shows it again, as switching tabs does: headless browsers never hide one."""
+    page.evaluate(
+        """hidden => {
+            Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+        }""",
+        hidden,
+    )
+
+
+def test_tabs_out_of_sight_let_go_of_their_streams(browser, base):
+    """The 12/9 QA, with other tabs of the boss open, found /workers on "Loading…" for over 20s.
+    Each tab held its page's stream whether anyone looked at it or not, and a browser opens six
+    connections to the boss for all its tabs: six tabs in the background left a seventh unable to
+    load at all. Out of sight, a tab lets go of its stream, and follows it again once shown."""
+    context = browser.new_context()
+    try:
+        pages = [context.new_page() for _ in range(7)]
+        for page in pages[:6]:
+            page.goto(base + "/workers")
+            page.wait_for_selector(NO_WORKERS, timeout=10_000)
+            hide_tab(page, True)
+        last = pages[6]
+        try:
+            last.goto(base + "/workers", timeout=5_000)
+            last.wait_for_selector(NO_WORKERS, timeout=5_000)
+        except Exception:
+            raise AssertionError("with six tabs in the background, a seventh stayed on Loading…") from None
+        streams = []
+        pages[0].on("request", lambda r: r.url.endswith("/api/workers/events") and streams.append(r.url))
+        hide_tab(pages[0], False)
+        pages[0].wait_for_timeout(500)
+        assert len(streams) == 1, f"a tab shown again opened its stream {len(streams)} times"
+    finally:
+        context.close()
+
+
 def test_a_stream_that_says_nothing_is_opened_again(browser, base):
     """A stream that opens and then says nothing, not even the boss's ping every 15s, is dead: left
     half open by a network change, or never answered. The page used to wait on it forever, on
@@ -1252,6 +1290,7 @@ def test_a_stream_that_says_nothing_is_opened_again(browser, base):
 
 
 TESTS = [
+    test_tabs_out_of_sight_let_go_of_their_streams,
     test_a_stream_that_says_nothing_is_opened_again,
     test_pages_left_let_go_of_their_streams,
     test_six_tabs_load_at_once,

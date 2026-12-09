@@ -681,6 +681,13 @@ def views_json(pipedef: dict[str, Any]) -> str:
                 raise TypeError(
                     f"view {name} returns a Plotly figure or embed(...), not {figure!r}"
                 )
+            # Empty axes, as an older pipedef draws for a run that never got that far, show nothing.
+            points = (
+                t.get("x", t.get("y", t.get("values", 1)))
+                for t in figure.get("data", [])
+            )
+            if "page" not in figure and not any(points):
+                continue
             shown.update(figure if "page" in figure else {"figure": figure})
         except Exception:  # noqa: BLE001 (a broken view shows why in its place)
             shown["error"] = traceback.format_exc()
