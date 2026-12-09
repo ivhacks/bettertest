@@ -13,15 +13,6 @@ use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement};
 use yew::prelude::*;
 
-#[derive(Properties, PartialEq)]
-pub struct PipelineProps {
-    pub id: String,
-    // `?run=`, the results to show instead of the grid.
-    pub run: Option<String>,
-    // Whether the page is on screen. Left, it stays up, hidden.
-    pub shown: bool,
-}
-
 pub struct PipelinePage {
     // Every pipeline loaded so far, by name.
     pipelines: HashMap<String, PipelineSnapshot>,
@@ -63,7 +54,7 @@ pub enum PipelineMsg {
 
 impl Component for PipelinePage {
     type Message = PipelineMsg;
-    type Properties = PipelineProps;
+    type Properties = crate::PageProps;
 
     fn create(ctx: &Context<Self>) -> Self {
         let link = ctx.link();
@@ -74,7 +65,8 @@ impl Component for PipelinePage {
         let run = ctx.props().run.clone();
         draw_views(ctx, run.as_deref());
         let url = format!("/api/pipeline/{}/events", ctx.props().id);
-        let first = follow(link, &url, PipelineMsg::First, PipelineMsg::Notice);
+        let first = (ctx.props().shown)
+            .then(|| follow(link, &url, PipelineMsg::First, PipelineMsg::Notice));
         Self {
             pipelines: HashMap::new(),
             layouts: HashMap::new(),
@@ -87,7 +79,7 @@ impl Component for PipelinePage {
             run,
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
-            first: Some(first),
+            first,
             all: None,
         }
     }

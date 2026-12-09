@@ -155,14 +155,15 @@ def task(
         raise ValueError(f"timeout is a number of seconds above 0, not {timeout!r}")
 
     def decorator(fn: Callable[[], None]):
-        fn.bettertest_task = True  # ty: ignore[missing-attribute]
-        fn.bettertest_worker = worker  # ty: ignore[missing-attribute]
-        fn.bettertest_image = image  # ty: ignore[missing-attribute]
-        fn.bettertest_vm = vm  # ty: ignore[missing-attribute]
-        fn.bettertest_arch = arch  # ty: ignore[missing-attribute]
-        fn.bettertest_timeout = timeout  # ty: ignore[missing-attribute]
-        fn.bettertest_labels = tuple(labels)  # ty: ignore[missing-attribute]
-        fn.bettertest_sandbox = sandbox  # ty: ignore[missing-attribute]
+        fn.bettertest_task = {  # ty: ignore[missing-attribute]
+            "worker": worker,
+            "labels": tuple(labels),
+            "image": image,
+            "vm": vm,
+            "arch": arch,
+            "timeout": timeout,
+            "sandbox": sandbox,
+        }
         return staticmethod(fn)
 
     return decorator
@@ -294,15 +295,11 @@ def dump_json(pipedef: dict[str, Any]) -> str:
 
         tasks = []
         for task_name, fn in _tasks(stage):
-            own = (
-                fn.bettertest_worker,
-                fn.bettertest_image,
-                fn.bettertest_vm,
-                fn.bettertest_arch,
-                fn.bettertest_labels,
-            )
-            spanning = fn.bettertest_sandbox
-            if shared and (own != (None, None, None, None, ()) or spanning is not None):
+            own = fn.bettertest_task
+            spanning = own["sandbox"]
+            if shared and any(
+                v not in (None, ()) for k, v in own.items() if k != "timeout"
+            ):
                 raise ValueError(
                     f"{name}.{task_name} runs in its stage's sandbox: use @task()"
                 )
@@ -316,21 +313,18 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                     )
                 labels = _label_values(f"Sandbox {sandbox_name}", spanning.labels)
                 used[sandbox_name] = _sandbox_json(spanning, labels, False)
-            worker = fn.bettertest_worker
-            labels = _label_values(f"{name}.{task_name}", fn.bettertest_labels)
+            worker = own["worker"]
+            labels = _label_values(f"{name}.{task_name}", own["labels"])
             if worker is None and not labels and spanning is None:
                 worker, labels = stage.worker, stage_labels
             if worker is None and not labels and spanning is None:
                 raise ValueError(f"{name}.{task_name} needs a worker or labels")
             tasks.append(
                 {
+                    **own,
                     "name": task_name,
                     "worker": worker,
                     "labels": labels,
-                    "image": fn.bettertest_image,
-                    "vm": fn.bettertest_vm,
-                    "arch": fn.bettertest_arch,
-                    "timeout": fn.bettertest_timeout,
                     "sandbox": sandbox_name,
                 }
             )
@@ -681,6 +675,10 @@ def views_json(pipedef: dict[str, Any]) -> str:
                 raise TypeError(
                     f"view {name} returns a Plotly figure or embed(...), not {figure!r}"
                 )
+            # A chart with no points would show empty axes: nothing to show.
+            traces = figure.get("data", [{}])
+            if not any(t.get("x", t.get("y", t.get("values", 1))) for t in traces):
+                continue
             shown.update(figure if "page" in figure else {"figure": figure})
         except Exception:  # noqa: BLE001 (a broken view shows why in its place)
             shown["error"] = traceback.format_exc()

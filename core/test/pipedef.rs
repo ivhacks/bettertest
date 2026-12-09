@@ -181,6 +181,21 @@ def passed(run):
 def empty(run):
     return None
 
+# Nor do charts with no points: the timing charts f42507f's pipedef drew for run 763287, which
+# Check never got to, were axes from 0 to 4 ms around nothing.
+@view(wide=True)
+def no_bars(run):
+    bar = {"type": "bar", "x": [], "y": [], "text": [], "marker": {"color": []}}
+    return {"data": [bar], "layout": {"shapes": [], "yaxis": {"ticksuffix": " ms"}}}
+
+@view()
+def no_slices(run):
+    return {"data": [{"type": "pie", "values": [], "labels": []}]}
+
+@view()
+def no_traces(run):
+    return {"data": []}
+
 @view(wide=True)
 def logs(run):
     return {"data": [{"type": "table", "cells": {"values": [log(Test.unit), log(Test.e2e)]}}]}
