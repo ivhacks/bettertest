@@ -54,7 +54,7 @@ use runs::*;
 use users::*;
 use workers::*;
 
-// frontend/dist, with the brotli and gzip copies build.rs made of it.
+// frontend/dist, with the gzip copies build.rs made of it.
 #[derive(Embed)]
 #[folder = "$OUT_DIR/web/"]
 struct EmbeddedWebAssets;

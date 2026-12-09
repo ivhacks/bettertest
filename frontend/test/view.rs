@@ -1159,7 +1159,8 @@ fn a_running_run_can_be_cancelled() {
     let cancelled = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
     let heard = cancelled.clone();
     let cancel = Callback::from(move |id: String| heard.borrow_mut().push(id));
-    let totals = r#"<p class="totals"><span>0 tests, 0 failed</span></p>"#;
+    // No task has said what its tests did: no "0 tests, 0 failed".
+    let totals = r#"<p class="totals"></p>"#;
     let table = concat!(
         r#"<table class="results"><thead><tr><th></th><th>Stage</th><th>Task</th><th>Took</th>"#,
         r#"<th>Tests</th><th>Failed</th></tr></thead><tbody></tbody></table>"#,

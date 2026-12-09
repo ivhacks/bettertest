@@ -34,9 +34,10 @@ impl Component for TaskPage {
         let url = format!("/api/task/{}/events", ctx.props().id);
         let link = ctx.link();
         let stream = follow(
+            link,
             &url,
-            link.callback(|live| TaskMsg::Live(Box::new(live))),
-            link.callback(TaskMsg::Notice),
+            |live| TaskMsg::Live(Box::new(live)),
+            TaskMsg::Notice,
         );
         let tick = link.callback(|()| TaskMsg::Tick);
         Self {

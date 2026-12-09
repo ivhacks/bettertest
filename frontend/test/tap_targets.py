@@ -3,11 +3,11 @@ a finger, at least 44 by 44px of hit area, and nothing scrolls sideways.
 
 Hit area is what the browser hit-tests, not the element's box: how many whole pixels across and
 down, in one unbroken run through the target, a tap lands on it. So padding and pseudo-elements
-count, and a neighbour drawn over it does not. A grid cell's column can be narrower than a finger
-(there is no room for more tasks across a phone without scrolling sideways), so a cell's hit area
-is 44px tall and its whole column wide, gap included, and 44px wide wherever the column is. Its
-color fills at least 32px of that height, so the cell reads as something to tap. A failed cell
-takes taps 44px across, over its neighbours, whose taps there are its.
+count, and a neighbour drawn over it does not. A grid cell's column can be a few pixels wide on a
+phone (there is no room for more tasks across it without scrolling sideways), so there a row takes
+the taps and opens its run (run_page.py checks that), and of the cells only a failed one is a
+target: 44px tall and 44px across, over its neighbours. A cell's color fills at least 32px of the
+row's height.
 
 The boss is shell.py's stand-in, with pipeline_page.py's pipeline of 41 stages beside shell.py's
 one-task pipelines, a worker up and one down, and a user with a certificate and a passkey. Like shell.py, it runs in Playwright's image (see shell_nav.rs).
@@ -43,12 +43,8 @@ HIT_AREAS = """(finger) => {
         const shown = target.getBoundingClientRect();
         if (!shown.width || !shown.height || getComputedStyle(target).visibility === 'hidden') continue;
         const cell = target.closest('.grid td');
-        // A failed cell takes the taps 22px either side of its middle, over the cells there.
-        const failed = cell && cell.parentElement.querySelector('td.cell.fail');
-        if (failed && failed !== cell) {
-            const [a, b] = [failed, cell].map(c => c.getBoundingClientRect()).map(r => r.left + r.width / 2);
-            if (Math.abs(a - b) < finger / 2) continue;
-        }
+        // The row takes the taps of every other cell.
+        if (cell && !cell.matches('.fail')) continue;
         let box = (cell || target).getBoundingClientRect();
         // main scrolls under the header and above the tabs.
         const view = target.closest('main')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight};

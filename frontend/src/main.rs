@@ -5,7 +5,7 @@ mod view;
 use bettertest_shared::*;
 use futures::{
     StreamExt,
-    future::{AbortHandle, abortable, join},
+    future::{AbortHandle, Either, abortable, select},
 };
 use gloo::timers::future::TimeoutFuture;
 use gloo::{
@@ -14,20 +14,12 @@ use gloo::{
 };
 use gloo_net::{eventsource::futures::EventSource, http::Request};
 use serde::de::DeserializeOwned;
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, Event, HtmlAnchorElement, MouseEvent};
 use yew::prelude::*;
 
-// The shell (this wasm, its JS, the CSS) stays loaded. Links between pages push history and show
-// the page component, which a page with data keeps, hidden, once left (`App::pages`); they do not
-// load the document again. The boss still serves index.html for
-// every page, so a refresh or a pasted URL starts at the right place, and serves `/` as the first
-// pipeline's page.
 // Who this browser is. The header reads it on every page.
 thread_local! {
     static ME: RefCell<Option<Me>> = const { RefCell::new(None) };
@@ -252,8 +244,8 @@ struct App {
     // The page's path and query.
     url: String,
     // The url of every page in the document, one of each kind, in the order first visited: the
-    // one on screen, and the kept ones left, hidden, holding their data and following their
-    // streams, so coming back to one paints at once.
+    // one on screen, and the kept ones left, hidden, holding their data, so coming back to one
+    // paints at once.
     pages: Vec<String>,
     notice: Option<String>,
     // Bumped whenever a navigation starts, so a slow answer about `/` cannot land late.
@@ -494,7 +486,7 @@ pub struct PageProps {
 /// How long the page may hear nothing from the boss before it says so. The boss pings every 15
 /// seconds; a restart, a laptop waking up or a wifi blip is over well within this, and the browser
 /// reconnects by itself, so a notice for each would teach people to ignore it.
-const SILENCE_MS: f64 = 60_000.0;
+const SILENCE_MS: u32 = 60_000;
 
 /// Stops the live stream when dropped. A page holds one, so leaving the page, including by an
 /// in-app navigation, hangs up instead of following a page nobody is looking at.
@@ -510,31 +502,18 @@ impl Drop for Followed {
 
 /// Follows a live stream from the boss: a snapshot first, then events, until `Followed` is
 /// dropped. Hearing nothing for `SILENCE_MS`, not even a ping, shows a notice until the next
-/// snapshot arrives and clears it.
-fn follow<S: DeserializeOwned + 'static>(
+/// snapshot clears it, and opens the stream again: the browser would wait forever on one that
+/// silent (half open after a network change, or never answered).
+fn follow<C: Component, S: DeserializeOwned + 'static>(
+    link: &yew::html::Scope<C>,
     url: &str,
-    on_live: Callback<Live<S>>,
-    on_notice: Callback<String>,
+    live: impl Fn(Live<S>) -> C::Message + 'static,
+    notice: fn(String) -> C::Message,
 ) -> Followed {
+    let (on_live, on_notice) = (link.callback(live), link.callback(notice));
     let url = url.to_string();
-    let heard = Rc::new(Cell::new(monotonic()));
-    let watch = {
-        let (heard, on_notice) = (heard.clone(), on_notice.clone());
-        async move {
-            let mut said = false;
-            loop {
-                TimeoutFuture::new(5_000).await;
-                let silent = monotonic() - heard.get() > SILENCE_MS;
-                if silent && !said {
-                    on_notice.emit(
-                        "the boss has not been heard from for a minute. reconnecting…".into(),
-                    );
-                }
-                said = silent;
-            }
-        }
-    };
     let read = async move {
+        let mut heard = monotonic();
         loop {
             let subscribed = EventSource::new(&url).and_then(|mut source| {
                 let messages = source.subscribe("message")?;
@@ -544,11 +523,11 @@ fn follow<S: DeserializeOwned + 'static>(
             match subscribed {
                 // Dropping the EventSource closes it, so it lives while its messages are read.
                 Ok((_source, mut messages)) => {
-                    // The browser reconnects by itself after a dropped connection, and the boss
-                    // starts the new one with a fresh snapshot. An error here means the browser
-                    // gave up: the boss answered with an error, say while it restarted.
-                    while let Some(Ok((event, message))) = messages.next().await {
-                        heard.set(monotonic());
+                    // Until an error, say from a restarting boss, or a silence.
+                    while let Either::Left((Some(Ok((event, message))), _)) =
+                        select(messages.next(), TimeoutFuture::new(SILENCE_MS)).await
+                    {
+                        heard = monotonic();
                         if event == "ping" {
                             continue;
                         }
@@ -562,13 +541,17 @@ fn follow<S: DeserializeOwned + 'static>(
                 }
                 Err(e) => on_notice.emit(format!("could not follow {url}: {e}")),
             }
-            // The browser gave up reconnecting, say on an error from a restarting boss. Start over;
-            // the pause keeps a boss that answers with errors from being asked as fast as the
-            // browser can ask.
+            if monotonic() - heard > f64::from(SILENCE_MS) {
+                on_notice
+                    .emit("the boss has not been heard from for a minute. reconnecting…".into());
+                // Once a minute, not at every try.
+                heard = monotonic();
+            }
+            // So a boss answering with errors is not asked as fast as the browser can ask.
             TimeoutFuture::new(2_000).await;
         }
     };
-    let (following, stop) = abortable(join(watch, read));
+    let (following, stop) = abortable(read);
     spawn_local(async move {
         let _ = following.await;
     });

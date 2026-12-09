@@ -608,8 +608,9 @@ def view(wide: bool = False):
     It is called with the run, a dict as GET /api/run/<id> gives it (its state, its stages, their
     tasks with each one's state, started, ended and tests), and returns a Plotly figure: a dict
     of `data` and `layout`, which needs nothing installed, or a plotly.graph_objects.Figure where
-    plotly is. Or it returns embed(...), to show an HTML artifact. log() reads a task's log.
-    `wide` gives the view the page's whole width rather than a column of it.
+    plotly is. Or it returns embed(...), to show an HTML artifact, or None, to show nothing.
+    log() reads a task's log. `wide` gives the view the page's whole width rather than a column
+    of it.
     """
 
     def decorator(fn: Callable[[dict], Any]):
@@ -670,6 +671,8 @@ def views_json(pipedef: dict[str, Any]) -> str:
         shown: dict[str, Any] = {"name": name, "wide": fn.bettertest_view}
         try:
             figure = fn(_run)
+            if figure is None:
+                continue
             if hasattr(figure, "to_json"):
                 figure = json.loads(figure.to_json())
             if not isinstance(figure, dict) or not (
