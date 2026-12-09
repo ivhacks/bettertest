@@ -2,15 +2,17 @@
 // reach what it keeps private.
 
 use super::{
-    EMULATED_KERNEL_ARGS, console_excerpt, ensure_emulated_cmdline, extend_linux_cmdline,
+    EMULATED_KERNEL_ARGS, Vm, Vms, console_excerpt, ensure_emulated_cmdline, extend_linux_cmdline,
     largest_partition_offset,
 };
+use crate::lock;
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     os::unix::fs::MetadataExt,
     path::Path,
     process::{Command, Stdio},
+    time::Duration,
 };
 
 #[test]
@@ -271,6 +273,116 @@ fn emulated_cmdline_is_written_into_the_image() {
     ensure_emulated_cmdline(&qcow).unwrap();
     assert_eq!(fs::metadata(&qcow).unwrap().modified().unwrap(), before);
     let _ = fs::remove_dir_all(dir);
+}
+
+/// A guest's shutdown can end the ssh session before sshd sends the exit status of `systemctl
+/// reboot`: ssh exits 255, "closed by remote host", though the reboot is under way. A container's
+/// sshd stands in for the vm, with a `sudo` that ends the session that way, then calls back as the
+/// next boot's bettertest-ready would.
+#[tokio::test]
+async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
+    crate::tests::require_docker();
+    let image = "bettertest-test-sshd";
+    let mut build = Command::new("docker")
+        .args(["build", "--quiet", "--tag", image, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let dockerfile = b"FROM debian:trixie\n\
+        RUN apt-get update && apt-get install -y --no-install-recommends openssh-server procps \
+        && useradd --create-home bt\n\
+        RUN printf '#!/bin/bash\\npkill --signal KILL --uid bt sshd\\n\
+        : > /dev/tcp/127.0.0.1/$(cat /callback)\\n' > /usr/local/bin/sudo \
+        && chmod 755 /usr/local/bin/sudo\n";
+    build.stdin.take().unwrap().write_all(dockerfile).unwrap();
+    assert!(build.wait().unwrap().success(), "could not build {image}");
+
+    let dir = Path::new("/var/tmp/bettertest/vm-reboot-test");
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir).unwrap();
+    let keygen = Command::new(tool("ssh-keygen"))
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(dir.join("key"))
+        .status()
+        .unwrap();
+    assert!(keygen.success());
+    let public_key = fs::read_to_string(dir.join("key.pub")).unwrap();
+    let callback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let callback_port = callback.local_addr().unwrap().port();
+    let ssh_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .unwrap()
+        .port();
+    let name = format!("bettertest-test-sshd-{}", uuid::Uuid::new_v4().simple());
+    let container = Container(name.clone());
+    let setup = format!(
+        "echo {callback_port} > /callback && mkdir /home/bt/.ssh \
+         && echo '{}' > /home/bt/.ssh/authorized_keys && chown -R bt /home/bt/.ssh \
+         && exec /usr/sbin/sshd -D -e -p {ssh_port}",
+        public_key.trim()
+    );
+    let mut sshd = Command::new("docker")
+        .args(["run", "--rm", "--name", &name, "--network", "host", image])
+        .args(["sh", "-c", &setup])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(sshd.stderr.take().unwrap()).lines();
+    // sshd says so once it listens. The rest of its log is read too, so docker never writes to a
+    // closed pipe.
+    let listening = log.any(|line| line.unwrap().contains("Server listening"));
+    assert!(listening, "sshd did not start");
+    std::thread::spawn(move || log.for_each(drop));
+
+    let vms = Vms::new(0);
+    let qemu = tokio::process::Command::new("sleep")
+        .arg("600")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let boot_timeout = Duration::from_secs(2);
+    let vm = Vm {
+        qemu,
+        dir: dir.to_path_buf(),
+        ssh_port,
+        boot_timeout,
+    };
+    lock(&vms.running).insert("vm".to_string(), vm);
+
+    // Nothing calls back: ssh's failure says why.
+    let err = vms.reboot("vm").await.unwrap_err();
+    assert_eq!(
+        err,
+        "vm vm did not come back within 2s\nssh exit status: 255\n\
+         Connection to 127.0.0.1 closed by remote host.\nlast lines of the vm console:\n"
+    );
+    callback.accept().await.unwrap();
+
+    let (rebooted, ready) = tokio::join!(vms.reboot("vm"), async {
+        callback.accept().await.unwrap();
+        vms.ready("vm")
+    });
+    assert_eq!(rebooted, Ok(()));
+    assert!(ready);
+
+    // Deleting the vm removes its directory too.
+    vms.delete("vm").await.unwrap();
+    assert!(!dir.exists());
+    drop(container);
+    sshd.wait().unwrap();
+}
+
+/// Removes the container when the test ends, failed or not. Left running, it would keep the
+/// attached docker client alive, and with it the test lock that client inherited.
+struct Container(String);
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "--force", &self.0])
+            .output();
+    }
 }
 
 /// One of the tools this binary carries, as the worker runs it.
