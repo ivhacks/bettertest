@@ -65,7 +65,7 @@ impl UsersPage {
 
 impl Component for UsersPage {
     type Message = UsersMsg;
-    type Properties = crate::Shown;
+    type Properties = crate::PageProps;
 
     // Users change rarely and mostly here, so the page reads them when it opens, when it changes
     // them and when it comes back on screen, not live. What it read before stays up meanwhile.

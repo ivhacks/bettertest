@@ -46,7 +46,7 @@ impl SettingsPage {
 
 impl Component for SettingsPage {
     type Message = SettingsMsg;
-    type Properties = crate::Shown;
+    type Properties = crate::PageProps;
 
     fn create(ctx: &Context<Self>) -> Self {
         Self::read(ctx);

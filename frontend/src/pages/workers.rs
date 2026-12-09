@@ -31,7 +31,7 @@ pub enum WorkersMsg {
 // Kept up once left, so coming back paints the workers at once.
 impl Component for WorkersPage {
     type Message = WorkersMsg;
-    type Properties = crate::Shown;
+    type Properties = crate::PageProps;
 
     fn create(ctx: &Context<Self>) -> Self {
         let tick = ctx.link().callback(|()| WorkersMsg::Tick);
@@ -41,13 +41,13 @@ impl Component for WorkersPage {
             notice: None,
             forgetting: None,
             _tick: Interval::new(1_000, move || tick.emit(())),
-            _stream: Some(follow_workers(ctx)),
+            _stream: follow_workers(ctx),
         }
     }
 
     // Hidden, it lets go of its stream: a browser opens six connections to the boss, for all tabs.
     fn changed(&mut self, ctx: &Context<Self>, _old: &Self::Properties) -> bool {
-        self._stream = ctx.props().shown.then(|| follow_workers(ctx));
+        self._stream = follow_workers(ctx);
         true
     }
 
@@ -120,11 +120,9 @@ impl Component for WorkersPage {
     }
 }
 
-fn follow_workers(ctx: &Context<WorkersPage>) -> crate::Followed {
-    follow(
-        ctx.link(),
-        "/api/workers/events",
-        WorkersMsg::Live,
-        WorkersMsg::Notice,
-    )
+fn follow_workers(ctx: &Context<WorkersPage>) -> Option<crate::Followed> {
+    let url = "/api/workers/events";
+    ctx.props()
+        .shown
+        .then(|| follow(ctx.link(), url, WorkersMsg::Live, WorkersMsg::Notice))
 }

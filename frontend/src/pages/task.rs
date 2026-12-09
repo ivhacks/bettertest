@@ -14,7 +14,7 @@ pub struct TaskPage {
     clock: (u64, f64),
     notice: Option<String>,
     _tick: Interval,
-    _stream: crate::Followed,
+    _stream: Option<crate::Followed>,
 }
 
 pub enum TaskMsg {
@@ -31,22 +31,20 @@ impl Component for TaskPage {
     type Properties = PageProps;
 
     fn create(ctx: &Context<Self>) -> Self {
-        let url = format!("/api/task/{}/events", ctx.props().id);
-        let link = ctx.link();
-        let stream = follow(
-            link,
-            &url,
-            |live| TaskMsg::Live(Box::new(live)),
-            TaskMsg::Notice,
-        );
-        let tick = link.callback(|()| TaskMsg::Tick);
+        let tick = ctx.link().callback(|()| TaskMsg::Tick);
         Self {
             snapshot: None,
             clock: (0, 0.0),
             notice: None,
             _tick: Interval::new(1_000, move || tick.emit(())),
-            _stream: stream,
+            _stream: follow_task(ctx),
         }
+    }
+
+    // As WorkersPage.
+    fn changed(&mut self, ctx: &Context<Self>, _old: &Self::Properties) -> bool {
+        self._stream = follow_task(ctx);
+        true
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
@@ -141,4 +139,12 @@ impl Component for TaskPage {
             </>
         }
     }
+}
+
+fn follow_task(ctx: &Context<TaskPage>) -> Option<crate::Followed> {
+    let url = format!("/api/task/{}/events", ctx.props().id);
+    let live = |live| TaskMsg::Live(Box::new(live));
+    ctx.props()
+        .shown
+        .then(|| follow(ctx.link(), &url, live, TaskMsg::Notice))
 }

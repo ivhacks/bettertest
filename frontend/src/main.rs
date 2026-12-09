@@ -14,7 +14,7 @@ use gloo::{
 };
 use gloo_net::{eventsource::futures::EventSource, http::Request};
 use serde::de::DeserializeOwned;
-use std::{cell::RefCell, pin::pin, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, Event, HtmlAnchorElement, MouseEvent};
@@ -157,7 +157,7 @@ fn page(url: &str, shown: bool) -> Option<Html> {
             html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} /> }
         }
         ["task", id] if !id.is_empty() => {
-            html! { <pages::task::TaskPage key={id.to_string()} id={id.to_string()} /> }
+            html! { <pages::task::TaskPage key={id.to_string()} id={id.to_string()} {shown} /> }
         }
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },
         ["settings"] => html! { <pages::settings::SettingsPage {shown} /> },
@@ -177,12 +177,6 @@ fn kind(url: &str) -> &str {
 /// on the way back.
 fn kept(url: &str) -> bool {
     matches!(kind(url), "pipeline" | "workers" | "settings" | "users")
-}
-
-/// Whether a page that stays up once left is the one on screen.
-#[derive(Properties, PartialEq)]
-pub struct Shown {
-    pub shown: bool,
 }
 
 /// `?run=<id>` on a pipeline url, the results to show instead of the grid.
@@ -251,6 +245,8 @@ struct App {
     // Bumped whenever a navigation starts, so a slow answer about `/` cannot land late.
     home_gen: u32,
     _pop: EventListener,
+    // A tab out of sight shows no page, so it holds no stream (see follow).
+    _visibility: EventListener,
     _click: EventListener,
 }
 
@@ -258,6 +254,7 @@ enum AppMsg {
     Go(String),
     Home(u32, Result<String, String>),
     Pop,
+    Visibility,
 }
 
 impl Component for App {
@@ -267,6 +264,7 @@ impl Component for App {
     fn create(ctx: &Context<Self>) -> Self {
         GO.with(|cell| *cell.borrow_mut() = Some(ctx.link().callback(AppMsg::Go)));
         let pop = ctx.link().callback(|()| AppMsg::Pop);
+        let visibility = ctx.link().callback(|()| AppMsg::Visibility);
         // The default listener is passive, and a passive listener cannot cancel the click, so the
         // browser would load the document anyway. Capture runs before anything else stops it.
         let mut options = EventListenerOptions::enable_prevent_default();
@@ -286,6 +284,9 @@ impl Component for App {
             home_gen: 0,
             _pop: EventListener::new(&window(), "popstate", move |_| pop.emit(())),
             _click: click,
+            _visibility: EventListener::new(&document(), "visibilitychange", move |_| {
+                visibility.emit(())
+            }),
         }
     }
 
@@ -297,6 +298,7 @@ impl Component for App {
                 self.go(ctx, self.url.clone(), true);
                 true
             }
+            AppMsg::Visibility => true,
             AppMsg::Home(ticket, _) if ticket != self.home_gen => false,
             AppMsg::Home(_, Ok(name)) => {
                 let replace = self.url.split('?').next() == Some("/");
@@ -315,7 +317,7 @@ impl Component for App {
         // and make each new again whenever one is added.
         let pages: Html = (self.pages.iter())
             .map(|url| {
-                let shown = *url == self.url;
+                let shown = *url == self.url && !document().hidden();
                 let page = page(url, shown)
                     .unwrap_or_else(|| html! { <pre class="notice">{ "Not found" }</pre> });
                 html! { <div class="page" key={kind(url).to_string()} hidden={!shown}>{ page }</div> }
@@ -478,9 +480,14 @@ fn fade_released_buttons() {
     .forget();
 }
 
+/// What the URL names (a pipeline or task, and `?run=`), and whether the page is in sight.
 #[derive(Properties, PartialEq)]
 pub struct PageProps {
+    #[prop_or_default]
     pub id: String,
+    #[prop_or_default]
+    pub run: Option<String>,
+    pub shown: bool,
 }
 
 /// How long the page may hear nothing from the boss before it says so. The boss pings every 15
@@ -503,8 +510,7 @@ impl Drop for Followed {
 /// Follows a live stream from the boss: a snapshot first, then events, until `Followed` is
 /// dropped. Hearing nothing for `SILENCE_MS`, not even a ping, shows a notice until the next
 /// snapshot clears it, and opens the stream again: the browser would wait forever on one that
-/// silent (half open after a network change, or never answered). A tab out of sight lets go of
-/// it, as a page left does: a browser opens six connections to the boss for all its tabs.
+/// silent (half open after a network change, or never answered).
 fn follow<C: Component, S: DeserializeOwned + 'static>(
     link: &yew::html::Scope<C>,
     url: &str,
@@ -516,10 +522,6 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
     let read = async move {
         let mut heard = monotonic();
         loop {
-            if document().hidden() {
-                tab_hidden(false).await;
-                heard = monotonic();
-            }
             let subscribed = EventSource::new(&url).and_then(|mut source| {
                 let messages = source.subscribe("message")?;
                 let pings = source.subscribe("ping")?;
@@ -528,13 +530,9 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
             match subscribed {
                 // Dropping the EventSource closes it, so it lives while its messages are read.
                 Ok((_source, mut messages)) => {
-                    let mut hidden = pin!(tab_hidden(true));
-                    // Until an error, say from a restarting boss, a silence or the tab hidden.
-                    while let Either::Left((Some(Ok((event, message))), _)) = select(
-                        messages.next(),
-                        select(TimeoutFuture::new(SILENCE_MS), hidden.as_mut()),
-                    )
-                    .await
+                    // Until an error, say from a restarting boss, or a silence.
+                    while let Either::Left((Some(Ok((event, message))), _)) =
+                        select(messages.next(), TimeoutFuture::new(SILENCE_MS)).await
                     {
                         heard = monotonic();
                         if event == "ping" {
@@ -557,9 +555,7 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
                 heard = monotonic();
             }
             // So a boss answering with errors is not asked as fast as the browser can ask.
-            if !document().hidden() {
-                TimeoutFuture::new(2_000).await;
-            }
+            TimeoutFuture::new(2_000).await;
         }
     };
     let (following, stop) = abortable(read);
@@ -567,17 +563,6 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
         let _ = following.await;
     });
     Followed(stop)
-}
-
-/// Waits until the tab is hidden, or shown.
-async fn tab_hidden(hidden: bool) {
-    while document().hidden() != hidden {
-        let (changed, change) = futures::channel::oneshot::channel();
-        let _listener = EventListener::once(&document(), "visibilitychange", |_| {
-            let _ = changed.send(());
-        });
-        let _ = change.await;
-    }
 }
 
 /// Milliseconds on the browser's monotonic clock.
