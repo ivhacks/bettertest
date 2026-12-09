@@ -732,19 +732,11 @@ impl Running {
     /// resources, so task `last`, whose log says why, fails, and its stage with it. In a cancelled
     /// run it is skipped instead, like the rest: a worker that is restarting cannot stop anything,
     /// and takes its sandboxes with it.
-    async fn stop_sandbox(
-        &self,
-        worker: &str,
-        target: &client::Target,
-        last: Option<Uuid>,
-    ) -> bool {
-        let Err(e) = client::stop_sandbox(&self.boss.http, worker, target).await else {
-            return true;
-        };
-        if let Some(last) = last {
-            self.refuse(last, e);
+    async fn stop_sandbox(&self, worker: &str, target: &client::Target, last: Uuid) -> bool {
+        match client::stop_sandbox(&self.boss.http, worker, target).await {
+            Ok(()) => true,
+            Err(e) => self.refuse(last, e),
         }
-        false
     }
 
     /// Runs task `id`'s body on `worker` in `target`, and records how it went.
@@ -903,7 +895,7 @@ async fn run_in_sandbox(
         lock(&r.spanning).insert(name.to_string(), up);
     }
     match last.then(|| lock(&r.spanning).remove(name)).flatten() {
-        Some(up) => r.stop_sandbox(&up.worker, &up.target, Some(up.last)).await && passed,
+        Some(up) => r.stop_sandbox(&up.worker, &up.target, up.last).await && passed,
         None => passed,
     }
 }
@@ -945,7 +937,8 @@ pub(super) async fn run_shared_stage(
         Err(e) => return none_ran(e),
     };
     if sandbox.parallel {
-        return run_together(r, &stage.name, &fresh, &worker, &target).await && carried_passed;
+        return run_together(r, &stage.name, &fresh, first.id, &worker, &target).await
+            && carried_passed;
     }
 
     // The stage holds one slot of its worker from its first task to its sandbox stopping: each task
@@ -978,7 +971,7 @@ pub(super) async fn run_shared_stage(
 
     // A sandbox that will not stop is leaking worker resources. The stage did not pass cleanly:
     // the last task that ran fails for it.
-    let stopped = r.stop_sandbox(&worker, &target, Some(last)).await;
+    let stopped = r.stop_sandbox(&worker, &target, last).await;
     if let Some((id, passed)) = ended.filter(|_| stopped) {
         r.end(id, passed);
     }
@@ -986,24 +979,24 @@ pub(super) async fn run_shared_stage(
 }
 
 /// The tasks of a `parallel` stage, all at once in its sandbox, which is up on `worker` already.
-/// Each holds a slot of that worker while it runs (the first has one: it started the sandbox), so a
+/// Each holds a slot of that worker while it runs (the `first` has one: it started the sandbox), so a
 /// worker that takes fewer tasks at once runs them a few at a time, in the order the pipedef
 /// defines them. A failed task fails the stage but stops none of the others.
 async fn run_together(
     r: &Running,
     stage: &str,
     tasks_here: &[(&Task, &TaskRun)],
+    first: Uuid,
     worker: &str,
     target: &client::Target,
 ) -> bool {
-    let first = tasks_here.first().map(|(_, t)| t.id);
     let mut tasks = JoinSet::new();
     let mut passed = true;
     for (task, task_run) in tasks_here {
         let id = task_run.id;
         // One claim at a time, so slots go to the tasks in order, and a freed slot wakes one
         // waiting task rather than all of them.
-        if Some(id) != first
+        if id != first
             && let Err(e) = r.claim(id, Some(worker), &[]).await
         {
             passed &= r.refuse(id, e);
@@ -1021,7 +1014,7 @@ async fn run_together(
     while let Some(joined) = tasks.join_next().await {
         match joined {
             Ok((id, task_passed)) => {
-                last = Some(id);
+                last = id;
                 passed &= task_passed;
             }
             Err(_) => passed = false,

@@ -261,3 +261,58 @@ fn each_user_comes_with_their_own_certificates_and_passkeys() {
     assert_eq!(keys(&users[2]), ["bob 1"]);
     assert!(users[0].certs.is_empty() && users[0].keys.is_empty());
 }
+
+/// A snapshot is one query, a row per task joined to its stage and run: a stage with no tasks, and
+/// a run with no stages, are rows with nothing joined, and still read back in their places.
+#[test]
+fn stages_without_tasks_and_runs_without_stages_read_back_in_place() {
+    let mut db = db();
+    let stage = |name: &str, tasks: &[&str]| Stage {
+        name: name.into(),
+        sandbox: None,
+        tasks: tasks.iter().map(|name| task(name)).collect(),
+    };
+    let pipeline = Pipeline {
+        stages: vec![
+            stage("Build", &["compile"]),
+            stage("Empty", &[]),
+            stage("Test", &["unit", "e2e"]),
+            stage("Last", &[]),
+        ],
+        sandboxes: BTreeMap::new(),
+    };
+    let none = BTreeMap::new();
+    let first = db.insert_run("app", &pipeline, None, &none).unwrap();
+    let bare = Pipeline {
+        stages: vec![],
+        sandboxes: BTreeMap::new(),
+    };
+    let second = db.insert_run("app", &bare, None, &none).unwrap();
+    let third = db.insert_run("app", &pipeline, None, &none).unwrap();
+
+    let shape = |run: &Run| -> Vec<(String, Vec<String>)> {
+        let tasks = |s: &StageRun| s.tasks.iter().map(|t| t.name.clone()).collect();
+        run.stages
+            .iter()
+            .map(|s| (s.name.clone(), tasks(s)))
+            .collect()
+    };
+    let full = vec![
+        ("Build".to_string(), vec!["compile".to_string()]),
+        ("Empty".to_string(), vec![]),
+        (
+            "Test".to_string(),
+            vec!["unit".to_string(), "e2e".to_string()],
+        ),
+        ("Last".to_string(), vec![]),
+    ];
+    let runs = db.runs("app", 10).unwrap();
+    let ids: Vec<Uuid> = runs.iter().map(|r| r.id).collect();
+    assert_eq!(ids, [third.id, second.id, first.id]);
+    assert_eq!(shape(&runs[0]), full);
+    assert_eq!(shape(&runs[1]), vec![]);
+    assert_eq!(shape(&runs[2]), full);
+    assert_eq!(runs[2], first);
+    assert_eq!(db.run(second.id).unwrap(), Some(second));
+    assert_eq!(db.runs("app", 1).unwrap(), [third]);
+}

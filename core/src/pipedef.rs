@@ -59,29 +59,8 @@ pub fn glue(command: &str) -> Result<Child, String> {
 
 /// Runs the pipedef in python and reads back its stages and tasks. Err is python's complaint.
 pub async fn parse(pipedef: &str) -> Result<Pipeline, String> {
-    let mut child = glue("parse")?;
-    let mut stdin = child.stdin.take().ok_or("python3 has no stdin")?;
-    let line = glue_stdin(pipedef, Value::Null, Value::Null, None, None, None);
-    let input = [library_line(), line].concat();
-    let sent = stdin.write_all(&input).await;
-    sent.map_err(|e| format!("could not send the pipedef to python3: {e}"))?;
-    drop(stdin);
-
-    let output = child.wait_with_output().await;
-    let output = output.map_err(|e| format!("python3 failed: {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-    }
-    serde_json::from_slice(&output.stdout).map_err(|e| format!("pipedef dumped bad json: {e}"))
-}
-
-/// How long the views of a run may take to draw, all of them.
-const VIEWS_TIME: Duration = Duration::from_secs(60);
-
-/// A view's question to the boss, from log() in the library.
-#[derive(Deserialize)]
-struct Ask {
-    log: Uuid,
+    let json = ask("parse", pipedef, None, |_| Err(String::new())).await?;
+    serde_json::from_str(&json).map_err(|e| format!("pipedef dumped bad json: {e}"))
 }
 
 /// Draws the pipedef's views of `run` in python and returns them as JSON for the results page
@@ -92,13 +71,34 @@ pub async fn views(
     run: &Run,
     log: impl Fn(Uuid) -> Result<String, String>,
 ) -> Result<String, String> {
-    let mut child = glue("views")?;
+    ask("views", pipedef, Some(run), log).await
+}
+
+/// How long python may take to parse a pipedef, or to draw all of a run's views: a pipedef's top
+/// level can hang, and a boss waits on parsing before it listens.
+const PYTHON_TIME: Duration = Duration::from_secs(60);
+
+/// A view's question to the boss, from log() in the library.
+#[derive(Deserialize)]
+struct Ask {
+    log: Uuid,
+}
+
+/// Has glue.py do `command` with the pipedef and returns the line it answers with, answering its
+/// questions for the logs of tasks with `log` meanwhile. Err is python's complaint.
+async fn ask(
+    command: &str,
+    pipedef: &str,
+    run: Option<&Run>,
+    log: impl Fn(Uuid) -> Result<String, String>,
+) -> Result<String, String> {
+    let mut child = glue(command)?;
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         return Err("python3 has no pipes".into());
     };
-    let line = glue_stdin(pipedef, Value::Null, Value::Null, None, None, Some(run));
+    let line = glue_stdin(pipedef, Value::Null, Value::Null, None, None, run);
     let input = [library_line(), line].concat();
     // Owning stdin, this closes it once done, which ends a python still waiting for an answer.
     let talk = async move {
@@ -115,11 +115,11 @@ pub async fn views(
         }
         Ok::<_, String>(None)
     };
-    // Read alongside, or a view that prints a lot fills the pipe and waits forever.
+    // Read alongside, or a pipedef that prints a lot fills the pipe and waits forever.
     let mut complaint = String::new();
     let both = async { tokio::join!(talk, stderr.read_to_string(&mut complaint)).0 };
-    let answer = tokio::time::timeout(VIEWS_TIME, both).await;
-    let answer = answer.map_err(|_| format!("the views took over {}s", VIEWS_TIME.as_secs()))?;
+    let answer = tokio::time::timeout(PYTHON_TIME, both).await;
+    let answer = answer.map_err(|_| format!("{command} took over {}s", PYTHON_TIME.as_secs()))?;
     answer?.ok_or(complaint)
 }
 

@@ -25,13 +25,18 @@ pub async fn entry(
         return Err(format!("stage {stage_name:?} has no task {task_name:?}").into());
     };
 
+    // A task in one of the pipeline's sandboxes gets one of its own.
+    let mut stage = stage.clone();
+    if let Some(name) = &task.sandbox {
+        stage.sandbox = pipeline.sandboxes.get(name).cloned();
+    }
     let named = stage.sandbox.as_ref().map_or(&task.worker, |s| &s.worker);
     let Some(worker) = worker.or_else(|| named.clone()) else {
         return Err("this task picks its worker by labels: name one with --worker".into());
     };
 
     let http = client::http()?;
-    let passed = client::execute_task(&http, &worker, &source, stage, task, &mut Terminal).await;
+    let passed = client::execute_task(&http, &worker, &source, &stage, task, &mut Terminal).await;
     // 0 for a pass, 1 for a fail.
     Ok(ExitCode::from(u8::from(!passed)))
 }

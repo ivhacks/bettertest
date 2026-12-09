@@ -836,3 +836,114 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
     timeout(Duration::from_secs(20), stopped).await.unwrap();
     assert_eq!(*lock(&calls), ["starting c1", "stop c1"]);
 }
+
+/// Restart and Cancel Run, asked for what cannot be: each says why, and starts or stops nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn restarting_or_cancelling_answers_why_not_when_it_cannot() {
+    let url = quick_worker().await;
+    let (boss, pipeline, _) = two_stages_on(&url).await;
+    let run = boss
+        .db()
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let (once, twice) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
+    let restart_at = |path: String| {
+        let boss = boss.clone();
+        async move {
+            let restarted = restart(State(boss), AxumPath(path), HeaderMap::new()).await;
+            restarted.map(|Json(run)| run.id).unwrap_err()
+        }
+    };
+    let short = run.short_id();
+    let running = format!("run {short} is still running. Restart it once it is over.");
+    assert_eq!(
+        restart_at(run.id.to_string()).await,
+        (StatusCode::CONFLICT, running)
+    );
+    {
+        let db = boss.db();
+        db.set_task_state(once, Fail, 1).unwrap();
+        db.set_task_state(twice, Skipped, 1).unwrap();
+        db.set_run_state(run.id, RunState::Fail).unwrap();
+    }
+    let not_running = format!("run {} is not running", run.id);
+    assert_eq!(
+        cancel(&boss, run.id).await,
+        Err((StatusCode::CONFLICT, not_running))
+    );
+    let nothing_to_build_on = format!(
+        "First.once failed in run {short}, so the stages after it have nothing to build on. \
+         Restart First instead."
+    );
+    assert_eq!(
+        restart_at(format!("{}/Second", run.id)).await,
+        (StatusCode::CONFLICT, nothing_to_build_on)
+    );
+    assert_eq!(
+        restart_at(format!("{}/Third", run.id)).await,
+        (StatusCode::NOT_FOUND, "no stage Third in app".to_string())
+    );
+    assert_eq!(
+        restart_at(format!("{}/Second/thrice", run.id)).await,
+        (
+            StatusCode::NOT_FOUND,
+            "no task Second.thrice in app".to_string()
+        )
+    );
+    assert_eq!(
+        restart_at("6dfde7".to_string()).await,
+        (
+            StatusCode::BAD_REQUEST,
+            "\"6dfde7\" is not a uuid".to_string()
+        )
+    );
+    let id = Uuid::new_v4();
+    assert_eq!(
+        cancel(&boss, id).await,
+        Err((StatusCode::CONFLICT, format!("run {id} is not running")))
+    );
+    assert_eq!(
+        boss.db().runs("app", 10).unwrap().len(),
+        1,
+        "nothing started"
+    );
+    assert!(lock(&boss.going).is_empty());
+}
+
+/// The boss came back without the pipeline a run it left going was of (its pipedef file is no
+/// longer among its sources): the run cannot go on, and fails where the restart cut it short.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_pipeline_is_gone_after_a_restart_fails_saying_so() {
+    let url = quick_worker().await;
+    let (boss, pipeline, _) = two_stages_on(&url).await;
+    let run = boss
+        .db()
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let (once, twice) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
+    {
+        let db = boss.db();
+        db.start_task(once, &url, 1).unwrap();
+        db.set_task_state(once, Pass, 2).unwrap();
+        db.start_task(twice, &url, 3).unwrap();
+    }
+    lock(&boss.pipedefs).clear();
+    let mut events = boss.events.subscribe();
+    spawn(resume(
+        boss.clone(),
+        run.id,
+        "the boss restarted".into(),
+        None,
+    ));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[("First.once", Pass), ("Second.twice", Fail)])
+    );
+    assert_eq!(
+        log_text(&boss, twice),
+        ["the boss restarted, and the run cannot go on: no pipeline app"]
+    );
+    assert!(boss.db().running_runs().unwrap().is_empty());
+}
