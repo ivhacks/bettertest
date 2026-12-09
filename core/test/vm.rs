@@ -350,12 +350,19 @@ async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
     };
     lock(&vms.running).insert("vm".to_string(), vm);
 
-    // Nothing calls back: ssh's failure says why.
+    // Nothing calls back: ssh's failure says why. Killed, sshd closes the session or resets the
+    // connection, as the race goes; either way ssh's words are in the error.
     let err = vms.reboot("vm").await.unwrap_err();
-    assert_eq!(
-        err,
-        "vm vm did not come back within 2s\nssh exit status: 255\n\
-         Connection to 127.0.0.1 closed by remote host.\nlast lines of the vm console:\n"
+    let said = err
+        .strip_prefix("vm vm did not come back within 2s\nssh exit status: 255\n")
+        .and_then(|rest| rest.strip_suffix("\nlast lines of the vm console:\n"));
+    let closed = [
+        "Connection to 127.0.0.1 closed by remote host.",
+        "Read from remote host 127.0.0.1: Connection reset by peer",
+    ];
+    assert!(
+        said.is_some_and(|said| closed.iter().any(|c| said.starts_with(c))),
+        "{err:?}"
     );
     callback.accept().await.unwrap();
 

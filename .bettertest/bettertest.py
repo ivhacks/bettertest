@@ -97,13 +97,28 @@ def build_binary(arch: str) -> str:
     return binary
 
 
-def made_here(text: str) -> None:
-    """Publishes made.txt, saying where it was made, from wherever the task runs."""
+def made_here(text: str, name: str = "made.txt") -> None:
+    """Publishes `name`, saying where it was made, from wherever the task runs."""
     with tempfile.TemporaryDirectory() as scratch:
-        path = os.path.join(scratch, "made.txt")
+        path = os.path.join(scratch, name)
         with open(path, "w") as f:
             f.write(text)
-        artifact(path, name="made.txt")
+        artifact(path, name=name)
+
+
+def docker_build(tag: str, file: str, context: str) -> None:
+    subprocess.run(["docker", "build", "-t", tag, "-f", file, context], check=True)
+
+
+def ask(
+    pipeline="bettertest",
+    stage="Prepare",
+    task="made_on_worker",
+    name="made.txt",
+    run=LATEST,
+):
+    """get_artifact(), for Prepare.made_on_worker's made.txt in the newest run unless told otherwise."""
+    return get_artifact(pipeline=pipeline, stage=stage, task=task, name=name, run=run)
 
 
 class Prepare(Stage):
@@ -116,32 +131,12 @@ class Prepare(Stage):
     def build_image():
         # On the worker itself: docker's layer cache makes this instant unless the Dockerfile
         # changed.
-        subprocess.run(
-            [
-                "docker",
-                "build",
-                "-t",
-                BUILD_IMAGE,
-                "-f",
-                ".bettertest/build.Dockerfile",
-                ".",
-            ],
-            check=True,
-        )
+        docker_build(BUILD_IMAGE, ".bettertest/build.Dockerfile", ".")
 
     @task()
     def playwright_image():
-        subprocess.run(
-            [
-                "docker",
-                "build",
-                "-t",
-                PLAYWRIGHT_IMAGE,
-                "-f",
-                ".bettertest/playwright.Dockerfile",
-                ".bettertest",
-            ],
-            check=True,
+        docker_build(
+            PLAYWRIGHT_IMAGE, ".bettertest/playwright.Dockerfile", ".bettertest"
         )
 
     @task()
@@ -268,13 +263,7 @@ class Install(Stage):
     @task()
     def latest_artifact():
         # Prepare.made_on_worker passed in this run, so this run is the newest that has it.
-        made = get_artifact(
-            pipeline="bettertest",
-            stage="Prepare",
-            task="made_on_worker",
-            name="made.txt",
-            run=LATEST,
-        )
+        made = ask()
         assert made.read_text() == "made on the worker\n"
 
     @task()
@@ -282,13 +271,7 @@ class Install(Stage):
         # A real pipedef pins an id copied from the run grid. Only a test reaches inside for its
         # own run's.
         for run_id in [this_run()[:6], this_run()]:
-            made = get_artifact(
-                pipeline="bettertest",
-                stage="Build",
-                task="debian",
-                name="made.txt",
-                run=run_id,
-            )
+            made = ask(stage="Build", task="debian", run=run_id)
             assert made.read_text() == "made in a vm\n", run_id
 
     @task()
@@ -296,56 +279,28 @@ class Install(Stage):
         # Asking for an artifact that is not there must fail with a message that says why.
         cases = [
             (
-                lambda: get_artifact(
-                    pipeline="nope",
-                    stage="Prepare",
-                    task="made_on_worker",
-                    name="made.txt",
-                    run=LATEST,
-                ),
+                lambda: ask(pipeline="nope"),
                 "Can't get artifact made.txt of nope Prepare.made_on_worker: there is no"
                 " pipeline named 'nope'.",
             ),
             (
-                lambda: get_artifact(
-                    pipeline="bettertest",
-                    stage="Prepare",
-                    task="made_on_worker",
-                    name="made.txt",
-                    run="xyz",
-                ),
+                lambda: ask(run="xyz"),
                 "Can't get artifact made.txt of bettertest Prepare.made_on_worker: 'xyz' is not"
                 " a run id. Use LATEST, or a run's id like 6dfde7.",
             ),
             (
-                lambda: get_artifact(
-                    pipeline="bettertest",
-                    stage="Prepare",
-                    task="made_on_worker",
-                    name="made.txt",
-                    run="0" * 32,
-                ),
+                lambda: ask(run="0" * 32),
                 "Can't get artifact made.txt of bettertest Prepare.made_on_worker: bettertest"
                 f" has no run {'0' * 32}.",
             ),
             (
-                lambda: get_artifact(
-                    pipeline="bettertest",
-                    stage="Prepare",
-                    task="nope",
-                    name="made.txt",
-                    run=LATEST,
-                ),
+                lambda: ask(task="nope"),
                 "Can't get artifact made.txt of bettertest Prepare.nope: no run of bettertest"
                 " has Prepare.nope passing with an artifact named 'made.txt'.",
             ),
             (
-                lambda: get_artifact(
-                    pipeline="bettertest",
-                    stage="Reboot",
-                    task="made_later",
-                    name="note.txt",
-                    run=this_run(),
+                lambda: ask(
+                    stage="Reboot", task="made_later", name="note.txt", run=this_run()
                 ),
                 "Can't get artifact note.txt of Reboot.made_later because Reboot.made_later"
                 f" hasn't run yet in run {this_run()[:6]} of bettertest.",
@@ -404,11 +359,7 @@ class Reboot(Stage):
     @task()
     def made_later():
         # Install.artifact_mistakes asked for this before it existed.
-        with tempfile.TemporaryDirectory() as scratch:
-            path = os.path.join(scratch, "note.txt")
-            with open(path, "w") as f:
-                f.write("too late\n")
-            artifact(path, name="note.txt")
+        made_here("too late\n", "note.txt")
 
 
 INTERN_MACHINE = """set -ex

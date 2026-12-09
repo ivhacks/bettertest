@@ -39,5 +39,3 @@ elif command == "start":
     getattr(getattr(pipedef, stage), task)()
 elif command == "views":
     print(library.views_json(pipedef.__dict__), file=library._boss[0])
-else:
-    raise SystemExit(f"unknown command: {command}")

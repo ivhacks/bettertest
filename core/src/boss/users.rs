@@ -33,14 +33,6 @@ impl Boss {
             )),
         }
     }
-
-    /// WebAuthn for the origin this request came to.
-    pub(super) fn webauthn(
-        &self,
-        headers: &HeaderMap,
-    ) -> Result<webauthn_rs::prelude::Webauthn, Failure> {
-        passkey::webauthn(headers, self.tls.is_some()).map_err(bad_request)
-    }
 }
 
 /// A passkey ceremony under way: adding a passkey to a user, or logging in with one. webauthn-rs's
@@ -54,7 +46,7 @@ pub(super) enum Ceremony {
 }
 
 pub(super) struct Pending {
-    pub(super) ceremony: Ceremony,
+    ceremony: Ceremony,
     pub(super) expires: u64,
 }
 
@@ -157,8 +149,8 @@ pub(super) async fn get_me(
 
 #[derive(Deserialize)]
 pub(super) struct Login {
-    pub(super) name: String,
-    pub(super) password: String,
+    name: String,
+    password: String,
 }
 
 /// Starts a session for a user whose password checks out, in an HttpOnly cookie.
@@ -180,7 +172,7 @@ pub(super) async fn login(
 }
 
 /// Logs the browser in as `user`: a new session, in an HttpOnly cookie.
-pub(super) fn start_session(boss: &Boss, user: i64) -> Result<Response, Failure> {
+fn start_session(boss: &Boss, user: i64) -> Result<Response, Failure> {
     let (token, hash) = auth::new_token().map_err(internal)?;
     boss.db()
         .add_session(&hash, user, now() + auth::SESSION_MS)
@@ -215,9 +207,9 @@ pub(super) async fn get_users(State(boss): State<Shared>) -> Result<Json<Vec<Use
 
 #[derive(Deserialize)]
 pub(super) struct NewUser {
-    pub(super) name: String,
-    pub(super) role: Role,
-    pub(super) password: String,
+    name: String,
+    role: Role,
+    password: String,
 }
 
 pub(super) async fn add_user(
@@ -260,10 +252,7 @@ fn next_label<'a>(name: &str, labels: impl Iterator<Item = &'a String>) -> Strin
 }
 
 /// Refuses a change to users that would leave nobody able to administer the boss.
-pub(super) fn check_lockout(
-    boss: &Boss,
-    change: impl FnOnce(&mut Vec<User>),
-) -> Result<(), Failure> {
+fn check_lockout(boss: &Boss, change: impl FnOnce(&mut Vec<User>)) -> Result<(), Failure> {
     let mut users = boss.db().users().map_err(internal)?;
     change(&mut users);
     if auth::locks_out(&users) {
@@ -277,8 +266,8 @@ pub(super) fn check_lockout(
 
 #[derive(Deserialize)]
 pub(super) struct SetRole {
-    pub(super) id: i64,
-    pub(super) role: Role,
+    id: i64,
+    role: Role,
 }
 
 pub(super) async fn set_role(
@@ -296,8 +285,8 @@ pub(super) async fn set_role(
 
 #[derive(Deserialize)]
 pub(super) struct SetPassword {
-    pub(super) id: i64,
-    pub(super) password: String,
+    id: i64,
+    password: String,
 }
 
 pub(super) async fn set_password(
@@ -315,7 +304,7 @@ pub(super) async fn set_password(
 /// A user, or a credential, by id.
 #[derive(Deserialize)]
 pub(super) struct Id {
-    pub(super) id: i64,
+    id: i64,
 }
 
 pub(super) async fn remove_user(
@@ -404,7 +393,7 @@ pub(super) async fn revoke_credential(
 #[derive(Deserialize)]
 pub(super) struct PasskeyFor {
     // None: the user logged in.
-    pub(super) id: Option<i64>,
+    id: Option<i64>,
 }
 
 /// Starts adding a passkey: the options for the browser's navigator.credentials.create(), in
@@ -442,7 +431,7 @@ pub(super) async fn new_passkey_options(
     // An authenticator that already holds one of the user's passkeys says so instead of making
     // another.
     let exclude = existing.iter().map(|k| k.cred_id().clone()).collect();
-    let webauthn = boss.webauthn(&headers)?;
+    let webauthn = passkey::webauthn(&headers, boss.tls.is_some()).map_err(bad_request)?;
     let (options, state) = webauthn
         .start_passkey_registration(passkey::handle(user), &name, &name, Some(exclude))
         .map_err(internal)?;
@@ -483,7 +472,7 @@ pub(super) async fn new_passkey(
     let Ceremony::Register { user, state } = boss.end_ceremony(&finish.ceremony)? else {
         return Err(bad_request("that ceremony was for logging in"));
     };
-    let webauthn = boss.webauthn(&headers)?;
+    let webauthn = passkey::webauthn(&headers, boss.tls.is_some()).map_err(bad_request)?;
     let made = webauthn
         .finish_passkey_registration(&finish.credential, &state)
         .map_err(|e| bad_request(format!("the passkey does not check out: {e}")))?;
@@ -510,7 +499,7 @@ pub(super) async fn passkey_login_options(
     State(boss): State<Shared>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, Failure> {
-    let webauthn = boss.webauthn(&headers)?;
+    let webauthn = passkey::webauthn(&headers, boss.tls.is_some()).map_err(bad_request)?;
     let (options, state) = webauthn
         .start_discoverable_authentication()
         .map_err(internal)?;
@@ -531,7 +520,7 @@ pub(super) async fn passkey_login(
     let Ceremony::Login(state) = boss.end_ceremony(&finish.ceremony)? else {
         return Err(unauthorized("that ceremony was for adding a passkey"));
     };
-    let webauthn = boss.webauthn(&headers)?;
+    let webauthn = passkey::webauthn(&headers, boss.tls.is_some()).map_err(bad_request)?;
     let (handle, id) = webauthn
         .identify_discoverable_authentication(&finish.credential)
         .map_err(|e| unauthorized(format!("the passkey says nothing of whose it is: {e}")))?;

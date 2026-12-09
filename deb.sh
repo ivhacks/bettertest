@@ -18,8 +18,7 @@ esac
 root=target/debian/bettertest_${version}_$arch
 rm -rf "$root"
 install -D -m 755 "$binary" "$root/usr/bin/bettertest"
-install -D -m 644 packaging/bettertest-boss.service "$root/usr/lib/systemd/system/bettertest-boss.service"
-install -D -m 644 packaging/bettertest-worker.service "$root/usr/lib/systemd/system/bettertest-worker.service"
+install -D -m 644 -t "$root/usr/lib/systemd/system" packaging/bettertest-boss.service packaging/bettertest-worker.service
 install -D -m 644 packaging/sysusers.conf "$root/usr/lib/sysusers.d/bettertest.conf"
 install -D -m 644 pipedefs/helloworld.py "$root/etc/bettertest/pipedefs/helloworld.py"
 install -D -m 644 LICENSE "$root/usr/share/doc/bettertest/copyright"

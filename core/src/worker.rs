@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, FromRef, Multipart, Path, State, multipart::MultipartError},
+    extract::{ConnectInfo, Multipart, Path, State, multipart::MultipartError},
     http::{StatusCode, header},
     response::{
         IntoResponse, Response,
@@ -146,12 +146,6 @@ struct Shared {
     capacity: usize,
     /// True once the worker is stopping and its tasks have to end.
     quit: watch::Receiver<bool>,
-}
-
-impl FromRef<Shared> for Arc<vm::Vms> {
-    fn from_ref(shared: &Shared) -> Self {
-        shared.vms.clone()
-    }
 }
 
 /// `labels` are what tasks can pick this worker by, besides its architecture's. `capacity` is how
@@ -378,7 +372,8 @@ async fn load_image(url: &str) -> Result<String, Failure> {
         return Ok(name);
     }
 
-    let response = download(url).await.map_err(internal)?;
+    let response = client::check(url, reqwest::get(url).await).await;
+    let response = response.map_err(internal)?;
     let load = feed(response, url, Command::new("docker").arg("load")).await;
     let stdout = load.map_err(internal)?;
     // docker load prints "Loaded image: <name>", or "Loaded image ID: <id>" for untagged images.
@@ -405,15 +400,7 @@ async fn check_out(
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("could not download {url}: {}", client::why(&e)))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let why = response.text().await.unwrap_or_default();
-        return Err(format!("could not download {url}: {status} {why}"));
-    }
+    let response = client::check(url, request.send().await).await?;
     let mut tar = Command::new("tar");
     tar.args(["-x", "-C"]).arg(dir);
     feed(response, url, &mut tar)
@@ -453,25 +440,18 @@ async fn feed(
     Ok(String::from_utf8_lossy(&finished.stdout).into_owned())
 }
 
-pub async fn download(url: &str) -> Result<reqwest::Response, String> {
-    let response = reqwest::get(url)
-        .await
-        .map_err(|e| format!("could not download {url}: {}", client::why(&e)))?;
-    if !response.status().is_success() {
-        return Err(format!("could not download {url}: {}", response.status()));
-    }
-    Ok(response)
-}
-
 async fn start_vm(
-    State(vms): State<Arc<vm::Vms>>,
+    State(Shared { vms, .. }): State<Shared>,
     Json(req): Json<StartSandbox>,
 ) -> Result<Json<Started>, Failure> {
     let id = vms.start(&req.image, req.arch).await.map_err(internal)?;
     Ok(Json(Started { id }))
 }
 
-async fn reboot_vm(State(vms): State<Arc<vm::Vms>>, Path(id): Path<String>) -> Result<(), Failure> {
+async fn reboot_vm(
+    State(Shared { vms, .. }): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<(), Failure> {
     vms.reboot(&id).await.map_err(|e| {
         // The task log is the response body. Say it here too: a journal that only has the
         // request line hides a boot that never called back.
@@ -480,7 +460,10 @@ async fn reboot_vm(State(vms): State<Arc<vm::Vms>>, Path(id): Path<String>) -> R
     })
 }
 
-async fn delete_vm(State(vms): State<Arc<vm::Vms>>, Path(id): Path<String>) -> Result<(), Failure> {
+async fn delete_vm(
+    State(Shared { vms, .. }): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<(), Failure> {
     vms.delete(&id)
         .await
         .map_err(|e| (StatusCode::NOT_FOUND, e))
@@ -490,13 +473,13 @@ async fn delete_vm(State(vms): State<Arc<vm::Vms>>, Path(id): Path<String>) -> R
 // 10.0.2.2, qemu's address for the host.
 
 async fn vm_cloud_init(
-    State(vms): State<Arc<vm::Vms>>,
+    State(Shared { vms, .. }): State<Shared>,
     Path((id, file)): Path<(String, String)>,
 ) -> Result<String, StatusCode> {
     vms.cloud_init(&id, &file).ok_or(StatusCode::NOT_FOUND)
 }
 
-async fn vm_ready(State(vms): State<Arc<vm::Vms>>, Path(id): Path<String>) -> StatusCode {
+async fn vm_ready(State(Shared { vms, .. }): State<Shared>, Path(id): Path<String>) -> StatusCode {
     match vms.ready(&id) {
         true => StatusCode::OK,
         false => StatusCode::NOT_FOUND,

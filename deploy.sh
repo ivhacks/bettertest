@@ -23,6 +23,7 @@ scp -q "$binary" "$host:/usr/bin/bettertest.new"
 # capability lets a boss told --boss-port 443 bind it without running as root.
 ssh "$host" 'setcap cap_net_bind_service=+ep /usr/bin/bettertest.new && mv -f /usr/bin/bettertest.new /usr/bin/bettertest && systemctl restart bettertest-boss bettertest-worker && systemctl is-active bettertest-boss bettertest-worker && bettertest --version'
 # Strangers pipe this to a shell, so it stays root's and 0644, not the 0666 of the db.
-ssh "$host" "mkdir -p /var/tmp/bettertest/dl && chmod 755 /var/tmp/bettertest/dl"
-scp -q "$binary" "$host:/var/tmp/bettertest/dl/bettertest-$arch.new"
-ssh "$host" "mv -f /var/tmp/bettertest/dl/bettertest-$arch.new /var/tmp/bettertest/dl/bettertest-$arch && chmod 644 /var/tmp/bettertest/dl/bettertest-$arch"
+dl=/var/tmp/bettertest/dl
+ssh "$host" "mkdir -p $dl && chmod 755 $dl"
+scp -q "$binary" "$host:$dl/bettertest-$arch.new"
+ssh "$host" "mv -f $dl/bettertest-$arch.new $dl/bettertest-$arch && chmod 644 $dl/bettertest-$arch"

@@ -720,7 +720,8 @@ async fn quick_worker() -> String {
 
 /// A worker that answers every task it is sent with `stream`, in a moment.
 async fn worker_saying(stream: &'static str) -> String {
-    let start_task = move || async move {
+    // Reads the form before answering: a worker that hangs up on it first breaks the upload.
+    let start_task = move |_form: axum::body::Bytes| async move {
         sleep(Duration::from_millis(5)).await;
         ([(header::CONTENT_TYPE, "text/event-stream")], stream)
     };
@@ -868,7 +869,8 @@ async fn test_counts_a_task_reports_are_kept_and_sent_live() {
 /// A worker whose `hang`th start-task (counting from 1) prints "first try" and then never ends.
 /// The rest exit 0 at once. `calls` counts them all.
 async fn worker_hanging_once(hang: usize, calls: Arc<AtomicUsize>) -> String {
-    let start_task = move || async move {
+    // Reads the form before answering: a worker that hangs up on it first breaks the upload.
+    let start_task = move |_form: axum::body::Bytes| async move {
         let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
         let body = if call == hang {
             let line = Ok::<_, Infallible>("event: stdout\ndata: first try\n\n");

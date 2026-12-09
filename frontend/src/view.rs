@@ -525,19 +525,19 @@ pub fn settings(
     logs: &NodeRef,
     onsubmit: Callback<SubmitEvent>,
 ) -> Html {
-    let days = |value: Option<u32>| value.map(|d| d.to_string()).unwrap_or_default();
+    let field = |what: &str, input: &NodeRef, days: Option<u32>| {
+        html! {
+            <label>
+                { format!("Keep {what} for ") }
+                <input ref={input} type="number" min="1" max="36500" placeholder="forever" value={days.map(|d| d.to_string()).unwrap_or_default()} />
+                { " days" }
+            </label>
+        }
+    };
     html! {
         <form class="settings" {onsubmit}>
-            <label>
-                { "Keep artifacts for " }
-                <input ref={artifacts} type="number" min="1" max="36500" placeholder="forever" value={days(settings.artifact_days)} />
-                { " days" }
-            </label>
-            <label>
-                { "Keep logs for " }
-                <input ref={logs} type="number" min="1" max="36500" placeholder="forever" value={days(settings.log_days)} />
-                { " days" }
-            </label>
+            { field("artifacts", artifacts, settings.artifact_days) }
+            { field("logs", logs, settings.log_days) }
             <p class="hint">
                 { "Counted from when each task ends." }
             </p>
@@ -611,17 +611,20 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                         (id, Role::parse(&value).unwrap_or(Role::None))
                     });
                     let roles = [Role::None, Role::Read, Role::Write, Role::Admin];
+                    let button = |act: &Callback<i64>, label: &'static str| html! {
+                        <button class="small" onclick={act.reform(move |_| id)}>{ label }</button>
+                    };
                     let buttons = (!u.builtin).then(|| html! {
                         <>
-                            <button class="small" onclick={actions.password.reform(move |_| id)}>{ "Set Password" }</button>
-                            <button class="small" onclick={actions.token.reform(move |_| id)}>{ "New Token" }</button>
+                            { button(&actions.password, "Set Password") }
+                            { button(&actions.token, "New Token") }
                             if u.certs.len() < MOST_CERTIFICATES {
-                                <button class="small" onclick={actions.certificate.reform(move |_| id)}>{ "New Certificate" }</button>
+                                { button(&actions.certificate, "New Certificate") }
                             }
                             if u.keys.len() < MOST_PASSKEYS {
-                                <button class="small" onclick={actions.passkey.reform(move |_| id)}>{ "New Passkey" }</button>
+                                { button(&actions.passkey, "New Passkey") }
                             }
-                            <button class="small" onclick={actions.remove.reform(move |_| id)}>{ "Remove" }</button>
+                            { button(&actions.remove, "Remove") }
                         </>
                     });
                     html! {
@@ -655,27 +658,25 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
 /// says so. A certificate that expires within 30 days says that too: renewing it takes someone with
 /// the site's certificate authority, and a restart.
 pub fn https(https: &Option<Https>) -> Html {
-    let Some(https) = https else {
-        return html! {
-            <section class="https">
-                <h2>{ "HTTPS" }</h2>
-                <p>{ "Off. Start the boss with --cert and --key to turn it on." }</p>
-            </section>
-        };
+    let (state, soon) = match https {
+        None => ("Off. Start the boss with --cert and --key to turn it on.".to_string(), None),
+        Some(https) => (
+            format!("On, with a certificate for {}, expiring {}.", https.names.join(", "), https.expires),
+            (https.days_left < 30).then(|| {
+                let days = match https.days_left {
+                    1 => "1 day".to_string(),
+                    n => format!("{n} days"),
+                };
+                html! {
+                    <pre class="notice">{ format!("The certificate expires in {days}. Restart the boss with a new one before then.") }</pre>
+                }
+            }),
+        ),
     };
-    let soon = (https.days_left < 30).then(|| {
-        let days = match https.days_left {
-            1 => "1 day".to_string(),
-            n => format!("{n} days"),
-        };
-        html! {
-            <pre class="notice">{ format!("The certificate expires in {days}. Restart the boss with a new one before then.") }</pre>
-        }
-    });
     html! {
         <section class="https">
             <h2>{ "HTTPS" }</h2>
-            <p>{ format!("On, with a certificate for {}, expiring {}.", https.names.join(", "), https.expires) }</p>
+            <p>{ state }</p>
             { for soon }
         </section>
     }

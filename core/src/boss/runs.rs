@@ -51,7 +51,9 @@ pub(super) async fn shown_pipeline(
         .pipedef(name)
         .ok_or_else(|| not_found(format!("pipeline {name}")))?;
     let stamp = match &pipedef {
-        Pipedef::File(path) => file_stamp(path).await,
+        Pipedef::File(path) => {
+            (tokio::fs::metadata(path).await.ok()).and_then(|m| Some((m.modified().ok()?, m.len())))
+        }
         Pipedef::Repo { .. } => None,
     };
     if let Some(shown) = lock(&boss.shown).get(name)
@@ -75,12 +77,6 @@ pub(super) async fn refresh_shown(
     };
     lock(&boss.shown).insert(name.to_string(), shown);
     Ok(pipeline)
-}
-
-/// When a file was modified, and its size. None if the file system will not say.
-async fn file_stamp(path: &std::path::Path) -> Option<(SystemTime, u64)> {
-    let metadata = tokio::fs::metadata(path).await.ok()?;
-    Some((metadata.modified().ok()?, metadata.len()))
 }
 
 /// The pipedef's source, read as load_pipeline reads it. Err is why git could not show it.
@@ -616,9 +612,10 @@ pub(super) fn carry_over(
 
 /// Stages run one at a time, in the order the pipedef defines them. Once one fails, the rest are
 /// skipped.
-pub(super) async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
-    let link = link.as_deref();
-    r.boss.report(&r.run, "pending", "running", link).await;
+async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
+    r.boss
+        .report(&r.run, "pending", "running", link.as_deref())
+        .await;
     let mut failed = false;
     // The run was created from this pipeline, so its stages and tasks line up one to one.
     for (index, (stage, stage_run)) in pipeline.stages.iter().zip(&r.run.stages).enumerate() {
@@ -651,8 +648,12 @@ pub(super) async fn execute_run(r: Running, pipeline: Pipeline, link: Option<Str
     let going = lock(&boss.going).remove(&run.id);
     let reason = r.cancelled.borrow().clone();
     if going.is_some_and(|going| going.interrupted) {
-        let (why, link) = (reason.unwrap_or_default(), link.map(str::to_string));
-        spawn(resume(boss.clone(), run.id, why, link));
+        spawn(resume(
+            boss.clone(),
+            run.id,
+            reason.unwrap_or_default(),
+            link,
+        ));
         return;
     }
     let (state, status, said) = match &reason {
@@ -661,7 +662,7 @@ pub(super) async fn execute_run(r: Running, pipeline: Pipeline, link: Option<Str
         None => (RunState::Pass, "success", "passed"),
     };
     boss.set_run_state(run, state);
-    boss.report(run, status, said, link).await;
+    boss.report(run, status, said, link.as_deref()).await;
 }
 
 /// What every task of a run needs to run: the boss, the run, the pipedef's source, the run's
@@ -764,7 +765,7 @@ impl Running {
 /// Every task gets a sandbox of its own, and they all run at the same time, but for the tasks of
 /// each of the pipeline's sandboxes, which take turns in it (see run_in_sandbox). Those a restart
 /// carried over do not run again, but count.
-pub(super) async fn run_parallel_stage(
+async fn run_parallel_stage(
     r: &Running,
     pipeline: &Pipeline,
     index: usize,
@@ -827,8 +828,8 @@ pub(super) type Spanning = Arc<Mutex<BTreeMap<String, Up>>>;
 /// it stopping when a failed run has to.
 pub(super) struct Up {
     pub(super) worker: String,
-    pub(super) target: client::Target,
-    pub(super) last: Uuid,
+    target: client::Target,
+    last: Uuid,
 }
 
 /// The pipeline's sandboxes that no stage after stage `index` uses: they stop once it is over.
@@ -851,7 +852,7 @@ fn sandboxes(stage: &Stage, only: Option<&str>) -> BTreeSet<String> {
 /// each builds on what the ones before it did, in this stage or an earlier one. Starts the sandbox
 /// if no stage has yet (that shows in the log of the task that needs it first), and stops it when
 /// this is the `last` stage to use it. Once one fails, the rest are skipped.
-pub(super) async fn run_in_sandbox(
+async fn run_in_sandbox(
     r: &Running,
     stage: &str,
     name: &str,
@@ -988,7 +989,7 @@ pub(super) async fn run_shared_stage(
 /// Each holds a slot of that worker while it runs (the first has one: it started the sandbox), so a
 /// worker that takes fewer tasks at once runs them a few at a time, in the order the pipedef
 /// defines them. A failed task fails the stage but stops none of the others.
-pub(super) async fn run_together(
+async fn run_together(
     r: &Running,
     stage: &str,
     tasks_here: &[(&Task, &TaskRun)],
@@ -1031,7 +1032,7 @@ pub(super) async fn run_together(
 
 /// A task of a run, as the client sees it: its log, its artifacts, and the artifacts of the rest
 /// of its run.
-pub(super) struct BossTask<'a> {
+struct BossTask<'a> {
     r: &'a Running,
     id: Uuid,
     // What the task shows the boss when it fetches its checkout and artifacts. Good for as long
