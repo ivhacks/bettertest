@@ -173,8 +173,7 @@ pub async fn stop_sandbox(http: &Client, worker: &str, target: &Target) -> Resul
         Target::Container(id) => format!("{worker}/container/{id}"),
         Target::Vm(id) => format!("{worker}/vm/{id}"),
     };
-    check(&url, http.delete(&url).send().await).await?;
-    Ok(())
+    check(&url, http.delete(&url).send().await).await.map(drop)
 }
 
 /// Runs the task body on `worker`, in an already started sandbox. Returns whether it passed.
@@ -307,8 +306,8 @@ async fn start_task(
             // Frozen, unplugged or gone off the network: a dead machine never says goodbye.
             Err(_) => {
                 break Err(format!(
-                    "lost {worker}: it has said nothing for {}, not even a keep-alive",
-                    duration(QUIET.as_millis().try_into().unwrap_or(u64::MAX))
+                    "lost {worker}: it has said nothing for {}s, not even a keep-alive",
+                    QUIET.as_secs()
                 )
                 .into());
             }
@@ -423,23 +422,26 @@ pub async fn save(mut response: Response, url: &str, path: &Path) -> Result<u64,
 /// A reqwest error with its causes: "error sending request" alone does not say that the name did
 /// not resolve or the connection was refused.
 pub fn why(e: &reqwest::Error) -> String {
-    let mut text = e.to_string();
-    let mut cause = std::error::Error::source(e);
-    while let Some(next) = cause {
-        text.push_str(&format!(": {next}"));
-        cause = next.source();
-    }
-    text
+    let causes = std::iter::successors(std::error::Error::source(e), |e| e.source());
+    causes.fold(e.to_string(), |text, cause| format!("{text}: {cause}"))
 }
 
 /// Turns a failed request or an error status into a message worth putting in a task log.
 pub async fn check(url: &str, sent: reqwest::Result<Response>) -> Result<Response, String> {
-    let response = sent.map_err(|e| format!("could not reach {url}: {}", why(&e)))?;
+    let mut response = sent.map_err(|e| format!("could not reach {url}: {}", why(&e)))?;
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
-    let body = response.text().await.unwrap_or_default();
+    // Error pages can be endless.
+    let mut body = vec![];
+    while body.len() < 4096
+        && let Ok(Some(chunk)) = response.chunk().await
+    {
+        body.extend_from_slice(&chunk);
+    }
+    body.truncate(4096);
+    let body = String::from_utf8_lossy(&body);
     Err(format!("{url} said {status}: {body}"))
 }
 

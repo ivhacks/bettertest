@@ -25,8 +25,9 @@ if command == "views":
     # Stdout carries the questions for the boss and then the answer, so a view's prints go to
     # stderr. Set before the pipedef runs: its top level may print too.
     library._run = payload["run"]
-    library._boss = (sys.stdout, sys.stdin)
     sys.stdout = sys.stderr
+elif command not in ("parse", "start"):
+    sys.exit(f"unknown command {command!r}")
 
 pipedef = types.ModuleType("pipedef")
 # Compiling under a file name makes tracebacks point at the pipedef rather than at this script.
@@ -37,5 +38,5 @@ if command == "parse":
 elif command == "start":
     stage, task = payload["task"]
     getattr(getattr(pipedef, stage), task)()
-elif command == "views":
-    print(library.views_json(pipedef.__dict__), file=library._boss[0])
+else:
+    print(library.views_json(pipedef.__dict__), file=sys.__stdout__)

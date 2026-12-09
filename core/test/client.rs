@@ -316,3 +316,29 @@ async fn a_task_of_a_run_tells_the_worker_about_its_boss_and_dispatch_does_not()
     ];
     assert_eq!(form_fields(&seen[1]), dispatch);
 }
+
+/// An error status whose body never ends: check reads the start of it and gives up there.
+#[tokio::test]
+async fn check_reads_only_the_start_of_an_endless_error_body() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 65536];
+        let _ = sock.read(&mut buf);
+        let _ = sock.write_all(b"HTTP/1.1 500 Internal Server Error\r\n\r\n");
+        // Without a length the body lasts until the connection closes, which it does not: 16 MB
+        // and then silence, more than an error message needs and less than a test may hold.
+        for _ in 0..256 {
+            if sock.write_all(&[b'x'; 65536]).is_err() {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    });
+    let sent = http().unwrap().get(&url).send().await;
+    let checked = tokio::time::timeout(Duration::from_secs(10), check(&url, sent)).await;
+    let err = checked.expect("check kept reading").expect_err("500");
+    let said = format!("{url} said 500 Internal Server Error: ");
+    assert_eq!(err, format!("{said}{}", "x".repeat(4096)));
+}

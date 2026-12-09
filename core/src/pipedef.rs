@@ -60,9 +60,7 @@ pub fn glue(command: &str) -> Result<Child, String> {
 /// Runs the pipedef in python and reads back its stages and tasks. Err is python's complaint.
 pub async fn parse(pipedef: &str) -> Result<Pipeline, String> {
     let mut child = glue("parse")?;
-    let Some(mut stdin) = child.stdin.take() else {
-        return Err("python3 has no stdin".into());
-    };
+    let mut stdin = child.stdin.take().ok_or("python3 has no stdin")?;
     let line = glue_stdin(pipedef, Value::Null, Value::Null, None, None, None);
     let input = [library_line(), line].concat();
     let sent = stdin.write_all(&input).await;
