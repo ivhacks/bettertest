@@ -60,7 +60,7 @@ pub(super) const MOST_CEREMONIES: usize = 10_000;
 pub(super) fn who(
     boss: &Boss,
     headers: &HeaderMap,
-    peer: Option<&tls::Peer>,
+    peer: &tls::Peer,
 ) -> Result<(Me, Option<i64>), Failure> {
     let db = boss.db();
     let logged_out = db.logged_out().map_err(internal)?;
@@ -95,7 +95,7 @@ pub(super) fn who(
         }
     }
     // A client certificate the browser presented over HTTPS logs its user in on every request.
-    if let Some(fingerprint) = peer.and_then(|p| p.certificate.as_deref())
+    if let Some(fingerprint) = peer.certificate.as_deref()
         && let Some((id, name, role)) = db.certificate_user(fingerprint).map_err(internal)?
     {
         return Ok((me(name, role), Some(id)));
@@ -112,14 +112,14 @@ pub(super) fn who(
 /// 403, with what to do about it.
 pub(super) async fn guard(
     State(boss): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<tls::Peer>,
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
     let Some(needed) = auth::needed(request.method().as_str(), request.uri().path()) else {
         return next.run(request).await;
     };
-    let peer = request.extensions().get::<ConnectInfo<tls::Peer>>();
-    let me = match who(&boss, request.headers(), peer.map(|c| &c.0)) {
+    let me = match who(&boss, request.headers(), &peer) {
         Ok((me, _)) => me,
         Err(failure) => return failure.into_response(),
     };
@@ -141,7 +141,7 @@ pub(super) async fn get_me(
     ConnectInfo(peer): ConnectInfo<tls::Peer>,
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
-    let (me, user) = who(&boss, &headers, Some(&peer))?;
+    let (me, user) = who(&boss, &headers, &peer)?;
     // Every page load asks: the browser keeps a session in use as long as the boss does.
     let cookie = match auth::session_token(text_header(&headers, header::COOKIE)) {
         Some(token) if user.is_some() => session_cookie(token, auth::SESSION_MS / 1000),
@@ -408,7 +408,7 @@ pub(super) async fn new_passkey_options(
     headers: HeaderMap,
     Json(body): Json<PasskeyFor>,
 ) -> Result<Json<serde_json::Value>, Failure> {
-    let (me, mine) = who(&boss, &headers, Some(&peer))?;
+    let (me, mine) = who(&boss, &headers, &peer)?;
     let user = match (body.id, mine) {
         (Some(id), Some(mine)) if id == mine => id,
         (Some(id), _) if me.role == Role::Admin => id,

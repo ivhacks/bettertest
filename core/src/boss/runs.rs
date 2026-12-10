@@ -466,7 +466,7 @@ pub(super) async fn cancel_run(
     headers: HeaderMap,
 ) -> Result<StatusCode, Failure> {
     let id = Uuid::parse_str(&run).map_err(|_| not_found(format!("run {run}")))?;
-    let (me, _) = who(&boss, &headers, Some(&peer))?;
+    let (me, _) = who(&boss, &headers, &peer)?;
     let reason = match me.logged_in {
         true => format!("cancelled by {}", me.name),
         false => "cancelled".to_string(),

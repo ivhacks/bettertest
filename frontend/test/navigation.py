@@ -6,6 +6,8 @@
   `released` fade once let go.
 - A page left stays up. Going back to the workers, users, settings or pipeline page paints what it
   showed before any request goes out, and its main is never empty or without that content.
+- Someone logged in who opens the login page goes on to where they were going, or home, and
+  going back after logging in does not land on the form.
 - Each of those pages fits a 320px phone without anything scrolling sideways, and its tables span
   a 1280px screen.
 
@@ -281,6 +283,59 @@ def test_logging_out_shows_it(browser, base, device):
         context.close()
 
 
+def test_the_login_page_sends_someone_logged_in_on(browser, base, device):
+    """Someone logged in who opens the login page goes on to where they were going, or home, never
+    to another host; nor does going back after logging in land on the form again."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    try:
+        for url, lands in [
+            ("/login?next=/workers", "/workers"),
+            ("/login", "/pipeline/app"),
+            ("/login?next=//elsewhere.example/workers", "/pipeline/app"),
+            ("/login?next=/login", "/pipeline/app"),
+        ]:
+            page.goto(base + url)
+            page.wait_for_url(base + lands, timeout=10_000)
+            page.wait_for_selector("main")
+            assert page.locator("form.login").count() == 0, url
+
+        logged_in = shell.ME
+        shell.ME = b'{"name":"logged out","role":"admin","logged_in":false}'
+        try:
+            page.goto(base + "/settings")
+            page.wait_for_selector(PAGES["settings"][2])
+            page.goto(base + "/login?next=/workers")
+            # The app's form, not the document's frame of it.
+            page.wait_for_selector("body[data-started] form.login")
+            page.fill("input[autocomplete=username]", "iv")
+            page.fill("input[autocomplete=current-password]", "correct horse")
+            shell.ME = logged_in
+            page.click("form.login button.primary")
+            page.wait_for_url(base + "/workers", timeout=10_000)
+            page.wait_for_selector(PAGES["workers"][2])
+            page.go_back()
+            page.wait_for_url(base + "/settings", timeout=10_000)
+            assert page.locator("form.login").count() == 0
+
+            # A boss that lets nobody in without logging in sends them to log in first, then on.
+            shell.ME = b'{"name":"logged out","role":"none","logged_in":false}'
+            page.goto(base + "/workers")
+            page.wait_for_url(base + "/login?next=/workers", timeout=10_000)
+            # The app's form, not the document's frame of it.
+            page.wait_for_selector("body[data-started] form.login")
+            page.fill("input[autocomplete=username]", "iv")
+            page.fill("input[autocomplete=current-password]", "correct horse")
+            shell.ME = logged_in
+            page.click("form.login button.primary")
+            page.wait_for_url(base + "/workers", timeout=10_000)
+            page.wait_for_selector(PAGES["workers"][2])
+        finally:
+            shell.ME = logged_in
+    finally:
+        context.close()
+
+
 def main():
     if shell.dist_stale():
         raise SystemExit(
@@ -308,6 +363,7 @@ def main():
                     test_a_page_comes_back_before_any_request,
                     test_pages_fit_and_fill_the_width,
                     test_logging_out_shows_it,
+                    test_the_login_page_sends_someone_logged_in_on,
                 ]
                 for test in tests:
                     for engine, device in [("chromium", desktop), ("webkit", iphone)]:

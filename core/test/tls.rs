@@ -3,7 +3,7 @@ use axum::{Router, routing::get};
 use openssl::ssl::{SslConnector, SslSession, SslSessionCacheMode, SslStream as BlockingSslStream};
 use std::{
     io::{Read, Write},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 /// A self-signed certificate for localhost and its key, as PEM files in a fresh directory.
@@ -86,7 +86,7 @@ async fn boss_speaks_http1_over_tls_and_resumes_sessions() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = Router::new().route("/", get(|| async { "hello" }));
-    spawn(async move { axum::serve(listen(listener, &tls), app).await });
+    spawn(async move { axum::serve(listen(listener, &tls).unwrap(), app).await });
 
     let visits = tokio::task::spawn_blocking(move || {
         // The sessions the boss hands out (TLS 1.3 tickets), as a browser keeps them.

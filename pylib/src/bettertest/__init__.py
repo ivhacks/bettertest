@@ -528,7 +528,6 @@ def _get(url: str):
 
     address = _files.get("boss_address") if _files else None
     parsed = urllib.parse.urlsplit(url)
-    path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
     if parsed.scheme == "https" and address:
         host, _, port = address.rpartition(":")
         context = ssl.create_default_context()
@@ -545,7 +544,7 @@ def _get(url: str):
     # A locked-down boss lets a running task read what its run needs, by this token.
     token = _files.get("boss_token") if _files else None
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    connection.request("GET", path, headers=headers)
+    connection.request("GET", parsed.path, headers=headers)
     return connection.getresponse()
 
 

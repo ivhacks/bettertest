@@ -395,8 +395,7 @@ async fn save_artifact(
 /// Streams the body of `response`, from `url`, into a new file at `path`, through a partial one
 /// beside it, so that `path` never holds half a file. Ok is its size.
 pub async fn save(mut response: Response, url: &str, path: &Path) -> Result<u64, String> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let partial = path.with_file_name(format!(".{name}.{}", Uuid::new_v4().simple()));
+    let partial = workdir::sibling(path, &Uuid::new_v4().simple().to_string());
     let file = workdir::new_shared_file(&partial).map_err(|e| e.to_string())?;
     let partial = RemoveOnDrop(partial);
     let mut file = tokio::fs::File::from_std(file);

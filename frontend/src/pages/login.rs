@@ -1,7 +1,6 @@
 // The login page: a name and password, or a passkey.
 
 use crate::{passkey, send, submit, top, value};
-use gloo::utils::window;
 use gloo_net::http::Request;
 use wasm_bindgen_futures::spawn_local;
 use yew::prelude::*;
@@ -19,17 +18,6 @@ pub enum LoginMsg {
     Refused(String),
 }
 
-/// Back to where the browser was sent to log in from, now logged in. Only an app path: a `next`
-/// of `//elsewhere` must not leave this boss.
-async fn logged_in() {
-    crate::load_me().await;
-    let search = window().location().search().unwrap_or_default();
-    let next = search.strip_prefix("?next=").unwrap_or("");
-    let local = next.starts_with('/') && !next.starts_with("//");
-    let app = local && crate::kind(next) != "login" && crate::is_app_path(next);
-    crate::navigate(if app { next } else { "/" });
-}
-
 /// Logs in through `how`, then goes back to where the browser came from, or says why not.
 fn log_in(
     link: &yew::html::Scope<LoginPage>,
@@ -38,7 +26,11 @@ fn log_in(
     let link = link.clone();
     spawn_local(async move {
         match how.await {
-            Ok(_) => logged_in().await,
+            Ok(_) => {
+                // Logged in, the login page sends the browser on (see `redirect`).
+                crate::load_me().await;
+                crate::navigate(&crate::here());
+            }
             Err(e) => link.send_message(LoginMsg::Refused(e)),
         }
     });
