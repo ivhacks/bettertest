@@ -828,3 +828,30 @@ async fn a_checked_request_reads_the_same_with_many_users() {
     }
     assert_eq!(statements().await, few);
 }
+
+/// The browser keeps the session cookie as long as the boss keeps the session: 30 days since it was
+/// last used. A cookie that still said 30 days since logging in would log out a daily user then.
+#[tokio::test]
+async fn a_session_in_use_keeps_its_cookie_in_the_browser_too() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    add_user(&anyone, "iv", "admin").await;
+    let iv = user_id(&boss, "iv");
+    let (token, hash) = auth::new_token().unwrap();
+    // Logged in 29 days ago, and used every day since.
+    let day = 24 * 60 * 60 * 1000;
+    boss.db().add_session(&hash, iv, now() + day).unwrap();
+    let browser = anyone.with_cookie(&format!("bettertest_session={token}"));
+    let answer = browser.get("/api/me").await;
+    assert_eq!(answer.json()["name"], "iv");
+    assert_eq!(
+        answer.cookie,
+        Some(format!(
+            "bettertest_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
+        ))
+    );
+    // Logged out, or with a session the boss no longer has, nothing is set.
+    assert_eq!(anyone.get("/api/me").await.cookie, None);
+    let forged = anyone.with_cookie(&format!("bettertest_session={}", "0".repeat(64)));
+    assert_eq!(forged.get("/api/me").await.cookie, None);
+}

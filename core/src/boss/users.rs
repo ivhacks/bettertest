@@ -140,8 +140,14 @@ pub(super) async fn get_me(
     State(boss): State<Shared>,
     ConnectInfo(peer): ConnectInfo<tls::Peer>,
     headers: HeaderMap,
-) -> Result<Json<Me>, Failure> {
-    who(&boss, &headers, Some(&peer)).map(|(me, _)| Json(me))
+) -> Result<Response, Failure> {
+    let (me, user) = who(&boss, &headers, Some(&peer))?;
+    // Every page load asks: the browser keeps a session in use as long as the boss does.
+    let cookie = match auth::session_token(text_header(&headers, header::COOKIE)) {
+        Some(token) if user.is_some() => session_cookie(token, auth::SESSION_MS / 1000),
+        _ => Response::default(),
+    };
+    Ok((cookie.into_parts().0.headers, Json(me)).into_response())
 }
 
 #[derive(Deserialize)]

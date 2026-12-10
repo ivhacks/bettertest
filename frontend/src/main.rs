@@ -152,11 +152,11 @@ fn page(url: &str, shown: bool) -> Option<Html> {
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     Some(match segments.as_slice() {
         [""] => html! {},
-        ["pipeline", name] if !name.is_empty() => {
+        ["pipeline", name] => {
             let run = run_query(url);
             html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} /> }
         }
-        ["task", id] if !id.is_empty() => {
+        ["task", id] => {
             html! { <pages::task::TaskPage key={id.to_string()} id={id.to_string()} {shown} /> }
         }
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },

@@ -715,3 +715,53 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
     assert_eq!(lines.0, [pid.clone(), "timed out after 2.5s".to_string()]);
     until_gone(&pid).await;
 }
+
+/// What a task prints reaches its log as it printed it, line for line: blank lines (which SSE
+/// sends as an event with no data line), spaces, a progress bar's redraws, a line of 8 MB
+/// and 100 000 short lines, in time.
+#[tokio::test]
+async fn a_task_s_output_reaches_the_log_line_for_line_however_much_there_is() {
+    const PRINTS: &str = "
+from bettertest import Stage, task
+
+class T(Stage):
+    @task()
+    def prints():
+        print('first')
+        print()
+        print('  indented ')
+        print('\\r10%\\r100%\\r')
+        print('\\r')
+        print('x' * 8_000_000)
+        for n in range(100_000):
+            print(n)
+        print()
+";
+    let url = worker(1).await;
+    let task = bettertest_shared::Task {
+        name: "prints".into(),
+        worker: Some(url.clone()),
+        labels: vec![],
+        image: None,
+        vm: None,
+        arch: None,
+        timeout: None,
+        sandbox: None,
+    };
+    let mut lines = Lines(vec![]);
+    let started = std::time::Instant::now();
+    let http = reqwest::Client::new();
+    let target = client::Target::None;
+    let passed = client::run_task(&http, &url, PRINTS, "T", &task, &target, &mut lines).await;
+    let took = started.elapsed();
+    assert!(passed, "{:?}", lines.0.last());
+    let mut expected = vec!["first".to_string(), String::new(), "  indented ".into()];
+    expected.extend(["10%".to_string(), "100%".into(), String::new()]);
+    expected.push("x".repeat(8_000_000));
+    expected.extend((0..100_000).map(|n| n.to_string()));
+    expected.extend([String::new(), "exit code 0".into()]);
+    assert_eq!(lines.0.len(), expected.len());
+    let first_wrong = lines.0.iter().zip(&expected).position(|(a, b)| a != b);
+    assert_eq!(first_wrong, None);
+    assert!(took < Duration::from_secs(20), "{took:?}");
+}

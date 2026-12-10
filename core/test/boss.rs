@@ -1751,3 +1751,59 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
     let nonsense = cancel("6dfde7".into()).await.unwrap_err();
     assert_eq!(nonsense, not_found("run 6dfde7"));
 }
+
+/// A page's stream pings every 15 s however busy the boss is with what the page does not show (a
+/// task page while another pipeline logs): hearing nothing for 60 s, the page says the boss is lost.
+#[tokio::test]
+async fn a_live_stream_pings_while_every_event_is_for_someone_else() {
+    let boss = boss(BTreeMap::new());
+    let snapshot = |db: &Db| db.settings().map(Some);
+    let response = live(boss.clone(), &HeaderMap::new(), snapshot, |_, _| false).unwrap();
+    let mut body = response.into_body().into_data_stream();
+    let busy = boss.clone();
+    let elsewhere = spawn(async move {
+        loop {
+            sleep(Duration::from_secs(2)).await;
+            let event = Event::WorkerForgotten {
+                url: "http://elsewhere".into(),
+            };
+            busy.events.send(event).unwrap();
+        }
+    });
+    let mut text = String::new();
+    let pinged = async {
+        while !text.contains("event: ping") {
+            let chunk = body.next().await.unwrap().unwrap();
+            text.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    };
+    let heard = timeout(PING + Duration::from_secs(5), pinged).await;
+    elsewhere.abort();
+    assert!(heard.is_ok(), "no ping in {}s: {text}", PING.as_secs() + 5);
+}
+
+/// A browser that leaves a page lets go of everything its stream held: a boss up for years sees
+/// millions of page loads, and each stream left behind would hold a receiver of every event.
+#[tokio::test]
+async fn a_live_stream_lets_go_once_the_browser_leaves() {
+    let boss = boss(BTreeMap::new());
+    for accept in [None, Some("gzip")] {
+        let mut headers = HeaderMap::new();
+        if let Some(accept) = accept {
+            headers.insert(header::ACCEPT_ENCODING, accept.parse().unwrap());
+        }
+        let snapshot = |db: &Db| db.settings().map(Some);
+        let response = live(boss.clone(), &headers, snapshot, |_, _| true).unwrap();
+        let mut body = response.into_body().into_data_stream();
+        assert!(body.next().await.unwrap().is_ok(), "the snapshot");
+        assert_eq!(boss.events.receiver_count(), 1);
+        drop(body);
+        // It notices at once, not at the next event or ping.
+        let gone = async {
+            while boss.events.receiver_count() > 0 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(2), gone).await.expect("let go");
+    }
+}

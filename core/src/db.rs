@@ -218,8 +218,10 @@ impl Db {
         tx.commit()
     }
 
+    /// Of a task a restart carried over, the log of the task that ran.
     pub fn log(&self, task: Uuid) -> rusqlite::Result<Vec<LogLine>> {
-        let sql = "SELECT stream, line FROM log_lines WHERE task_run_id = ?1 ORDER BY rowid";
+        let sql = "SELECT stream, line FROM log_lines WHERE task_run_id =
+            (SELECT COALESCE(carried_from, id) FROM task_runs WHERE id = ?1) ORDER BY rowid";
         self.all(sql, [task.to_string()], |row| {
             Ok(LogLine {
                 stream: text(row, 0, LogStream::parse)?,

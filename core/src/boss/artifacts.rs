@@ -23,7 +23,7 @@ impl Boss {
             );
             ("this run".to_string(), String::new(), earlier)
         } else {
-            let run_name = format!("run {} of {}", run.short_id(), run.pipeline);
+            let run_name = format!("run {} of {}", short_id(run.id), run.pipeline);
             (run_name.clone(), format!(" in {run_name}"), String::new())
         };
         // A task a restart carried over published nothing itself: the run it came from did.

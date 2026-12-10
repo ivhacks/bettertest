@@ -182,10 +182,10 @@ impl Boss {
         // Gone before its runs stop, or they would go on there: it no longer takes connections.
         let gone = (None, Some(reason.clone()), now());
         self.change_worker(url, |w| (w.info, w.problem, w.since) = gone);
-        let runs: BTreeSet<Uuid> = match lock(&self.workers).get(url) {
-            Some(watched) => watched.worker.tasks.iter().map(|t| t.run).collect(),
-            None => BTreeSet::new(),
-        };
+        let runs: BTreeSet<Uuid> = (lock(&self.workers).get(url).into_iter())
+            .flat_map(|w| &w.worker.tasks)
+            .map(|t| t.run)
+            .collect();
         for (id, going) in lock(&self.going).iter_mut() {
             let sandbox_there = lock(&going.spanning)
                 .values()

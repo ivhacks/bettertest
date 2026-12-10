@@ -263,7 +263,7 @@ async fn events(
     // Holding the receiver until the boss hangs up, which is what the stopping worker waits for.
     let stopping = WatchStream::from_changes(stopping)
         .filter(|stopping| *stopping)
-        .map(|_| Event::default().event("stopping").data("restarting"));
+        .map(|_| Event::default().event("stopping"));
     let stream = tokio_stream::once(hello).chain(stopping);
     Sse::new(stream.map(Ok::<_, Infallible>)).keep_alive(KeepAlive::default())
 }
@@ -619,8 +619,8 @@ async fn start_task(
         drop(stdin);
         let finished = async {
             tokio::try_join!(
-                pump(stdout, tx.clone(), "stdout"),
-                pump(stderr, tx.clone(), "stderr"),
+                pump(stdout, &tx, "stdout"),
+                pump(stderr, &tx, "stderr"),
                 async {
                     let status = child.wait().await;
                     // What python left running would hold its pipes open.
@@ -760,17 +760,16 @@ async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response
 /// Sends each line of `reader` as an SSE event named `event`. Err means the receiver hung up.
 async fn pump(
     reader: impl AsyncRead + Unpin,
-    tx: mpsc::Sender<Event>,
+    tx: &mpsc::Sender<Event>,
     event: &str,
 ) -> Result<(), ()> {
     // Split raw bytes, not text: a task can print anything, including invalid UTF-8.
     let mut lines = BufReader::new(reader).split(b'\n');
     while let Ok(Some(bytes)) = lines.next_segment().await {
         let text = String::from_utf8_lossy(&bytes);
-        let text = text.strip_suffix('\r').unwrap_or(&text);
         // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so treat
         // each redraw as its own line.
-        for line in text.split('\r') {
+        for line in text.trim_matches('\r').split('\r') {
             tx.send(Event::default().event(event).data(line))
                 .await
                 .map_err(|_| ())?;
