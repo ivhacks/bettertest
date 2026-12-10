@@ -700,6 +700,7 @@ fn python_target(vms: &vm::Vms, target: Option<&str>) -> Result<serde_json::Valu
             let scp = tools::path("scp").map_err(internal)?;
             serde_json::json!({
                 "kind": "vm", "port": port, "key": key, "reboot": reboot, "ssh": ssh, "scp": scp,
+                "options": vm::SSH_OPTIONS,
             })
         }
         Some(_) => return Err(bad_request("bad target")),
@@ -749,8 +750,8 @@ async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response
     let (Ok(id), true) = (Uuid::parse_str(&id), valid_artifact_name(&name)) else {
         return Err(bad_request("bad task id or artifact name"));
     };
-    let path = workdir::dir("").map_err(internal)?;
-    let path = path.join(format!("tasks/{id}/outputs/{name}"));
+    let path = workdir::dir("tasks").map_err(internal)?;
+    let path = path.join(format!("{id}/outputs/{name}"));
     let (length, body) = (boss::file_body(&path).await)
         .map_err(|e| (StatusCode::NOT_FOUND, format!("{}: {e}", path.display())))?;
     Ok(([(header::CONTENT_LENGTH, length.to_string())], body).into_response())

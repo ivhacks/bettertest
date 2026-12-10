@@ -134,7 +134,7 @@ impl Boss {
         let url = worker_key(url);
         let added = self.change_workers(|db, workers| {
             if workers.contains_key(url) {
-                return Ok((None, false));
+                return Ok((None, ()));
             }
             db.add_worker(url)?;
             // Down since it was last heard from, as far as the boss knows yet.
@@ -144,22 +144,16 @@ impl Boss {
                 since,
                 ..Worker::default()
             };
+            let watcher = spawn(watch_worker(self.clone(), url.to_string())).abort_handle();
             let watched = Watched {
                 worker: worker.clone(),
-                watcher: None,
+                watcher: Some(watcher),
             };
             workers.insert(url.to_string(), watched);
-            Ok((Some(Event::Worker(worker)), true))
+            Ok((Some(Event::Worker(worker)), ()))
         });
-        match added {
-            Ok(true) => {
-                let watcher = spawn(watch_worker(self.clone(), url.to_string())).abort_handle();
-                if let Some(watched) = lock(&self.workers).get_mut(url) {
-                    watched.watcher = Some(watcher);
-                }
-            }
-            Ok(false) => {}
-            Err(e) => eprintln!("could not add worker {url}: {e}"),
+        if let Err(e) = added {
+            eprintln!("could not add worker {url}: {e}");
         }
     }
 

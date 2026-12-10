@@ -3,7 +3,11 @@
 // arrives, and reads pipedefs and source trees from there. Workers never need git or the repo's
 // credentials: they get a commit's files from the boss as a tarball.
 
-use crate::{client, workdir, worker::cache_key};
+use crate::{
+    client,
+    workdir::{self, RemoveOnDrop},
+    worker::cache_key,
+};
 use bettertest_shared::Commit;
 use reqwest::{Client, Url};
 use std::{path::PathBuf, process::Stdio};
@@ -83,9 +87,9 @@ impl Repo {
         }
         let mut forge = self.url.clone();
         forge.set_path("");
-        let file = Secret::write(&format!("{}\n", forge.as_str().trim_end_matches('/')))
+        let file = secret(&format!("{}\n", forge.as_str().trim_end_matches('/')))
             .map_err(|e| format!("could not hand git the credentials: {e}"))?;
-        let helper = format!("credential.helper=store --file={}", file.path.display());
+        let helper = format!("credential.helper=store --file={}", file.0.display());
         let mut with_helper = vec!["-c", &helper];
         with_helper.extend_from_slice(args);
         self.git(&with_helper).await
@@ -200,17 +204,11 @@ fn full_name(url: &Url) -> String {
 
 /// The password of `url`, or its username when the token is the whole credential
 /// (`https://<token>@host/owner/name.git`).
-fn credential(url: &Url) -> Option<String> {
+fn credential(url: &Url) -> Option<&str> {
     let token = (url.password())
         .filter(|password| !password.is_empty())
         .unwrap_or(url.username());
-    (!token.is_empty()).then(|| token.to_string())
-}
-
-fn is_github(url: &Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
-    })
+    (!token.is_empty()).then_some(token)
 }
 
 /// GitHub rejects a status post that has no User-Agent with 403 ("administrative rules"), before
@@ -243,7 +241,9 @@ fn status_call(
 ) -> Result<StatusCall, String> {
     let sha = checked(sha)?;
     let full_name = full_name(repo);
-    let github = is_github(repo);
+    let github = repo.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
+    });
     let (mut url, path, state, description) = if github {
         let url = Url::parse("https://api.github.com/").map_err(|e| e.to_string())?;
         let path = format!("/repos/{full_name}/statuses/{sha}");
@@ -267,32 +267,20 @@ fn status_call(
     Ok(StatusCall { url, body, github })
 }
 
-/// A file only this user can read, removed when dropped. Not 0666 like everything else in the work
-/// directory: what is in it is a secret, and it lives only as long as one git command.
-struct Secret {
-    path: PathBuf,
-}
-
-impl Secret {
-    fn write(text: &str) -> std::io::Result<Secret> {
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let path =
-            workdir::dir("repos")?.join(format!(".credentials-{}", uuid::Uuid::new_v4().simple()));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        let secret = Secret { path };
-        file.write_all(text.as_bytes())?;
-        Ok(secret)
-    }
-}
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
+/// `text` in a file only this user can read, removed when dropped. Not 0666 like everything else in
+/// the work directory: what is in it is a secret, and it lives only as long as one git command.
+fn secret(text: &str) -> std::io::Result<RemoveOnDrop> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let path =
+        workdir::dir("repos")?.join(format!(".credentials-{}", uuid::Uuid::new_v4().simple()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    let secret = RemoveOnDrop(path);
+    file.write_all(text.as_bytes())?;
+    Ok(secret)
 }
 
 /// A commit id, or HEAD. Anything else could be read by git as an option.

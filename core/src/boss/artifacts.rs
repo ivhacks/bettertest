@@ -3,16 +3,6 @@
 use super::*;
 
 impl Boss {
-    pub(super) fn add_artifact(&self, task: Uuid, artifact: Artifact) {
-        let written = self.record(|db| {
-            db.add_artifact(task, &artifact)?;
-            Ok((Event::Artifact { task, artifact }, ()))
-        });
-        if let Err(e) = written {
-            eprintln!("could not record an artifact of task {task}: {e}");
-        }
-    }
-
     /// Where artifact `name` of task `stage.task` in `run` is, or why there is none, in words
     /// for the log of the task that asked for it. `this_run` is whether that task is in `run`
     /// itself, which is when moving the producer earlier would help.

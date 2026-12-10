@@ -80,7 +80,7 @@ pub fn tabs(names: &[String], current: &str) -> Html {
 
 /// How the grid lays out the stage and task names and cells, measured in the browser (see
 /// `label_layout`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct GridLayout {
     pub stages: Tilt,
     pub tasks: Tilt,
@@ -167,11 +167,11 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
                 <tr class={tasks.class()}>
                     <th style={tasks.height()}></th>
                     { for pipeline.stages.iter().enumerate().flat_map(|(s, stage)| {
-                        stage.tasks.iter().enumerate().map(move |(t, task)| (s, t, task))
-                    }).map(|(s, t, task)| html! {
-                        <th class={classes!("task", cell_classes(layout, s, t))} style={tasks.height()}>
-                            <span style={tasks.rotate()}>{ &task.name }</span>
-                        </th>
+                        stage.tasks.iter().enumerate().map(move |(t, task)| html! {
+                            <th class={classes!("task", cell_classes(layout, s, t))} style={tasks.height()}>
+                                <span style={tasks.rotate()}>{ &task.name }</span>
+                            </th>
+                        })
                     }) }
                 </tr>
             </thead>
@@ -405,7 +405,7 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
 
 /// What one of the pipedef's views shows of a run (views_json in the library): a Plotly figure,
 /// an HTML artifact, or why it could not draw.
-#[derive(Clone, PartialEq, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 pub struct View {
     pub name: String,
     pub wide: bool,

@@ -74,13 +74,13 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
     // over HTTP/1.1, with the same certificate request, it does.
     let acceptor = acceptor.build();
     let Some(leaf) = acceptor.context().certificate() else {
-        return Err(format!("{} is not a PEM certificate", cert.display()));
+        return Err(format!("{cert_name} is not a PEM certificate"));
     };
     let now = Asn1Time::days_from_now(0).map_err(|e| e.to_string())?;
     let days_left = now.diff(leaf.not_after()).map_err(|e| e.to_string())?.days;
     let expires = leaf.not_after().to_string();
     if days_left < 0 {
-        return Err(format!("{} expired on {expires}", cert.display()));
+        return Err(format!("{cert_name} expired on {expires}"));
     }
     let sans = leaf.subject_alt_names().into_iter().flatten();
     let mut names: Vec<String> = sans.filter_map(|n| n.dnsname().map(String::from)).collect();
@@ -89,7 +89,7 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
         names.extend(common.and_then(|e| e.data().to_string().ok()));
     }
     let Some(first) = names.first() else {
-        return Err(format!("{} names no host", cert.display()));
+        return Err(format!("{cert_name} names no host"));
     };
     // Workers reach the boss by its address, never by DNS, so any name the certificate covers will
     // do: for *.site.example, boss.site.example.

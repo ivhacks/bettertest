@@ -560,13 +560,16 @@ pub(super) fn carry_over(
         return Ok(carried);
     };
     let pipeline_name = &earlier.pipeline;
-    let Some(at) = pipeline.stages.iter().position(|s| s.name == stage) else {
+    let found = pipeline
+        .stages
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.name == stage);
+    let Some((at, defined)) = found else {
         return Err(not_found(format!("stage {stage} in {pipeline_name}")));
     };
-    let has =
-        |task| (pipeline.stages.get(at)).is_some_and(|s| s.tasks.iter().any(|t| t.name == task));
     if let Some(task) = task
-        && !has(task)
+        && !defined.tasks.iter().any(|t| t.name == task)
     {
         return Err(not_found(format!("task {stage}.{task} in {pipeline_name}")));
     }
@@ -1082,7 +1085,14 @@ impl client::TaskIo for BossTask<'_> {
     }
 
     fn saved(&mut self, artifact: Artifact) {
-        self.r.boss.add_artifact(self.id, artifact);
+        let task = self.id;
+        let written = self.r.boss.record(|db| {
+            db.add_artifact(task, &artifact)?;
+            Ok((Event::Artifact { task, artifact }, ()))
+        });
+        if let Err(e) = written {
+            eprintln!("could not record an artifact of task {task}: {e}");
+        }
     }
 
     fn boss(&self) -> Option<client::FromBoss<'_>> {
@@ -1173,7 +1183,7 @@ pub(super) async fn get_task_log(
 ) -> Result<String, Failure> {
     let id = parse_id(&id)?;
     let db = boss.db();
-    if db.task(id).map_err(internal)?.is_none() {
+    if db.task_state(id).map_err(internal)?.is_none() {
         return Err(not_found(format!("task {id}")));
     }
     db.log(id).map(log_text).map_err(internal)

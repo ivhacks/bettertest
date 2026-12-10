@@ -66,16 +66,15 @@ pub(super) fn who(
     let users = db.users().map_err(internal)?;
     let builtin = users.iter().find(|u| u.builtin);
     let logged_out = builtin.map_or(Role::None, |u| u.role);
-    let cookies = text_header(headers, header::COOKIE);
     let now = now();
-    let authorization = text_header(headers, header::AUTHORIZATION);
     // Logging in never takes away what logged out may do.
     let me = |name, role: Role| Me {
         name,
         role: role.max(logged_out),
         logged_in: true,
     };
-    if let Some(token) = auth::bearer(authorization) {
+    let authorization = text_header(headers, header::AUTHORIZATION);
+    if let Some(token) = authorization.strip_prefix("Bearer ").map(str::trim) {
         let hash = auth::token_hash(token);
         // A running task reads what its run needs; nothing more.
         if lock(&boss.task_tokens).contains_key(&hash) {
@@ -86,7 +85,7 @@ pub(super) fn who(
         }
         return Err(unauthorized("that token is not, or no longer, valid"));
     }
-    if let Some(token) = auth::session_token(cookies) {
+    if let Some(token) = auth::session_token(text_header(headers, header::COOKIE)) {
         let hash = auth::token_hash(token);
         if let Some((id, name, role, expires)) = db.session(&hash, now).map_err(internal)? {
             // Pushed out once a day at most, so using the boss does not write on every request.
