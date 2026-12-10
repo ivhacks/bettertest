@@ -25,9 +25,8 @@ async fn logged_in() {
     crate::load_me().await;
     let search = window().location().search().unwrap_or_default();
     let next = search.strip_prefix("?next=").unwrap_or("");
-    let path = next.split(['?', '#']).next().unwrap_or(next);
     let local = next.starts_with('/') && !next.starts_with("//");
-    let app = local && path != "/login" && crate::is_app_path(path);
+    let app = local && crate::kind(next) != "login" && crate::is_app_path(next);
     crate::navigate(if app { next } else { "/" });
 }
 

@@ -2,7 +2,7 @@
 // exactly the same thing whether it was kicked from the web ui or from a laptop.
 
 use crate::{
-    workdir,
+    workdir::{self, RemoveOnDrop},
     worker::{StartSandbox, Started},
 };
 use bettertest_shared::{
@@ -322,11 +322,8 @@ async fn start_task(
                     io.log_lines(std::mem::take(&mut lines));
                     let outputs = io.outputs()?;
                     let artifact = save_artifact(http, worker, &data, &outputs).await?;
-                    let size = artifact.size;
-                    io.log(
-                        LogStream::Bettertest,
-                        format!("kept artifact {} ({size} bytes)", artifact.name),
-                    );
+                    let kept = format!("kept artifact {} ({} bytes)", artifact.name, artifact.size);
+                    io.log(LogStream::Bettertest, kept);
                     io.saved(artifact);
                 }
                 "tests" => {
@@ -401,22 +398,17 @@ pub async fn save(mut response: Response, url: &str, path: &Path) -> Result<u64,
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let partial = path.with_file_name(format!(".{name}.{}", Uuid::new_v4().simple()));
     let file = workdir::new_shared_file(&partial).map_err(|e| e.to_string())?;
+    let partial = RemoveOnDrop(partial);
     let mut file = tokio::fs::File::from_std(file);
     let mut size = 0;
-    let written = async {
-        let lost = |e| format!("lost connection to {url}: {}", why(&e));
-        while let Some(chunk) = response.chunk().await.map_err(lost)? {
-            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-            size += chunk.len() as u64;
-        }
-        file.flush().await.map_err(|e| e.to_string())?;
-        fs::rename(&partial, path).map_err(|e| e.to_string())
+    let lost = |e| format!("lost connection to {url}: {}", why(&e));
+    while let Some(chunk) = response.chunk().await.map_err(lost)? {
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        size += chunk.len() as u64;
     }
-    .await;
-    if written.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    written.map(|()| size)
+    file.flush().await.map_err(|e| e.to_string())?;
+    fs::rename(&partial.0, path).map_err(|e| e.to_string())?;
+    Ok(size)
 }
 
 /// A reqwest error with its causes: "error sending request" alone does not say that the name did

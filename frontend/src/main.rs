@@ -352,7 +352,17 @@ impl App {
                 self.show(grid.to_string(), replace);
                 return true;
             }
-            self.request_home(ctx);
+            let ticket = self.home_gen;
+            let first = move |names: Vec<String>| {
+                AppMsg::Home(
+                    ticket,
+                    names.into_iter().next().ok_or("no pipelines".into()),
+                )
+            };
+            let request = Request::get("/api/pipelines").build();
+            load(ctx.link(), request, first, move |e| {
+                AppMsg::Home(ticket, Err(e))
+            });
             return false;
         }
         self.show(url, replace);
@@ -375,17 +385,6 @@ impl App {
             Some(page) => *page = url,
             None => self.pages.push(url),
         }
-    }
-
-    fn request_home(&self, ctx: &Context<Self>) {
-        let ticket = self.home_gen;
-        let link = ctx.link().clone();
-        spawn_local(async move {
-            let names = fetch::<Vec<String>>(Request::get("/api/pipelines").build()).await;
-            let first =
-                names.and_then(|names| names.into_iter().next().ok_or("no pipelines".into()));
-            link.send_message(AppMsg::Home(ticket, first));
-        });
     }
 }
 

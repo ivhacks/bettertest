@@ -75,7 +75,7 @@ class Sandbox:
 # Where run() and copy() send things. The glue script sets this before calling a task:
 #   {"kind": "container", "id": "<docker container name>", "commands": "<its commands fifo>"}
 #   {"kind": "vm", "port": <ssh port on 127.0.0.1>, "key": "<private key path>", "reboot": "<url>",
-#    "ssh": "<the worker's ssh>", "scp": "<and scp>"}
+#    "ssh": "<the worker's ssh>", "scp": "<and scp>", "options": "<what both are given>"}
 #   None when the task has no sandbox
 _target: dict | None = None
 
@@ -86,26 +86,11 @@ _target: dict | None = None
 _files: dict | None = None
 
 
-class _Latest:
-    def __repr__(self) -> str:
-        return "LATEST"
-
-
-LATEST = _Latest()
+LATEST = "latest"
 """get_artifact(run=LATEST): the newest run in which the task passed and published the artifact."""
 
 # Artifact names end up in file paths and URLs. The boss checks the same rule.
 _ARTIFACT_NAME = re.compile(r"[A-Za-z0-9_\-][A-Za-z0-9_.\-]*")
-
-_SSH_OPTIONS = [
-    # Ignore ~/.ssh/config, agents and known_hosts: the VM is brand new and only our key works.
-    "-F", "/dev/null",
-    "-o", "IdentitiesOnly=yes",
-    "-o", "IdentityAgent=none",
-    "-o", "StrictHostKeyChecking=no",
-    "-o", "UserKnownHostsFile=/dev/null",
-    "-o", "LogLevel=ERROR",
-]  # fmt: skip
 
 
 def task(
@@ -360,7 +345,8 @@ def run(command: str) -> str:
         code, output = _in_container(sandbox["commands"], command)
     else:
         key, port = sandbox["key"], str(sandbox["port"])
-        ssh = [sandbox["ssh"], *_SSH_OPTIONS, "-i", key, "-p", port, "bt@127.0.0.1"]
+        options = sandbox["options"].split()
+        ssh = [sandbox["ssh"], *options, "-i", key, "-p", port, "bt@127.0.0.1"]
         with subprocess.Popen([*ssh, command], stdout=subprocess.PIPE) as process:
             output = _pump(process.stdout.fileno(), 1) if process.stdout else b""
             code = process.wait()
@@ -436,7 +422,8 @@ def copy(local: str | Path, remote: str) -> None:
 
 def _scp(sandbox: dict, source: str | Path, destination: str | Path) -> None:
     key, port = sandbox["key"], str(sandbox["port"])
-    scp = [sandbox["scp"], "-S", sandbox["ssh"], *_SSH_OPTIONS, "-i", key, "-P", port]
+    options = sandbox["options"].split()
+    scp = [sandbox["scp"], "-S", sandbox["ssh"], *options, "-i", key, "-P", port]
     _call([*scp, source, destination])
 
 
@@ -504,20 +491,17 @@ def get_artifact_this_run(task: Callable[[], None], *, name: str) -> Path:
     return _fetch(url, ["this-run", stage, task_name, name], None)
 
 
-def get_artifact(
-    *, pipeline: str, stage: str, task: str, name: str, run: str | _Latest
-) -> Path:
+def get_artifact(*, pipeline: str, stage: str, task: str, name: str, run: str) -> Path:
     """Where artifact `name` of task `stage.task` in a run of `pipeline` is on this worker: the
     newest run in which the task passed and published it (run=LATEST), or a run picked by its
     id, like "6dfde7". Any pipeline, this one included. Earlier runs may have had other tasks, so
     everything is named by strings; for this run, get_artifact_this_run() can check the task.
     """
-    which = "latest" if isinstance(run, _Latest) else run
     files = _task_files(f"Can't get artifact {name} of {pipeline} {stage}.{task}")
-    url = f"{files['boss']}/api/pipeline/{urllib.parse.quote(pipeline)}/run/{which}/artifact"
+    url = f"{files['boss']}/api/pipeline/{urllib.parse.quote(pipeline)}/run/{run}/artifact"
     return _fetch(
         url,
-        [pipeline, which, stage, task, name],
+        [pipeline, run, stage, task, name],
         f"{name} of {pipeline} {stage}.{task}",
     )
 

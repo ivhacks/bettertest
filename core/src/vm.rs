@@ -4,7 +4,11 @@
 // unit that calls back every time the vm finishes booting, so nothing waits on a timer or retries
 // ssh until it works.
 
-use crate::{client, lock, tools, workdir, worker};
+use crate::{
+    client, lock, tools,
+    workdir::{self, RemoveOnDrop},
+    worker,
+};
 use bettertest_shared::Arch;
 use std::{
     collections::HashMap,
@@ -314,9 +318,9 @@ runcmd:
     )
 }
 
-/// Ignore ~/.ssh/config, agents and known_hosts: the vm is brand new and only our key works. The
-/// python library passes the same options.
-const SSH_OPTIONS: &str = "-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none \
+/// Ignore ~/.ssh/config, agents and known_hosts: the vm is brand new and only our key works. A
+/// task's run() and copy() get them too, in its target.
+pub const SSH_OPTIONS: &str = "-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none \
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR";
 
 fn console_tail(console: &Path) -> String {
@@ -402,7 +406,9 @@ fn cmdline_stamp() -> String {
 /// this see it. Boots in any worker may rewrite it at once, each in files of its own.
 fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     let marker = sibling(image, MARKER);
-    if marker_is_current(image, &marker) {
+    let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let stamped = fs::read_to_string(&marker).ok() == Some(cmdline_stamp());
+    if stamped && modified(&marker) >= modified(image) {
         return Ok(());
     }
     let id = Uuid::new_v4().simple();
@@ -440,11 +446,6 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     write_marker(&marker)
 }
 
-fn marker_is_current(image: &Path, marker: &Path) -> bool {
-    let modified = |path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
-    modified(marker) >= modified(image) && fs::read_to_string(marker).ok() == Some(cmdline_stamp())
-}
-
 fn write_marker(marker: &Path) -> Result<(), String> {
     let new = RemoveOnDrop(marker.with_extension(Uuid::new_v4().simple().to_string()));
     fs::write(&new.0, cmdline_stamp()).map_err(|e| e.to_string())?;
@@ -460,14 +461,6 @@ fn replace(new: &Path, path: &Path) -> Result<(), String> {
 fn sibling(image: &Path, suffix: &str) -> PathBuf {
     let name = image.file_name().unwrap_or_default().to_string_lossy();
     image.with_file_name(format!(".{name}.{suffix}"))
-}
-
-struct RemoveOnDrop(PathBuf);
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 /// Byte offset of the largest GPT partition. A cloud image's root filesystem is that partition;

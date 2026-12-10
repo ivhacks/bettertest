@@ -103,11 +103,11 @@ fn gitea_status_stays_on_the_repo_host() {
 #[test]
 fn credential_is_the_password_or_else_the_username() {
     assert_eq!(
-        credential(&url("https://ci:secret@github.com/a/b.git")).as_deref(),
+        credential(&url("https://ci:secret@github.com/a/b.git")),
         Some("secret")
     );
     assert_eq!(
-        credential(&url("https://ghp_token@github.com/a/b.git")).as_deref(),
+        credential(&url("https://ghp_token@github.com/a/b.git")),
         Some("ghp_token")
     );
     assert_eq!(credential(&url("https://github.com/a/b.git")), None);

@@ -1,10 +1,9 @@
 // The task page: one task of one run, its live log, artifacts and restart buttons.
 
-use crate::{PageProps, cancel_run, fetch, follow, monotonic, top, view};
+use crate::{PageProps, cancel_run, follow, load, monotonic, top, view};
 use bettertest_shared::*;
 use gloo::timers::callback::Interval;
 use gloo_net::http::Request;
-use wasm_bindgen_futures::spawn_local;
 use yew::prelude::*;
 
 pub struct TaskPage {
@@ -24,6 +23,8 @@ pub enum TaskMsg {
     Tick,
     // The request's path.
     Restart(String),
+    // The run the restart made.
+    Restarted(Run),
 }
 
 impl Component for TaskPage {
@@ -50,26 +51,25 @@ impl Component for TaskPage {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             TaskMsg::Restart(url) => {
+                let refused = |e: String| TaskMsg::Notice(format!("could not restart: {e}"));
+                load(
+                    ctx.link(),
+                    Request::post(&url).build(),
+                    TaskMsg::Restarted,
+                    refused,
+                );
+                return false;
+            }
+            // Off to this task in the new run, to watch it run again.
+            TaskMsg::Restarted(restart) => {
                 let Some(snapshot) = &self.snapshot else {
                     return false;
                 };
-                let (stage, task) = (snapshot.stage.clone(), snapshot.task.name.clone());
-                let link = ctx.link().clone();
-                // Off to this task in the new run, to watch it run again.
-                spawn_local(async move {
-                    match fetch::<Run>(Request::post(&url).build()).await {
-                        Ok(restart) => {
-                            let page = match restart.task(&stage, &task) {
-                                Some(t) => format!("/task/{}", t.id),
-                                None => format!("/pipeline/{}", restart.pipeline),
-                            };
-                            crate::navigate(&page);
-                        }
-                        Err(e) => {
-                            link.send_message(TaskMsg::Notice(format!("could not restart: {e}")))
-                        }
-                    }
-                });
+                let page = match restart.task(&snapshot.stage, &snapshot.task.name) {
+                    Some(t) => format!("/task/{}", t.id),
+                    None => format!("/pipeline/{}", restart.pipeline),
+                };
+                crate::navigate(&page);
                 return false;
             }
             TaskMsg::Live(live) => match *live {

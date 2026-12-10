@@ -48,3 +48,12 @@ pub fn shared_file(path: &Path) -> io::Result<()> {
         _ => Ok(()),
     }
 }
+
+/// A file removed when this is dropped: a temporary one goes, whatever happens before then.
+pub struct RemoveOnDrop(pub PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
