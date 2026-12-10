@@ -462,9 +462,7 @@ impl SseDecoder {
                     data.push(value.strip_prefix(' ').unwrap_or(value));
                 }
             }
-            if !data.is_empty() {
-                events.push((event, data.join("\n")));
-            }
+            events.push((event, data.join("\n")));
         }
         events
     }

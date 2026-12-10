@@ -40,12 +40,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// The certificate the boss presents, and what people need to know about it.
 pub struct Tls {
     acceptor: Arc<SslAcceptor>,
-    // The names the certificate covers.
-    pub names: Vec<String>,
     // The one workers check it against: its first name, or one its first wildcard covers.
     pub name: String,
-    pub expires: String,
-    pub days_left: i32,
+    pub https: bettertest_shared::Https,
 }
 
 /// Loads the certificate (with any intermediates after it) and its key, both PEM. Err says what is
@@ -97,9 +94,11 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
     Ok(Tls {
         acceptor: Arc::new(acceptor),
         name,
-        names,
-        expires,
-        days_left,
+        https: bettertest_shared::Https {
+            names,
+            expires,
+            days_left,
+        },
     })
 }
 

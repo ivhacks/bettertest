@@ -621,7 +621,7 @@ async fn a_run_restarts_once_over_carrying_over_what_passed() {
         }
     };
     timeout(Duration::from_secs(20), running).await.unwrap();
-    let short = first.short_id();
+    let short = short_id(first.id);
     let refused = restart(first.id.to_string()).await.map(|_| ()).unwrap_err();
     let still = format!("run {short} is still running. Restart it once it is over.");
     assert_eq!(refused, conflict(still));
@@ -854,7 +854,7 @@ async fn restarting_or_cancelling_answers_why_not_when_it_cannot() {
             restarted.map(|Json(run)| run.id).unwrap_err()
         }
     };
-    let short = run.short_id();
+    let short = short_id(run.id);
     let running = format!("run {short} is still running. Restart it once it is over.");
     assert_eq!(
         restart_at(run.id.to_string()).await,
@@ -946,4 +946,62 @@ async fn a_run_whose_pipeline_is_gone_after_a_restart_fails_saying_so() {
         ["the boss restarted, and the run cannot go on: no pipeline app"]
     );
     assert!(boss.db().running_runs().unwrap().is_empty());
+}
+
+/// A task a restart carried over shows, as plain text for curl too, the log of the task that really
+/// ran, as its page does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_carried_over_task_s_plain_log_is_the_one_that_ran() {
+    let (url, _) = sandbox_worker(vec![0, 0, 0], StatusCode::NO_CONTENT).await;
+    let source = "from bettertest import Stage, task
+
+
+class Build(Stage):
+    @task(worker=\"WORKER\")
+    def compile():
+        pass
+
+
+class Test(Stage):
+    @task(worker=\"WORKER\")
+    def unit():
+        pass
+"
+    .replace("WORKER", &url);
+    let file = std::env::temp_dir().join(format!("carried-{}.py", Uuid::new_v4()));
+    fs::write(&file, &source).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let mut events = boss.events.subscribe();
+    let loaded = runs::load_pipeline(&boss, "app", None).await.unwrap();
+    let first = begin_run(
+        &boss,
+        &HeaderMap::new(),
+        "app",
+        loaded,
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
+    let path = AxumPath(format!("{}/Test", first.id));
+    let Json(again) = restart(State(boss.clone()), path, HeaderMap::new())
+        .await
+        .unwrap();
+    assert_eq!(finished(&mut events, again.id).await, RunState::Pass);
+    fs::remove_file(&file).unwrap();
+
+    let plain = async |task: Uuid| {
+        get_task_log(State(boss.clone()), AxumPath(task.to_string()))
+            .await
+            .unwrap()
+    };
+    let compiled = first.stages[0].tasks[0].id;
+    let carried = &again.stages[0].tasks[0];
+    assert_eq!(carried.carried_from, Some(compiled));
+    assert_eq!(plain(compiled).await, "exit code 0\n");
+    assert_eq!(plain(carried.id).await, "exit code 0\n");
+    let nobody = Uuid::new_v4();
+    let missing = get_task_log(State(boss.clone()), AxumPath(nobody.to_string())).await;
+    assert_eq!(missing, Err(not_found(format!("task {nobody}"))));
 }

@@ -214,8 +214,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         .flat_map(|s| (s.tasks.iter()).map(move |t| ((s.name.as_str(), t.name.as_str()), t)))
         .collect();
     // Writing to a String cannot fail, so the results of write! are ignored.
-    let tasks: usize = pipeline.stages.iter().map(|stage| stage.tasks.len()).sum();
-    let mut row = String::with_capacity(160 * (1 + tasks));
+    let mut row = String::new();
     let _ = write!(row, r#"<th class="run {}""#, run.state.as_str());
     if let Some(commit) = &run.commit {
         row.push_str(r#" title=""#);
@@ -224,7 +223,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     }
     row.push_str(r#"><a href=""#);
     escape(&mut row, &run_href(run));
-    let _ = write!(row, r#"">{}</a></th>"#, run.short_id());
+    let _ = write!(row, r#"">{}</a></th>"#, short_id(run.id));
     let mut failed = vec![];
     for stage in &pipeline.stages {
         for (t, task) in stage.tasks.iter().enumerate() {
@@ -308,7 +307,7 @@ fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
 /// A run in the header's path. On its own page that is the whole path: the tab names its pipeline,
 /// as on the grid.
 pub fn run_crumb(run: &Run) -> Html {
-    html! { <span class="run"><a href={run_href(run)}>{ run.short_id() }</a></span> }
+    html! { <span class="run"><a href={run_href(run)}>{ short_id(run.id) }</a></span> }
 }
 
 /// What a run tested, a fact about it rather than a step of the path.

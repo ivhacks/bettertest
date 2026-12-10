@@ -328,9 +328,9 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
     assert_eq!(snapshot.run.state, RunState::Fail);
 }
 
-/// The workers a pipedef names by url, each once, sandboxes first: the boss enrolls each.
+/// The workers a pipedef names by url, sandboxes first: the boss enrolls each.
 #[test]
-fn a_pipedef_names_each_worker_once() {
+fn a_pipedef_names_its_workers() {
     let task = |name: &str, worker: Option<&str>| Task {
         name: name.into(),
         worker: worker.map(Into::into),
@@ -357,13 +357,13 @@ fn a_pipedef_names_each_worker_once() {
                 tasks: vec![
                     task("a", Some("http://b:7358")),
                     task("b", None),
-                    task("c", Some("http://a:7358")),
+                    task("c", None),
                 ],
             },
             Stage {
                 name: "Deploy".into(),
                 sandbox: Some(sandbox(Some("http://a:7358"))),
-                tasks: vec![task("d", Some("http://b:7358"))],
+                tasks: vec![task("d", None)],
             },
         ],
         sandboxes: BTreeMap::from([

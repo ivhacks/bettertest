@@ -304,8 +304,8 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             labels = _label_values(f"{name}.{task_name}", own["labels"])
             if worker is None and not labels and spanning is None:
                 worker, labels = stage.worker, stage_labels
-            if worker is None and not labels and spanning is None:
-                raise ValueError(f"{name}.{task_name} needs a worker or labels")
+                if worker is None and not labels:
+                    raise ValueError(f"{name}.{task_name} needs a worker or labels")
             tasks.append(
                 {
                     **own,

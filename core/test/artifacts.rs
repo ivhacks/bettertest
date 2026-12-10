@@ -63,7 +63,7 @@ fn a_producer_that_has_not_published_yet_says_why() {
         boss.find_artifact(&run, this_run, "Test", task, "app.deb")
             .unwrap_err()
     };
-    let short = run.short_id();
+    let short = short_id(run.id);
     assert_eq!(
         find(true, "unit"),
         "Can't get artifact app.deb of Test.unit because Test.unit hasn't run yet. Move Test.unit \

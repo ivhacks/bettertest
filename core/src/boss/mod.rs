@@ -224,8 +224,8 @@ pub async fn entry(
     match &boss.tls {
         Some(tls) => {
             println!("boss web ui at https://{}:{port}", tls.name);
-            let names = tls.names.join(", ");
-            println!("certificate for {names}, expires {}", tls.expires);
+            let names = tls.https.names.join(", ");
+            println!("certificate for {names}, expires {}", tls.https.expires);
             axum::serve(tls::listen(listener, tls), service).await?;
         }
         None => {
@@ -323,6 +323,10 @@ pub(crate) fn bad_request(why: impl ToString) -> Failure {
     (StatusCode::BAD_REQUEST, why.to_string())
 }
 
+fn unprocessable(why: String) -> Failure {
+    (StatusCode::UNPROCESSABLE_ENTITY, why)
+}
+
 pub(crate) fn conflict(why: impl ToString) -> Failure {
     (StatusCode::CONFLICT, why.to_string())
 }
@@ -349,11 +353,7 @@ async fn sweep_hourly(boss: Shared) {
 /// Whether the boss speaks HTTPS, and with which certificate. It is set by `--cert` and `--key` at
 /// start, so this only reads.
 async fn get_https(State(boss): State<Shared>) -> Json<Option<Https>> {
-    Json(boss.tls.as_ref().map(|tls| Https {
-        names: tls.names.clone(),
-        expires: tls.expires.clone(),
-        days_left: tls.days_left,
-    }))
+    Json(boss.tls.as_ref().map(|tls| tls.https.clone()))
 }
 
 async fn get_settings(State(boss): State<Shared>) -> Result<Json<Settings>, Failure> {
@@ -398,6 +398,9 @@ fn live<S: Serialize + Send + 'static>(
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     spawn(async move {
+        // Events the page does not want say nothing to it, so they do not put off the ping.
+        let ping = sleep(PING);
+        tokio::pin!(ping);
         loop {
             let message = sse_message(&Live::Snapshot(&current));
             if !send(&tx, &mut wire, &message).await {
@@ -407,7 +410,7 @@ fn live<S: Serialize + Send + 'static>(
                 let received = tokio::select! {
                     _ = tx.closed() => return,
                     received = events.recv() => Some(received),
-                    () = sleep(PING) => None,
+                    () = &mut ping => None,
                 };
                 let message = match received {
                     Some(Ok(event)) if wanted(&current, &event) => {
@@ -424,6 +427,7 @@ fn live<S: Serialize + Send + 'static>(
                 if !send(&tx, &mut wire, &message).await {
                     return;
                 }
+                ping.set(sleep(PING));
             }
             let fresh = boss.subscribe(&snapshot);
             let fresh = fresh.inspect_err(|e| eprintln!("could not take a fresh snapshot: {e}"));

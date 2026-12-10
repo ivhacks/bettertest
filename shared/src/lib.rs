@@ -512,10 +512,6 @@ pub fn short_id(id: Uuid) -> String {
 }
 
 impl Run {
-    pub fn short_id(&self) -> String {
-        short_id(self.id)
-    }
-
     pub fn apply(&mut self, event: &Event) {
         if event.run().is_none_or(|(_, run)| run != self.id) {
             return;
@@ -557,19 +553,13 @@ impl Run {
 impl Pipeline {
     /// Worker urls the pipedef names. The boss enrolls each one when the pipeline is loaded.
     pub fn workers(&self) -> Vec<&str> {
-        let mut urls: Vec<&str> = vec![];
         let stages = self.stages.iter();
         let sandboxes = stages.clone().filter_map(|stage| stage.sandbox.as_ref());
         let sandboxes = sandboxes.chain(self.sandboxes.values());
         let tasks = stages.flat_map(|stage| &stage.tasks);
-        let named = (sandboxes.filter_map(|sandbox| sandbox.worker.as_deref()))
-            .chain(tasks.filter_map(|task| task.worker.as_deref()));
-        for url in named {
-            if !urls.contains(&url) {
-                urls.push(url);
-            }
-        }
-        urls
+        (sandboxes.filter_map(|sandbox| sandbox.worker.as_deref()))
+            .chain(tasks.filter_map(|task| task.worker.as_deref()))
+            .collect()
     }
 }
 

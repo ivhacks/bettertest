@@ -263,7 +263,7 @@ async fn events(
     // Holding the receiver until the boss hangs up, which is what the stopping worker waits for.
     let stopping = WatchStream::from_changes(stopping)
         .filter(|stopping| *stopping)
-        .map(|_| Event::default().event("stopping").data("restarting"));
+        .map(|_| Event::default().event("stopping"));
     let stream = tokio_stream::once(hello).chain(stopping);
     Sse::new(stream.map(Ok::<_, Infallible>)).keep_alive(KeepAlive::default())
 }

@@ -89,10 +89,8 @@ async fn load_source(
         .pipedef(name)
         .ok_or_else(|| not_found(format!("pipeline {name}")))?;
     match &pipedef {
-        Pipedef::File(path) => match tokio::fs::read_to_string(path).await {
-            Ok(source) => Ok(Ok(source)),
-            Err(e) => Err(internal(format!("could not read {}: {e}", path.display()))),
-        },
+        Pipedef::File(path) => (tokio::fs::read_to_string(path).await.map(Ok))
+            .map_err(|e| internal(format!("could not read {}: {e}", path.display()))),
         Pipedef::Repo { repo, path } => {
             let at = commit.map_or("HEAD", |commit| commit.sha.as_str());
             Ok(boss.repo(*repo)?.show(at, path).await)
@@ -109,9 +107,7 @@ pub(super) async fn get_pipeline(
     AxumPath(name): AxumPath<String>,
 ) -> Result<Json<Pipeline>, Failure> {
     let pipeline = shown_pipeline(&boss, &name).await?;
-    pipeline
-        .map(Json)
-        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))
+    pipeline.map(Json).map_err(unprocessable)
 }
 
 pub(super) async fn pipeline_events(
@@ -222,7 +218,7 @@ pub(super) fn begin_run(
     commit: Option<Commit>,
     carried: BTreeMap<(String, String), TaskRun>,
 ) -> Result<Run, Failure> {
-    let pipeline = pipeline.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    let pipeline = pipeline.map_err(unprocessable)?;
     let link = link(boss, headers, name);
     for url in pipeline.workers() {
         boss.enroll(url);
@@ -497,13 +493,13 @@ pub(super) async fn restart(
     let earlier = find_run(&boss, parts.next().unwrap_or_default())?;
     let (stage, task) = (parts.next(), parts.next());
     if earlier.state == RunState::Running {
-        let short = earlier.short_id();
+        let short = short_id(earlier.id);
         let why = format!("run {short} is still running. Restart it once it is over.");
         return Err(conflict(why));
     }
     let name = earlier.pipeline.clone();
     let (source, pipeline) = load_pipeline(&boss, &name, earlier.commit.as_ref()).await?;
-    let pipeline = pipeline.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    let pipeline = pipeline.map_err(unprocessable)?;
     let carried = carry_over(&earlier, &pipeline, stage, task)?;
     let loaded = (source, Ok(pipeline));
     begin_run(&boss, &headers, &name, loaded, earlier.commit, carried).map(Json)
@@ -591,7 +587,7 @@ pub(super) fn carry_over(
                     TaskState::Fail => "failed",
                     _ => "did not run",
                 };
-                let (stage_name, task_name, run) = (&this.name, &t.name, earlier.short_id());
+                let (stage_name, task_name, run) = (&this.name, &t.name, short_id(earlier.id));
                 let why = format!(
                     "{stage_name}.{task_name} {what} in run {run}, so the stages after it have \
                      nothing to build on. Restart {stage_name} instead."
@@ -1127,12 +1123,11 @@ pub(super) async fn get_views(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
     let run = find_run(&boss, &id)?;
-    let broken = |e| (StatusCode::UNPROCESSABLE_ENTITY, e);
     let source = load_source(&boss, &run.pipeline, run.commit.as_ref()).await?;
     let log = |task| boss.db().log(task).map(log_text).map_err(|e| e.to_string());
-    let views = pipedef::views(&source.map_err(broken)?, &run, log).await;
+    let views = pipedef::views(&source.map_err(unprocessable)?, &run, log).await;
     let headers = [(header::CONTENT_TYPE, "application/json")];
-    Ok((headers, views.map_err(broken)?).into_response())
+    Ok((headers, views.map_err(unprocessable)?).into_response())
 }
 
 fn log_text(lines: Vec<LogLine>) -> String {
