@@ -95,6 +95,79 @@ fn emulated_cmdline_is_written_into_the_image() {
     let dir = Path::new("/var/tmp/bettertest/vm-cmdline-test");
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
+    let qcow = corrupt_grub_image(dir);
+    ensure_emulated_cmdline(&qcow).unwrap();
+    let patched = dir.join("patched.raw");
+    assert!(
+        Command::new(tool("qemu-img"))
+            .args([
+                "convert",
+                "-f",
+                "qcow2",
+                "-O",
+                "raw",
+                &qcow.to_string_lossy(),
+                &patched.to_string_lossy(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let spec = format!("{}?offset={}", patched.display(), 2048 * 512);
+    let read = Command::new(tool("debugfs"))
+        .args(["-R", "cat /boot/grub/grub.cfg", &spec])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&read.stdout);
+    assert!(
+        text.contains(EMULATED_KERNEL_ARGS),
+        "stdout {}\nstderr {}",
+        text,
+        String::from_utf8_lossy(&read.stderr)
+    );
+    // A new file must not be handed grub.cfg's inode. That is what made reboot stop at grub>.
+    let extra = dir.join("extra.txt");
+    fs::write(&extra, "not grub\n").unwrap();
+    let wrote = Command::new(tool("debugfs"))
+        .args([
+            "-w",
+            "-R",
+            &format!("write {} /extra.txt", extra.display()),
+            &spec,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wrote.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wrote.stderr)
+    );
+    let check = Command::new(tool("e2fsck"))
+        .args(["-fn", &spec])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "stdout {}\nstderr {}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let read = Command::new(tool("debugfs"))
+        .args(["-R", "cat /boot/grub/grub.cfg", &spec])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&read.stdout);
+    assert!(text.contains(EMULATED_KERNEL_ARGS), "{text}");
+    // The marker makes a second boot skip the rewrite.
+    let before = fs::metadata(&qcow).unwrap().modified().unwrap();
+    ensure_emulated_cmdline(&qcow).unwrap();
+    assert_eq!(fs::metadata(&qcow).unwrap().modified().unwrap(), before);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A qcow2 disk whose root partition has a grub.cfg naming a deleted inode, as debugfs `ln` left
+/// real images.
+fn corrupt_grub_image(dir: &Path) -> std::path::PathBuf {
     let disk = dir.join("disk.raw");
     let root = dir.join("root.img");
     let grub = dir.join("grub.cfg");
@@ -206,72 +279,103 @@ fn emulated_cmdline_is_written_into_the_image() {
             .success()
     );
 
-    ensure_emulated_cmdline(&qcow).unwrap();
-    let patched = dir.join("patched.raw");
-    assert!(
-        Command::new(tool("qemu-img"))
-            .args([
-                "convert",
-                "-f",
-                "qcow2",
-                "-O",
-                "raw",
-                &qcow.to_string_lossy(),
-                &patched.to_string_lossy(),
-            ])
-            .status()
+    qcow
+}
+
+/// The image `two_workers_rewrite_one_image_at_once` has its workers rewrite.
+const RACE_DIR: &str = "/var/tmp/bettertest/vm-race-test";
+
+/// One worker's rewrite, run as a process of its own so it shares no state with the other. It
+/// starts once the `go` file appears, so both rewrite at the same moment.
+#[test]
+#[ignore]
+fn rewrite_the_race_image() {
+    let dir = Path::new(RACE_DIR);
+    while !dir.join("go").exists() {
+        std::thread::yield_now();
+    }
+    ensure_emulated_cmdline(&dir.join("image.qcow2")).unwrap();
+}
+
+/// Two workers, separate processes, can boot one emulated image at once. Each has to succeed and
+/// leave the edit in place: with fixed temp names, one converted the other's half-written raw copy
+/// and installed an image without the boot timeout, or found its files deleted under it.
+#[test]
+fn two_workers_rewrite_one_image_at_once() {
+    let dir = Path::new(RACE_DIR);
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir).unwrap();
+    let fixture = dir.join("fixture.qcow2");
+    fs::rename(corrupt_grub_image(dir), &fixture).unwrap();
+    let qcow = dir.join("image.qcow2");
+    // The rewrite takes milliseconds, so one round may not interleave the workers; fifty do.
+    for _ in 0..50 {
+        let _ = fs::remove_file(dir.join("go"));
+        let _ = fs::remove_file(dir.join(".image.qcow2.emulated-cmdline"));
+        fs::copy(&fixture, &qcow).unwrap();
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                Command::new(std::env::current_exe().unwrap())
+                    .args(["vm::tests::rewrite_the_race_image", "--exact", "--ignored"])
+                    .args(["--nocapture"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        fs::write(dir.join("go"), "").unwrap();
+        for worker in workers {
+            let out = worker.wait_with_output().unwrap();
+            let output =
+                String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success() && output.contains("1 passed"),
+                "{output}"
+            );
+        }
+        let patched = dir.join("patched.raw");
+        let (qcow_arg, patched_arg) = (qcow.to_string_lossy(), patched.to_string_lossy());
+        let convert = [
+            "convert",
+            "-f",
+            "qcow2",
+            "-O",
+            "raw",
+            &qcow_arg,
+            &patched_arg,
+        ];
+        assert!(
+            Command::new(tool("qemu-img"))
+                .args(convert)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let spec = format!("{}?offset={}", patched.display(), 2048 * 512);
+        let read = Command::new(tool("debugfs"))
+            .args(["-R", "cat /boot/grub/grub.cfg", &spec])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&read.stdout);
+        assert!(text.contains(EMULATED_KERNEL_ARGS), "{text}");
+        let check = Command::new(tool("e2fsck"))
+            .args(["-fn", &spec])
+            .output()
+            .unwrap();
+        assert!(
+            check.status.success(),
+            "{}",
+            String::from_utf8_lossy(&check.stdout)
+        );
+        let mut left: Vec<_> = fs::read_dir(dir)
             .unwrap()
-            .success()
-    );
-    let spec = format!("{}?offset={}", patched.display(), 2048 * 512);
-    let read = Command::new(tool("debugfs"))
-        .args(["-R", "cat /boot/grub/grub.cfg", &spec])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&read.stdout);
-    assert!(
-        text.contains(EMULATED_KERNEL_ARGS),
-        "stdout {}\nstderr {}",
-        text,
-        String::from_utf8_lossy(&read.stderr)
-    );
-    // A new file must not be handed grub.cfg's inode. That is what made reboot stop at grub>.
-    let extra = dir.join("extra.txt");
-    fs::write(&extra, "not grub\n").unwrap();
-    let wrote = Command::new(tool("debugfs"))
-        .args([
-            "-w",
-            "-R",
-            &format!("write {} /extra.txt", extra.display()),
-            &spec,
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        wrote.status.success(),
-        "{}",
-        String::from_utf8_lossy(&wrote.stderr)
-    );
-    let check = Command::new(tool("e2fsck"))
-        .args(["-fn", &spec])
-        .output()
-        .unwrap();
-    assert!(
-        check.status.success(),
-        "stdout {}\nstderr {}",
-        String::from_utf8_lossy(&check.stdout),
-        String::from_utf8_lossy(&check.stderr)
-    );
-    let read = Command::new(tool("debugfs"))
-        .args(["-R", "cat /boot/grub/grub.cfg", &spec])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&read.stdout);
-    assert!(text.contains(EMULATED_KERNEL_ARGS), "{text}");
-    // The marker makes a second boot skip the rewrite.
-    let before = fs::metadata(&qcow).unwrap().modified().unwrap();
-    ensure_emulated_cmdline(&qcow).unwrap();
-    assert_eq!(fs::metadata(&qcow).unwrap().modified().unwrap(), before);
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        left.sort();
+        assert_eq!(left, [".image.qcow2.emulated-cmdline"]);
+    }
     let _ = fs::remove_dir_all(dir);
 }
 
