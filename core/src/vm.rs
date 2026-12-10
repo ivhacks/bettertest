@@ -338,8 +338,9 @@ fn console_excerpt(text: &str) -> String {
 /// Downloads the image at `url` the first time it is asked for. The copy is keyed by that URL, so
 /// a later change at the same URL is not fetched again.
 async fn cached_image(url: &str) -> Result<PathBuf, String> {
+    remove_stale_temps("vm-images");
+    remove_stale_temps("tools");
     let images = workdir::dir("vm-images").map_err(|e| e.to_string())?;
-    remove_stale_temps(&images);
     let path = images.join(format!("{}.qcow2", worker::cache_key(url)));
     if path.exists() {
         return Ok(path);
@@ -353,15 +354,16 @@ async fn cached_image(url: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Deletes what downloads and rewrites killed midway left: dot files, but for the marker. Neither
-/// takes an hour, so another worker's live one stays.
-fn remove_stale_temps(images: &Path) {
-    for entry in fs::read_dir(images).into_iter().flatten().flatten() {
+/// Deletes what downloads, rewrites and unpacks killed midway left in `dir`: dot entries, but for
+/// the marker. None takes an hour, so another worker's live one stays.
+fn remove_stale_temps(dir: &str) {
+    let entries = workdir::dir(dir).and_then(fs::read_dir);
+    for entry in entries.into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
         let stale = modified.and_then(|time| time.elapsed().ok()) > Some(Duration::from_secs(3600));
         if stale && name.starts_with('.') && !name.ends_with(MARKER) {
-            let _ = fs::remove_file(entry.path());
+            let _ = fs::remove_file(entry.path()).or_else(|_| fs::remove_dir_all(entry.path()));
         }
     }
 }
@@ -477,12 +479,11 @@ fn largest_partition_offset(disk: &[u8]) -> Result<u64, String> {
     let entry_lba = u64::from_le_bytes(le(disk, 512 + 72)?);
     let nent = u32::from_le_bytes(le(disk, 512 + 80)?);
     let entsz = u32::from_le_bytes(le(disk, 512 + 84)?);
-    if nent == 0 || nent > 128 || !(128..=512).contains(&entsz) {
+    if nent > 128 || !(128..=512).contains(&entsz) {
         return Err("vm image has a GPT this worker will not parse".to_string());
     }
-    let too_large = "vm image partition table is too large";
-    let start = entry_lba.checked_mul(512).ok_or(too_large)?;
-    let end = (start.checked_add(u64::from(nent) * u64::from(entsz))).ok_or(too_large)?;
+    let start = entry_lba.saturating_mul(512);
+    let end = start.saturating_add(u64::from(nent) * u64::from(entsz));
     let table = (disk.get(start as usize..end as usize))
         .ok_or("vm image partition table is past the start of the disk")?;
     let mut best: Option<(u64, u64)> = None;
@@ -495,9 +496,7 @@ fn largest_partition_offset(disk: &[u8]) -> Result<u64, String> {
         }
     }
     let (first, _) = best.ok_or("vm image GPT has no partitions")?;
-    Ok(first
-        .checked_mul(512)
-        .ok_or("vm image partition offset overflows")?)
+    Ok(first.saturating_mul(512))
 }
 
 /// The `N` bytes at `at`, for from_le_bytes.
