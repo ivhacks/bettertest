@@ -36,11 +36,9 @@ fn main() {
             write_history(&page, true);
         }
         load_me().await;
-        let path = pathname();
-        // A boss that lets nobody in without logging in sends everyone else to log in first,
-        // without fetching the shell a second time: it is already running.
-        if locked_out() && path != "/login" {
-            write_history(&format!("/login?next={path}"), true);
+        // Without fetching the shell a second time: it is already running.
+        if let Some(url) = redirect(&here()) {
+            write_history(&url, true);
         }
         // The document already painted this route's frame. Mark the app up, then drop the frame
         // and draw in the same turn, so the header is not blank between the two. The watchdog
@@ -149,7 +147,7 @@ pub fn is_app_path(path: &str) -> bool {
 /// switched to can replace it. A task page is one task's: another task's is a new page.
 fn page(url: &str, shown: bool) -> Option<Html> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let segments: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
     Some(match segments.as_slice() {
         [""] => html! {},
         ["pipeline", name] => {
@@ -209,8 +207,18 @@ fn me() -> Option<Me> {
     ME.with(|cell| cell.borrow().clone())
 }
 
-fn locked_out() -> bool {
-    me().is_some_and(|me| me.role == Role::None)
+/// Where the app sends a browser opening `url` instead: to log in first, if the boss lets nobody in
+/// without; on from the login page once logged in.
+fn redirect(url: &str) -> Option<String> {
+    let path = url.split('?').next().unwrap_or_default();
+    let locked_out = me().is_some_and(|me| me.role == Role::None);
+    if path != "/login" {
+        return locked_out.then(|| format!("/login?next={path}"));
+    }
+    me().filter(|me| me.logged_in && !locked_out)?;
+    let next = url.strip_prefix("/login?next=").unwrap_or_default();
+    let app = is_app_path(next) && kind(next) != "login";
+    Some(if app { next } else { "/" }.to_string())
 }
 
 /// The link a click would open, when it is one of ours and this click would have loaded it as a
@@ -301,7 +309,8 @@ impl Component for App {
             AppMsg::Visibility => true,
             AppMsg::Home(ticket, _) if ticket != self.home_gen => false,
             AppMsg::Home(_, Ok(name)) => {
-                let replace = self.url.split('?').next() == Some("/");
+                // Replacing `/`, or the login page that sent the browser on.
+                let replace = matches!(kind(&self.url), "" | "login");
                 self.show(format!("/pipeline/{name}"), replace);
                 true
             }
@@ -339,12 +348,9 @@ impl App {
     fn go(&mut self, ctx: &Context<Self>, url: String, replace: bool) -> bool {
         self.home_gen = self.home_gen.wrapping_add(1);
         self.notice = None;
-        let path = url.split('?').next().unwrap_or_default();
-        if path != "/login" && locked_out() {
-            self.show(format!("/login?next={path}"), replace);
-            return true;
-        }
-        if path == "/" {
+        // In the place of the page redirected from: going back would only redirect again.
+        let (url, replace) = redirect(&url).map_or((url, replace), |to| (to, true));
+        if kind(&url).is_empty() {
             // Back to the grid of the pipeline shown last, which is still up, rather than asking
             // the boss which is first.
             let pipeline = self.pages.iter().find(|page| kind(page) == "pipeline");

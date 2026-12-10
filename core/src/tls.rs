@@ -24,7 +24,7 @@ use openssl::{
         extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage},
     },
 };
-use std::{io, net::SocketAddr, path::Path, pin::Pin, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, path::Path, pin::Pin, time::Duration};
 use tokio::{
     net::{TcpListener, TcpStream},
     spawn,
@@ -39,7 +39,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The certificate the boss presents, and what people need to know about it.
 pub struct Tls {
-    acceptor: Arc<SslAcceptor>,
+    acceptor: SslAcceptor,
     // The one workers check it against: its first name, or one its first wildcard covers.
     pub name: String,
     pub https: bettertest_shared::Https,
@@ -92,7 +92,7 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
     // do: for *.site.example, boss.site.example.
     let name = first.replace("*.", "boss.");
     Ok(Tls {
-        acceptor: Arc::new(acceptor),
+        acceptor,
         name,
         https: bettertest_shared::Https {
             names,
@@ -104,20 +104,14 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
 
 /// Accepts connections on `listener` and shakes hands with each, on its own, so a slow one blocks
 /// nobody.
-pub fn listen(listener: TcpListener, tls: &Tls) -> HttpsListener {
-    let local = listener.local_addr();
+pub fn listen(mut listener: TcpListener, tls: &Tls) -> io::Result<HttpsListener> {
+    let local = listener.local_addr()?;
     let acceptor = tls.acceptor.clone();
     let (tx, rx) = mpsc::channel(64);
     spawn(async move {
         loop {
-            let (mut stream, addr) = match listener.accept().await {
-                Ok(accepted) => accepted,
-                // Out of file descriptors and the like: give it a moment rather than spin.
-                Err(_) => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-            };
+            // axum's own accept, which waits out running out of file descriptors and the like.
+            let (mut stream, addr) = Listener::accept(&mut listener).await;
             crate::no_delay(&mut stream);
             let (acceptor, tx) = (acceptor.clone(), tx.clone());
             spawn(async move {
@@ -127,7 +121,7 @@ pub fn listen(listener: TcpListener, tls: &Tls) -> HttpsListener {
             });
         }
     });
-    HttpsListener { rx, local }
+    Ok(HttpsListener { rx, local })
 }
 
 /// The TLS stream once a client has shaken hands, or None for one that could not (plain HTTP, say).
@@ -235,7 +229,7 @@ pub fn client_certificate(user: &str, label: &str) -> Result<ClientCertificate, 
 
 pub struct HttpsListener {
     rx: mpsc::Receiver<(SslStream<TcpStream>, SocketAddr)>,
-    local: io::Result<SocketAddr>,
+    local: SocketAddr,
 }
 
 impl Listener for HttpsListener {
@@ -251,8 +245,7 @@ impl Listener for HttpsListener {
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
-        let local = self.local.as_ref().copied();
-        local.map_err(|e| io::Error::new(e.kind(), e.to_string()))
+        Ok(self.local)
     }
 }
 

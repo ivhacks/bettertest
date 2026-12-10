@@ -626,7 +626,7 @@ impl Db {
     pub fn password(&self, name: &str) -> rusqlite::Result<Option<(i64, String)>> {
         let sql = "SELECT users.id, credentials.data FROM users
              JOIN credentials ON credentials.user_id = users.id AND credentials.kind = 'password'
-             WHERE users.name = ?1 AND users.id != 0";
+             WHERE users.name = ?1";
         self.one(sql, [name], |row| Ok((row.get(0)?, row.get(1)?)))
     }
 

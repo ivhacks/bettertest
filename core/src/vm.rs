@@ -6,7 +6,7 @@
 
 use crate::{
     client, lock, tools,
-    workdir::{self, RemoveOnDrop},
+    workdir::{self, RemoveOnDrop, sibling},
     worker,
 };
 use bettertest_shared::Arch;
@@ -455,11 +455,6 @@ fn write_marker(marker: &Path) -> Result<(), String> {
 fn replace(new: &Path, path: &Path) -> Result<(), String> {
     fs::set_permissions(new, fs::Permissions::from_mode(0o666)).map_err(|e| e.to_string())?;
     fs::rename(new, path).map_err(|e| e.to_string())
-}
-
-fn sibling(image: &Path, suffix: &str) -> PathBuf {
-    let name = image.file_name().unwrap_or_default().to_string_lossy();
-    image.with_file_name(format!(".{name}.{suffix}"))
 }
 
 /// Byte offset of the largest GPT partition. A cloud image's root filesystem is that partition;

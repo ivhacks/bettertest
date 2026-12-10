@@ -62,8 +62,6 @@ impl Component for PipelinePage {
         // Names are measured in the embedded font, which may arrive after the first render.
         let fonts_loaded = resized.clone();
         let fonts = gloo::utils::document().fonts();
-        let run = ctx.props().run.clone();
-        draw_views(ctx, run.as_deref());
         let url = format!("/api/pipeline/{}/events", ctx.props().id);
         let first = (ctx.props().shown)
             .then(|| follow(link, &url, PipelineMsg::First, PipelineMsg::Notice));
@@ -76,7 +74,7 @@ impl Component for PipelinePage {
             measure: true,
             main: NodeRef::default(),
             cancel: cancel_run(link.callback(PipelineMsg::Notice)),
-            run,
+            run: ctx.props().run.clone(),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
             first,

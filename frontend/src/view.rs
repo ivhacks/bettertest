@@ -145,7 +145,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     // The run ids' own width: a running run is cancelled from its results or a task's page.
     let mut columns = String::from("max-content");
     for stage in &pipeline.stages {
-        let each = stage_weight(stage.tasks.len()) / stage.tasks.len().max(1) as f64;
+        let each = stage_weight(stage.tasks.len()) / stage.tasks.len() as f64;
         for _ in &stage.tasks {
             // minmax(0, …): the weights alone size the columns, never the names in them.
             columns.push_str(&format!(" minmax(0, {each:.4}fr)"));

@@ -641,6 +641,102 @@ async fn shell_files_are_gzipped_when_the_browser_takes_gzip() {
     assert_eq!(missing, (StatusCode::NOT_FOUND, text, "not found".into()));
 }
 
+/// Every page, typed with a slash after its path as people and some links do, is the page without
+/// one: the boss sends the browser there, query and all, rather than answering 404.
+#[tokio::test]
+async fn a_path_with_a_slash_after_it_is_the_page_without() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let service = router(boss(BTreeMap::new())).into_make_service_with_connect_info::<tls::Peer>();
+    spawn(async move { axum::serve(tls::PlainListener(listener), service).await });
+    let stay = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let moved = [
+        ("/login/", "/login"),
+        ("/login/?next=/workers", "/login?next=/workers"),
+        ("/workers/", "/workers"),
+        ("/settings/", "/settings"),
+        ("/users/", "/users"),
+        ("/pipeline/app/", "/pipeline/app"),
+        ("/pipeline/app/?run=0123abcd", "/pipeline/app?run=0123abcd"),
+        ("/task/0123abcd/", "/task/0123abcd"),
+        ("/api/me/", "/api/me"),
+        // Never to another host: `//elsewhere` would be one.
+        ("//elsewhere.example/", "/elsewhere.example"),
+        ("/login//", "/login"),
+    ];
+    for (from, to) in moved {
+        let answer = stay.get(format!("{url}{from}")).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::PERMANENT_REDIRECT, "{from}");
+        assert_eq!(answer.headers()[header::LOCATION], to, "{from}");
+    }
+    // Followed, as a browser does, each lands on the page.
+    let browser = reqwest::Client::new();
+    for page in [
+        "/login",
+        "/workers",
+        "/settings",
+        "/users",
+        "/pipeline/app",
+        "/task/0123abcd",
+    ] {
+        let slashless = browser.get(format!("{url}{page}")).send().await.unwrap();
+        let slashed = browser.get(format!("{url}{page}/")).send().await.unwrap();
+        assert_eq!(slashed.status(), StatusCode::OK, "{page}/");
+        assert_eq!(slashed.url().path(), page);
+        assert_eq!(
+            slashed.text().await.unwrap(),
+            slashless.text().await.unwrap()
+        );
+    }
+    // `/` is the one path that is all slash.
+    let home = stay.get(format!("{url}/")).send().await.unwrap();
+    assert_ne!(home.status(), StatusCode::PERMANENT_REDIRECT);
+}
+
+/// The redirect of a path with a slash after it never leaves the boss, however the path is
+/// spelled: sent raw, since a client library would tidy these up before a browser does.
+#[tokio::test]
+async fn a_path_with_a_slash_after_it_never_redirects_off_the_boss() {
+    use std::io::{Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let service = router(boss(BTreeMap::new())).into_make_service_with_connect_info::<tls::Peer>();
+    spawn(async move { axum::serve(tls::PlainListener(listener), service).await });
+    let base = reqwest::Url::parse(&format!("http://{addr}/")).unwrap();
+    let cases = [
+        ("/%09/evil.example/", "/%09/evil.example"),
+        ("//evil.example/", "/evil.example"),
+        ("/%2F%2Fevil.example/", "/%2F%2Fevil.example"),
+        ("/\\evil.example/", "/evil.example"),
+        ("/pipeline/x/?run=0123abcd", "/pipeline/x?run=0123abcd"),
+    ];
+    for (from, to) in cases {
+        let answer = tokio::task::spawn_blocking(move || {
+            let mut tcp = std::net::TcpStream::connect(addr).unwrap();
+            let request =
+                format!("GET {from} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+            tcp.write_all(request.as_bytes()).unwrap();
+            let mut answer = String::new();
+            tcp.read_to_string(&mut answer).unwrap();
+            answer
+        })
+        .await
+        .unwrap();
+        assert!(answer.starts_with("HTTP/1.1 308"), "{from}: {answer}");
+        let location = answer
+            .lines()
+            .find_map(|l| l.strip_prefix("location: "))
+            .unwrap();
+        assert_eq!(location, to, "{from}");
+        // As a browser reads it: tabs and backslashes and all.
+        let landed = base.join(location).unwrap();
+        assert_eq!(landed.origin(), base.origin(), "{from} went to {landed}");
+    }
+}
+
 #[test]
 fn home_names_the_first_pipeline_as_canonical() {
     let index = b"<html><head><title>bettertest</title></head><body>bettertest</body></html>";
