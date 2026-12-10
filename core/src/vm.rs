@@ -382,17 +382,17 @@ fn cmdline_stamp() -> String {
 }
 
 /// Puts `EMULATED_KERNEL_ARGS` on the image's kernel command line, once. Overlays created after
-/// this see it. Two boots of one image must not both rewrite it.
+/// this see it. Boots in any worker may rewrite it at once, each in files of its own.
 fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = lock(&LOCK);
     let marker = sibling(image, "emulated-cmdline")?;
     if marker_is_current(image, &marker) {
         return Ok(());
     }
-    let raw = RemoveOnDrop(sibling(image, "raw")?);
-    let rewritten = RemoveOnDrop(sibling(image, "new.qcow2")?);
-    let grub_file = RemoveOnDrop(sibling(image, "grub.cfg")?);
+    let id = Uuid::new_v4().simple();
+    let temp = |suffix: &str| sibling(image, &format!("{id}.{suffix}")).map(RemoveOnDrop);
+    let raw = temp("raw")?;
+    let rewritten = temp("qcow2")?;
+    let grub_file = temp("grub.cfg")?;
     let convert = |from: &str, to: &str, input: &Path, output: &Path| {
         let (input, output) = (input.to_string_lossy(), output.to_string_lossy());
         let args = ["convert", "-f", from, "-O", to, &input, &output];
