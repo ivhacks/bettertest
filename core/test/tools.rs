@@ -74,3 +74,23 @@ fn firmware_is_beside_qemu() {
         );
     }
 }
+
+/// A test run unpacks into a workdir of its own and deletes only that one's older versions: run on
+/// a machine that is also a real worker, it once replaced the tools that worker was using with its
+/// own. The planted version stands for that worker's, in the real workdir, made the way it would
+/// be (0777) if it is not there yet.
+#[test]
+fn unpacking_leaves_a_real_workers_tools_alone() {
+    let real = std::path::Path::new("/var/tmp/bettertest/tools");
+    for dir in [real.parent().unwrap(), real] {
+        crate::workdir::shared_dir(dir).unwrap();
+    }
+    let theirs = real.join(format!("real-worker-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&theirs).unwrap();
+    std::fs::write(theirs.join("qemu-img"), "in use").unwrap();
+    let ours = super::unpack();
+    let survived = std::fs::read_to_string(theirs.join("qemu-img"));
+    std::fs::remove_dir_all(&theirs).unwrap();
+    assert_eq!(survived.unwrap(), "in use");
+    assert!(!ours.unwrap().starts_with(real));
+}

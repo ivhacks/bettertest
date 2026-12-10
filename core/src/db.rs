@@ -13,7 +13,7 @@ pub struct Db {
 }
 
 pub fn open() -> Result<Db, Box<dyn Error>> {
-    let path = workdir::root()?.join("bettertest.db");
+    let path = workdir::dir("")?.join("bettertest.db");
     // sqlite gives the -wal and -shm files the same permissions as the db file, so making this
     // one 0666 lets every user write all three.
     workdir::shared_file(&path)?;

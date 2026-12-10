@@ -12,19 +12,18 @@ use std::{
 };
 
 // /tmp is tmpfs on fedora and empties on reboot. /var/tmp survives reboot and anyone can write it.
-const ROOT: &str = "/var/tmp/bettertest";
+const ROOT: &str = if cfg!(test) {
+    "/var/tmp/bettertest-test"
+} else {
+    "/var/tmp/bettertest"
+};
 
-/// `/var/tmp/bettertest/<name>`, created if it does not exist yet.
+/// `/var/tmp/bettertest/<name>` ("" for itself), created if it does not exist yet.
 pub fn dir(name: &str) -> io::Result<PathBuf> {
-    let path = root()?.join(name);
+    shared_dir(Path::new(ROOT))?;
+    let path = Path::new(ROOT).join(name);
     shared_dir(&path)?;
     Ok(path)
-}
-
-/// `/var/tmp/bettertest` itself.
-pub fn root() -> io::Result<PathBuf> {
-    shared_dir(Path::new(ROOT))?;
-    Ok(PathBuf::from(ROOT))
 }
 
 pub fn shared_dir(path: &Path) -> io::Result<()> {

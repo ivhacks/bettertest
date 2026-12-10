@@ -105,7 +105,7 @@ fn largest_partition_is_the_root_not_the_efi_one() {
 /// debugfs rewrite of a real grub.cfg inside a qcow2, the same path a worker takes.
 #[test]
 fn emulated_cmdline_is_written_into_the_image() {
-    let dir = Path::new("/var/tmp/bettertest/vm-cmdline-test");
+    let dir = &crate::workdir::dir("vm-cmdline-test").unwrap();
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
     let qcow = corrupt_grub_image(dir);
@@ -216,7 +216,7 @@ fn ext4(dir: &Path) -> std::path::PathBuf {
 /// /boot/grub/grub.cfg once read as an empty one, and that image failed for having no linux line.
 #[test]
 fn grub_cfg_is_found_where_the_image_keeps_it() {
-    let dir = Path::new("/var/tmp/bettertest/vm-grub2-test");
+    let dir = &crate::workdir::dir("vm-grub2-test").unwrap();
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
     let spec = ext4(dir).display().to_string();
@@ -401,7 +401,9 @@ fn corrupt_grub_image(dir: &Path) -> std::path::PathBuf {
 }
 
 /// The image `two_workers_rewrite_one_image_at_once` has its workers rewrite.
-const RACE_DIR: &str = "/var/tmp/bettertest/vm-race-test";
+fn race_dir() -> std::path::PathBuf {
+    crate::workdir::dir("vm-race-test").unwrap()
+}
 
 /// One worker's rewrite, run as a process of its own so it shares no state with the other. It
 /// starts once the `go` file appears, so both rewrite at the same moment. It gives up after a
@@ -409,7 +411,7 @@ const RACE_DIR: &str = "/var/tmp/bettertest/vm-race-test";
 #[test]
 #[ignore]
 fn rewrite_the_race_image() {
-    let dir = Path::new(RACE_DIR);
+    let dir = &race_dir();
     let start = Instant::now();
     while !dir.join("go").exists() {
         assert!(start.elapsed() < Duration::from_secs(60), "no go file");
@@ -423,7 +425,7 @@ fn rewrite_the_race_image() {
 /// and installed an image without the boot timeout, or found its files deleted under it.
 #[test]
 fn two_workers_rewrite_one_image_at_once() {
-    let dir = Path::new(RACE_DIR);
+    let dir = &race_dir();
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
     let fixture = dir.join("fixture.qcow2");
@@ -523,7 +525,7 @@ async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
     build.stdin.take().unwrap().write_all(dockerfile).unwrap();
     assert!(build.wait().unwrap().success(), "could not build {image}");
 
-    let dir = Path::new("/var/tmp/bettertest/vm-reboot-test");
+    let dir = &crate::workdir::dir("vm-reboot-test").unwrap();
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
     let keygen = Command::new(tool("ssh-keygen"))
