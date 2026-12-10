@@ -655,18 +655,14 @@ async fn index(headers: HeaderMap) -> Response {
 }
 
 /// A file of the web ui. A path with a slash after it is no route, so ends up here: `/login/` is
-/// `/login`. One slash in front keeps `//elsewhere/` on this boss.
-async fn get_embedded_asset(
-    headers: HeaderMap,
-    uri: Uri,
-    AxumPath(path): AxumPath<String>,
-) -> Response {
-    if path.ends_with('/') {
+/// `/login`. Still percent-encoded, with one slash in front, it stays on this boss.
+async fn get_embedded_asset(headers: HeaderMap, uri: Uri) -> Response {
+    let path = uri.path().trim_matches(['/', '\\']);
+    if uri.path().ends_with('/') {
         let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
-        let path = path.trim_matches(['/', '\\']);
         return Redirect::permanent(&format!("/{path}{query}")).into_response();
     }
-    embedded::<EmbeddedWebAssets>(&headers, &path)
+    embedded::<EmbeddedWebAssets>(&headers, path)
 }
 
 /// A file of the web ui, as the gzip copy build.rs made of it if the browser takes gzip.
