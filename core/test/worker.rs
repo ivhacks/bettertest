@@ -717,7 +717,8 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
 }
 
 /// What a task prints reaches its log as it printed it, line for line: blank lines (which SSE
-/// sends as an event with no data line), spaces, a line of 8 MB and 100 000 short lines, in time.
+/// sends as an event with no data line), spaces, a progress bar's redraws, a line of 8 MB
+/// and 100 000 short lines, in time.
 #[tokio::test]
 async fn a_task_s_output_reaches_the_log_line_for_line_however_much_there_is() {
     const PRINTS: &str = "
@@ -729,6 +730,8 @@ class T(Stage):
         print('first')
         print()
         print('  indented ')
+        print('\\r10%\\r100%\\r')
+        print('\\r')
         print('x' * 8_000_000)
         for n in range(100_000):
             print(n)
@@ -753,6 +756,7 @@ class T(Stage):
     let took = started.elapsed();
     assert!(passed, "{:?}", lines.0.last());
     let mut expected = vec!["first".to_string(), String::new(), "  indented ".into()];
+    expected.extend(["10%".to_string(), "100%".into(), String::new()]);
     expected.push("x".repeat(8_000_000));
     expected.extend((0..100_000).map(|n| n.to_string()));
     expected.extend([String::new(), "exit code 0".into()]);
