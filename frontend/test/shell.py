@@ -257,7 +257,6 @@ LOGGED_OUT = {
     "id": 0,
     "name": "logged out",
     "role": "admin",
-    "builtin": True,
     "passwords": 0,
     "tokens": 0,
     "certs": [],

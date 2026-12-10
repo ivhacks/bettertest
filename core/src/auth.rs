@@ -55,9 +55,9 @@ pub fn needed(method: &str, path: &str) -> Option<Role> {
 /// logged-out user below admin, and no admin who can log in. The boss refuses such a change, since
 /// undoing it would take editing the db by hand.
 pub fn locks_out(users: &[User]) -> bool {
-    let open = users.iter().any(|u| u.builtin && u.role == Role::Admin);
+    let open = users.iter().any(|u| u.id == 0 && u.role == Role::Admin);
     let can_log_in = |u: &User| u.passwords > 0 || !u.certs.is_empty() || !u.keys.is_empty();
-    let admin = |u: &User| !u.builtin && u.role == Role::Admin && can_log_in(u);
+    let admin = |u: &User| u.id != 0 && u.role == Role::Admin && can_log_in(u);
     !open && !users.iter().any(admin)
 }
 
