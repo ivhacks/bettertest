@@ -2,8 +2,9 @@
 // reach what it keeps private.
 
 use super::{
-    EMULATED_KERNEL_ARGS, Vm, Vms, cmdline_stamp, console_excerpt, ensure_emulated_cmdline,
-    extend_linux_cmdline, largest_partition_offset, write_marker,
+    EMULATED_KERNEL_ARGS, MARKER, Vm, Vms, cmdline_stamp, console_excerpt, ensure_emulated_cmdline,
+    extend_linux_cmdline, find_grub, largest_partition_offset, remove_stale_temps, sibling,
+    write_marker,
 };
 use crate::lock;
 use std::{
@@ -12,7 +13,7 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[test]
@@ -165,13 +166,9 @@ fn emulated_cmdline_is_written_into_the_image() {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// A qcow2 disk whose root partition has a grub.cfg naming a deleted inode, as debugfs `ln` left
-/// real images.
-fn corrupt_grub_image(dir: &Path) -> std::path::PathBuf {
-    let disk = dir.join("disk.raw");
+/// An empty 32 MiB ext4 filesystem, `root.img` in `dir`.
+fn ext4(dir: &Path) -> std::path::PathBuf {
     let root = dir.join("root.img");
-    let grub = dir.join("grub.cfg");
-    let qcow = dir.join("image.qcow2");
     // mkfs.ext4 only makes the fixture, so it runs in a container: the tests need nothing from the
     // machine but docker. As the directory's owner, so the file is this test's to read.
     crate::tests::require_docker();
@@ -200,6 +197,85 @@ fn corrupt_grub_image(dir: &Path) -> std::path::PathBuf {
         "{}",
         String::from_utf8_lossy(&mkfs.stderr)
     );
+    root
+}
+
+/// Fedora keeps grub.cfg in /boot/grub2. debugfs says a file is not found on stderr, so a missing
+/// /boot/grub/grub.cfg once read as an empty one, and that image failed for having no linux line.
+#[test]
+fn grub_cfg_is_found_where_the_image_keeps_it() {
+    let dir = Path::new("/var/tmp/bettertest/vm-grub2-test");
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir).unwrap();
+    let spec = ext4(dir).display().to_string();
+    assert_eq!(find_grub(&spec).unwrap(), None);
+    let grub = dir.join("grub.cfg");
+    fs::write(&grub, "linux /vmlinuz ro\n").unwrap();
+    for request in [
+        "mkdir /boot".to_string(),
+        "mkdir /boot/grub2".to_string(),
+        format!("write {} /boot/grub2/grub.cfg", grub.display()),
+    ] {
+        let debugfs = Command::new(tool("debugfs"))
+            .args(["-w", "-R", &request, &spec])
+            .output()
+            .unwrap();
+        assert!(debugfs.status.success(), "{debugfs:?}");
+    }
+    let found = find_grub(&spec).unwrap();
+    let expected = (
+        "/boot/grub2/grub.cfg".to_string(),
+        "linux /vmlinuz ro\n".to_string(),
+    );
+    assert_eq!(found, Some(expected));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A worker killed during a download or a rewrite leaves its temporary files beside the image,
+/// one of them a raw copy the size of the disk. Once they are old, the next vm start deletes them;
+/// fresh ones may be another worker's rewrite under way, and the image and its marker stay.
+#[test]
+fn stale_temporary_files_beside_images_are_removed() {
+    let dir = Path::new("/var/tmp/bettertest/vm-stale-test");
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir).unwrap();
+    let image = dir.join("image.qcow2");
+    let id = uuid::Uuid::new_v4().simple();
+    let old = SystemTime::now() - Duration::from_secs(2 * 3600);
+    let file = |path: &Path, modified: SystemTime| {
+        fs::File::create(path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    };
+    for suffix in ["raw", "qcow2", "grub.cfg"] {
+        file(&sibling(&image, &format!("{id}.{suffix}")), old);
+    }
+    // A download's partial file, as client::save names it.
+    file(&sibling(&image, &id.to_string()), old);
+    file(&image, old);
+    file(&sibling(&image, MARKER), old);
+    let fresh = sibling(&image, &format!("{}.raw", uuid::Uuid::new_v4().simple()));
+    file(&fresh, SystemTime::now() - Duration::from_secs(600));
+    remove_stale_temps(dir);
+    let mut left: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    left.sort();
+    let mut expected = vec![sibling(&image, MARKER), fresh, image];
+    expected.sort();
+    assert_eq!(left, expected);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A qcow2 disk whose root partition has a grub.cfg naming a deleted inode, as debugfs `ln` left
+/// real images.
+fn corrupt_grub_image(dir: &Path) -> std::path::PathBuf {
+    let disk = dir.join("disk.raw");
+    let root = ext4(dir);
+    let grub = dir.join("grub.cfg");
+    let qcow = dir.join("image.qcow2");
     // The small partition stands in for the EFI system partition. The root is the 32 MiB one at
     // 1 MiB, which is where the ext4 image goes.
     let mut disk_bytes = vec![0u8; 48 * 1024 * 1024];
@@ -286,12 +362,15 @@ fn corrupt_grub_image(dir: &Path) -> std::path::PathBuf {
 const RACE_DIR: &str = "/var/tmp/bettertest/vm-race-test";
 
 /// One worker's rewrite, run as a process of its own so it shares no state with the other. It
-/// starts once the `go` file appears, so both rewrite at the same moment.
+/// starts once the `go` file appears, so both rewrite at the same moment. It gives up after a
+/// minute, so a parent that failed before writing `go` leaves no process spinning forever.
 #[test]
 #[ignore]
 fn rewrite_the_race_image() {
     let dir = Path::new(RACE_DIR);
+    let start = Instant::now();
     while !dir.join("go").exists() {
+        assert!(start.elapsed() < Duration::from_secs(60), "no go file");
         std::thread::yield_now();
     }
     ensure_emulated_cmdline(&dir.join("image.qcow2")).unwrap();

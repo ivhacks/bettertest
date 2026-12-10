@@ -26,6 +26,7 @@ use uuid::Uuid;
 // kvm. An emulated guest is a different wait: its clock runs at wall speed while the cpu does not.
 const NATIVE_BOOT_TIMEOUT: Duration = Duration::from_secs(300);
 const EMULATED_BOOT_TIMEOUT: Duration = Duration::from_secs(1800);
+const MARKER: &str = "emulated-cmdline";
 
 // Debian cloud requires /boot/efi from local-fs.target, and that target's failure is emergency
 // mode. sulogin then stops, because the image's root account is locked, so cloud-init never runs.
@@ -338,6 +339,7 @@ fn console_excerpt(text: &str) -> String {
 /// a later change at the same URL is not fetched again.
 async fn cached_image(url: &str) -> Result<PathBuf, String> {
     let images = workdir::dir("vm-images").map_err(|e| e.to_string())?;
+    remove_stale_temps(&images);
     let path = images.join(format!("{}.qcow2", worker::cache_key(url)));
     if path.exists() {
         return Ok(path);
@@ -349,6 +351,19 @@ async fn cached_image(url: &str) -> Result<PathBuf, String> {
         .await
         .map_err(|e| format!("could not download {url}: {e}"))?;
     Ok(path)
+}
+
+/// Deletes what downloads and rewrites killed midway left: dot files, but for the marker. Neither
+/// takes an hour, so another worker's live one stays.
+fn remove_stale_temps(images: &Path) {
+    for entry in fs::read_dir(images).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+        let stale = modified.and_then(|time| time.elapsed().ok()) > Some(Duration::from_secs(3600));
+        if stale && name.starts_with('.') && !name.ends_with(MARKER) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Stops vms and deletes vm directories left behind by a worker process that died.
@@ -384,15 +399,13 @@ fn cmdline_stamp() -> String {
 /// Puts `EMULATED_KERNEL_ARGS` on the image's kernel command line, once. Overlays created after
 /// this see it. Boots in any worker may rewrite it at once, each in files of its own.
 fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
-    let marker = sibling(image, "emulated-cmdline")?;
+    let marker = sibling(image, MARKER);
     if marker_is_current(image, &marker) {
         return Ok(());
     }
     let id = Uuid::new_v4().simple();
-    let temp = |suffix: &str| sibling(image, &format!("{id}.{suffix}")).map(RemoveOnDrop);
-    let raw = temp("raw")?;
-    let rewritten = temp("qcow2")?;
-    let grub_file = temp("grub.cfg")?;
+    let temp = |suffix| RemoveOnDrop(sibling(image, &format!("{id}.{suffix}")));
+    let (raw, rewritten, grub_file) = (temp("raw"), temp("qcow2"), temp("grub.cfg"));
     let convert = |from: &str, to: &str, input: &Path, output: &Path| {
         let (input, output) = (input.to_string_lossy(), output.to_string_lossy());
         let args = ["convert", "-f", from, "-O", to, &input, &output];
@@ -427,10 +440,7 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
 
 fn marker_is_current(image: &Path, marker: &Path) -> bool {
     let modified = |path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
-    let (Some(image_time), Some(marker_time)) = (modified(image), modified(marker)) else {
-        return false;
-    };
-    marker_time >= image_time && fs::read_to_string(marker).ok() == Some(cmdline_stamp())
+    modified(marker) >= modified(image) && fs::read_to_string(marker).ok() == Some(cmdline_stamp())
 }
 
 fn write_marker(marker: &Path) -> Result<(), String> {
@@ -445,9 +455,9 @@ fn replace(new: &Path, path: &Path) -> Result<(), String> {
     fs::rename(new, path).map_err(|e| e.to_string())
 }
 
-fn sibling(image: &Path, suffix: &str) -> Result<PathBuf, String> {
-    let name = image.file_name().ok_or("vm image has no file name")?;
-    Ok(image.with_file_name(format!(".{}.{suffix}", name.to_string_lossy())))
+fn sibling(image: &Path, suffix: &str) -> PathBuf {
+    let name = image.file_name().unwrap_or_default().to_string_lossy();
+    image.with_file_name(format!(".{name}.{suffix}"))
 }
 
 struct RemoveOnDrop(PathBuf);
@@ -461,7 +471,7 @@ impl Drop for RemoveOnDrop {
 /// Byte offset of the largest GPT partition. A cloud image's root filesystem is that partition;
 /// the EFI one is much smaller.
 fn largest_partition_offset(disk: &[u8]) -> Result<u64, String> {
-    if disk.len() < 1024 || disk.get(512..520) != Some(b"EFI PART".as_slice()) {
+    if disk.get(512..520) != Some(b"EFI PART".as_slice()) {
         return Err("vm image has no GPT, so its boot timeout cannot be set".to_string());
     }
     let entry_lba = u64::from_le_bytes(le(disk, 512 + 72)?);
@@ -520,6 +530,7 @@ fn debugfs(spec: &str, request: &str, write: bool) -> Result<String, String> {
         "Bad magic",
         "Ext2 file already exists",
         "invalid option",
+        "File not found",
     ] {
         if stdout.contains(needle) || stderr.contains(needle) {
             return Err(format!("debugfs failed: {stderr}{stdout}"));
@@ -528,23 +539,10 @@ fn debugfs(spec: &str, request: &str, write: bool) -> Result<String, String> {
     Ok(stdout)
 }
 
-fn debugfs_cat(spec: &str, path: &str) -> Result<String, String> {
-    let stdout = debugfs(spec, &format!("cat {path}"), false)?;
-    if stdout.contains("File not found") {
-        return Err(format!("debugfs: File not found: {path}"));
-    }
-    // Without the banner debugfs starts with.
-    let body = match stdout.strip_prefix("debugfs ") {
-        Some(rest) => rest.split_once('\n').map_or("", |(_, body)| body),
-        None => &stdout,
-    };
-    Ok(body.to_string())
-}
-
 /// `(path, contents)` of the image's grub.cfg. None when it has none to edit.
 fn find_grub(spec: &str) -> Result<Option<(String, String)>, String> {
     for path in ["/boot/grub/grub.cfg", "/boot/grub2/grub.cfg"] {
-        match debugfs_cat(spec, path) {
+        match debugfs(spec, &format!("cat {path}"), false) {
             Ok(text) => return Ok(Some((path.to_string(), text))),
             Err(e) if e.contains("File not found") => {}
             Err(e) => return Err(e),
@@ -560,11 +558,8 @@ fn find_grub(spec: &str) -> Result<Option<(String, String)>, String> {
 fn replace_grub(spec: &str, cfg_path: &str, host_file: &Path) -> Result<(), String> {
     let _ = debugfs(spec, &format!("rm {cfg_path}"), true);
     let write = format!("write {} {cfg_path}", host_file.display());
-    let wrote = debugfs(spec, &write, true)?;
-    if wrote.contains("File not found") || wrote.contains("already exists") {
-        return Err(format!("debugfs could not write {cfg_path}: {wrote}"));
-    }
-    let final_text = debugfs_cat(spec, cfg_path)?;
+    debugfs(spec, &write, true)?;
+    let final_text = debugfs(spec, &format!("cat {cfg_path}"), false)?;
     if !final_text.contains(EMULATED_KERNEL_ARGS) {
         return Err("grub.cfg is missing the emulated boot timeout".to_string());
     }
