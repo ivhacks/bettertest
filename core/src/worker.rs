@@ -749,7 +749,7 @@ async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response
     let (Ok(id), true) = (Uuid::parse_str(&id), valid_artifact_name(&name)) else {
         return Err(bad_request("bad task id or artifact name"));
     };
-    let path = workdir::root().map_err(internal)?;
+    let path = workdir::dir("").map_err(internal)?;
     let path = path.join(format!("tasks/{id}/outputs/{name}"));
     let (length, body) = (boss::file_body(&path).await)
         .map_err(|e| (StatusCode::NOT_FOUND, format!("{}: {e}", path.display())))?;
