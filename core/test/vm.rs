@@ -429,3 +429,32 @@ fn a_marker_someone_else_wrote_is_replaced_and_left_for_anyone() {
     assert_eq!(mode, 0o666, "{mode:o}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Two workers, maybe two users, can rewrite one marker at once. Neither may fail for the other,
+/// and what they leave is one whole marker, still 0666.
+#[test]
+fn markers_rewritten_at_once_all_succeed() {
+    let dir = std::env::temp_dir().join(format!("bettertest-marker-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    let marker = dir.join(".image.qcow2.emulated-cmdline");
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                start.wait();
+                for _ in 0..500 {
+                    write_marker(&marker).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(fs::read_to_string(&marker).unwrap(), cmdline_stamp());
+    let mode = fs::metadata(&marker).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o666, "{mode:o}");
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, [".image.qcow2.emulated-cmdline"]);
+    fs::remove_dir_all(dir).unwrap();
+}

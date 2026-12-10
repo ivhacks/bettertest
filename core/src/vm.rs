@@ -9,7 +9,7 @@ use bettertest_shared::Arch;
 use std::{
     collections::HashMap,
     fs,
-    io::{Read, Write},
+    io::Read,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Stdio,
@@ -421,9 +421,7 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     tool("e2fsck", &["-fn", &spec])
         .map_err(|e| format!("rewritten vm image is not a consistent filesystem: {e}"))?;
     convert("raw", "qcow2", &raw.0, &rewritten.0)?;
-    fs::set_permissions(&rewritten.0, fs::Permissions::from_mode(0o666))
-        .map_err(|e| e.to_string())?;
-    fs::rename(&rewritten.0, image).map_err(|e| e.to_string())?;
+    replace(&rewritten.0, image)?;
     write_marker(&marker)
 }
 
@@ -435,12 +433,16 @@ fn marker_is_current(image: &Path, marker: &Path) -> bool {
     marker_time >= image_time && fs::read_to_string(marker).ok() == Some(cmdline_stamp())
 }
 
-/// A new file: another user's can be replaced, not written.
 fn write_marker(marker: &Path) -> Result<(), String> {
-    let _ = fs::remove_file(marker);
-    let file = workdir::new_shared_file(marker);
-    let written = file.and_then(|mut file| file.write_all(cmdline_stamp().as_bytes()));
-    written.map_err(|e| e.to_string())
+    let new = RemoveOnDrop(marker.with_extension(Uuid::new_v4().simple().to_string()));
+    fs::write(&new.0, cmdline_stamp()).map_err(|e| e.to_string())?;
+    replace(&new.0, marker)
+}
+
+/// Another user's file can be replaced, not written; 0666 whatever the umask, so anyone can next.
+fn replace(new: &Path, path: &Path) -> Result<(), String> {
+    fs::set_permissions(new, fs::Permissions::from_mode(0o666)).map_err(|e| e.to_string())?;
+    fs::rename(new, path).map_err(|e| e.to_string())
 }
 
 fn sibling(image: &Path, suffix: &str) -> Result<PathBuf, String> {
@@ -544,12 +546,7 @@ fn find_grub(spec: &str) -> Result<Option<(String, String)>, String> {
     for path in ["/boot/grub/grub.cfg", "/boot/grub2/grub.cfg"] {
         match debugfs_cat(spec, path) {
             Ok(text) => return Ok(Some((path.to_string(), text))),
-            Err(e) if e.contains("File not found") => {
-                let staged = format!("{path}.bettertest");
-                if let Ok(text) = debugfs_cat(spec, &staged) {
-                    return Ok(Some((path.to_string(), text)));
-                }
-            }
+            Err(e) if e.contains("File not found") => {}
             Err(e) => return Err(e),
         }
     }
