@@ -78,6 +78,11 @@ fn largest_partition_is_the_root_not_the_efi_one() {
         let err = largest_partition_offset(&gpt(parts)).unwrap_err();
         assert_eq!(err, "vm image GPT has no partitions");
     }
+    // A table of no entries has none either.
+    let mut empty = gpt(&[(10, 19)]);
+    empty[512 + 80..512 + 84].copy_from_slice(&0u32.to_le_bytes());
+    let err = largest_partition_offset(&empty).unwrap_err();
+    assert_eq!(err, "vm image GPT has no partitions");
     let mut far = gpt(&[(10, 19)]);
     far[512 + 72..512 + 80].copy_from_slice(&1000u64.to_le_bytes());
     let err = largest_partition_offset(&far).unwrap_err();
@@ -85,9 +90,16 @@ fn largest_partition_is_the_root_not_the_efi_one() {
         err,
         "vm image partition table is past the start of the disk"
     );
+    // Where the table would be overflows a u64: past the disk, not a panic.
     far[512 + 72..512 + 80].copy_from_slice(&u64::MAX.to_le_bytes());
     let err = largest_partition_offset(&far).unwrap_err();
-    assert_eq!(err, "vm image partition table is too large");
+    assert_eq!(
+        err,
+        "vm image partition table is past the start of the disk"
+    );
+    // So does the partition's own offset. Whatever it saturates to, debugfs finds no filesystem.
+    let huge = gpt(&[(u64::MAX - 10, u64::MAX)]);
+    assert_eq!(largest_partition_offset(&huge).unwrap(), u64::MAX);
 }
 
 /// debugfs rewrite of a real grub.cfg inside a qcow2, the same path a worker takes.
@@ -236,7 +248,7 @@ fn grub_cfg_is_found_where_the_image_keeps_it() {
 /// fresh ones may be another worker's rewrite under way, and the image and its marker stay.
 #[test]
 fn stale_temporary_files_beside_images_are_removed() {
-    let dir = Path::new("/var/tmp/bettertest/vm-stale-test");
+    let dir = &crate::workdir::dir("vm-stale-test").unwrap();
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
     let image = dir.join("image.qcow2");
@@ -257,7 +269,7 @@ fn stale_temporary_files_beside_images_are_removed() {
     file(&sibling(&image, MARKER), old);
     let fresh = sibling(&image, &format!("{}.raw", uuid::Uuid::new_v4().simple()));
     file(&fresh, SystemTime::now() - Duration::from_secs(600));
-    remove_stale_temps(dir);
+    remove_stale_temps("vm-stale-test");
     let mut left: Vec<_> = fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -267,6 +279,36 @@ fn stale_temporary_files_beside_images_are_removed() {
     expected.sort();
     assert_eq!(left, expected);
     let _ = fs::remove_dir_all(dir);
+}
+
+/// A worker killed while writing out its tools leaves a half-written `.<uuid>` directory in
+/// tools/. Once it is old, the next vm start deletes it, files and all. A fresh one may be another
+/// worker's unpack under way and stays, as do the tools themselves.
+#[test]
+fn stale_tool_unpacks_are_removed() {
+    let unpacked = crate::tools::path("").unwrap();
+    let tools = unpacked.parent().unwrap();
+    // Named as tools::unpack names its partial directory, and partly filled the same way.
+    let partial = || {
+        let dir = tools.join(format!(".{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir(&dir).unwrap();
+        fs::copy(unpacked.join("ssh"), dir.join("ssh")).unwrap();
+        dir
+    };
+    let stale = partial();
+    let old = SystemTime::now() - Duration::from_secs(2 * 3600);
+    fs::File::open(&stale).unwrap().set_modified(old).unwrap();
+    let fresh = partial();
+    let ten_minutes = SystemTime::now() - Duration::from_secs(600);
+    fs::File::open(&fresh)
+        .unwrap()
+        .set_modified(ten_minutes)
+        .unwrap();
+    remove_stale_temps("tools");
+    assert!(!stale.exists(), "{}", stale.display());
+    assert!(fresh.join("ssh").exists(), "{}", fresh.display());
+    assert!(unpacked.join("ssh").exists());
+    fs::remove_dir_all(fresh).unwrap();
 }
 
 /// A qcow2 disk whose root partition has a grub.cfg naming a deleted inode, as debugfs `ln` left
