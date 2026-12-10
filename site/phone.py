@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The homepage on phones, at 320 and 390px in Chromium and WebKit: nothing scrolls sideways, no
 text touches the screen's edges, every link and button is at least 44px square to a finger, and
-the version in the footer is the one core/Cargo.toml says, so it cannot go stale.
+the version in the footer is the one core/Cargo.toml says, so it cannot go stale. Nothing is said
+twice: no sentence shows in two places, and no two links go to the same page.
 """
 
 import tomllib
@@ -59,6 +60,22 @@ PROBLEMS = """([edge, finger]) => {
     return found;
 }"""
 
+REPEATS = """() => {
+    const found = [];
+    const seen = new Set();
+    for (const e of document.querySelectorAll('h1, p, li')) {
+        const said = e.innerText.trim().toLowerCase();
+        if (said && seen.has(said)) found.push(`"${said}" is said twice`);
+        seen.add(said);
+    }
+    const links = new Set();
+    for (const a of document.querySelectorAll('a[href]')) {
+        if (links.has(a.href)) found.push(`two links go to ${a.href}`);
+        links.add(a.href);
+    }
+    return found;
+}"""
+
 
 def main() -> None:
     failures = []
@@ -75,7 +92,7 @@ def main() -> None:
                 page.set_content(HTML.read_text(), wait_until="domcontentloaded")
                 page.click("#try-now")
                 page.wait_for_selector("#try-panel:not([hidden])")
-                found = page.evaluate(PROBLEMS, [EDGE, FINGER])
+                found = page.evaluate(PROBLEMS, [EDGE, FINGER]) + page.evaluate(REPEATS)
                 failures += [f"{engine.name} {width}px: {p}" for p in found]
                 release = page.locator("footer a[href*='/releases/']")
                 shown = release.inner_text().lower()
@@ -88,7 +105,7 @@ def main() -> None:
             browser.close()
     assert not failures, "\n".join(failures)
     print(
-        f"homepage at {WIDTHS} in chromium and webkit: v{VERSION}, fits, 44px targets"
+        f"homepage at {WIDTHS} in chromium and webkit: v{VERSION}, fits, 44px targets, nothing said twice"
     )
 
 

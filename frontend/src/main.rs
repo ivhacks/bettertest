@@ -430,7 +430,7 @@ fn menu() -> Html {
                 Ok(reply) => {
                     let reply: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
                     let label = reply["label"].as_str().unwrap_or_default();
-                    format!("Added passkey {label}. Log in with it from the login page.")
+                    format!("Added passkey {label}.")
                 }
                 Err(e) => format!("No passkey added: {e}"),
             };
