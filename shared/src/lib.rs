@@ -327,8 +327,6 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub role: Role,
-    // The logged-out user: always there, its role the only thing about it to change.
-    pub builtin: bool,
     pub passwords: u32,
     // API tokens, for scripts and curl.
     pub tokens: u32,

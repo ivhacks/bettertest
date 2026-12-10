@@ -212,9 +212,8 @@ impl Vms {
             Err(_) => "ssh did not return within 60s".into(),
         };
         tokio::select! {
-            _ = booted => Ok(()),
+            r = booted => r.map_err(|_| format!("vm {id} was deleted or rebooted again")),
             _ = sleep(timeout) => {
-                lock(&self.waiting).remove(id);
                 let console = console_tail(&key.with_file_name("console.log"));
                 Err(format!("vm {id} did not come back within {timeout:?}\n{}{console}", ssh.trim()))
             }

@@ -63,9 +63,7 @@ pub(super) fn who(
     peer: Option<&tls::Peer>,
 ) -> Result<(Me, Option<i64>), Failure> {
     let db = boss.db();
-    let users = db.users().map_err(internal)?;
-    let builtin = users.iter().find(|u| u.builtin);
-    let logged_out = builtin.map_or(Role::None, |u| u.role);
+    let logged_out = db.logged_out().map_err(internal)?;
     let now = now();
     // Logging in never takes away what logged out may do.
     let me = |name, role: Role| Me {
@@ -352,7 +350,7 @@ pub(super) async fn new_certificate(
         return Err(conflict(why));
     }
     let users = boss.db().users().map_err(internal)?;
-    let Some(owner) = users.iter().find(|u| u.id == user.id && !u.builtin) else {
+    let Some(owner) = users.iter().find(|u| u.id == user.id && u.id != 0) else {
         return Err(not_found(format!("user {}", user.id)));
     };
     if owner.certs.len() >= MOST_CERTIFICATES {

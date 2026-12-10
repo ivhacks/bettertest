@@ -778,3 +778,53 @@ async fn a_passkey_logs_its_user_in_until_copied_or_revoked() {
     let added = add_passkey(&iv, &mut SoftKey::new()).await;
     assert_eq!(added.json(), json!({"label": "iv 6"}));
 }
+
+/// Statements the boss's db has started since its tracer was installed.
+static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn count_statement(
+    _: std::ffi::c_uint,
+    _: *mut std::ffi::c_void,
+    _: *mut std::ffi::c_void,
+    _: *mut std::ffi::c_void,
+) -> std::ffi::c_int {
+    STATEMENTS.fetch_add(1, Ordering::SeqCst);
+    0
+}
+
+/// The guard runs on every checked request, so what it reads must not grow with the users and
+/// their credentials: a logged-out request costs the same with one user as with a hundred.
+#[tokio::test]
+async fn a_checked_request_reads_the_same_with_many_users() {
+    let (boss, url) = served().await;
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    // SAFETY: the callback touches only an atomic, and the connection outlives the test.
+    unsafe {
+        let mask = rusqlite::ffi::SQLITE_TRACE_STMT as std::ffi::c_uint;
+        let traced = rusqlite::ffi::sqlite3_trace_v2(
+            conn.handle(),
+            mask,
+            Some(count_statement),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(traced, 0);
+    }
+    *lock(&boss.db) = db::prepare(conn).unwrap();
+    let anyone = Caller::anyone(&url);
+    let statements = async || {
+        let before = STATEMENTS.load(Ordering::SeqCst);
+        assert_eq!(anyone.get("/api/pipelines").await.status, StatusCode::OK);
+        STATEMENTS.load(Ordering::SeqCst) - before
+    };
+    let few = statements().await;
+    for i in 0..100 {
+        let id = boss
+            .db()
+            .add_user(&format!("user {i}"), Role::Read)
+            .unwrap();
+        boss.db()
+            .add_certificate(id, "laptop", &format!("{i:064}"), "2099-01-01")
+            .unwrap();
+    }
+    assert_eq!(statements().await, few);
+}

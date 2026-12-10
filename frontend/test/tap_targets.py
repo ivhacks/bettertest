@@ -26,7 +26,6 @@ USER = {
     "id": 1,
     "name": "alice",
     "role": "write",
-    "builtin": False,
     "passwords": 1,
     "tokens": 2,
     "certs": [{"id": 7, "label": "alice-1", "expires": "2028-12-07"}],

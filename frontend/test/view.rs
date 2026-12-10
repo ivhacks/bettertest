@@ -783,7 +783,6 @@ fn users_show_how_each_can_log_in() {
             id: 0,
             name: "logged out".into(),
             role: Role::Admin,
-            builtin: true,
             passwords: 0,
             tokens: 0,
             certs: vec![],
@@ -793,7 +792,6 @@ fn users_show_how_each_can_log_in() {
             id: 2,
             name: "iv".into(),
             role: Role::Write,
-            builtin: false,
             passwords: 1,
             tokens: 1,
             certs: vec![Certificate {

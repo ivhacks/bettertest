@@ -4,12 +4,11 @@
 use super::*;
 use bettertest_shared::{Certificate, Passkey};
 
-fn user(name: &str, role: Role, builtin: bool, passwords: u32) -> User {
+fn user(name: &str, role: Role, id: i64, passwords: u32) -> User {
     User {
-        id: 0,
+        id,
         name: name.into(),
         role,
-        builtin,
         passwords,
         tokens: 0,
         certs: vec![],
@@ -50,11 +49,11 @@ fn what_each_route_needs() {
 
 #[test]
 fn nobody_can_lock_everyone_out() {
-    let open = user("logged out", Role::Admin, true, 0);
-    let closed = user("logged out", Role::None, true, 0);
-    let iv = user("iv", Role::Admin, false, 1);
-    let no_password = user("intern", Role::Admin, false, 0);
-    let writer = user("ci", Role::Write, false, 1);
+    let open = user("logged out", Role::Admin, 0, 0);
+    let closed = user("logged out", Role::None, 0, 0);
+    let iv = user("iv", Role::Admin, 1, 1);
+    let no_password = user("intern", Role::Admin, 2, 0);
+    let writer = user("ci", Role::Write, 3, 1);
     // Open to everyone: nothing to lock out.
     assert!(!locks_out(&[open, writer.clone()]));
     // Closed, with an admin who can log in: fine.

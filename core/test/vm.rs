@@ -685,3 +685,56 @@ fn markers_rewritten_at_once_all_succeed() {
     assert_eq!(names, [".image.qcow2.emulated-cmdline"]);
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A vm that never calls back, at an ssh port where nothing listens, so `reboot` asks in vain and
+/// can only finish once it gives up or something else ends its wait.
+fn silent_vm(vms: &Vms, name: &str) -> std::path::PathBuf {
+    // Not under vm-reboot-test, which the test above empties whenever it starts.
+    let dir = crate::workdir::dir(&format!("vm-silent-{name}")).unwrap();
+    let qemu = tokio::process::Command::new("sleep")
+        .arg("600")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let ssh_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .unwrap()
+        .port();
+    let boot_timeout = Duration::from_secs(5);
+    let vm = Vm {
+        qemu,
+        dir: dir.clone(),
+        ssh_port,
+        boot_timeout,
+    };
+    lock(&vms.running).insert(name.to_string(), vm);
+    dir
+}
+
+/// A vm deleted mid-reboot never boots again, so the reboot fails, at once.
+#[tokio::test]
+async fn a_reboot_fails_when_its_vm_is_deleted_meanwhile() {
+    let vms = Vms::new(0);
+    silent_vm(&vms, "gone");
+    let (rebooted, deleted) = tokio::join!(vms.reboot("gone"), vms.delete("gone"));
+    assert_eq!(deleted, Ok(()));
+    let why = "vm gone was deleted or rebooted again";
+    assert_eq!(rebooted, Err(why.into()));
+}
+
+/// Two tasks of a parallel stage rebooting one vm: neither may say it is back before it is.
+#[tokio::test]
+async fn overlapping_reboots_never_say_the_vm_is_back_before_it_is() {
+    let vms = Vms::new(0);
+    let dir = silent_vm(&vms, "twice");
+    let (first, second) = tokio::join!(vms.reboot("twice"), vms.reboot("twice"));
+    let why = "vm twice was deleted or rebooted again";
+    assert_eq!(first, Err(why.into()));
+    assert!(
+        second
+            .unwrap_err()
+            .starts_with("vm twice did not come back within 5s")
+    );
+    vms.delete("twice").await.unwrap();
+    assert!(!dir.exists());
+}

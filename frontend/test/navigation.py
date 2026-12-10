@@ -45,7 +45,6 @@ USER = {
     "id": 1,
     "name": "alice",
     "role": "write",
-    "builtin": False,
     "passwords": 1,
     "certificates": 0,
     "passkeys": 0,

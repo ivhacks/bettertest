@@ -467,7 +467,7 @@ impl Db {
     /// Every user, the logged-out one first, with their credentials and how many API tokens they
     /// have.
     pub fn users(&self) -> rusqlite::Result<Vec<User>> {
-        let sql = "SELECT id, name, role, id = 0,
+        let sql = "SELECT id, name, role,
                 (SELECT count(*) FROM credentials c WHERE c.user_id = u.id AND kind = 'password'),
                 (SELECT count(*) FROM api_tokens t WHERE t.user_id = u.id)
              FROM users u ORDER BY id != 0, name";
@@ -477,9 +477,8 @@ impl Db {
                 id,
                 name,
                 role,
-                builtin: row.get(3)?,
-                passwords: row.get(4)?,
-                tokens: row.get(5)?,
+                passwords: row.get(3)?,
+                tokens: row.get(4)?,
                 certs: self.certificates(id)?,
                 keys: self.passkeys(id)?,
             })
@@ -566,6 +565,13 @@ impl Db {
         let sql =
             "UPDATE credentials SET data = json_set(data, '$.passkey', json(?2)) WHERE id = ?1";
         self.conn.execute(sql, (credential, passkey.to_string()))
+    }
+
+    /// What a logged-out request may do.
+    pub fn logged_out(&self) -> rusqlite::Result<Role> {
+        let sql = "SELECT role FROM users WHERE id = 0";
+        self.conn
+            .query_row(sql, [], |row| text(row, 0, Role::parse))
     }
 
     /// The name of a user, for a passkey's label and the authenticator's prompt.

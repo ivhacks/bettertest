@@ -614,7 +614,7 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                     let button = |act: &Callback<i64>, label: &'static str| html! {
                         <button class="small" onclick={act.reform(move |_| id)}>{ label }</button>
                     };
-                    let buttons = (!u.builtin).then(|| html! {
+                    let buttons = (u.id != 0).then(|| html! {
                         <>
                             { button(&actions.password, "Set Password") }
                             { button(&actions.token, "New Token") }
@@ -628,7 +628,7 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                         </>
                     });
                     html! {
-                        <tr class={classes!(u.builtin.then_some("builtin"))}>
+                        <tr class={classes!((u.id == 0).then_some("builtin"))}>
                             <td class="name">{ &u.name }</td>
                             <td data-label="role">
                                 <select {onchange}>
@@ -637,7 +637,7 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                                     }) }
                                 </select>
                             </td>
-                            if u.builtin {
+                            if u.id == 0 {
                                 <td colspan="4" class="hint">{ "Anyone who has not logged in" }</td>
                             } else {
                                 <td data-label="password">{ if u.passwords > 0 { "set" } else { "-" } }</td>
