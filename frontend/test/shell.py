@@ -1004,6 +1004,47 @@ def test_the_frame_matches_the_app_before_wasm_loads(browser, webkit, playwright
                 context.close()
 
 
+# What the document's script makes of a path before the wasm: a page the app has says it is
+# loading, anything else that it is not found, and only a pipeline's frame keeps New Run.
+FRAME_KINDS = [
+    ("/pipeline/app", "Loading…"),
+    ("/workers", "Loading…"),
+    ("/settings", "Loading…"),
+    ("/users", "Loading…"),
+    (f"/task/{TASK}", "Loading…"),
+    ("/nope", "Not found"),
+    ("/pipeline", "Not found"),
+    ("/pipeline/app/more", "Not found"),
+    ("/task", "Not found"),
+    ("/tasks/x", "Not found"),
+    ("/workers/x", "Not found"),
+    ("/login/x", "Not found"),
+]
+
+
+def test_the_frame_tells_pages_from_unknown_paths(browser, base):
+    """Every path gets the document here, as the boss serves it for any page. The wasm never
+    arrives, so what shows is the frame alone."""
+    index = (DIST / "index.html").read_text()
+    context = browser.new_context()
+    try:
+        for path, text in FRAME_KINDS:
+            page = context.new_page()
+            hold_wasm(page)
+            page.route(
+                base + path,
+                lambda route: route.fulfill(body=index, content_type="text/html"),
+            )
+            page.goto(base + path, wait_until="domcontentloaded")
+            main = page.inner_text("#frame-main").strip()
+            assert main == text, (path, main)
+            new_run = page.locator("#frame-context").count()
+            assert new_run == (path == "/pipeline/app"), (path, new_run)
+            page.close()
+    finally:
+        context.close()
+
+
 def test_a_browser_that_cannot_start_the_app_says_why(browsers, base):
     """Rather than a blank page: the reason, on the page and to the boss."""
     BREAK_WASM.set()
@@ -1289,6 +1330,7 @@ def test_a_stream_that_says_nothing_is_opened_again(browser, base):
 
 
 TESTS = [
+    test_the_frame_tells_pages_from_unknown_paths,
     test_tabs_out_of_sight_let_go_of_their_streams,
     test_a_stream_that_says_nothing_is_opened_again,
     test_pages_left_let_go_of_their_streams,

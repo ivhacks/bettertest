@@ -344,7 +344,7 @@ async fn sweep_hourly(boss: Shared) {
     let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
     loop {
         hourly.tick().await;
-        if let Err(e) = boss.sweep(now()) {
+        if let Err(e) = boss.sweep() {
             eprintln!("retention failed: {e}");
         }
     }
@@ -373,8 +373,7 @@ async fn put_settings(
         }
     }
     boss.db().set_settings(&settings).map_err(internal)?;
-    let (logs, artifacts) = boss.sweep(now()).map_err(internal)?;
-    Ok(Json(Swept { logs, artifacts }))
+    boss.sweep().map(Json).map_err(internal)
 }
 
 /// An SSE stream that starts with a snapshot, then sends every event `wanted` keeps. A client too
@@ -614,9 +613,13 @@ async fn home(headers: HeaderMap, State(boss): State<Shared>) -> Response {
 /// The HTML document. Gzipped when the browser asks and that is smaller.
 fn document(headers: &HeaderMap, html: String) -> Response {
     let plain = html.into_bytes();
-    let gzip = accepts_gzip(headers)
-        .then(|| gzip_smaller(&plain))
-        .flatten();
+    // None sends `plain`: the document still answers, and a Vec encode does not fail short of memory.
+    let gzip = accepts_gzip(headers).then(|| {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&plain).ok()?;
+        enc.finish().ok().filter(|gzip| gzip.len() < plain.len())
+    });
+    let gzip = gzip.flatten();
     let common = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
         (header::CACHE_CONTROL, "no-cache"),
@@ -634,15 +637,6 @@ fn text_header(headers: &HeaderMap, name: header::HeaderName) -> &str {
         .get(name)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
-}
-
-/// Gzip of `plain` when it is actually smaller. None leaves the caller sending `plain`: the
-/// document still answers, and a Vec encode does not fail short of memory.
-fn gzip_smaller(plain: &[u8]) -> Option<Vec<u8>> {
-    let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
-    enc.write_all(plain).ok()?;
-    let gzip = enc.finish().ok()?;
-    (gzip.len() < plain.len()).then_some(gzip)
 }
 
 fn with_canonical(index: &[u8], pipeline: &str) -> String {
@@ -841,10 +835,11 @@ impl Boss {
         }
     }
 
-    /// Deletes the logs and artifacts the settings keep no longer, as of `now`, a batch at a time
-    /// so that running tasks can log in between. Returns how many tasks lost their log, and how
-    /// many their artifacts.
-    fn sweep(&self, now: u64) -> Result<(usize, usize), Box<dyn Error>> {
+    /// Deletes the logs and artifacts the settings keep no longer, a batch at a time so that
+    /// running tasks can log in between. Says how many tasks lost their log, and how many their
+    /// artifacts.
+    fn sweep(&self) -> Result<Swept, Box<dyn Error>> {
+        let now = now();
         const BATCH: i64 = 100;
         const DAY: u64 = 24 * 60 * 60 * 1000;
         let settings = self.db().settings()?;
@@ -881,7 +876,7 @@ impl Boss {
         if logs + artifacts > 0 {
             println!("retention deleted the logs of {logs} tasks and the artifacts of {artifacts}");
         }
-        Ok((logs, artifacts))
+        Ok(Swept { logs, artifacts })
     }
 
     fn set_run_state(&self, run: &Run, state: RunState) {

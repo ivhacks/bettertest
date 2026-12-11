@@ -94,7 +94,7 @@ impl Boss {
                     "{cant}: '{run}' is not a run id. Use LATEST, or a run's id like 6dfde7."
                 ));
             }
-            let found = db.runs_by_prefix(pipeline, &prefix, 10).map_err(text)?;
+            let found = db.runs_by_prefix(pipeline, &prefix).map_err(text)?;
             match found.as_slice() {
                 [] => return Err(format!("{cant}: {pipeline} has no run {run}.")),
                 [id] => *id,

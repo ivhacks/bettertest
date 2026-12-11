@@ -264,7 +264,10 @@ async fn a_task_of_a_run_tells_the_worker_about_its_boss_and_dispatch_does_not()
     let (url, seen) = serve(vec![exit(), exit()]);
     let mut of_run = memo(true);
     let run_id = of_run.run.id.to_string();
-    let target = Target::Container("c1".to_string());
+    let target = Some(Sandboxed {
+        kind: "container",
+        id: "c1".to_string(),
+    });
     assert!(
         run_task(
             &http().unwrap(),

@@ -526,7 +526,8 @@ def _get(url: str):
     import socket
     import ssl
 
-    address = _files.get("boss_address") if _files else None
+    files = _files or {}
+    address = files.get("boss_address")
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme == "https" and address:
         host, _, port = address.rpartition(":")
@@ -542,7 +543,7 @@ def _get(url: str):
     else:
         connection = http.client.HTTPConnection(parsed.netloc)
     # A locked-down boss lets a running task read what its run needs, by this token.
-    token = _files.get("boss_token") if _files else None
+    token = files.get("boss_token")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     connection.request("GET", parsed.path, headers=headers)
     return connection.getresponse()

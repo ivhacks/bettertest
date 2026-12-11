@@ -151,7 +151,11 @@ fn page(url: &str, shown: bool) -> Option<Html> {
     Some(match segments.as_slice() {
         [""] => html! {},
         ["pipeline", name] => {
-            let run = run_query(url);
+            // `?run=<id>`: the results to show instead of the grid.
+            let query = url.split_once('?').and_then(|(_, q)| q.split('#').next());
+            let run = query
+                .and_then(|q| q.strip_prefix("run="))
+                .map(str::to_string);
             html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} /> }
         }
         ["task", id] => {
@@ -169,18 +173,6 @@ fn page(url: &str, shown: bool) -> Option<Html> {
 fn kind(url: &str) -> &str {
     let path = url.trim_start_matches('/');
     path.split(['/', '?', '#']).next().unwrap_or_default()
-}
-
-/// Whether the page at `url` stays up once left: the ones that hold data worth painting at once
-/// on the way back.
-fn kept(url: &str) -> bool {
-    matches!(kind(url), "pipeline" | "workers" | "settings" | "users")
-}
-
-/// `?run=<id>` on a pipeline url, the results to show instead of the grid.
-fn run_query(url: &str) -> Option<String> {
-    let query = url.split_once('?')?.1.split('#').next()?;
-    query.strip_prefix("run=").map(str::to_string)
 }
 
 fn pathname() -> String {
@@ -386,6 +378,8 @@ impl App {
             write_history(&url, replace);
             self.url = url.clone();
         }
+        // The pages that hold data worth painting at once on the way back stay up once left.
+        let kept = |page: &str| matches!(kind(page), "pipeline" | "workers" | "settings" | "users");
         self.pages.retain(|page| kept(page) || kind(page) == to);
         match self.pages.iter_mut().find(|page| kind(page) == to) {
             Some(page) => *page = url,
