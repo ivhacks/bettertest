@@ -964,6 +964,15 @@ fn sizes_read_like_file_managers() {
     assert_eq!(size(583_729_152_000), "583.7 GB");
 }
 
+/// A size just short of the next unit rounds into it, as "1.0 MB", never "1000.0 KB".
+#[test]
+fn sizes_just_under_a_unit_round_into_it() {
+    assert_eq!(size(999_949), "999.9 KB");
+    assert_eq!(size(999_950), "1.0 MB");
+    assert_eq!(size(999_999), "1.0 MB");
+    assert_eq!(size(999_999_999), "1.0 GB");
+}
+
 #[test]
 fn tabs_mark_the_current_pipeline() {
     assert_eq!(

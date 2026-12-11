@@ -1937,3 +1937,52 @@ async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
     let urls: Vec<String> = boss.worker_list().into_iter().map(|w| w.url).collect();
     assert_eq!(urls, [url]);
 }
+
+/// The settings page warns from 30 days before the certificate runs out, by the days it has left
+/// when the page asks: a boss runs for years on one certificate, and those days go by meanwhile.
+#[tokio::test]
+async fn a_certificate_s_days_left_count_down_while_the_boss_runs() {
+    use openssl::{
+        asn1::Asn1Time,
+        ec::{EcGroup, EcKey},
+        hash::MessageDigest,
+        nid::Nid,
+        pkey::PKey,
+        x509::{X509, X509NameBuilder},
+    };
+    // 30 days and a few seconds: no warning yet, until those seconds are up.
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let expires = started.as_secs() as i64 + 30 * 24 * 3600 + 5;
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+    let mut name = X509NameBuilder::new().unwrap();
+    name.append_entry_by_nid(Nid::COMMONNAME, "ci.site.example")
+        .unwrap();
+    let name = name.build();
+    let mut cert = X509::builder().unwrap();
+    cert.set_version(2).unwrap();
+    cert.set_subject_name(&name).unwrap();
+    cert.set_issuer_name(&name).unwrap();
+    cert.set_pubkey(&key).unwrap();
+    cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    cert.set_not_after(&Asn1Time::from_unix(expires).unwrap())
+        .unwrap();
+    cert.sign(&key, MessageDigest::sha256()).unwrap();
+    let dir = workdir::dir(&format!("tls-{}", Uuid::new_v4())).unwrap();
+    let (cert_path, key_path) = (dir.join("boss.crt"), dir.join("boss.key"));
+    fs::write(&cert_path, cert.build().to_pem().unwrap()).unwrap();
+    fs::write(&key_path, key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+    let mut on = Arc::try_unwrap(boss(BTreeMap::new())).ok().unwrap();
+    on.tls = Some(tls::load(&cert_path, &key_path).unwrap());
+    let boss = Arc::new(on);
+    fs::remove_dir_all(&dir).unwrap();
+
+    let days_left = async || {
+        let Json(https) = get_https(State(boss.clone())).await;
+        https.unwrap().days_left
+    };
+    assert_eq!(days_left().await, 30);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(days_left().await, 29);
+}

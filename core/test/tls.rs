@@ -121,3 +121,35 @@ async fn boss_speaks_http1_over_tls_and_resumes_sessions() {
     assert!(!visits[0].resumed);
     assert!(visits[1].resumed, "the second visit did a full handshake");
 }
+
+/// A certificate that has expired keeps the boss from starting, saying when it expired. One in date
+/// says which names it covers.
+#[test]
+fn an_expired_certificate_is_refused_saying_when() {
+    let (cert, key) = localhost_certificate();
+    let https = load(&cert, &key).unwrap().https().unwrap();
+    assert_eq!(https.names, ["localhost"]);
+
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    let pkey = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+    let mut name = X509NameBuilder::new().unwrap();
+    name.append_entry_by_nid(Nid::COMMONNAME, "localhost")
+        .unwrap();
+    let name = name.build();
+    let mut old = X509::builder().unwrap();
+    old.set_version(2).unwrap();
+    old.set_subject_name(&name).unwrap();
+    old.set_issuer_name(&name).unwrap();
+    old.set_pubkey(&pkey).unwrap();
+    old.set_not_before(&Asn1Time::from_unix(1_600_000_000).unwrap())
+        .unwrap();
+    old.set_not_after(&Asn1Time::from_unix(1_700_000_000).unwrap())
+        .unwrap();
+    old.sign(&pkey, MessageDigest::sha256()).unwrap();
+    std::fs::write(&cert, old.build().to_pem().unwrap()).unwrap();
+    std::fs::write(&key, pkey.private_key_to_pem_pkcs8().unwrap()).unwrap();
+    let refused = load(&cert, &key).err();
+    let said = format!("{} expired on Nov 14 22:13:20 2023 GMT", cert.display());
+    assert_eq!(refused, Some(said));
+    std::fs::remove_dir_all(cert.parent().unwrap()).unwrap();
+}

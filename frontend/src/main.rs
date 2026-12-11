@@ -147,10 +147,7 @@ fn page(url: &str, shown: bool) -> Option<Html> {
         [""] => html! {},
         ["pipeline", name] => {
             // `?run=<id>`: the results to show instead of the grid.
-            let query = url.split_once('?').and_then(|(_, q)| q.split('#').next());
-            let run = query
-                .and_then(|q| q.strip_prefix("run="))
-                .map(str::to_string);
+            let run = url.split_once("?run=").map(|(_, run)| run.to_string());
             html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} /> }
         }
         ["task", id] => {
@@ -197,10 +194,9 @@ fn me() -> Option<Me> {
 /// Where the app sends a browser opening `url` instead: to log in first, if the boss lets nobody in
 /// without; on from the login page once logged in.
 fn redirect(url: &str) -> Option<String> {
-    let path = url.split('?').next().unwrap_or_default();
     let locked_out = me().is_some_and(|me| me.role == Role::None);
-    if path != "/login" {
-        return locked_out.then(|| format!("/login?next={path}"));
+    if kind(url) != "login" {
+        return locked_out.then(|| format!("/login?next={url}"));
     }
     me().filter(|me| me.logged_in && !locked_out)?;
     let next = url.strip_prefix("/login?next=").unwrap_or_default();

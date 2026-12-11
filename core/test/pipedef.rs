@@ -474,3 +474,51 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
         assert!(err.contains(why), "{body}\nsaid: {err}");
     }
 }
+
+/// A view may return a plotly Figure, where the boss has plotly: anything with to_json() shows as
+/// the figure that json is. One with no points shows nothing, as a dict with none does.
+#[test]
+fn a_view_may_return_a_plotly_figure() {
+    let source = r#"
+import json
+
+from bettertest import Labels, Stage, task, view
+
+class Label(Labels):
+    x86 = "x86"
+
+class Test(Stage):
+    labels = [Label.x86]
+
+    @task()
+    def unit():
+        pass
+
+class Figure:
+    """What plotly.graph_objects.Figure gives a view: its json."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def to_json(self):
+        return json.dumps({"data": self.data, "layout": {"title": {"text": "tests"}}})
+
+@view(wide=True)
+def bars(run):
+    return Figure([{"type": "bar", "x": ["unit"], "y": [len(run["stages"])]}])
+
+@view()
+def no_bars(run):
+    return Figure([{"type": "bar", "x": [], "y": []}])
+"#;
+    let views = run(ask("views", source, Some(&a_run()), |_| Ok(String::new()))).expect("views");
+    let views: Value = serde_json::from_str(&views).expect("json");
+    let figure = serde_json::json!({
+        "data": [{"type": "bar", "x": ["unit"], "y": [a_run().stages.len()]}],
+        "layout": {"title": {"text": "tests"}},
+    });
+    assert_eq!(
+        views,
+        serde_json::json!([{"name": "bars", "wide": true, "figure": figure}])
+    );
+}

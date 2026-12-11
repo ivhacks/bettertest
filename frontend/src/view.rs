@@ -441,9 +441,8 @@ fn count(n: u64) -> String {
 pub fn task_facts(task: &TaskRun, now: u64) -> Html {
     let worker = task.worker.as_ref().map(|worker| {
         let host = worker
-            .strip_prefix("http://")
-            .or_else(|| worker.strip_prefix("https://"))
-            .unwrap_or(worker);
+            .split_once("://")
+            .map_or(worker.as_str(), |(_, host)| host);
         html! { <span class="worker">{ "on " }{ host }</span> }
     });
     let runtime = task
@@ -765,20 +764,17 @@ fn worker_row(worker: &Worker, now: u64, forget: &Callback<String>) -> Html {
 }
 
 fn size(bytes: u64) -> String {
+    let mut shown = format!("{bytes} B");
     let mut value = bytes as f64;
-    let mut unit = "B";
-    for bigger in ["KB", "MB", "GB", "TB"] {
-        if value < 1000.0 {
+    for unit in ["KB", "MB", "GB", "TB"] {
+        // 999.95 and up would show as 1000.0.
+        if value < 999.95 {
             break;
         }
         value /= 1000.0;
-        unit = bigger;
+        shown = format!("{value:.1} {unit}");
     }
-    if unit == "B" {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {unit}")
-    }
+    shown
 }
 
 pub fn log(lines: &[LogLine]) -> Html {
