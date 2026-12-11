@@ -438,11 +438,9 @@ fn count(n: u64) -> String {
 
 /// Where and how long the task ran (so far, by `now`), for the right end of the header. Nothing
 /// before it has started.
-pub fn task_facts(task: &TaskRun, now: u64) -> Html {
-    let worker = task.worker.as_ref().map(|worker| {
-        let host = worker
-            .split_once("://")
-            .map_or(worker.as_str(), |(_, host)| host);
+pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
+    let worker = worker.map(|worker| {
+        let host = worker.split_once("://").map_or(worker, |(_, host)| host);
         html! { <span class="worker">{ "on " }{ host }</span> }
     });
     let runtime = task

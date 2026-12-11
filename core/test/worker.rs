@@ -88,8 +88,7 @@ async fn worker_stopping(capacity: usize, stopping: watch::Sender<bool>) -> Stri
     let shared = Shared {
         vms: Arc::new(vm::Vms::new(1)),
         slots: Arc::new(Semaphore::new(capacity)),
-        ready: Arc::default(),
-        capacity,
+        forks: Arc::default(),
         quit: watch::channel(false).1,
     };
     let app = router(shared, vec!["x86".into()], capacity as u32, stopping);
@@ -576,6 +575,119 @@ fn form(pipedef: &str, task: &str) -> reqwest::multipart::Form {
         .text("pipedef", pipedef.to_string())
         .text("stage", "T")
         .text("task", task.to_string())
+}
+
+/// Starts task `task` of `pipedef` on the worker at `url`, and returns what it said, to its exit.
+async fn said(url: &str, pipedef: &str, task: &str) -> String {
+    let client = reqwest::Client::new();
+    let request = client.post(format!("{url}/start-task"));
+    let mut response = request.multipart(form(pipedef, task)).send().await.unwrap();
+    until_event(&mut response, "exit").await
+}
+
+/// A worker runs a pipedef's top level once for all its tasks, each a fork of the python that ran
+/// it: running the sqlite pipeline's for each of its 1520 tasks took longer than many of them do.
+/// A pipedef that changed runs again. Each task still starts from the pipedef as its top level
+/// left it, whatever the tasks before it did.
+#[tokio::test]
+async fn a_pipedef_runs_once_for_all_its_tasks_and_again_once_changed() {
+    let url = worker(2).await;
+    let ran = workdir::dir("pipedef-runs")
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    let pipedef = |version: u32| {
+        format!(
+            r#"
+from bettertest import Stage, task
+
+with open({ran:?}, "a") as f:
+    f.write("{version}\n")
+seen = []
+
+class T(Stage):
+    @task()
+    def count():
+        seen.append(1)
+        print(f"version {version}, seen {{len(seen)}}")
+"#
+        )
+    };
+    for version in [1, 1, 1, 2, 2, 1] {
+        let log = said(&url, &pipedef(version), "count").await;
+        assert_eq!(events(&log, "exit"), ["0"], "{log}");
+        let seen = format!("version {version}, seen 1");
+        assert_eq!(events(&log, "stdout"), [seen], "{log}");
+    }
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "1\n2\n1\n");
+    fs::remove_file(&ran).unwrap();
+}
+
+/// A task reads nothing on stdin, though the python it is a fork of reads every task's request
+/// there, tokens and all: two tasks asked for at once arrive while it still runs the pipedef, and
+/// it reads them in one go.
+#[tokio::test]
+async fn a_task_reads_no_other_task_s_request_on_stdin() {
+    let url = worker(2).await;
+    let pipedef = "
+import sys, time
+from bettertest import Stage, task
+
+time.sleep(0.5)
+
+class T(Stage):
+    @task()
+    def peek():
+        print(repr(sys.stdin.read()))
+";
+    let (first, second) = tokio::join!(said(&url, pipedef, "peek"), said(&url, pipedef, "peek"));
+    for log in [first, second] {
+        assert_eq!(events(&log, "stdout"), ["''"], "{log}");
+    }
+}
+
+/// What a pipedef's top level raises on the worker, each of its tasks raises, with the traceback.
+#[tokio::test]
+async fn every_task_of_a_pipedef_whose_top_level_raises_fails_saying_why() {
+    let url = worker(1).await;
+    let pipedef = "from bettertest import Stage, task\n\nraise ValueError('no config')\n";
+    for _ in 0..2 {
+        let log = said(&url, pipedef, "noop").await;
+        assert_eq!(events(&log, "exit"), ["1"], "{log}");
+        let stderr = events(&log, "stderr");
+        assert!(
+            stderr
+                .iter()
+                .any(|l| l.contains(r#"File "pipedef.py", line 3"#)),
+            "{log}"
+        );
+        assert_eq!(
+            stderr.last().map(String::as_str),
+            Some("ValueError: no config")
+        );
+    }
+}
+
+/// A task's exit code reaches the caller, and one a signal killed exits -1.
+#[tokio::test]
+async fn a_task_s_exit_code_reaches_the_caller() {
+    let url = worker(1).await;
+    let pipedef = "
+import os, signal, sys
+from bettertest import Stage, task
+
+class T(Stage):
+    @task()
+    def three():
+        sys.exit(3)
+
+    @task()
+    def killed():
+        os.kill(os.getpid(), signal.SIGKILL)
+";
+    for (task, code) in [("three", "3"), ("killed", "-1")] {
+        let log = said(&url, pipedef, task).await;
+        assert_eq!(events(&log, "exit"), [code], "{log}");
+    }
 }
 
 /// Reads `response` until it has said `event`, within 10 s. What it said so far.

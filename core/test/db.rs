@@ -66,13 +66,17 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         id,
         name: "cut_short".into(),
         state: TaskState::Pending,
-        worker: None,
         started: None,
         ended: None,
         carried_from: None,
         tests: None,
     };
     assert_eq!(*task, fresh);
+    assert_eq!(
+        db.task(id).unwrap().unwrap().2,
+        None,
+        "it forgets its worker"
+    );
     // Running again, it may publish app.deb again.
     assert_eq!(db.artifacts(id).unwrap(), []);
     db.add_artifact(id, &artifact).unwrap();
@@ -431,4 +435,41 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
     let runs = db.runs("sqlite", 50).unwrap();
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].stages[0].tasks[0].tests, Some(tests));
+}
+
+/// A run's tasks take consecutive ids, from a random one, across its stages and the tasks a
+/// restart carries over: the pipeline page's snapshot is its runs' task ids over and over, and
+/// random ones were half of it gzipped. Two runs share none.
+#[test]
+fn a_run_s_tasks_take_consecutive_ids() {
+    let mut db = db();
+    let stage = |name: &str, tasks: &[&str]| Stage {
+        name: name.into(),
+        sandbox: None,
+        tasks: tasks.iter().map(|t| task(t)).collect(),
+    };
+    let pipeline = Pipeline {
+        stages: vec![stage("Build", &["one"]), stage("Test", &["a", "b", "c"])],
+        sandboxes: Default::default(),
+    };
+    let ids = |run: &Run| -> Vec<u128> {
+        let tasks = run.stages.iter().flat_map(|s| &s.tasks);
+        tasks.map(|t| t.id.as_u128()).collect()
+    };
+    let first = db
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let built = first.stages[0].tasks[0].clone();
+    let carried = BTreeMap::from([(("Build".to_string(), "one".to_string()), built)]);
+    let again = db.insert_run("app", &pipeline, None, &carried).unwrap();
+    assert_eq!(
+        again.stages[0].tasks[0].carried_from,
+        Some(first.stages[0].tasks[0].id)
+    );
+    for run in [&first, &again] {
+        let got = ids(run);
+        assert_eq!(got, (got[0]..got[0] + 4).collect::<Vec<_>>());
+        assert_eq!(got, ids(&db.run(run.id).unwrap().unwrap()));
+    }
+    assert!(ids(&first).iter().all(|id| !ids(&again).contains(id)));
 }

@@ -71,7 +71,6 @@ fn run(states: &[(&str, &[(&str, TaskState)])]) -> Run {
                         id: Uuid::new_v4(),
                         name: name.to_string(),
                         state: *state,
-                        worker: None,
                         started: None,
                         ended: None,
                         carried_from: None,
@@ -805,7 +804,6 @@ fn boss(up: BTreeMap<String, Watched>) -> Shared {
     let db = db::prepare(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
     Arc::new(Boss {
         pipedefs: Mutex::new(BTreeMap::new()),
-        parsed: Mutex::new(HashMap::new()),
         shown: Mutex::new(HashMap::new()),
         repos: vec![],
         going: Mutex::new(HashMap::new()),
@@ -1430,11 +1428,12 @@ fn waited_for_cpu() -> Duration {
 
 /// What a browser waits for before it can draw a pipeline page: its stream's first message, the
 /// snapshot. Times `boss` answering for pipeline `name`, as a browser asks (taking gzip), up to
-/// that message, and returns it with how many bytes it took on the wire. The time leaves out
+/// that message, and returns it with how many bytes it took on the wire, and its JSON. The time
+/// leaves out
 /// what this thread spent waiting for a CPU, so other processes' load does not count. A test's
 /// runtime has this one thread, which does all of the boss's work here (were some of it on
 /// another thread, that thread's waiting would count, which can only make the time longer).
-async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, PipelineSnapshot) {
+async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, String, PipelineSnapshot) {
     use std::io::Write;
     use tokio_stream::StreamExt;
     let (started, waited) = (std::time::Instant::now(), waited_for_cpu());
@@ -1458,7 +1457,7 @@ async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, Pipeline
     let text = String::from_utf8(gunzip.get_ref().clone()).expect("utf-8");
     let data = text.trim().strip_prefix("data: ").expect("data");
     match serde_json::from_str(data).expect("json") {
-        Live::Snapshot(snapshot) => (took, wire, snapshot),
+        Live::Snapshot(snapshot) => (took, wire, data.to_string(), snapshot),
         Live::Event(event) => panic!("expected a snapshot first, got {event:?}"),
     }
 }
@@ -1518,7 +1517,7 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
     // keep emptying. Hence 150 ms, which still fails replaying history (300 runs here, not 50).
     let mut quickest = Duration::MAX;
     for _ in 0..5 {
-        let (took, wire, snapshot) = first_snapshot(&boss, "big").await;
+        let (took, wire, _, snapshot) = first_snapshot(&boss, "big").await;
         quickest = quickest.min(took);
         assert!(wire < 400_000, "the snapshot took {wire} bytes on the wire");
         let ids: Vec<Uuid> = snapshot.runs.iter().map(|run| run.id).collect();
@@ -1530,6 +1529,82 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
     std::fs::remove_file(&file).expect("remove pipedef");
     assert!(
         quickest < Duration::from_millis(150),
+        "the snapshot took {quickest:?}"
+    );
+}
+
+/// The sqlite pipeline's page, 50 runs of its 1521 tasks, each passed and counting its tests, loads
+/// from a snapshot of what the page shows: no task says its worker, which only the task's own page
+/// shows, and a run's task ids follow one another, so they gzip. That took it from 17.2 MB, 3.6 MB
+/// gzipped, to 13.8 MB, 1.9 MB gzipped. Sorting the rows, which sqlite no longer has to, and
+/// reading each row's ids took it from 213 ms to 127 ms; loaded, it takes up to twice as long.
+#[tokio::test]
+async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
+    let file = std::env::temp_dir().join(format!("sqlite-{}.py", Uuid::new_v4()));
+    std::fs::write(&file, include_str!("../../pipedefs/sqlite.py")).expect("write pipedef");
+    let boss = boss(BTreeMap::new());
+    lock(&boss.pipedefs).insert("sqlite".into(), Pipedef::File(file.clone()));
+    let (_, pipeline) = runs::load_pipeline(&boss, "sqlite", None)
+        .await
+        .expect("load");
+    let pipeline = pipeline.expect("parses");
+    let start = 1_765_400_000_000;
+    for i in 0..RECENT_RUNS as u64 {
+        let mut db = boss.db();
+        let run = db
+            .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
+            .expect("run");
+        for (t, task) in run.stages.iter().flat_map(|stage| &stage.tasks).enumerate() {
+            let at = start + i * 600_000 + t as u64 * 37;
+            db.start_task(task.id, "http://worker-17.example.com:7358", at)
+                .expect("start");
+            let tests = Tests {
+                total: 1000 + t as u64,
+                failed: 0,
+            };
+            db.set_tests(task.id, tests).expect("tests");
+            db.set_task_state(task.id, TaskState::Pass, at + 1234 + t as u64)
+                .expect("pass");
+        }
+        db.set_run_state(run.id, RunState::Pass).expect("state");
+    }
+    let mut quickest = Duration::MAX;
+    for _ in 0..3 {
+        let (took, wire, json, snapshot) = first_snapshot(&boss, "sqlite").await;
+        eprintln!("{} bytes, {wire} on the wire, in {took:?}", json.len());
+        quickest = quickest.min(took);
+        assert!(
+            json.len() < 14_000_000,
+            "the snapshot is {} bytes",
+            json.len()
+        );
+        assert!(
+            wire < 2_000_000,
+            "the snapshot took {wire} bytes on the wire"
+        );
+        // What the page shows of a task: its cell, its tooltip, and its row in the run's results.
+        let json: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let task = &json["Snapshot"]["runs"][0]["stages"][1]["tasks"][0];
+        let fields: Vec<&String> = task.as_object().expect("a task").keys().collect();
+        let shown = [
+            "carried_from",
+            "ended",
+            "id",
+            "name",
+            "started",
+            "state",
+            "tests",
+        ];
+        assert_eq!(fields, shown);
+        assert_eq!(snapshot.runs.len(), RECENT_RUNS);
+        let task = &snapshot.runs[0].stages[1].tasks[1519];
+        assert_eq!(task.runtime(0), Some(1234 + 1520));
+        assert_eq!(task.tests.map(|t| t.total), Some(2520));
+    }
+    std::fs::remove_file(&file).expect("remove pipedef");
+    eprintln!("the snapshot took {quickest:?}");
+    assert!(
+        quickest < Duration::from_millis(300),
         "the snapshot took {quickest:?}"
     );
 }
@@ -1918,7 +1993,8 @@ async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
     assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
     let kept = boss.db().run(run.id).unwrap().unwrap();
     for stage in &kept.stages {
-        assert_eq!(stage.tasks[0].worker.as_deref(), Some(url.as_str()));
+        let (.., worker) = boss.db().task(stage.tasks[0].id).unwrap().unwrap();
+        assert_eq!(worker, Some(url.clone()));
     }
     let urls: Vec<String> = boss.worker_list().into_iter().map(|w| w.url).collect();
     assert_eq!(urls, [url]);

@@ -47,7 +47,6 @@ def task_run(run, stage, task, state):
         "id": f"{run:08x}-0000-4000-8{stage:03x}-{task:012x}",
         "name": f"check_{task}",
         "state": state,
-        "worker": None if state in ("pending", "skipped") else "http://worker:7358",
         "started": None if state in ("pending", "skipped") else 1_000,
         "ended": 2_500 if over else None,
         "carried_from": None,
@@ -199,7 +198,7 @@ def big_ish():
                 {"name": f"Step{s}",
                  "tasks": [{"id": f"{r:08x}-0000-4000-8{s:03x}-{t:012x}", "name": f"job_{s}_{t}",
                             "state": "fail" if (r + t) % 7 == 0 else "pass",
-                            "worker": "http://worker:7358", "started": 1_000 + r,
+                            "started": 1_000 + r,
                             "ended": 2_500 + r * t} for t in range(BIG_TASKS)]}
                 for s in range(BIG_STAGES)
             ],
@@ -455,7 +454,6 @@ def flicker_pipeline(name, stages, runs):
                         "id": f"{number:08x}-0000-4000-8{n:03x}-{number:012x}",
                         "name": task,
                         "state": "pass",
-                        "worker": None,
                         "started": 1_000,
                         "ended": 2_000,
                         "carried_from": None,

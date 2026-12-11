@@ -197,18 +197,14 @@ impl Vms {
     /// Reboots the vm cleanly and waits until it has finished booting again.
     pub async fn reboot(&self, id: &str) -> Result<(), String> {
         let found = (lock(&self.running).get(id))
-            .map(|vm| (vm.ssh_port, vm.dir.join("key"), vm.boot_timeout));
-        let (ssh_port, key, timeout) = found.ok_or_else(|| format!("no vm {id}"))?;
+            .map(|vm| (ssh_options(vm), vm.dir.join("console.log"), vm.boot_timeout));
+        let (options, console, timeout) = found.ok_or_else(|| format!("no vm {id}"))?;
         let booted = self.wait_for_boot(id);
         // --no-block returns once systemd has queued the reboot. Without it, systemctl waits out
         // the shutdown and the ssh session dies with the guest. Dropping that wait kills ssh,
         // and a signal on that session can cancel the reboot before it happens.
         let reboot = Command::new(tools::path("ssh")?)
-            .args(SSH_OPTIONS.split_whitespace())
-            .arg("-i")
-            .arg(&key)
-            .arg("-p")
-            .arg(ssh_port.to_string())
+            .args(options.split_whitespace())
             .args(["bt@127.0.0.1", "sudo systemctl reboot --no-block"])
             .stdin(Stdio::null())
             .output();
@@ -226,7 +222,7 @@ impl Vms {
         tokio::select! {
             r = booted => r.map_err(|_| format!("vm {id} was deleted or rebooted again")),
             _ = sleep(timeout) => {
-                let console = console_tail(&key.with_file_name("console.log"));
+                let console = console_tail(&console);
                 Err(format!("vm {id} did not come back within {timeout:?}\n{}{console}", ssh.trim()))
             }
         }
@@ -249,11 +245,9 @@ impl Vms {
         fs::remove_dir_all(&vm.dir).map_err(|e| e.to_string())
     }
 
-    /// The vm's ssh port on 127.0.0.1, and the private key that logs in as `bt`.
-    pub fn ssh(&self, id: &str) -> Option<(u16, PathBuf)> {
-        lock(&self.running)
-            .get(id)
-            .map(|vm| (vm.ssh_port, vm.dir.join("key")))
+    /// What ssh and scp are given to log in to vm `id` as `bt`, at its port on 127.0.0.1.
+    pub fn ssh(&self, id: &str) -> Option<String> {
+        lock(&self.running).get(id).map(ssh_options)
     }
 
     pub fn cloud_init(&self, id: &str, file: &str) -> Option<String> {
@@ -312,10 +306,17 @@ runcmd:
     )
 }
 
-/// Ignore ~/.ssh/config, agents and known_hosts: the vm is brand new and only our key works. A
-/// task's run() and copy() get them too, in its target.
-pub const SSH_OPTIONS: &str = "-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none \
-    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR";
+/// What ssh and scp are given to reach `vm`, a task's run() and copy() too. They ignore
+/// ~/.ssh/config, agents and known_hosts: the vm is brand new and only our key works.
+fn ssh_options(vm: &Vm) -> String {
+    let key = vm.dir.join("key");
+    format!(
+        "-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=no \
+         -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i {} -o Port={}",
+        key.display(),
+        vm.ssh_port
+    )
+}
 
 fn console_tail(console: &Path) -> String {
     let text = console_excerpt(&fs::read_to_string(console).unwrap_or_default());

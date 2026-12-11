@@ -17,8 +17,8 @@ pub(super) struct Going {
 pub(super) type Cancelled = watch::Receiver<Option<String>>;
 
 /// Reads the pipedef fresh every time, so edits show up without restarting the boss, and parses it
-/// when it is not what was parsed last time. A pipedef in a repo is read at `commit`, or else from
-/// the default branch as of the last fetch. A pipedef file has no history: it is read as it is now.
+/// unless the page shows it already. A pipedef in a repo is read at `commit`, or else from the
+/// default branch as of the last fetch. A pipedef file has no history: it is read as it is now.
 pub(super) async fn load_pipeline(
     boss: &Boss,
     name: &str,
@@ -28,17 +28,14 @@ pub(super) async fn load_pipeline(
         Ok(source) => source,
         Err(e) => return Ok((String::new(), Err(e))),
     };
-    if let Some((parsed, pipeline)) = lock(&boss.parsed).get(name)
-        && *parsed == source
+    // One that does not parse is parsed again: python's complaint may be passing.
+    if let Some(shown) = lock(&boss.shown).get(name)
+        && shown.source == source
+        && let Ok(pipeline) = &shown.pipeline
     {
         return Ok((source, Ok(pipeline.clone())));
     }
-    // One that does not parse is parsed again next time: python's complaint may be passing.
-    let pipeline = pipedef::parse(&source).await;
-    if let Ok(pipeline) = &pipeline {
-        lock(&boss.parsed).insert(name.to_string(), (source.clone(), pipeline.clone()));
-    }
-    Ok((source, pipeline))
+    Ok((source.clone(), pipedef::parse(&source).await))
 }
 
 /// The pipeline as its page shows it, from memory (see Shown). Only a pipedef file that changed
@@ -70,9 +67,10 @@ pub(super) async fn refresh_shown(
     name: &str,
     stamp: Option<(SystemTime, u64)>,
 ) -> Result<Result<Pipeline, String>, Failure> {
-    let (_, pipeline) = load_pipeline(boss, name, None).await?;
+    let (source, pipeline) = load_pipeline(boss, name, None).await?;
     let shown = Shown {
         stamp,
+        source,
         pipeline: pipeline.clone(),
     };
     lock(&boss.shown).insert(name.to_string(), shown);
@@ -1201,7 +1199,7 @@ pub(super) async fn task_events(
 ) -> Result<Response, Failure> {
     let id = parse_id(&id)?;
     let snapshot = move |db: &Db| {
-        let Some((run, stage)) = db.task(id)? else {
+        let Some((run, stage, worker)) = db.task(id)? else {
             return Ok(None);
         };
         let Some(run) = db.run(run)? else {
@@ -1214,7 +1212,7 @@ pub(super) async fn task_events(
         // A task a restart carried over shows the log and artifacts of the run that ran it.
         let ran = task.carried_from.unwrap_or(id);
         let earlier = task.carried_from.map(|from| db.task(from)).transpose()?;
-        let carried_from = earlier.flatten().map(|(run, _)| run);
+        let carried_from = earlier.flatten().map(|(run, ..)| run);
         let lines = db.log(ran)?;
         let artifacts = db.artifacts(ran)?;
         let (log_deleted, artifacts_deleted) = db.deleted(ran)?;
@@ -1226,6 +1224,7 @@ pub(super) async fn task_events(
             artifacts_deleted,
             stage,
             task,
+            worker,
             lines,
             artifacts,
         }))

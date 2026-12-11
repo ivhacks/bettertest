@@ -130,7 +130,6 @@ def body():
                             "id": f"5e1f7e57-{number:04x}-4000-8{s:03x}-{t:012x}",
                             "name": task,
                             "state": "pass",
-                            "worker": "http://worker:7358",
                             "started": 1_000,
                             # From a fraction of a second to minutes: "took 9m 10s" is wider than "took 0.4s".
                             "ended": 1_000
@@ -187,7 +186,6 @@ def task_run(task_id, name, state):
         "id": task_id,
         "name": name,
         "state": state,
-        "worker": None if state == "pending" else "http://worker:7358",
         "started": None if state == "pending" else 1_000,
         "ended": 2_000 if state == "pass" else None,
         "carried_from": None,
@@ -812,7 +810,6 @@ def finished_task():
     task = run["stages"][2]["tasks"][7]
     task.update(
         id=FINISHED,
-        worker="http://ci-worker-03.lab.example.com:7358",
         started=1_000,
         ended=1_000 + 9 * 60_000 + 10_000,
         carried_from="5e1f7e57-0000-4000-8002-000000000007",
@@ -831,6 +828,7 @@ def finished_task():
         "artifacts_deleted": None,
         "stage": "Install",
         "task": task,
+        "worker": "http://ci-worker-03.lab.example.com:7358",
         "lines": [
             {
                 "stream": "bettertest",

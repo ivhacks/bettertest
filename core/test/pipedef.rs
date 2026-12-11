@@ -1,6 +1,6 @@
 // Tests of pipedef.rs, a child module of it (see the #[path] at its end).
 
-use super::{ask, glue, glue_stdin, library_line, parse};
+use super::{LIBRARY, ask, glue, line, parse};
 use bettertest_shared::*;
 use serde_json::Value;
 use std::future::Future;
@@ -126,7 +126,6 @@ fn a_run() -> Run {
         id: Uuid::from_u128(n),
         name: name.into(),
         state: TaskState::Pass,
-        worker: None,
         started: Some(1_000),
         ended: Some(3_500),
         carried_from,
@@ -305,11 +304,8 @@ fn glue_refuses_a_command_it_does_not_know() {
     let output = run(async {
         let mut child = glue("prase").unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        let line = glue_stdin("print('ran')", Value::Null, Value::Null, None, None, None);
-        stdin
-            .write_all(&[library_line(), line].concat())
-            .await
-            .unwrap();
+        let lines = [line(LIBRARY), line("print('ran')"), line(Value::Null)];
+        stdin.write_all(&lines.concat()).await.unwrap();
         drop(stdin);
         child.wait_with_output().await.unwrap()
     });

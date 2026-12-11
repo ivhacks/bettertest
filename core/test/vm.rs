@@ -763,10 +763,9 @@ async fn a_vm_s_cloud_init_config_lives_as_long_as_the_vm() {
     assert_eq!(vms.cloud_init("configured", "vendor-data"), None);
     assert_eq!(vms.cloud_init("configured", "../key"), None);
     assert_eq!(vms.cloud_init("unknown", "user-data"), None);
-    assert_eq!(
-        vms.ssh("configured").map(|(_, key)| key),
-        Some(dir.join("key"))
-    );
+    let options = vms.ssh("configured").unwrap();
+    let key = format!(" -i {} -o Port=", dir.join("key").display());
+    assert!(options.contains(&key), "{options}");
 
     vms.delete("configured").await.unwrap();
     assert_eq!(vms.cloud_init("configured", "user-data"), None);

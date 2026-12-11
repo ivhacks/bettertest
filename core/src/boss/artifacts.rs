@@ -201,11 +201,8 @@ pub(super) async fn file_response(
         false => "application/octet-stream",
     };
     let headers = [
-        (header::CONTENT_TYPE, kind.to_string()),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "sandbox allow-scripts".into(),
-        ),
+        (header::CONTENT_TYPE, kind),
+        (header::CONTENT_SECURITY_POLICY, "sandbox allow-scripts"),
     ];
     // Names are plain ascii without quotes (check_artifact_name), so they fit in the header as
     // they are.

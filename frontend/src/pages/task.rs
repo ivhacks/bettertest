@@ -113,7 +113,7 @@ impl Component for TaskPage {
                 };
                 let right = html! {
                     <>
-                        { view::task_facts(&snapshot.task, now) }
+                        { view::task_facts(snapshot.worker.as_deref(), &snapshot.task, now) }
                         { view::commit(&snapshot.run) }
                         { button }
                     </>

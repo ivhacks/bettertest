@@ -3,7 +3,7 @@
 // machine's or another test's. Cargo sets CARGO_BIN_EXE only for an integration test, which is why
 // this file is one (`[[test]]` in core/Cargo.toml), though it lives in test/ beside the others.
 
-use bettertest_shared::{Run, RunState, Worker};
+use bettertest_shared::{Live, Run, RunState, TaskSnapshot, Worker};
 use std::{
     fs,
     io::Write,
@@ -211,6 +211,22 @@ fn up_with_label(worker: &Worker) -> bool {
     worker.problem.is_none() && labels.unwrap_or_default().iter().any(|l| l == arch_label())
 }
 
+/// The worker task `id` ran on, as the first message of its page's stream says.
+async fn task_worker(container: &Container, id: uuid::Uuid) -> Option<String> {
+    let url = format!("{}/api/task/{id}/events", container.boss());
+    let mut response = reqwest::get(url).await.unwrap();
+    let mut text = String::new();
+    while !text.contains("\n\n") {
+        let chunk = response.chunk().await.unwrap().expect("a message");
+        text.push_str(std::str::from_utf8(&chunk).unwrap());
+    }
+    let data = text.split("\n\n").next().unwrap();
+    match serde_json::from_str(data.strip_prefix("data: ").unwrap()).unwrap() {
+        Live::Snapshot(TaskSnapshot { worker, .. }) => worker,
+        Live::Event(event) => panic!("expected a snapshot first, got {event:?}"),
+    }
+}
+
 async fn add_worker(container: &Container, url: &str) {
     let reply = reqwest::Client::new()
         .post(format!("{}/api/add-worker", container.boss()))
@@ -262,7 +278,8 @@ async fn unified_alone_enrolls_its_worker_and_runs() {
     let url = format!("{}/api/task/{}/log", unified.boss(), task.id);
     let log = client.get(url).send().await.unwrap().text().await.unwrap();
     assert_eq!(run.state, RunState::Pass, "{log}\n{}", unified.logs());
-    assert_eq!(task.worker.as_deref(), Some(LOCAL_WORKER), "{log}");
+    let worker = task_worker(&unified, task.id).await;
+    assert_eq!(worker.as_deref(), Some(LOCAL_WORKER), "{log}");
     assert!(log.contains("hello, world"), "{log}");
 
     // Adding the url it already enrolled leaves one row.

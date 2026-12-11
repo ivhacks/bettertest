@@ -80,7 +80,6 @@ fn grid_matches_tasks_by_name() {
                     id: id(2),
                     name: "compile".into(),
                     state: TaskState::Pass,
-                    worker: None,
                     started: None,
                     ended: None,
                     carried_from: None,
@@ -93,7 +92,6 @@ fn grid_matches_tasks_by_name() {
                     id: id(3),
                     name: "unit".into(),
                     state: TaskState::Running,
-                    worker: None,
                     started: None,
                     ended: None,
                     carried_from: None,
@@ -169,7 +167,6 @@ fn tilted_names_and_dense_stages() {
                 id: id(3),
                 name: "unit".into(),
                 state: TaskState::Pass,
-                worker: None,
                 started: None,
                 ended: None,
                 carried_from: None,
@@ -196,7 +193,6 @@ fn a_failed_run_names_what_failed() {
         id: id(n),
         name: name.into(),
         state,
-        worker: None,
         started: None,
         ended: None,
         carried_from: None,
@@ -308,12 +304,12 @@ fn runs_show_their_commit() {
             id: id(2),
             name: "compile".into(),
             state: TaskState::Pass,
-            worker: None,
             started: None,
             ended: None,
             carried_from: None,
             tests: None,
         },
+        worker: None,
         lines: vec![],
         artifacts: vec![],
     };
@@ -343,18 +339,16 @@ fn task_page_names_the_worker() {
         id: id(2),
         name: "compile".into(),
         state: TaskState::Pending,
-        worker: None,
         started: None,
         ended: None,
         carried_from: None,
         tests: None,
     };
-    assert_eq!(to_html(&task_facts(&task, 0)), "");
+    assert_eq!(to_html(&task_facts(None, &task, 0)), "");
     task.state = TaskState::Running;
-    task.worker = Some("http://worker-a:7358".into());
     task.started = Some(1_000_000);
     assert_eq!(
-        to_html(&task_facts(&task, 1_042_500)),
+        to_html(&task_facts(Some("http://worker-a:7358"), &task, 1_042_500)),
         concat!(
             r#"<span class="worker">on worker-a:7358</span>"#,
             r#"<span class="runtime">42s</span>"#,
@@ -368,7 +362,6 @@ fn finished_tasks_keep_their_runtime() {
         id: id(2),
         name: "compile".into(),
         state: TaskState::Fail,
-        worker: Some("http://worker:7358".into()),
         started: Some(1_000_000),
         ended: Some(1_083_000),
         carried_from: None,
@@ -376,7 +369,7 @@ fn finished_tasks_keep_their_runtime() {
     };
     // However late the page looks.
     assert_eq!(
-        to_html(&task_facts(&compile, 9_000_000)),
+        to_html(&task_facts(Some("http://worker:7358"), &compile, 9_000_000)),
         concat!(
             r#"<span class="worker">on worker:7358</span>"#,
             r#"<span class="runtime">1m 23s</span>"#,
@@ -416,7 +409,6 @@ fn skipped_tasks_are_no_link() {
         id: id(2),
         name: "compile".into(),
         state: TaskState::Skipped,
-        worker: None,
         started: None,
         ended: None,
         carried_from: None,
@@ -455,7 +447,6 @@ fn stages_after_a_failure_only_restart_the_run() {
         id: id(n),
         name: name.into(),
         state,
-        worker: None,
         started: None,
         ended: None,
         carried_from: None,
@@ -518,7 +509,6 @@ fn carried_over_tasks_say_where_from() {
         id: id(5),
         name: "unit".into(),
         state: TaskState::Pass,
-        worker: None,
         started: None,
         ended: None,
         carried_from: Some(id(4)),
@@ -557,6 +547,7 @@ fn carried_over_tasks_say_where_from() {
         artifacts_deleted: None,
         stage: "Test".into(),
         task,
+        worker: None,
         lines: vec![],
         artifacts: vec![],
     };
@@ -576,7 +567,6 @@ fn retention_says_what_it_deleted() {
         id: id(2),
         name: "compile".into(),
         state: TaskState::Pass,
-        worker: None,
         started: Some(1_000),
         ended: Some(2_000),
         carried_from: None,
@@ -596,6 +586,7 @@ fn retention_says_what_it_deleted() {
         artifacts_deleted: None,
         stage: "Build".into(),
         task,
+        worker: None,
         lines: vec![],
         artifacts: vec![],
     };
@@ -671,7 +662,6 @@ fn artifacts_link_to_downloads() {
         id: id(7),
         name: "frame".into(),
         state: TaskState::Pass,
-        worker: None,
         started: None,
         ended: None,
         carried_from: None,
@@ -1002,7 +992,6 @@ fn results_put_failures_first_then_the_slowest() {
         id: id(n),
         name: name.into(),
         state,
-        worker: None,
         started: (state != TaskState::Skipped).then_some(1_000_000),
         ended: (state != TaskState::Skipped).then_some(1_000_000 + seconds * 1000),
         carried_from: None,
@@ -1187,7 +1176,6 @@ fn retention_names_only_what_it_deleted() {
         id: id(2),
         name: "compile".into(),
         state: TaskState::Pass,
-        worker: None,
         started: Some(1_000),
         ended: Some(2_000),
         carried_from: None,
@@ -1207,6 +1195,7 @@ fn retention_names_only_what_it_deleted() {
         artifacts_deleted: None,
         stage: "Build".into(),
         task,
+        worker: None,
         lines: vec![],
         artifacts: vec![],
     };

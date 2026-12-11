@@ -1,25 +1,17 @@
 # Python's half of the language boundary. The binary spawns this with the library, then the
-# pipedef, on stdin (nothing is importable from disk), to parse the pipedef, call one of its
-# tasks, or draw its views. A pipedef's `from bettertest import ...` works because the library is
-# planted first.
+# pipedef, on stdin (nothing is importable from disk), to parse the pipedef, start its tasks, or
+# draw its views. A pipedef's `from bettertest import ...` works because the library is planted
+# first.
 import json
 import os
+import signal
+import socket
 import sys
 import types
 
-# The library comes first, on a line of its own: a worker starts python before it has a task for
-# it, and importing and compiling the library is most of what starting a task takes.
 library = types.ModuleType("bettertest")
 exec(json.loads(sys.stdin.readline()), library.__dict__)
 sys.modules["bettertest"] = library
-
-# One line too, because views go on reading stdin: the boss's answers to log().
-payload = json.loads(sys.stdin.readline())
-if payload["cwd"]:
-    os.chdir(payload["cwd"])
-library._target = payload["target"]
-library._files = payload["files"]
-library._run = payload["run"]
 
 command = sys.argv[1]
 if command not in ("parse", "start", "views"):
@@ -28,10 +20,57 @@ if command != "start":
     # Stdout carries the answer, after a view's questions for the boss, so the pipedef's prints go
     # to stderr. Set before the pipedef runs: its top level may print too.
     sys.stdout = sys.stderr
+else:
+    # A worker forks each task from one python that ran the pipedef: starting python and running
+    # a pipedef of a thousand tasks took longer than many tasks do. Its top level prints to nobody.
+    nobody = os.open(os.devnull, os.O_RDWR)
+    os.dup2(nobody, 1)
+    os.dup2(nobody, 2)
 
 pipedef = types.ModuleType("pipedef")
-# Compiling under a file name makes tracebacks point at the pipedef rather than at this script.
-exec(compile(payload["pipedef"], "pipedef.py", "exec"), pipedef.__dict__)
+try:
+    # Compiling under a file name makes tracebacks point at the pipedef rather than at this script.
+    exec(compile(json.loads(sys.stdin.readline()), "pipedef.py", "exec"), pipedef.__dict__)
+    broken = None
+except BaseException as e:
+    # Every task of the worker's raises it.
+    broken = e
+if command != "start":
+    # One line too, because views go on reading stdin: the boss's answers to log().
+    payload = json.loads(sys.stdin.readline())
+else:
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    for line in sys.stdin:
+        if os.fork() == 0:
+            break
+    else:
+        sys.exit()
+    # A process group, killed once over, that tells the worker the task's exit code (only a parent
+    # learns it), and passes on its stdout and stderr: a connection to the worker each.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    os.setpgid(0, 0)
+    payload = json.loads(line)
+    os.chdir(payload["files"]["dir"])
+    channels = [socket.socket(socket.AF_UNIX) for _ in range(3)]
+    for channel in channels:
+        channel.connect("s")
+    task = os.fork()
+    if task:
+        code = max(-1, os.waitstatus_to_exitcode(os.waitpid(task, 0)[1]))
+        channels[0].sendall(f"{code}\n".encode())
+        os._exit(0)
+    for fd, channel in enumerate(channels):
+        os.dup2(nobody if fd == 0 else channel.fileno(), fd)
+        channel.close()
+    # What python read ahead of the requests is other tasks'.
+    sys.stdin = open(os.devnull)
+    os.chdir("src")
+if broken:
+    raise broken
+
+library._target = payload.get("target")
+library._files = payload.get("files")
+library._run = payload.get("run")
 
 if command == "start":
     stage, task = payload["task"]

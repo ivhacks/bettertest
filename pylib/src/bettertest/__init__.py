@@ -74,14 +74,14 @@ class Sandbox:
 
 # Where run() and copy() send things. The glue script sets this before calling a task:
 #   {"kind": "container", "id": "<docker container name>", "commands": "<its commands fifo>"}
-#   {"kind": "vm", "port": <ssh port on 127.0.0.1>, "key": "<private key path>", "reboot": "<url>",
-#    "ssh": "<the worker's ssh>", "scp": "<and scp>", "options": "<what both are given>"}
+#   {"kind": "vm", "reboot": "<url>", "ssh": "<the worker's ssh>", "scp": "<and scp>",
+#    "options": "<what both are given, key and port too>"}
 #   None when the task has no sandbox
 _target: dict | None = None
 
 # This task's files, set by the glue script. None while parsing.
-#   outputs: artifact() copies here, and the worker hands everything here to the boss at the end.
-#   inputs: where get_artifact() and get_artifact_this_run() save what they fetch.
+#   dir: the task's, with outputs/ (artifact() copies there, and the boss gets it all) and inputs/
+#   (where get_artifact() and get_artifact_this_run() save what they fetch).
 #   boss, run: whose artifacts to fetch from where. None outside any run (dispatch).
 _files: dict | None = None
 
@@ -344,10 +344,8 @@ def run(command: str) -> str:
     if sandbox["kind"] == "container":
         code, output = _in_container(sandbox["commands"], command)
     else:
-        key, port = sandbox["key"], str(sandbox["port"])
-        options = sandbox["options"].split()
-        ssh = [sandbox["ssh"], *options, "-i", key, "-p", port, "bt@127.0.0.1"]
-        with subprocess.Popen([*ssh, command], stdout=subprocess.PIPE) as process:
+        ssh = [sandbox["ssh"], *sandbox["options"].split(), "bt@127.0.0.1", command]
+        with subprocess.Popen(ssh, stdout=subprocess.PIPE) as process:
             output = _pump(process.stdout.fileno(), 1) if process.stdout else b""
             code = process.wait()
     if code != 0:
@@ -407,7 +405,7 @@ def tests(*, total: int, failed: int) -> None:
     over every task."""
     if _files is None:
         raise RuntimeError("tests() only works inside a task")
-    Path(_files["tests"]).write_text(json.dumps({"total": total, "failed": failed}))
+    Path(_files["dir"], "tests").write_text(json.dumps({"total": total, "failed": failed}))
 
 
 def copy(local: str | Path, remote: str) -> None:
@@ -421,10 +419,8 @@ def copy(local: str | Path, remote: str) -> None:
 
 
 def _scp(sandbox: dict, source: str | Path, destination: str | Path) -> None:
-    key, port = sandbox["key"], str(sandbox["port"])
     options = sandbox["options"].split()
-    scp = [sandbox["scp"], "-S", sandbox["ssh"], *options, "-i", key, "-P", port]
-    _call([*scp, source, destination])
+    _call([sandbox["scp"], "-S", sandbox["ssh"], *options, source, destination])
 
 
 def reboot() -> None:
@@ -462,7 +458,7 @@ def artifact(path: str | Path, *, name: str) -> None:
         raise ValueError(
             f"artifact {name!r}: names are letters, digits, '.', '-' and '_', not starting with '.'"
         )
-    published = os.path.join(_files["outputs"], name)
+    published = os.path.join(_files["dir"], "outputs", name)
     if os.path.exists(published):
         raise ValueError(f"this task already published an artifact named {name}")
     print(f"$ artifact {path}", flush=True)
@@ -557,7 +553,7 @@ def _fetch(url: str, parts: list[str], announce: str | None) -> Path:
             raise ValueError(
                 f"{part!r} is not a pipeline, run, stage, task or artifact name"
             )
-    path = Path(_files["inputs"] if _files else "", ".".join(parts))
+    path = Path(_files["dir"] if _files else "", "inputs", ".".join(parts))
     if path.is_file():
         return path
     stage, task, name = parts[-3:]
