@@ -287,10 +287,10 @@ pub(super) fn pick_worker(
         let waited_for = back_by(w).is_some_and(|by| now < by);
         w.worker.info.is_none() && (w.worker.problem.is_none() || waited_for)
     };
-    if let Some(url) = named {
+    if let Some(url) = named.map(worker_key) {
         // The pipedef named this worker, or the sandbox is already there. One the boss cannot
         // reach is tried anyway: the task then says what went wrong.
-        return Ok(match workers.get(worker_key(url)) {
+        return Ok(match workers.get(url) {
             Some(w) if connecting(w) => Pick::Busy(format!("{url} is connecting")),
             Some(w) if w.worker.info.is_some() && full(w) => {
                 Pick::Busy(format!("{url} is running as many tasks as it takes"))
@@ -321,8 +321,11 @@ pub(super) fn pick_worker(
         Some(format!("{} ({})", w.worker.url, info.labels.join(", ")))
     };
     let up: Vec<String> = workers.values().filter_map(described).collect();
-    let up = Some(up.join("; ")).filter(|up| !up.is_empty());
-    let up = up.unwrap_or_else(|| "none".into());
+    let up = if up.is_empty() {
+        "none".into()
+    } else {
+        up.join("; ")
+    };
     // A label nobody has is most often a typo, of the pipedef's or of a worker's --label.
     let mut similar = vec![];
     for wanted in labels {

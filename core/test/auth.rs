@@ -47,6 +47,23 @@ fn what_each_route_needs() {
     assert_eq!(needed("POST", "/api/set-role"), Some(Role::Admin));
 }
 
+/// HEAD is a GET without the body, so it needs what that GET needs: no more, no less.
+#[test]
+fn a_head_request_needs_what_its_get_needs() {
+    for path in [
+        "/api/settings",
+        "/api/pipelines",
+        "/api/users",
+        "/artifact/app.deb",
+        "/login",
+    ] {
+        assert_eq!(needed("HEAD", path), needed("GET", path), "{path}");
+    }
+    assert_eq!(needed("HEAD", "/api/settings"), Some(Role::Read));
+    // Anything else that changes the settings is an admin's.
+    assert_eq!(needed("POST", "/api/settings"), Some(Role::Admin));
+}
+
 #[test]
 fn nobody_can_lock_everyone_out() {
     let open = user("logged out", Role::Admin, 0, 0);

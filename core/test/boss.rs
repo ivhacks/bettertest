@@ -516,6 +516,19 @@ fn a_named_worker_url_is_the_one_that_runs() {
     );
 }
 
+/// A pipedef may give a worker's url with a slash after it. It is the same worker, and the boss
+/// calls it at the url it knows, not at `http://pinned//start-task`.
+#[test]
+fn a_named_worker_url_with_a_slash_after_it_is_that_worker() {
+    let up = workers(&[("http://pinned", &["x86"], 0, 1)]);
+    assert_eq!(picked_on(&up, Some("http://pinned/"), &[]), "http://pinned");
+    let up = workers(&[("http://pinned", &["x86"], 1, 1)]);
+    assert_eq!(
+        picked_on(&up, Some("http://pinned//"), &[]),
+        "busy: http://pinned is running as many tasks as it takes"
+    );
+}
+
 #[test]
 fn labels_one_typo_away_are_named() {
     assert_eq!(edit_distance("gpu", "gpu"), 0);
@@ -1902,4 +1915,25 @@ async fn a_live_stream_lets_go_once_the_browser_leaves() {
         };
         timeout(Duration::from_secs(2), gone).await.expect("let go");
     }
+}
+
+/// A run of a pipedef that names its worker with a slash after the url passes on that worker, which
+/// shows on the workers page as the one url, with no second row for the slash.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
+    let url = quick_worker().await;
+    let (boss, pipeline, source) = two_stages_on(&format!("{url}/")).await;
+    // The boss knows the worker by its url without the slash, as enrolling it leaves it.
+    *lock(&boss.workers) = workers(&[(&url, &["x86"], 0, 1)]);
+    let mut events = boss.events.subscribe();
+    let loaded = (source, Ok(pipeline));
+    let headers = HeaderMap::new();
+    let run = begin_run(&boss, &headers, "app", loaded, None, BTreeMap::new()).unwrap();
+    assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    for stage in &kept.stages {
+        assert_eq!(stage.tasks[0].worker.as_deref(), Some(url.as_str()));
+    }
+    let urls: Vec<String> = boss.worker_list().into_iter().map(|w| w.url).collect();
+    assert_eq!(urls, [url]);
 }

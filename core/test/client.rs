@@ -22,6 +22,23 @@ fn events_split_across_chunks() {
     );
 }
 
+/// What the worker's SSE encoder can send besides one-line events: keep-alive comments, a line
+/// broken over several data fields, an event with no name. Data loses one space after its colon,
+/// no more. A keep-alive comes out as a nameless, empty message, which every caller ignores.
+#[test]
+fn events_with_comments_several_data_lines_and_no_name() {
+    let mut decoder = SseDecoder::default();
+    let stream = b":\n\nevent: stdout\ndata: one\ndata:two\ndata:  three\n\ndata: plain\n\n";
+    assert_eq!(
+        decoder.feed(stream),
+        vec![
+            ("message".to_string(), String::new()),
+            ("stdout".to_string(), "one\ntwo\n three".to_string()),
+            ("message".to_string(), "plain".to_string()),
+        ]
+    );
+}
+
 struct Memo {
     lines: Vec<String>,
     wait: bool,

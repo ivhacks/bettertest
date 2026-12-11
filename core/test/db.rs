@@ -316,3 +316,39 @@ fn stages_without_tasks_and_runs_without_stages_read_back_in_place() {
     assert_eq!(db.run(second.id).unwrap(), Some(second));
     assert_eq!(db.runs("app", 1).unwrap(), [third]);
 }
+
+/// Retention dealt with a task, then a resumed run put it back to pending and ran it again. What
+/// it publishes and logs now is new: no page says retention deleted it, and retention deletes the
+/// new log in its time, rather than keeping it forever.
+#[test]
+fn a_task_run_again_is_retention_s_to_deal_with_again() {
+    let mut db = db();
+    let (old, _) = two_tasks(&mut db);
+    let now = START + 31 * DAY;
+    let cutoff = now - 30 * DAY;
+    assert_eq!(db.expire_logs(cutoff, now, 100).unwrap(), 1);
+    db.forget_artifacts(&[old], now).unwrap();
+    assert_eq!(db.deleted(old).unwrap(), (Some(now), Some(now)));
+
+    db.rewind_task(old).unwrap();
+    assert_eq!(db.deleted(old).unwrap(), (None, None));
+    db.start_task(old, "http://worker:7358", now).unwrap();
+    let line = LogLine {
+        stream: LogStream::Stdout,
+        line: "again".into(),
+    };
+    db.append_log(old, std::slice::from_ref(&line)).unwrap();
+    let artifact = Artifact {
+        name: "app.deb".into(),
+        size: 5,
+    };
+    db.add_artifact(old, &artifact).unwrap();
+    db.set_task_state(old, TaskState::Pass, now + 1).unwrap();
+    assert_eq!(db.artifacts(old).unwrap(), [artifact]);
+
+    // A month on, it goes again, with the other task's, which ended on day 20.
+    let later = now + 31 * DAY;
+    assert_eq!(db.expire_logs(later - 30 * DAY, later, 100).unwrap(), 2);
+    assert!(db.log(old).unwrap().is_empty());
+    assert_eq!(db.deleted(old).unwrap(), (Some(later), None));
+}

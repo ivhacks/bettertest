@@ -44,10 +44,10 @@ pub fn needed(method: &str, path: &str) -> Option<Role> {
         "/api/new-certificate",
         "/api/revoke-credential",
     ];
-    if admin.contains(&path) || (path == "/api/settings" && method != "GET") {
+    let read = matches!(method, "GET" | "HEAD");
+    if admin.contains(&path) || (path == "/api/settings" && !read) {
         return Some(Role::Admin);
     }
-    let read = matches!(method, "GET" | "HEAD");
     Some(if read { Role::Read } else { Role::Write })
 }
 

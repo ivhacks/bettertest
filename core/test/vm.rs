@@ -4,7 +4,7 @@
 use super::{
     EMULATED_KERNEL_ARGS, MARKER, Vm, Vms, cmdline_stamp, console_excerpt, ensure_emulated_cmdline,
     extend_linux_cmdline, find_grub, largest_partition_offset, remove_stale_temps, sibling,
-    write_marker,
+    user_data, write_marker,
 };
 use crate::lock;
 use std::{
@@ -737,4 +737,54 @@ async fn overlapping_reboots_never_say_the_vm_is_back_before_it_is() {
     );
     vms.delete("twice").await.unwrap();
     assert!(!dir.exists());
+}
+
+/// cloud-init asks the worker for a vm's user-data and meta-data, on every boot: they are served
+/// for as long as the vm lives, nothing else is, and nothing of a deleted vm is.
+#[tokio::test]
+async fn a_vm_s_cloud_init_config_lives_as_long_as_the_vm() {
+    let vms = Vms::new(7358);
+    let dir = silent_vm(&vms, "configured");
+    let host = "http://10.0.2.2:7358/vm/configured";
+    let config = (
+        user_data("ssh-ed25519 AAAA bt", host),
+        "instance-id: configured\n".into(),
+    );
+    lock(&vms.cloud_init).insert("configured".into(), config);
+
+    let user = vms.cloud_init("configured", "user-data").unwrap();
+    assert!(user.starts_with("#cloud-config\n"), "{user}");
+    assert!(user.contains("      - ssh-ed25519 AAAA bt\n"), "{user}");
+    // The unit that says the vm booted calls back where this worker serves the vm.
+    let ready = format!("r.Request('{host}/ready', method='POST')");
+    assert!(user.contains(&ready), "{user}");
+    let meta = vms.cloud_init("configured", "meta-data");
+    assert_eq!(meta.as_deref(), Some("instance-id: configured\n"));
+    assert_eq!(vms.cloud_init("configured", "vendor-data"), None);
+    assert_eq!(vms.cloud_init("configured", "../key"), None);
+    assert_eq!(vms.cloud_init("unknown", "user-data"), None);
+    assert_eq!(
+        vms.ssh("configured").map(|(_, key)| key),
+        Some(dir.join("key"))
+    );
+
+    vms.delete("configured").await.unwrap();
+    assert_eq!(vms.cloud_init("configured", "user-data"), None);
+    assert_eq!(vms.ssh("configured"), None);
+    assert!(!dir.exists());
+}
+
+/// A vm says it booted once per boot, to whoever waits for that boot. Saying it with nobody
+/// waiting (a boot nobody asked for, or a vm the worker does not know) is answered 404.
+#[tokio::test]
+async fn a_boot_call_back_reaches_only_whoever_waits_for_it() {
+    let vms = Vms::new(0);
+    assert!(!vms.ready("nobody"));
+    let booted = vms.wait_for_boot("booting");
+    assert!(vms.ready("booting"));
+    assert_eq!(booted.await, Ok(()));
+    assert!(!vms.ready("booting"), "that boot was already reported");
+
+    assert_eq!(vms.delete("unknown").await, Err("no vm unknown".into()));
+    assert_eq!(vms.reboot("unknown").await, Err("no vm unknown".into()));
 }
