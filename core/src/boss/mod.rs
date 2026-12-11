@@ -562,7 +562,8 @@ async fn install_sh(
     uri: Uri,
 ) -> Result<Response, Failure> {
     let arch = download_arch(uri.query()).map_err(bad_request)?;
-    let origin = public_origin(boss.tls.is_some(), text_header(&headers, header::HOST));
+    let host = text_header(&headers, header::HOST);
+    let origin = public_origin(boss.tls.is_some(), host);
     let origin = origin.ok_or_else(|| bad_request("need a plain host header"))?;
     let headers = [
         (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
@@ -711,8 +712,9 @@ impl Boss {
         lock(&self.pipedefs).keys().cloned().collect()
     }
 
-    fn pipedef(&self, name: &str) -> Option<Pipedef> {
-        lock(&self.pipedefs).get(name).cloned()
+    fn pipedef(&self, name: &str) -> Result<Pipedef, Failure> {
+        let found = lock(&self.pipedefs).get(name).cloned();
+        found.ok_or_else(|| not_found(format!("pipeline {name}")))
     }
 
     fn repo(&self, index: usize) -> Result<&Repo, Failure> {
@@ -770,7 +772,7 @@ impl Boss {
 
     /// Tells the forge how a run of a pipeline in a repo is doing on its commit.
     async fn report(&self, run: &Run, state: &str, description: &str, link: Option<&str>) {
-        let Some(Pipedef::Repo { repo, .. }) = self.pipedef(&run.pipeline) else {
+        let Ok(Pipedef::Repo { repo, .. }) = self.pipedef(&run.pipeline) else {
             return;
         };
         let (Some(commit), Some(repo)) = (&run.commit, self.repos.get(repo)) else {

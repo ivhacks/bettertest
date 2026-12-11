@@ -237,7 +237,9 @@ impl Vms {
     }
 
     pub async fn delete(&self, id: &str) -> Result<(), String> {
-        let mut vm = (lock(&self.running).remove(id)).ok_or_else(|| format!("no vm {id}"))?;
+        let Some(mut vm) = lock(&self.running).remove(id) else {
+            return Err(format!("no vm {id}"));
+        };
         lock(&self.cloud_init).remove(id);
         lock(&self.waiting).remove(id);
         let _ = vm.qemu.kill().await;
@@ -324,8 +326,8 @@ fn text(e: impl ToString) -> String {
 }
 
 fn console_tail(console: &Path) -> String {
-    let text = console_excerpt(&fs::read_to_string(console).unwrap_or_default());
-    format!("\nlast lines of the vm console:\n{text}")
+    let excerpt = console_excerpt(&fs::read_to_string(console).unwrap_or_default());
+    format!("\nlast lines of the vm console:\n{excerpt}")
 }
 
 /// AppArmor logs one line per profile. On a slow boot those lines are the whole tail, and the

@@ -89,9 +89,10 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
         .ok_or_else(|| format!("{cert_name} names no host"))?;
     // Workers reach the boss by its address, never by DNS, so any name the certificate covers will
     // do: for *.site.example, boss.site.example.
+    let name = first.replace("*.", "boss.");
     Ok(Tls {
         acceptor,
-        name: first.replace("*.", "boss."),
+        name,
         names,
     })
 }
@@ -180,7 +181,8 @@ impl Connected<IncomingStream<'_, PlainListener>> for Peer {
 }
 
 fn fingerprint(certificate: &X509) -> Result<String, ErrorStack> {
-    (certificate.digest(MessageDigest::sha256())).map(|digest| crate::auth::hex(&digest))
+    let digest = certificate.digest(MessageDigest::sha256())?;
+    Ok(crate::auth::hex(&digest))
 }
 
 /// A client certificate for `user`, made fresh: a P-256 key and a self-signed certificate good for

@@ -220,9 +220,20 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         };
         // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all,
         // the task most in need of a look (see style.css).
-        let order = [Fail, Running, Pending, Skipped, Pass].map(Some);
+        let order = [
+            Some(Fail),
+            Some(Running),
+            Some(Pending),
+            Some(Skipped),
+            Some(Pass),
+            None,
+        ];
         let rank = |task| order.iter().position(|s| *s == get(task).map(|t| t.state));
-        let pick = (stage.tasks.iter().enumerate()).min_by_key(|(_, task)| rank(task).unwrap_or(5));
+        let pick = stage
+            .tasks
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, task)| rank(task));
         for (t, task) in stage.tasks.iter().enumerate() {
             let first = if t == 0 { " first" } else { "" };
             let most = pick.filter(|(p, _)| *p == t).map_or("", |_| " most");

@@ -244,7 +244,7 @@ impl Component for UsersPage {
             // Under why not, the way on where logging in could help.
             true => html! {
                 if crate::me().is_some_and(|me| !me.logged_in) {
-                    <button class="primary" onclick={Callback::from(|_| crate::navigate("/login?next=/users"))}>{ "Log In" }</button>
+                    <a href="/login?next=/users">{ "Log In" }</a>
                 }
             },
         };

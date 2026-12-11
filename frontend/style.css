@@ -101,11 +101,15 @@ header .home img {
     height: 30px;
 }
 
-header .context {
+header :is(.context, .actions) {
     display: flex;
-    flex: 1;
     flex-wrap: wrap;
     align-items: center;
+    gap: 10px;
+}
+
+header .context {
+    flex: 1;
     gap: 10px 26px;
     overflow-x: clip;
     overflow-wrap: anywhere;
@@ -120,13 +124,6 @@ header .context > :not(.actions)::before {
 
 header .state {
     margin-left: 10px;
-}
-
-header .actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
 }
 
 header .links {
@@ -515,10 +512,6 @@ main.follow > * {
     color: var(--fail);
 }
 
-.log .bettertest {
-    color: var(--muted);
-}
-
 .add {
     display: flex;
     flex-wrap: wrap;
@@ -629,7 +622,8 @@ input:focus {
 .workers .since,
 .empty,
 .note,
-.menu .me {
+.menu .me,
+.log .bettertest {
     color: var(--muted);
 }
 
@@ -869,6 +863,7 @@ select {
 /* A finger needs 44px to hit what it aims at: on a touch screen, and at a phone's width anyway. */
 @media (pointer: coarse), (max-width: 640px) {
     header a,
+    main > a,
     .tab,
     .artifacts a,
     .results a,
@@ -882,6 +877,7 @@ select {
     }
 
     header a,
+    main > a,
     .tab,
     .artifacts a,
     .results a,

@@ -44,9 +44,7 @@ pub(super) async fn shown_pipeline(
     boss: &Boss,
     name: &str,
 ) -> Result<Result<Pipeline, String>, Failure> {
-    let pipedef = boss
-        .pipedef(name)
-        .ok_or_else(|| not_found(format!("pipeline {name}")))?;
+    let pipedef = boss.pipedef(name)?;
     let stamp = match &pipedef {
         Pipedef::File(path) => {
             (tokio::fs::metadata(path).await.ok()).and_then(|m| Some((m.modified().ok()?, m.len())))
@@ -83,9 +81,7 @@ async fn load_source(
     name: &str,
     commit: Option<&Commit>,
 ) -> Result<Result<String, String>, Failure> {
-    let pipedef = boss
-        .pipedef(name)
-        .ok_or_else(|| not_found(format!("pipeline {name}")))?;
+    let pipedef = boss.pipedef(name)?;
     match &pipedef {
         Pipedef::File(path) => (tokio::fs::read_to_string(path).await.map(Ok))
             .map_err(|e| internal(format!("could not read {}: {e}", path.display()))),
@@ -188,7 +184,7 @@ pub(super) async fn start_run(
     headers: HeaderMap,
 ) -> Result<Json<Run>, Failure> {
     let commit = match boss.pipedef(&name) {
-        Some(Pipedef::Repo { repo, .. }) => {
+        Ok(Pipedef::Repo { repo, .. }) => {
             boss.fetch(repo).await;
             Some(boss.repo(repo)?.head().await.map_err(internal)?)
         }
@@ -437,7 +433,7 @@ pub(super) async fn push_hook(
     let found = repo.pipedefs(&push.after).await.map_err(internal)?;
     for (name, path) in found {
         // Only pipelines this repo owns: another source may have claimed the name.
-        if !matches!(boss.pipedef(&name), Some(Pipedef::Repo { repo, .. }) if repo == index) {
+        if !matches!(boss.pipedef(&name), Ok(Pipedef::Repo { repo, .. }) if repo == index) {
             continue;
         }
         let commit = Commit {
@@ -1162,7 +1158,7 @@ pub(super) async fn get_source(
         .commit
         .ok_or_else(|| not_found(format!("commit: run {id} tests none")))?;
     let pipeline = &run.pipeline;
-    let Some(Pipedef::Repo { repo, .. }) = boss.pipedef(pipeline) else {
+    let Ok(Pipedef::Repo { repo, .. }) = boss.pipedef(pipeline) else {
         return Err(not_found(format!("repo: pipeline {pipeline} is in none")));
     };
     let mut git = boss.repo(repo)?.archive(&commit.sha).map_err(internal)?;

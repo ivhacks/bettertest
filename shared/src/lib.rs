@@ -47,7 +47,7 @@ pub struct Stage {
     pub tasks: Vec<Task>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sandbox {
     // As in Task.
     pub worker: Option<String>,

@@ -69,6 +69,7 @@ pub(super) fn who(
     let db = boss.db();
     let logged_out = db.logged_out().map_err(internal)?;
     let now = now();
+    // Logging in never takes away what logged out may do.
     let me = |name, role: Role| Me {
         name,
         role: role.max(logged_out),

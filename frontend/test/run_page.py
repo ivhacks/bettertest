@@ -1396,7 +1396,7 @@ def users_form_only_for_admins(browser, base):
                     f"{width}px: {shown} form controls or tables under the refusal"
                 )
             # The 12/11 QA found the refusal alone, with no way on.
-            login = page.locator("main button.primary")
+            login = page.locator("main > a")
             box = login.bounding_box() if login.count() == 1 else None
             if not box or login.inner_text() != "Log In" or box["height"] < FINGER - 0.5:
                 failures.append(f"{width}px: no Log In a finger tall under the refusal: {box}")

@@ -131,6 +131,8 @@ impl Component for TaskPage {
                 { top(crumbs, right, &self.notice) }
                 { carried }
                 { artifacts }
+                // column-reverse makes the browser keep the newest lines in view while the user
+                // is at the bottom, and leaves them alone once they scroll up.
                 <main class="follow">{ lines }</main>
             </>
         }

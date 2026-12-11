@@ -137,7 +137,8 @@ impl Db {
                         .tasks
                         .iter()
                         .map(|task| {
-                            match carried.get(&(stage.name.clone(), task.name.clone())) {
+                            let key = (stage.name.clone(), task.name.clone());
+                            match carried.get(&key) {
                                 Some(earlier) => TaskRun {
                                     id: id(),
                                     // A carried task points at the one that really ran.

@@ -79,7 +79,7 @@ impl Boss {
         let db = self.db();
         let text = |e: rusqlite::Error| e.to_string();
         let known =
-            self.pipedef(pipeline).is_some() || !db.runs(pipeline, 1).map_err(text)?.is_empty();
+            self.pipedef(pipeline).is_ok() || !db.runs(pipeline, 1).map_err(text)?.is_empty();
         if !known {
             return Err(format!("{cant}: there is no pipeline named '{pipeline}'."));
         }
@@ -133,7 +133,8 @@ fn artifact_path(name: &str) -> Result<PathBuf, Failure> {
 }
 
 pub(super) async fn get_artifact(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
-    file_response(&artifact_path(&name)?, &name, false).await
+    let path = artifact_path(&name)?;
+    file_response(&path, &name, false).await
 }
 
 // Artifacts tasks published with artifact(). Each task has a directory of its own, so names only
