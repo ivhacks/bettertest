@@ -49,6 +49,9 @@ else:
     # learns it), and passes on its stdout and stderr: a connection to the worker each.
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     os.setpgid(0, 0)
+    # Other tasks' requests come there, and held open it would hide python dying from the worker.
+    os.dup2(nobody, 0)
+    sys.stdin = open(os.devnull)
     payload = json.loads(line)
     os.chdir(payload["files"]["dir"])
     channels = [socket.socket(socket.AF_UNIX) for _ in range(3)]
@@ -62,8 +65,6 @@ else:
     for fd, channel in enumerate(channels):
         os.dup2(nobody if fd == 0 else channel.fileno(), fd)
         channel.close()
-    # What python read ahead of the requests is other tasks'.
-    sys.stdin = open(os.devnull)
     os.chdir("src")
 if broken:
     raise broken

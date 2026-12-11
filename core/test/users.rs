@@ -824,7 +824,11 @@ async fn a_checked_request_reads_the_same_with_many_users() {
             .add_user(&format!("user {i}"), Role::Read)
             .unwrap();
         boss.db()
-            .add_certificate(id, "laptop", &format!("{i:064}"), "2099-01-01")
+            .add_credential(
+                id,
+                "certificate",
+                json!({ "label": "laptop", "fingerprint": format!("{i:064}"), "expires": "2099-01-01" }),
+            )
             .unwrap();
     }
     assert_eq!(statements().await, few);

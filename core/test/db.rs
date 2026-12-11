@@ -277,12 +277,13 @@ fn each_user_comes_with_their_own_certificates_and_passkeys() {
     let db = db();
     let ada = db.add_user("ada", Role::Admin).unwrap();
     let bob = db.add_user("bob", Role::Read).unwrap();
-    db.add_certificate(ada, "ada 1", "aa", "2028-01-01")
+    let cert = |label, fingerprint, expires| serde_json::json!({ "label": label, "fingerprint": fingerprint, "expires": expires });
+    db.add_credential(ada, "certificate", cert("ada 1", "aa", "2028-01-01"))
         .unwrap();
-    db.add_certificate(ada, "ada 2", "ab", "2028-02-01")
+    db.add_credential(ada, "certificate", cert("ada 2", "ab", "2028-02-01"))
         .unwrap();
-    db.add_passkey(bob, "bob 1", "cred", &serde_json::json!({}))
-        .unwrap();
+    let passkey = serde_json::json!({ "label": "bob 1", "credential": "cred", "passkey": {} });
+    db.add_credential(bob, "passkey", passkey).unwrap();
     let users = db.users().unwrap();
     let names: Vec<&str> = users.iter().map(|u| u.name.as_str()).collect();
     assert_eq!(names, ["logged out", "ada", "bob"]);

@@ -139,11 +139,11 @@ pub(super) async fn pipelines_events(
         parsed.push((name.clone(), pipeline.unwrap_or_else(|(_, why)| Err(why))));
     }
     let snapshot = move |db: &Db| {
-        let snapshots = parsed
+        parsed
             .iter()
             .map(|(name, pipeline)| pipeline_snapshot(db, name, &pipelines, pipeline))
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(Some(snapshots))
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map(Some)
     };
     live(boss, &headers, snapshot, |_, event| event.run().is_some())
 }
@@ -195,10 +195,8 @@ pub(super) async fn start_run(
         _ => None,
     };
     let (source, pipeline) = load_pipeline(&boss, &name, commit.as_ref()).await?;
-    let (pipeline, link) = (
-        pipeline.map_err(unprocessable)?,
-        link(&boss, &headers, &name),
-    );
+    let pipeline = pipeline.map_err(unprocessable)?;
+    let link = link(&boss, &headers, &name);
     begin_run(
         &boss,
         &name,
@@ -812,8 +810,8 @@ async fn run_parallel_stage(
         let (r, stage) = (r.clone(), stage.name.clone());
         tasks.spawn(async move { run_in_sandbox(&r, &stage, &name, &sandbox, group, last).await });
     }
-    let carried = stage_run.tasks.iter().filter(|t| t.carried_from.is_some());
-    let mut passed = carried.into_iter().all(|t| t.state == TaskState::Pass);
+    let mut carried = stage_run.tasks.iter().filter(|t| t.carried_from.is_some());
+    let mut passed = carried.all(|t| t.state == TaskState::Pass);
     while let Some(joined) = tasks.join_next().await {
         passed &= matches!(joined, Ok(true));
     }

@@ -1,6 +1,6 @@
 // The workers page: every worker the boss knows, up or down, and what runs on it.
 
-use crate::{act, follow, monotonic, top, view};
+use crate::{act, boss_now, follow, monotonic, top, view};
 use bettertest_shared::*;
 use gloo::timers::callback::Interval;
 use gloo_net::http::Request;
@@ -94,8 +94,7 @@ impl Component for WorkersPage {
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
-        let (boss_then, then) = self.clock;
-        let now = boss_then + (monotonic() - then).max(0.0) as u64;
+        let now = boss_now(self.clock);
         let link = ctx.link();
         let window = self.forgetting.as_ref().map(|url| {
             let cancel = link.callback(|_| WorkersMsg::Cancel);

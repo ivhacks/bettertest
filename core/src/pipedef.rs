@@ -79,9 +79,10 @@ pub async fn ask(
             let Ok(Ask { log: task }) = serde_json::from_str(&line) else {
                 return Ok(Some(line));
             };
-            let mut answer = Value::from(log(task)?).to_string();
-            answer.push('\n');
-            stdin.write_all(answer.as_bytes()).await.map_err(failed)?;
+            stdin
+                .write_all(&self::line(log(task)?))
+                .await
+                .map_err(failed)?;
         }
         Ok::<_, String>(None)
     };

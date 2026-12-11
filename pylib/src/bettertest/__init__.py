@@ -358,16 +358,16 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
     quicker than a docker exec: names a directory beside `commands` holding the command and fifos
     for its stdout, stderr and exit code. Returns the exit code and what it printed on stdout."""
     name = os.urandom(8).hex()
-    here = os.path.join(os.path.dirname(commands), name)
+    here = Path(commands).parent / name
     os.mkdir(here)
     try:
         # Whoever runs the next worker clears out what a killed task left here.
         os.chmod(here, 0o777)
-        Path(here, "command").write_text(command)
+        (here / "command").write_text(command)
         # The container's user is likely another one, and umask would lock it out.
         for fifo in ("out", "err", "exit"):
-            os.mkfifo(os.path.join(here, fifo))
-            os.chmod(os.path.join(here, fifo), 0o666)
+            os.mkfifo(here / fifo)
+            os.chmod(here / fifo, 0o666)
         try:
             # Without O_NONBLOCK, opening it waits forever for a container that is gone.
             fifo = os.open(commands, os.O_WRONLY | os.O_NONBLOCK)
@@ -376,15 +376,15 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         os.write(fifo, f"{name}\n".encode())
         os.close(fifo)
         # In the order the shell opens them, or both sides wait forever.
-        out = os.open(os.path.join(here, "out"), os.O_RDONLY)
-        err = os.open(os.path.join(here, "err"), os.O_RDONLY)
+        out = os.open(here / "out", os.O_RDONLY)
+        err = os.open(here / "err", os.O_RDONLY)
         errors = threading.Thread(target=_pump, args=(err, 2))
         errors.start()
         output = _pump(out, 1)
         errors.join()
         os.close(out)
         os.close(err)
-        return int(Path(here, "exit").read_text()), output
+        return int((here / "exit").read_text()), output
     finally:
         shutil.rmtree(here)
 

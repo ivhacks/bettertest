@@ -500,39 +500,23 @@ impl Db {
         })
     }
 
-    /// Records a client certificate of `user` by its fingerprint: the boss keeps nothing else of it.
-    pub fn add_certificate(
+    /// Records a way `user` logs in of `kind`: a client certificate by its label, fingerprint and
+    /// expiry, as the boss keeps nothing else of it, or a passkey: its label, its id as the browser
+    /// names it (`credential`), and webauthn-rs's record of it (public key and signature counter).
+    pub fn add_credential(
         &self,
         user: i64,
-        label: &str,
-        fingerprint: &str,
-        expires: &str,
+        kind: &str,
+        data: serde_json::Value,
     ) -> rusqlite::Result<usize> {
-        let data =
-            serde_json::json!({ "label": label, "fingerprint": fingerprint, "expires": expires });
-        let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, 'certificate', ?2)";
-        self.conn.execute(sql, (user, data.to_string()))
+        let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, ?2, ?3)";
+        self.conn.execute(sql, (user, kind, data.to_string()))
     }
 
     /// Revokes a client certificate or a passkey: from now on it logs nobody in.
     pub fn revoke_credential(&self, credential: i64) -> rusqlite::Result<usize> {
         let sql = "DELETE FROM credentials WHERE id = ?1 AND kind IN ('certificate', 'passkey')";
         self.conn.execute(sql, [credential])
-    }
-
-    /// Records a passkey of `user`: webauthn-rs's record of it (its credential id, public key and
-    /// signature counter), as JSON, under `credential`, its id as the browser names it.
-    pub fn add_passkey(
-        &self,
-        user: i64,
-        label: &str,
-        credential: &str,
-        passkey: &serde_json::Value,
-    ) -> rusqlite::Result<usize> {
-        let data =
-            serde_json::json!({ "label": label, "credential": credential, "passkey": passkey });
-        let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, 'passkey', ?2)";
-        self.conn.execute(sql, (user, data.to_string()))
     }
 
     /// The passkey with this credential id: its row, whose it is, and webauthn-rs's record of it.

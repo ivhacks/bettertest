@@ -645,6 +645,110 @@ class T(Stage):
     }
 }
 
+/// Two pipelines' tasks started on one worker at once (a push starts every pipeline of the commit
+/// together) must both run: starting the second pipedef's python must not kill the first one's
+/// before it has forked the task it was already given.
+#[tokio::test]
+async fn tasks_of_two_pipedefs_started_at_once_both_run() {
+    let url = worker(2).await;
+    let pipedef = |name: &str| {
+        format!(
+            "import time\nfrom bettertest import Stage, task\n\ntime.sleep(0.5)\n\nclass T(Stage):\n    @task()\n    def {name}():\n        print('{name} ran')\n"
+        )
+    };
+    let start = |pipedef: String, task: &'static str| {
+        let url = url.clone();
+        async move {
+            let client = reqwest::Client::new();
+            let request = client.post(format!("{url}/start-task"));
+            let response = request.multipart(form(&pipedef, task)).send();
+            let mut response = timeout(Duration::from_secs(20), response).await;
+            match response {
+                Err(_) => format!("{task}: no answer in 20s"),
+                Ok(Err(e)) => format!("{task}: {e}"),
+                Ok(Ok(ref mut r)) if !r.status().is_success() => {
+                    format!("{task}: {}", r.status())
+                }
+                Ok(Ok(mut r)) => until_event(&mut r, "exit").await,
+            }
+        }
+    };
+    let (a, b) = tokio::join!(start(pipedef("one"), "one"), start(pipedef("two"), "two"));
+    assert_eq!(events(&a, "stdout"), ["one ran"], "{a}");
+    assert_eq!(events(&b, "stdout"), ["two ran"], "{b}");
+}
+
+/// Two pipelines whose tasks take turns on one worker each keep their python: neither runs its
+/// pipedef's top level again for every task of the other.
+#[tokio::test]
+async fn pipelines_taking_turns_on_a_worker_each_run_their_pipedef_once() {
+    let url = worker(1).await;
+    let ran = workdir::dir("pipedef-runs")
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    let pipedef = |name: &str| {
+        format!(
+            "from bettertest import Stage, task\n\nwith open({ran:?}, 'a') as f:\n    f.write('{name}\\n')\n\nclass T(Stage):\n    @task()\n    def go():\n        print('{name}')\n"
+        )
+    };
+    let run = Uuid::new_v4().to_string();
+    for name in ["a", "b", "a", "b", "a"] {
+        let form = form(&pipedef(name), "go")
+            .text("pipeline", name)
+            .text("run", run.clone());
+        let request = reqwest::Client::new().post(format!("{url}/start-task"));
+        let mut response = request.multipart(form).send().await.unwrap();
+        let log = until_event(&mut response, "exit").await;
+        assert_eq!(events(&log, "stdout"), [name], "{log}");
+    }
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "a\nb\n");
+    fs::remove_file(&ran).unwrap();
+}
+
+/// A python that died (the OOM killer, a pkill) is started again for the next task, rather than
+/// failing it, even while a task it forked still runs.
+#[tokio::test]
+async fn a_task_runs_though_the_python_of_its_pipedef_was_killed() {
+    let url = worker(2).await;
+    let pipedef = "
+import os, time
+from bettertest import Stage, task
+
+PYTHON = os.getpid()
+
+class T(Stage):
+    @task()
+    def pid():
+        print(PYTHON)
+
+    @task()
+    def wait():
+        print(PYTHON)
+        time.sleep(60)
+";
+    let request = reqwest::Client::new().post(format!("{url}/start-task"));
+    let mut waiting = request
+        .multipart(form(pipedef, "wait"))
+        .send()
+        .await
+        .unwrap();
+    let log = until_event(&mut waiting, "stdout").await;
+    let [python] = &events(&log, "stdout")[..] else {
+        panic!("{log}");
+    };
+    Command::new("kill")
+        .args(["-KILL", python])
+        .status()
+        .await
+        .unwrap();
+    until_gone(python).await;
+    let log = said(&url, pipedef, "pid").await;
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    let pid = events(&log, "stdout");
+    assert_eq!(pid.len(), 1, "{log}");
+    assert_ne!(pid, [python.clone()], "{log}");
+}
+
 /// What a pipedef's top level raises on the worker, each of its tasks raises, with the traceback.
 #[tokio::test]
 async fn every_task_of_a_pipedef_whose_top_level_raises_fails_saying_why() {

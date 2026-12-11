@@ -22,13 +22,13 @@ use axum::{
 use bettertest_shared::{Arch, WorkerInfo, valid_artifact_name};
 use serde::{Deserialize, Serialize};
 use std::{
-    convert::Infallible, error::Error, fs, io, net::SocketAddr, path::PathBuf, process::Stdio,
-    sync::Arc,
+    collections::HashMap, convert::Infallible, error::Error, fs, io, net::SocketAddr,
+    path::PathBuf, process::Stdio, sync::Arc,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
     net::{TcpListener, UnixListener},
-    process::{Child, Command},
+    process::{ChildStdin, Command},
     signal::unix::{SignalKind, signal},
     spawn,
     sync::{Mutex, Semaphore, mpsc, watch},
@@ -136,8 +136,9 @@ impl Drop for TaskFiles {
 struct Shared {
     vms: Arc<vm::Vms>,
     slots: Arc<Semaphore>,
-    /// The pipedef of the last task, and the python that forks its tasks (see glue.py).
-    forks: Arc<Mutex<Option<(String, Child)>>>,
+    /// Per pipeline, the pipedef of its last task, and the stdin of the python that forks its
+    /// tasks (see glue.py).
+    forks: Arc<Mutex<HashMap<Option<String>, (String, ChildStdin)>>>,
     /// True once the worker is stopping and its tasks have to end.
     quit: watch::Receiver<bool>,
 }
@@ -352,15 +353,10 @@ pub async fn output(command: &mut Command) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// FNV-1a. A stable name for a cached download, derived from its URL. The pipedef names the source;
-/// this cache is the worker's, and a later change at the same URL is not fetched again.
+/// A stable name for a cached download, derived from its URL. The pipedef names the source; this
+/// cache is the worker's, and a later change at the same URL is not fetched again.
 pub fn cache_key(url: &str) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in url.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
+    crate::auth::hex(&openssl::sha::sha256(url.as_bytes()))
 }
 
 /// Makes the `docker save` tarball at `url` available as a local image, downloading it only the
@@ -559,7 +555,7 @@ async fn start_task(
     }
 
     let listener = UnixListener::bind(files.dir.join("s")).map_err(internal)?;
-    let mut payload = line(serde_json::json!({
+    let payload = line(serde_json::json!({
         "target": target,
         "files": {
             "dir": files.dir,
@@ -571,22 +567,34 @@ async fn start_task(
         },
         "task": [stage, task],
     }));
+    // The python of the pipeline's last task forks this one, if it ran this pipedef. Another's
+    // stdin closes, and it forks what it was given, then exits.
     let mut forks = shared.forks.lock().await;
-    if forks.as_ref().is_none_or(|(source, _)| *source != pipedef) {
-        payload = [line(pipedef::LIBRARY), line(pipedef.as_str()), payload].concat();
-        *forks = Some((pipedef, pipedef::glue("start").map_err(internal)?));
-    }
-    if let Some((
-        _,
-        Child {
-            stdin: Some(stdin), ..
-        },
-    )) = forks.as_mut()
-        && let Err(e) = stdin.write_all(&payload).await
+    let mut stdin = (forks.remove(&req.pipeline))
+        .filter(|(source, _)| *source == pipedef)
+        .map(|(_, stdin)| stdin);
+    if let Some(old) = &mut stdin
+        && old.write_all(&payload).await.is_err()
     {
-        *forks = None;
-        return Err(internal(format!("python3 stopped: {e}")));
+        stdin = None; // It died (OOM, a pkill).
     }
+    let stdin = match stdin {
+        Some(stdin) => stdin,
+        None => {
+            let mut python = pipedef::glue("start").map_err(internal)?;
+            let mut stdin = python
+                .stdin
+                .take()
+                .ok_or_else(|| internal("python3 has no stdin"))?;
+            // Rather than killed when dropped.
+            spawn(async move { python.wait().await });
+            let payload = [line(pipedef::LIBRARY), line(pipedef.as_str()), payload].concat();
+            (stdin.write_all(&payload).await)
+                .map_err(|e| internal(format!("python3 stopped: {e}")))?;
+            stdin
+        }
+    };
+    forks.insert(req.pipeline.clone(), (pipedef, stdin));
     drop(forks);
     // A pipedef whose top level never ends gets as long as parsing would.
     let accept = async {
@@ -665,16 +673,14 @@ async fn start_task(
 /// The boss a task of a run fetches its commit and artifacts from, which called from `address`.
 /// None for a task of no run: dispatch is not a boss.
 fn boss_url(req: &StartTask, address: SocketAddr) -> Result<Option<String>, Failure> {
-    Ok(match (&req.pipeline, &req.run, &req.boss_name) {
-        (Some(_), Some(run), None) if Uuid::parse_str(run).is_ok() => {
-            Some(format!("http://{address}"))
-        }
+    let run = req.run.as_deref().map(Uuid::parse_str);
+    Ok(match (&req.pipeline, run, &req.boss_name) {
+        (Some(_), Some(Ok(_)), None) => Some(format!("http://{address}")),
         // Over HTTPS, the certificate is for a name the boss may have no DNS record for. The task
         // connects to the address the boss called from, and checks the certificate against the name.
         // Nothing in the name that could turn the url into another one.
-        (Some(_), Some(run), Some(name))
-            if Uuid::parse_str(run).is_ok()
-                && !name.is_empty()
+        (Some(_), Some(Ok(_)), Some(name))
+            if !name.is_empty()
                 && name
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.')) =>

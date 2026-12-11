@@ -1,6 +1,6 @@
 // The task page: one task of one run, its live log, artifacts and restart buttons.
 
-use crate::{PageProps, cancel_run, follow, load, monotonic, top, view};
+use crate::{PageProps, boss_now, cancel_run, follow, load, monotonic, top, view};
 use bettertest_shared::*;
 use gloo::timers::callback::Interval;
 use gloo_net::http::Request;
@@ -95,9 +95,7 @@ impl Component for TaskPage {
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
-        let (boss_then, then) = self.clock;
-        // Whole milliseconds are plenty, and a clock that ran backwards counts as standing still.
-        let now = boss_then + (monotonic() - then).max(0.0) as u64;
+        let now = boss_now(self.clock);
         let (crumbs, right, carried, artifacts, lines) = match &self.snapshot {
             Some(snapshot) => {
                 let cancel = cancel_run(ctx.link().callback(TaskMsg::Notice));

@@ -333,7 +333,7 @@ async fn start_task(
                 "exit" => {
                     break 'stream data
                         .parse()
-                        .map_err(|_| StartError::Failed(format!("bad exit code {data:?}")));
+                        .map_err(|_| format!("bad exit code {data:?}").into());
                 }
                 _ => {}
             }
