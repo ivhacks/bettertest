@@ -19,12 +19,14 @@ pub fn http() -> reqwest::Result<Client> {
         .build()
 }
 
-/// The sandbox a task's commands go to, as `start-task` names it. The worker hands out the ids.
+/// The sandbox a task's commands go to, if any.
+pub type Target = Option<Sandboxed>;
+
+/// A started sandbox: `container` or `vm`, and the id the worker handed out.
 #[derive(Clone)]
-pub enum Target {
-    None,
-    Container(String),
-    Vm(String),
+pub struct Sandboxed {
+    kind: &'static str,
+    id: String,
 }
 
 /// What a task hands back to whoever started it, and what it asks them for.
@@ -135,11 +137,12 @@ pub async fn start_sandbox(
     log: &mut impl FnMut(LogStream, String),
     mut cancelled: Option<watch::Receiver<Option<String>>>,
 ) -> Result<Target, String> {
-    let (kind, image, target): (_, _, fn(String) -> Target) = match (&sandbox.image, &sandbox.vm) {
-        (Some(image), _) => ("container", image, Target::Container),
-        (None, Some(image)) => ("vm", image, Target::Vm),
-        (None, None) => return Ok(Target::None),
+    let (kind, image) = match (&sandbox.image, &sandbox.vm) {
+        (Some(image), _) => ("container", image),
+        (None, Some(image)) => ("vm", image),
+        (None, None) => return Ok(None),
     };
+    let target = |id| Some(Sandboxed { kind, id });
     log(LogStream::Bettertest, format!("starting {kind} {image}"));
     let url = format!("{worker}/start-{kind}");
     let (image, arch) = (image.clone(), sandbox.arch);
@@ -168,11 +171,10 @@ pub async fn start_sandbox(
 }
 
 pub async fn stop_sandbox(http: &Client, worker: &str, target: &Target) -> Result<(), String> {
-    let url = match target {
-        Target::None => return Ok(()),
-        Target::Container(id) => format!("{worker}/container/{id}"),
-        Target::Vm(id) => format!("{worker}/vm/{id}"),
+    let Some(Sandboxed { kind, id }) = target else {
+        return Ok(());
     };
+    let url = format!("{worker}/{kind}/{id}");
     check(&url, http.delete(&url).send().await).await.map(drop)
 }
 
@@ -248,10 +250,8 @@ async fn start_task(
         .text("pipedef", pipedef.to_string())
         .text("stage", stage.to_string())
         .text("task", task.name.clone());
-    match target {
-        Target::None => {}
-        Target::Container(id) => form = form.text("target", format!("container:{id}")),
-        Target::Vm(id) => form = form.text("target", format!("vm:{id}")),
+    if let Some(Sandboxed { kind, id }) = target {
+        form = form.text("target", format!("{kind}:{id}"));
     }
     if let Some(boss) = io.boss() {
         form = form

@@ -56,14 +56,12 @@
         return match ? decode(match[1]) : "";
       }
       var parts = location.pathname.split("/").filter(Boolean);
-      var kind = "other", name = "";
-      if (!parts.length) { kind = "pipeline"; name = canonical(); }
-      else if (parts[0] === "pipeline" && parts.length === 2) { kind = "pipeline"; name = decode(parts[1]); }
-      else if (parts[0] === "task" && parts.length === 2) kind = "task";
-      else if (parts.length === 1 && ["workers", "settings", "users", "login"].indexOf(parts[0]) >= 0) kind = parts[0];
+      var path = parts.join("/"), name = null;
+      if (!parts.length) name = canonical();
+      else if (parts[0] === "pipeline" && parts.length === 2) name = decode(parts[1]);
       var context = document.getElementById("frame-context");
       var main = document.getElementById("frame-main");
-      if (kind === "pipeline") {
+      if (name !== null) {
         if (location.search) context.remove();
         if (name) {
           var tabs = document.createElement("nav");
@@ -77,9 +75,9 @@
         }
       } else {
         context.remove();
-        if (kind === "login") {
+        if (path === "login") {
           main.innerHTML = '<form class="login" onsubmit="return false"><input type="text" placeholder="name" autocomplete="username"><input type="password" placeholder="password" autocomplete="current-password"><button class="primary" type="button">Log In</button><button type="button">Log In With Passkey</button></form>';
-        } else if (kind === "other") {
+        } else if (!/^(task\/[^/]+|workers|settings|users)$/.test(path)) {
           main.firstChild.textContent = "Not found";
         }
       }

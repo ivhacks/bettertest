@@ -164,7 +164,8 @@ fn status_refuses_a_sha_git_could_read_as_an_option() {
         "running",
         None,
     )
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert!(err.contains("not a commit id"), "{err}");
 }
 

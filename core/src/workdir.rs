@@ -41,14 +41,6 @@ pub fn new_shared_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Like `new_shared_file`, but an existing file is fine and left alone.
-pub fn shared_file(path: &Path) -> io::Result<()> {
-    match new_shared_file(path) {
-        Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
-        _ => Ok(()),
-    }
-}
-
 /// A file removed when this is dropped: a temporary one goes, whatever happens before then.
 pub struct RemoveOnDrop(pub PathBuf);
 

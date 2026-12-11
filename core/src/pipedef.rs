@@ -9,8 +9,8 @@ use tokio::{
 use uuid::Uuid;
 
 // The python half of bettertest travels inside the binary. Nothing is installed on any machine.
-pub const LIBRARY: &str = include_str!("../../pylib/src/bettertest/__init__.py");
-pub const GLUE: &str = include_str!("../scripts/glue.py");
+const LIBRARY: &str = include_str!("../../pylib/src/bettertest/__init__.py");
+const GLUE: &str = include_str!("../scripts/glue.py");
 
 /// The first line glue.py reads from stdin.
 pub fn library_line() -> Vec<u8> {

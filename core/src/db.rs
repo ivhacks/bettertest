@@ -1,7 +1,7 @@
 use crate::workdir;
 use bettertest_shared::*;
 use rusqlite::{Connection, OptionalExtension, Row, types::Type};
-use std::{collections::BTreeMap, error::Error};
+use std::{collections::BTreeMap, error::Error, io::ErrorKind};
 use uuid::Uuid;
 
 /// The schema of a new db. Until bettertest is released, a db that has another one is deleted, not
@@ -15,8 +15,12 @@ pub struct Db {
 pub fn open() -> Result<Db, Box<dyn Error>> {
     let path = workdir::dir("")?.join("bettertest.db");
     // sqlite gives the -wal and -shm files the same permissions as the db file, so making this
-    // one 0666 lets every user write all three.
-    workdir::shared_file(&path)?;
+    // one 0666 lets every user write all three. One that exists already is left alone.
+    if let Err(e) = workdir::new_shared_file(&path)
+        && e.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
+    }
     let conn = Connection::open(&path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // In WAL mode NORMAL never corrupts the db. A power cut can only lose the newest commits.
@@ -257,17 +261,12 @@ impl Db {
     }
 
     /// Runs of `pipeline` whose id, without dashes, starts with `prefix` (lowercase hex digits).
-    /// At most `limit`, newest first.
-    pub fn runs_by_prefix(
-        &self,
-        pipeline: &str,
-        prefix: &str,
-        limit: i64,
-    ) -> rusqlite::Result<Vec<Uuid>> {
+    /// At most 10, newest first.
+    pub fn runs_by_prefix(&self, pipeline: &str, prefix: &str) -> rusqlite::Result<Vec<Uuid>> {
         let sql =
             "SELECT id FROM pl_runs WHERE pipeline = ?1 AND replace(id, '-', '') LIKE ?2 || '%'
-             ORDER BY rowid DESC LIMIT ?3";
-        self.all(sql, (pipeline, prefix, limit), |row| text(row, 0, uuid))
+             ORDER BY rowid DESC LIMIT 10";
+        self.all(sql, (pipeline, prefix), |row| text(row, 0, uuid))
     }
 
     pub fn add_artifact(&self, task: Uuid, artifact: &Artifact) -> rusqlite::Result<usize> {

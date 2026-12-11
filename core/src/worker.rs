@@ -72,6 +72,7 @@ pub struct Started {
 }
 
 /// The fields of a `start-task` form.
+#[derive(Default)]
 struct StartTask {
     pipedef: String,
     stage: String,
@@ -172,7 +173,13 @@ pub async fn entry(
         eprintln!("could not remove leftover vms: {e}");
     }
     for name in ["tasks", "containers"] {
-        if let Err(e) = remove_leftovers(name) {
+        let empty = || -> io::Result<()> {
+            for entry in fs::read_dir(workdir::dir(name)?)? {
+                fs::remove_dir_all(entry?.path())?;
+            }
+            Ok(())
+        };
+        if let Err(e) = empty() {
             eprintln!("could not remove leftover {name}: {e}");
         }
     }
@@ -389,26 +396,6 @@ async fn load_image(url: &str) -> Result<String, Failure> {
     Ok(name)
 }
 
-/// Unpacks the tarball at `url` into `dir`, fetched with the task's `token` when it has one.
-async fn check_out(
-    http: &reqwest::Client,
-    url: &str,
-    token: Option<&str>,
-    dir: &std::path::Path,
-) -> Result<(), String> {
-    let mut request = http.get(url);
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    let response = client::check(url, request.send().await).await?;
-    let mut tar = Command::new("tar");
-    tar.args(["-x", "-C"]).arg(dir);
-    feed(response, url, &mut tar)
-        .await
-        .map(drop)
-        .map_err(|e| format!("could not unpack {url}: {e}"))
-}
-
 /// Streams the body of `response`, from `url`, into `command` and waits for it to end. Ok is what it
 /// printed; Err is its complaint, or what else went wrong.
 async fn feed(
@@ -486,19 +473,10 @@ async fn vm_ready(State(Shared { vms, .. }): State<Shared>, Path(id): Path<Strin
     }
 }
 
-/// Empties `/var/tmp/bettertest/<name>`.
-fn remove_leftovers(name: &str) -> io::Result<()> {
-    for entry in fs::read_dir(workdir::dir(name)?)? {
-        fs::remove_dir_all(entry?.path())?;
-    }
-    Ok(())
-}
-
 async fn read_start_task(mut form: Multipart) -> Result<StartTask, Failure> {
     let bad = |e: MultipartError| bad_request(e.body_text());
-    let (mut pipedef, mut stage, mut task, mut target) = (None, None, None, None);
-    let (mut pipeline, mut run, mut commit) = (None, None, None);
-    let (mut boss_token, mut boss_name, mut boss_port) = (None, None, None);
+    let (mut pipedef, mut stage, mut task) = (None, None, None);
+    let mut req = StartTask::default();
     while let Some(field) = form.next_field().await.map_err(bad)? {
         let name = field.name().unwrap_or_default().to_string();
         let text = field.text().await.map_err(bad)?;
@@ -506,14 +484,14 @@ async fn read_start_task(mut form: Multipart) -> Result<StartTask, Failure> {
             "pipedef" => pipedef = Some(text),
             "stage" => stage = Some(text),
             "task" => task = Some(text),
-            "target" => target = Some(text),
-            "pipeline" => pipeline = Some(text),
-            "run" => run = Some(text),
-            "commit" => commit = Some(text),
-            "boss_token" => boss_token = Some(text),
-            "boss_name" => boss_name = Some(text),
+            "target" => req.target = Some(text),
+            "pipeline" => req.pipeline = Some(text),
+            "run" => req.run = Some(text),
+            "commit" => req.commit = Some(text),
+            "boss_token" => req.boss_token = Some(text),
+            "boss_name" => req.boss_name = Some(text),
             "boss_port" => match text.parse::<u16>() {
-                Ok(port) if port != 0 => boss_port = Some(port),
+                Ok(port) if port != 0 => req.boss_port = Some(port),
                 _ => return Err(bad_request(format!("bad boss_port {text:?}"))),
             },
             _ => return Err(bad_request(format!("unknown field {name:?}"))),
@@ -524,13 +502,7 @@ async fn read_start_task(mut form: Multipart) -> Result<StartTask, Failure> {
         pipedef: pipedef.ok_or_else(|| missing("pipedef"))?,
         stage: stage.ok_or_else(|| missing("stage"))?,
         task: task.ok_or_else(|| missing("task"))?,
-        target,
-        pipeline,
-        run,
-        commit,
-        boss_token,
-        boss_name,
-        boss_port,
+        ..req
     })
 }
 
@@ -570,10 +542,18 @@ async fn start_task(
         }
         let http = http.build().map_err(internal)?;
         let url = format!("{boss}/api/run/{run}/source.tar");
-        let token = req.boss_token.as_deref();
-        check_out(&http, &url, token, &src)
+        let mut request = http.get(&url);
+        if let Some(token) = &req.boss_token {
+            request = request.bearer_auth(token);
+        }
+        let response = client::check(&url, request.send().await)
             .await
             .map_err(internal)?;
+        let mut tar = Command::new("tar");
+        tar.args(["-x", "-C"]).arg(&src);
+        feed(response, &url, &mut tar)
+            .await
+            .map_err(|e| internal(format!("could not unpack {url}: {e}")))?;
     }
 
     let ready = lock(&shared.ready).pop();
@@ -605,7 +585,6 @@ async fn start_task(
         "boss_token": req.boss_token,
         // Where the boss is, when its url names a host DNS may not know (HTTPS).
         "boss_address": req.boss_name.as_ref().map(|_| address.to_string()),
-        "pipeline": req.pipeline,
         "run": req.run,
     });
     let task = Some((req.stage.as_str(), req.task.as_str()));
@@ -716,7 +695,14 @@ fn boss_url(req: &StartTask, address: SocketAddr) -> Result<Option<String>, Fail
         }
         // Over HTTPS, the certificate is for a name the boss may have no DNS record for. The task
         // connects to the address the boss called from, and checks the certificate against the name.
-        (Some(_), Some(run), Some(name)) if Uuid::parse_str(run).is_ok() && valid_host(name) => {
+        // Nothing in the name that could turn the url into another one.
+        (Some(_), Some(run), Some(name))
+            if Uuid::parse_str(run).is_ok()
+                && !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.')) =>
+        {
             Some(format!("https://{name}:{}", address.port()))
         }
         (None, None, None) => None,
@@ -738,12 +724,6 @@ impl Drop for ProcessGroup {
             .stderr(Stdio::null())
             .spawn();
     }
-}
-
-/// A host name, as a certificate names it: nothing that could turn a url into another one.
-fn valid_host(name: &str) -> bool {
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.');
-    !name.is_empty() && name.chars().all(plain)
 }
 
 async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response, Failure> {

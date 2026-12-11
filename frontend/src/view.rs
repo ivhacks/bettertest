@@ -168,7 +168,8 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
                     <th style={tasks.height()}></th>
                     { for pipeline.stages.iter().enumerate().flat_map(|(s, stage)| {
                         stage.tasks.iter().enumerate().map(move |(t, task)| html! {
-                            <th class={classes!("task", cell_classes(layout, s, t))} style={tasks.height()}>
+                            // `first` opens a stage, after the wider gap between stages; `dense` packs its tasks.
+                            <th class={classes!("task", (t == 0).then_some("first"), (layout.dense.get(s) == Some(&true)).then_some("dense"))} style={tasks.height()}>
                                 <span style={tasks.rotate()}>{ &task.name }</span>
                             </th>
                         })
@@ -194,12 +195,6 @@ impl Tilt {
     fn rotate(&self) -> Option<String> {
         (self.angle > 0.0).then(|| format!("transform: rotate(-{:.2}deg)", self.angle))
     }
-}
-
-/// `first` opens a stage, after the wider gap between stages; `dense` packs a stage's tasks.
-fn cell_classes(layout: &GridLayout, stage: usize, task: usize) -> Classes {
-    let dense = layout.dense.get(stage) == Some(&true);
-    classes!((task == 0).then_some("first"), dense.then_some("dense"))
 }
 
 /// The cells of one run's row of the grid, as HTML for the row's innerHTML. A row is the run's id,
@@ -595,7 +590,7 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                 </span>
             })
             .collect();
-            html! { <td class="certs" data-label={label}>if listed.is_empty() { { "-" } }{ for listed }</td> }
+            html! { <td data-label={label}>if listed.is_empty() { { "-" } }{ for listed }</td> }
         };
     html! {
         <table class="users">
@@ -627,7 +622,7 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                         </>
                     });
                     html! {
-                        <tr class={classes!((u.id == 0).then_some("builtin"))}>
+                        <tr>
                             <td class="name">{ &u.name }</td>
                             <td data-label="role">
                                 <select {onchange}>
@@ -747,7 +742,7 @@ fn worker_row(worker: &Worker, now: u64, forget: &Callback<String>) -> Html {
                 <td data-label="arch">{ info.arch.as_str() }</td>
                 <td data-label="labels">{ info.labels.join(", ") }</td>
                 <td data-label="version">{ &info.version }</td>
-                <td class="busy" data-label="busy">{ format!("{}/{}", worker.tasks.len(), info.capacity) }</td>
+                <td data-label="busy">{ format!("{}/{}", worker.tasks.len(), info.capacity) }</td>
             </>
         },
         None => {

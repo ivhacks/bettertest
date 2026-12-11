@@ -190,7 +190,6 @@ impl Repo {
 
 /// One commit-status post: where, and the JSON body. `github` selects GitHub's auth and response
 /// shape. The url has no credentials.
-#[derive(Debug)]
 struct StatusCall {
     url: Url,
     body: serde_json::Value,

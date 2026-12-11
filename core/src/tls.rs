@@ -115,21 +115,20 @@ pub fn listen(mut listener: TcpListener, tls: &Tls) -> io::Result<HttpsListener>
             crate::no_delay(&mut stream);
             let (acceptor, tx) = (acceptor.clone(), tx.clone());
             spawn(async move {
-                if let Ok(Some(stream)) = timeout(PATIENCE, handshake(stream, &acceptor)).await {
+                // None for a client that could not shake hands (plain HTTP, say).
+                let handshake = async {
+                    let mut tls =
+                        SslStream::new(Ssl::new(acceptor.context()).ok()?, stream).ok()?;
+                    Pin::new(&mut tls).accept().await.ok()?;
+                    Some(tls)
+                };
+                if let Ok(Some(stream)) = timeout(PATIENCE, handshake).await {
                     let _ = tx.send((stream, addr)).await;
                 }
             });
         }
     });
     Ok(HttpsListener { rx, local })
-}
-
-/// The TLS stream once a client has shaken hands, or None for one that could not (plain HTTP, say).
-async fn handshake(stream: TcpStream, acceptor: &SslAcceptor) -> Option<SslStream<TcpStream>> {
-    let ssl = Ssl::new(acceptor.context()).ok()?;
-    let mut tls = SslStream::new(ssl, stream).ok()?;
-    Pin::new(&mut tls).accept().await.ok()?;
-    Some(tls)
 }
 
 /// The client certificate a connection presented, by its SHA-256 fingerprint (hex), if any. Every

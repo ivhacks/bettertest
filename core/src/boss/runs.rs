@@ -421,11 +421,10 @@ pub(super) async fn push_hook(
         return Ok(Json(vec![]));
     }
     let pushed = &push.repository.full_name;
-    let same = |r: &Repo| r.full_name.eq_ignore_ascii_case(pushed);
-    let index = boss.repos.iter().position(same);
-    let index = index.ok_or_else(|| not_found(format!("repo {pushed}")))?;
+    let same = |(_, r): &(usize, &Repo)| r.full_name.eq_ignore_ascii_case(pushed);
+    let found = boss.repos.iter().enumerate().find(same);
+    let (index, repo) = found.ok_or_else(|| not_found(format!("repo {pushed}")))?;
     boss.fetch(index).await;
-    let repo = boss.repo(index)?;
 
     let mut runs = vec![];
     let found = repo.pipedefs(&push.after).await.map_err(internal)?;
