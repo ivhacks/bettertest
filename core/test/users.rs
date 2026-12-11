@@ -855,3 +855,43 @@ async fn a_session_in_use_keeps_its_cookie_in_the_browser_too() {
     let forged = anyone.with_cookie(&format!("bettertest_session={}", "0".repeat(64)));
     assert_eq!(forged.get("/api/me").await.cookie, None);
 }
+
+/// On a boss that lets logged out read, the router and guard together: HEAD reads what GET reads
+/// (curl -I, link checkers), changing the settings still takes an admin, and an admin's route
+/// typed with a slash after it is only sent to the route without, which then refuses.
+#[tokio::test]
+async fn reading_is_reading_whatever_the_method_or_slash() {
+    let (boss, url) = served().await;
+    boss.db().set_role(0, Role::Read).unwrap();
+    let anyone = Caller::anyone(&url);
+    let head = anyone
+        .call(reqwest::Method::HEAD, "/api/settings", None)
+        .await;
+    assert_eq!((head.status, head.body.as_str()), (StatusCode::OK, ""));
+    let get = anyone.get("/api/settings").await;
+    assert_eq!(get.status, StatusCode::OK, "{}", get.body);
+    let put = anyone
+        .call(
+            reqwest::Method::PUT,
+            "/api/settings",
+            Some(json!({"artifact_days": 1, "log_days": null})),
+        )
+        .await;
+    assert_eq!(put.status, StatusCode::UNAUTHORIZED, "{}", put.body);
+    assert_eq!(boss.db().settings().unwrap(), Settings::default());
+
+    let stay = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let slashed = stay.get(format!("{url}/api/users/")).send().await.unwrap();
+    assert_eq!(slashed.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(slashed.headers()[header::LOCATION], "/api/users");
+    assert_eq!(slashed.text().await.unwrap(), "");
+    let users = anyone.get("/api/users").await;
+    let why = "log in to do this: it needs admin access";
+    assert_eq!(
+        (users.status, users.body.as_str()),
+        (StatusCode::UNAUTHORIZED, why)
+    );
+}

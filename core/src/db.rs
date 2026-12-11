@@ -737,8 +737,8 @@ impl Db {
         tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [&task])?;
         tx.execute(
             "UPDATE task_runs SET state = 'pending', worker = NULL, started_at = NULL,
-             ended_at = NULL, carried_from = NULL, tests = NULL, tests_failed = NULL
-             WHERE id = ?1",
+             ended_at = NULL, carried_from = NULL, tests = NULL, tests_failed = NULL,
+             log_deleted_at = NULL, artifacts_deleted_at = NULL WHERE id = ?1",
             [&task],
         )?;
         tx.commit()

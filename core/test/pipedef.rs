@@ -395,3 +395,77 @@ fn a_pipedef_that_hangs_at_its_top_level_fails_to_parse_in_time() {
     assert_eq!(err, "parse took over 60s");
     assert!(started.elapsed() >= std::time::Duration::from_secs(60));
 }
+
+/// Each mistake a pipedef can make about where its tasks run is refused at parse, saying what is
+/// wrong, rather than a run finding out.
+#[test]
+fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
+    let head = "from bettertest import Labels, Sandbox, Stage, task\n\n\
+                class Label(Labels):\n    x86 = \"x86\"\n\n";
+    let cases = [
+        (
+            "class S(Stage):\n    @task(worker=\"http://w\", labels=[Label.x86])\n    def t():\n        pass\n",
+            "a task names its worker or picks one by labels, not both",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], image=\"debian\", vm=\"http://d.qcow2\")\n    def t():\n        pass\n",
+            "a task gets an image or a vm, not both",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], arch=\"aarch64\")\n    def t():\n        pass\n",
+            "arch is the architecture of a vm: give the task a vm too",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], timeout=0)\n    def t():\n        pass\n",
+            "timeout is a number of seconds above 0, not 0",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], timeout=True)\n    def t():\n        pass\n",
+            "timeout is a number of seconds above 0, not True",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[\"x86\"])\n    def t():\n        pass\n",
+            "S.t: labels are members of the pipedef's Labels class, like Label.arm, not 'x86'",
+        ),
+        (
+            "class S(Stage):\n    labels = (Label.x86,)\n    parallel = True\n\n    @task()\n    def t():\n        pass\n",
+            "stage S sets parallel, which is for tasks that share the stage's sandbox",
+        ),
+        (
+            "class S(Stage):\n    image = \"debian\"\n\n    @task()\n    def t():\n        pass\n",
+            "stage S has a sandbox, so it needs a worker or labels",
+        ),
+        (
+            "class S(Stage):\n    labels = (Label.x86,)\n    image = \"debian\"\n\n    @task(timeout=5, image=\"fedora\")\n    def t():\n        pass\n",
+            "S.t runs in its stage's sandbox: use @task()",
+        ),
+        (
+            "BOX = Sandbox(labels=[Label.x86])\n",
+            "a Sandbox is an image or a vm: give it one of them",
+        ),
+        (
+            "BOX = Sandbox(image=\"debian\")\n",
+            "a Sandbox names its worker or picks one by labels: give it one",
+        ),
+        (
+            "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\nclass S(Stage):\n    @task(labels=[Label.x86])\n    def t():\n        pass\n",
+            "no task runs in Sandbox BOX",
+        ),
+        (
+            "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\nAGAIN = BOX\n\nclass S(Stage):\n    @task(sandbox=BOX)\n    def t():\n        pass\n",
+            "Sandbox BOX is also called AGAIN: give it one name",
+        ),
+        (
+            "class S(Stage):\n    @task(sandbox=Sandbox(labels=[Label.x86], image=\"debian\"))\n    def t():\n        pass\n",
+            "S.t: its Sandbox is not one the pipedef declares at its top level",
+        ),
+        (
+            "class More(Labels):\n    gpu = \"gpu\"\n\nclass S(Stage):\n    @task(labels=[Label.x86])\n    def t():\n        pass\n",
+            "a pipedef declares its labels in one Labels class, not in Label, More",
+        ),
+    ];
+    for (body, why) in cases {
+        let err = run(parse(&format!("{head}{body}"))).expect_err(why);
+        assert!(err.contains(why), "{body}\nsaid: {err}");
+    }
+}

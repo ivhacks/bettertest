@@ -82,7 +82,7 @@ _target: dict | None = None
 # This task's files, set by the glue script. None while parsing.
 #   outputs: artifact() copies here, and the worker hands everything here to the boss at the end.
 #   inputs: where get_artifact() and get_artifact_this_run() save what they fetch.
-#   boss, pipeline, run: whose artifacts to fetch from where. None outside any run (dispatch).
+#   boss, run: whose artifacts to fetch from where. None outside any run (dispatch).
 _files: dict | None = None
 
 

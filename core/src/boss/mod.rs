@@ -846,11 +846,8 @@ impl Boss {
         let cutoff = |days: u32| now.saturating_sub(u64::from(days) * DAY);
         let (mut logs, mut artifacts) = (0, 0);
         if let Some(days) = settings.log_days {
-            loop {
-                match self.db().expire_logs(cutoff(days), now, BATCH)? {
-                    0 => break,
-                    n => logs += n,
-                }
+            while let n @ 1.. = self.db().expire_logs(cutoff(days), now, BATCH)? {
+                logs += n;
             }
         }
         if let Some(days) = settings.artifact_days {
