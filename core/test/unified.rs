@@ -7,7 +7,7 @@ use bettertest_shared::{Live, Run, RunState, TaskSnapshot, Worker};
 use std::{
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -120,7 +120,7 @@ impl Drop for Network {
 struct Container(String);
 
 impl Container {
-    fn start(network: &Network, alias: &str, pipedefs: &PathBuf, args: &[&str]) -> Self {
+    fn start(network: &Network, alias: &str, pipedefs: &Path, args: &[&str]) -> Self {
         let name = format!("bettertest-unified-{}", uuid::Uuid::new_v4());
         let binary = format!(
             "{}:/usr/bin/bettertest:ro",

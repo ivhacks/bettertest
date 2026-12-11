@@ -137,8 +137,7 @@ header .links {
 
 .menu:popover-open {
     --cut: 16px;
-    display: flex;
-    flex-direction: column;
+    display: grid;
     gap: 10px;
     padding: 16px;
     border: none;
@@ -231,19 +230,15 @@ button:focus-visible,
     background: color-mix(in srgb, var(--text) 22%, transparent);
 }
 
-button:active,
-button:active::before,
-.icon:active,
-.icon:active::before,
+:is(button, .icon):active,
+:is(button, .icon):active::before,
 .cell a:active {
     background: #ffffff;
     color: #000000;
 }
 
-button.released,
-button.released::before,
-.icon.released,
-.icon.released::before,
+:is(button, .icon).released,
+:is(button, .icon).released::before,
 .cell a.released {
     animation: released var(--fade) ease-out;
 }
@@ -345,7 +340,8 @@ main {
 
 /* A line under each stage, its tasks' width, past the gap before it: a margin, not padding. */
 .grid .stage {
-    margin-left: min(10px, 10% / var(--tasks, 1));
+    grid-column: span var(--tasks);
+    margin-left: min(10px, 10% / var(--tasks));
     border-bottom: 1px solid var(--line);
     container-type: inline-size;
 }
@@ -477,19 +473,17 @@ header :is(.commit, .worker, .runtime) {
     color: #000000;
 }
 
-.note {
+.note,
+.artifacts {
     margin: 0;
     padding: 8px 16px;
     border-bottom: 1px solid var(--line);
-    color: var(--muted);
 }
 
 .artifacts {
     display: flex;
     flex-wrap: wrap;
     gap: 4px 20px;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
 }
 
@@ -634,6 +628,7 @@ input:focus {
 .workers .problem,
 .workers .since,
 .empty,
+.note,
 .menu .me {
     color: var(--muted);
 }
@@ -662,10 +657,15 @@ input:focus {
     background: var(--surface);
 }
 
-.window h2 {
-    margin: 0 0 12px;
-    font: 700 40px/1 var(--font);
+h2 {
+    margin: 0 0 8px;
+    font: 700 24px/1 var(--font);
     font-stretch: 62%;
+}
+
+.window h2 {
+    margin-bottom: 12px;
+    font-size: 40px;
 }
 
 .window p {
@@ -690,12 +690,6 @@ input:focus {
     margin-top: 32px;
 }
 
-.https h2 {
-    margin: 0 0 8px;
-    font: 700 24px/1 var(--font);
-    font-stretch: 62%;
-}
-
 .https p {
     margin: 0;
 }
@@ -705,9 +699,8 @@ input:focus {
 }
 
 .settings {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
+    display: grid;
+    justify-items: start;
     gap: 12px;
 }
 
@@ -745,8 +738,7 @@ select {
 
 /* A phone's width, at most. */
 .login {
-    display: flex;
-    flex-direction: column;
+    display: grid;
     gap: 10px;
     max-width: 400px;
 }
@@ -856,8 +848,7 @@ select {
     }
 
     .grid .stage {
-        grid-column: auto !important;
-        margin-left: min(10px, 10%);
+        --tasks: 1 !important;
     }
 
     /* Cells too narrow to aim at give their taps to the row, which opens its run; a failed one

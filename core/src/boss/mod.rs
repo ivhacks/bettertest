@@ -562,8 +562,7 @@ async fn install_sh(
     uri: Uri,
 ) -> Result<Response, Failure> {
     let arch = download_arch(uri.query()).map_err(bad_request)?;
-    let host = text_header(&headers, header::HOST);
-    let origin = public_origin(boss.tls.is_some(), host);
+    let origin = public_origin(boss.tls.is_some(), text_header(&headers, header::HOST));
     let origin = origin.ok_or_else(|| bad_request("need a plain host header"))?;
     let headers = [
         (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
@@ -573,9 +572,7 @@ async fn install_sh(
 }
 
 async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
-    let Some(path) = binary_file(&name) else {
-        return Err(not_found("such binary"));
-    };
+    let path = binary_file(&name).ok_or_else(|| not_found("such binary"))?;
     let body = file_body(&path).await.map_err(|e| match e.kind() {
         ErrorKind::NotFound => not_found(format!("{name} in {DL_DIR}")),
         _ => internal(e),

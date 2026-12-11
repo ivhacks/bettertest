@@ -746,7 +746,7 @@ class T(Stage):
     assert_eq!(events(&log, "exit"), ["0"], "{log}");
     let pid = events(&log, "stdout");
     assert_eq!(pid.len(), 1, "{log}");
-    assert_ne!(pid, [python.clone()], "{log}");
+    assert_ne!(pid, std::slice::from_ref(python), "{log}");
 }
 
 /// What a pipedef's top level raises on the worker, each of its tasks raises, with the traceback.

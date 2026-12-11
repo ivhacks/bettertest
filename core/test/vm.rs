@@ -746,10 +746,7 @@ async fn a_vm_s_cloud_init_config_lives_as_long_as_the_vm() {
     let vms = Vms::new(7358);
     let dir = silent_vm(&vms, "configured");
     let host = "http://10.0.2.2:7358/vm/configured";
-    let config = (
-        user_data("ssh-ed25519 AAAA bt", host),
-        "instance-id: configured\n".into(),
-    );
+    let config = user_data("ssh-ed25519 AAAA bt", host);
     lock(&vms.cloud_init).insert("configured".into(), config);
 
     let user = vms.cloud_init("configured", "user-data").unwrap();
@@ -759,7 +756,8 @@ async fn a_vm_s_cloud_init_config_lives_as_long_as_the_vm() {
     let ready = format!("r.Request('{host}/ready', method='POST')");
     assert!(user.contains(&ready), "{user}");
     let meta = vms.cloud_init("configured", "meta-data");
-    assert_eq!(meta.as_deref(), Some("instance-id: configured\n"));
+    let meta_data = "instance-id: configured\nlocal-hostname: bettertest-vm\n";
+    assert_eq!(meta.as_deref(), Some(meta_data));
     assert_eq!(vms.cloud_init("configured", "vendor-data"), None);
     assert_eq!(vms.cloud_init("configured", "../key"), None);
     assert_eq!(vms.cloud_init("unknown", "user-data"), None);

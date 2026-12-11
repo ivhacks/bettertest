@@ -84,15 +84,14 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
         let common = leaf.subject_name().entries_by_nid(Nid::COMMONNAME).next();
         names.extend(common.and_then(|e| e.data().to_string().ok()));
     }
-    let Some(first) = names.first() else {
-        return Err(format!("{cert_name} names no host"));
-    };
+    let first = names
+        .first()
+        .ok_or_else(|| format!("{cert_name} names no host"))?;
     // Workers reach the boss by its address, never by DNS, so any name the certificate covers will
     // do: for *.site.example, boss.site.example.
-    let name = first.replace("*.", "boss.");
     Ok(Tls {
         acceptor,
-        name,
+        name: first.replace("*.", "boss."),
         names,
     })
 }
@@ -181,8 +180,7 @@ impl Connected<IncomingStream<'_, PlainListener>> for Peer {
 }
 
 fn fingerprint(certificate: &X509) -> Result<String, ErrorStack> {
-    let digest = certificate.digest(MessageDigest::sha256())?;
-    Ok(crate::auth::hex(&digest))
+    (certificate.digest(MessageDigest::sha256())).map(|digest| crate::auth::hex(&digest))
 }
 
 /// A client certificate for `user`, made fresh: a P-256 key and a self-signed certificate good for

@@ -90,9 +90,7 @@ impl Repo {
         let file = secret(&format!("{}\n", forge.as_str().trim_end_matches('/')))
             .map_err(|e| format!("could not hand git the credentials: {e}"))?;
         let helper = format!("credential.helper=store --file={}", file.0.display());
-        let mut with_helper = vec!["-c", &helper];
-        with_helper.extend_from_slice(args);
-        self.git(&with_helper).await
+        self.git(&[&["-c", &helper], args].concat()).await
     }
 
     /// Brings the mirror up to date with every branch, and its HEAD with the default branch.
@@ -221,18 +219,15 @@ fn status_call(
     let github = repo.host_str().is_some_and(|host| {
         host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
     });
-    let (mut url, path, state, description) = if github {
+    let (mut url, api, state, description) = if github {
         let url = Url::parse("https://api.github.com/").map_err(|e| e.to_string())?;
-        let path = format!("/repos/{full_name}/statuses/{sha}");
         // A cancelled run is `warning` on Forgejo and Gitea. GitHub would reject that state.
         let state = if state == "warning" { "failure" } else { state };
-        (url, path, state, format!("{description:.140}"))
+        (url, "", state, format!("{description:.140}"))
     } else {
-        let url = public(repo);
-        let path = format!("/api/v1/repos/{full_name}/statuses/{sha}");
-        (url, path, state, description.to_string())
+        (public(repo), "/api/v1", state, description.to_string())
     };
-    url.set_path(&path);
+    url.set_path(&format!("{api}/repos/{full_name}/statuses/{sha}"));
     let mut body = serde_json::json!({
         "state": state,
         "context": format!("bettertest/{context}"),

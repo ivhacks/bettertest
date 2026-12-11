@@ -41,13 +41,10 @@ fn icon(name: &str, href: Option<&str>, shapes: Html) -> Html {
         </svg>
     };
     let name = name.to_string();
-    match href {
-        Some(href) => html! {
-            <a class="icon" href={href.to_string()} title={name.clone()} aria-label={name}>{ drawing }</a>
-        },
-        None => html! {
-            <button class="icon" popovertarget="account" title={name.clone()} aria-label={name}>{ drawing }</button>
-        },
+    let tag = if href.is_some() { "a" } else { "button" };
+    let popover = href.is_none().then_some("account");
+    html! {
+        <@{tag} class="icon" href={href.map(str::to_string)} popovertarget={popover} title={name.clone()} aria-label={name}>{ drawing }</@>
     }
 }
 
@@ -153,7 +150,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
                 <tr class={stages.class()}>
                     <th class="run" style={stages.height()}></th>
                     { for pipeline.stages.iter().map(|stage| html! {
-                        <th class="stage" style={format!("grid-column: span {0}; --tasks: {0}", stage.tasks.len())}>
+                        <th class="stage" style={format!("--tasks: {}", stage.tasks.len())}>
                             <span style={stages.rotate()}>{ &stage.name }</span>
                         </th>
                     }) }
@@ -588,18 +585,14 @@ pub struct UserActions {
 
 pub fn users(users: &[User], actions: &UserActions) -> Html {
     // Each with its label, and when it expires if it does.
-    let credentials =
-        |label: &'static str, listed: &mut dyn Iterator<Item = (i64, &String, Option<String>)>| {
-            let listed: Vec<Html> = listed
-            .map(|(credential, label, title)| html! {
-                <span class="cert" {title}>
-                    { label }
-                    <button class="small" onclick={actions.revoke.reform(move |_| credential)}>{ "Revoke" }</button>
-                </span>
-            })
-            .collect();
-            html! { <td data-label={label}>if listed.is_empty() { { "-" } }{ for listed }</td> }
-        };
+    let credential = |id: i64, label: &String, title: Option<String>| {
+        html! {
+            <span class="cert" {title}>
+                { label }
+                <button class="small" onclick={actions.revoke.reform(move |_| id)}>{ "Revoke" }</button>
+            </span>
+        }
+    };
     html! {
         <table class="users">
             <thead>
@@ -643,8 +636,8 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                                 <td colspan="4" class="hint">{ "Anyone who has not logged in" }</td>
                             } else {
                                 <td data-label="password">{ if u.passwords > 0 { "set" } else { "-" } }</td>
-                                { credentials("certificate", &mut u.certs.iter().map(|c| (c.id, &c.label, Some(format!("expires {}", c.expires))))) }
-                                { credentials("passkey", &mut u.keys.iter().map(|k| (k.id, &k.label, None))) }
+                                <td data-label="certificate">if u.certs.is_empty() { { "-" } }{ for u.certs.iter().map(|c| credential(c.id, &c.label, Some(format!("expires {}", c.expires)))) }</td>
+                                <td data-label="passkey">if u.keys.is_empty() { { "-" } }{ for u.keys.iter().map(|k| credential(k.id, &k.label, None)) }</td>
                                 <td data-label="api tokens">{ match u.tokens { 0 => "-".to_string(), n => n.to_string() } }</td>
                             }
                             <td class="actions">{ for buttons }</td>

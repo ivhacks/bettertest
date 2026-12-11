@@ -52,14 +52,13 @@ impl Boss {
             ));
         }
         if !published.iter().any(|a| a.name == name) {
-            let names: Vec<&str> = published.iter().map(|a| a.name.as_str()).collect();
-            let names = if names.is_empty() {
-                "nothing".into()
-            } else {
-                names.join(", ")
-            };
+            let mut names: Vec<&str> = published.iter().map(|a| a.name.as_str()).collect();
+            if names.is_empty() {
+                names.push("nothing");
+            }
             return Err(format!(
-                "{producer} published no artifact named '{name}'{in_run}. It published: {names}."
+                "{producer} published no artifact named '{name}'{in_run}. It published: {}.",
+                names.join(", ")
             ));
         }
         let dir = task_artifacts_dir(id).map_err(|e| e.to_string())?;
@@ -134,8 +133,7 @@ fn artifact_path(name: &str) -> Result<PathBuf, Failure> {
 }
 
 pub(super) async fn get_artifact(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
-    let path = artifact_path(&name)?;
-    file_response(&path, &name, false).await
+    file_response(&artifact_path(&name)?, &name, false).await
 }
 
 // Artifacts tasks published with artifact(). Each task has a directory of its own, so names only

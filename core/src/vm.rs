@@ -47,7 +47,7 @@ pub struct Vms {
     pub port: u16,
     // cloud-init may ask for its config (user-data, meta-data) on any boot, so it is served for the
     // vm's whole life.
-    cloud_init: Mutex<HashMap<String, (String, String)>>,
+    cloud_init: Mutex<HashMap<String, String>>,
     // Who is waiting for a vm to finish booting, the first time or after a reboot.
     waiting: Mutex<HashMap<String, oneshot::Sender<()>>>,
     running: Mutex<HashMap<String, Vm>>,
@@ -98,8 +98,8 @@ impl Vms {
         };
         let id = Uuid::new_v4().simple().to_string();
         // 0777 so the next unix user's worker can clean it up if this worker dies.
-        let dir = workdir::dir("vms").map_err(|e| e.to_string())?.join(&id);
-        workdir::shared_dir(&dir).map_err(|e| e.to_string())?;
+        let dir = workdir::dir("vms").map_err(text)?.join(&id);
+        workdir::shared_dir(&dir).map_err(text)?;
         match self.boot(&id, &dir, &base, qemu, timeout).await {
             Ok(vm) => {
                 lock(&self.running).insert(id.clone(), vm);
@@ -130,7 +130,7 @@ impl Vms {
             None,
         )
         .await?;
-        let public_key = fs::read_to_string(dir.join("key.pub")).map_err(|e| e.to_string())?;
+        let public_key = fs::read_to_string(dir.join("key.pub")).map_err(text)?;
 
         let disk = dir.join("disk.qcow2");
         // A copy-on-write overlay: the vm writes here, the shared base image never changes.
@@ -145,17 +145,16 @@ impl Vms {
 
         let ssh_port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
-            .map_err(|e| e.to_string())?
+            .map_err(text)?
             .port();
         let host = format!("http://10.0.2.2:{}/vm/{id}", self.port);
-        let meta_data = format!("instance-id: {id}\nlocal-hostname: bettertest-vm\n");
-        let config = (user_data(public_key.trim(), &host), meta_data);
+        let config = user_data(public_key.trim(), &host);
         lock(&self.cloud_init).insert(id.to_string(), config);
         let booted = self.wait_for_boot(id);
 
         let console = dir.join("console.log");
         let qemu_log = dir.join("qemu.log");
-        let stderr = fs::File::create(&qemu_log).map_err(|e| e.to_string())?;
+        let stderr = fs::File::create(&qemu_log).map_err(text)?;
         let program = qemu.as_std().get_program().to_string_lossy().into_owned();
         let mut qemu = qemu
             // kvm when this user may use /dev/kvm and the vm is this machine's architecture,
@@ -238,13 +237,11 @@ impl Vms {
     }
 
     pub async fn delete(&self, id: &str) -> Result<(), String> {
-        let Some(mut vm) = lock(&self.running).remove(id) else {
-            return Err(format!("no vm {id}"));
-        };
+        let mut vm = (lock(&self.running).remove(id)).ok_or_else(|| format!("no vm {id}"))?;
         lock(&self.cloud_init).remove(id);
         lock(&self.waiting).remove(id);
         let _ = vm.qemu.kill().await;
-        fs::remove_dir_all(&vm.dir).map_err(|e| e.to_string())
+        fs::remove_dir_all(&vm.dir).map_err(text)
     }
 
     /// What ssh and scp are given to log in to vm `id` as `bt`, at its port on 127.0.0.1.
@@ -253,11 +250,12 @@ impl Vms {
     }
 
     pub fn cloud_init(&self, id: &str, file: &str) -> Option<String> {
-        let cloud_init = lock(&self.cloud_init);
-        let (user_data, meta_data) = cloud_init.get(id)?;
+        let user_data = lock(&self.cloud_init).get(id)?.clone();
         match file {
-            "user-data" => Some(user_data.clone()),
-            "meta-data" => Some(meta_data.clone()),
+            "user-data" => Some(user_data),
+            "meta-data" => Some(format!(
+                "instance-id: {id}\nlocal-hostname: bettertest-vm\n"
+            )),
             _ => None,
         }
     }
@@ -320,6 +318,11 @@ fn ssh_options(vm: &Vm) -> String {
     )
 }
 
+/// An error as text, the form this module's errors take.
+fn text(e: impl ToString) -> String {
+    e.to_string()
+}
+
 fn console_tail(console: &Path) -> String {
     let text = console_excerpt(&fs::read_to_string(console).unwrap_or_default());
     format!("\nlast lines of the vm console:\n{text}")
@@ -341,7 +344,7 @@ fn console_excerpt(text: &str) -> String {
 async fn cached_image(url: &str) -> Result<PathBuf, String> {
     remove_stale_temps("vm-images");
     remove_stale_temps("tools");
-    let images = workdir::dir("vm-images").map_err(|e| e.to_string())?;
+    let images = workdir::dir("vm-images").map_err(text)?;
     let path = images.join(format!("{}.qcow2", worker::cache_key(url)));
     if path.exists() {
         return Ok(path);
@@ -420,7 +423,7 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     // The partition table is in the first MiB.
     let mut prefix = vec![];
     let read = fs::File::open(&raw.0).and_then(|file| file.take(1 << 20).read_to_end(&mut prefix));
-    read.map_err(|e| e.to_string())?;
+    read.map_err(text)?;
     let offset = largest_partition_offset(&prefix)?;
     let spec = format!("{}?offset={offset}", raw.0.display());
     // Debian's grub.cfg and Fedora's grub2 one. The edit is on a raw copy; the cached qcow is
@@ -432,7 +435,7 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     // Always write a new inode. An image whose text is already right can still have grub.cfg
     // pointing at a deleted inode, and skipping the write would stamp that image as done.
     let updated = extend_linux_cmdline(&grub)?;
-    fs::write(&grub_file.0, &updated).map_err(|e| e.to_string())?;
+    fs::write(&grub_file.0, &updated).map_err(text)?;
     // The old name goes first, then the file is written as a new inode. debugfs `ln` does not keep
     // a link count, and writing a second name while the old entry still points at a deleted inode
     // makes debugfs reuse that inode and the entry stays deleted. Reading the file cannot tell: a
@@ -455,14 +458,14 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
 
 fn write_marker(marker: &Path) -> Result<(), String> {
     let new = RemoveOnDrop(marker.with_extension(Uuid::new_v4().simple().to_string()));
-    fs::write(&new.0, cmdline_stamp()).map_err(|e| e.to_string())?;
+    fs::write(&new.0, cmdline_stamp()).map_err(text)?;
     replace(&new.0, marker)
 }
 
 /// Another user's file can be replaced, not written; 0666 whatever the umask, so anyone can next.
 fn replace(new: &Path, path: &Path) -> Result<(), String> {
-    fs::set_permissions(new, fs::Permissions::from_mode(0o666)).map_err(|e| e.to_string())?;
-    fs::rename(new, path).map_err(|e| e.to_string())
+    fs::set_permissions(new, fs::Permissions::from_mode(0o666)).map_err(text)?;
+    fs::rename(new, path).map_err(text)
 }
 
 /// Byte offset of the largest GPT partition. A cloud image's root filesystem is that partition;

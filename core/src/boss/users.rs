@@ -3,7 +3,7 @@
 use super::*;
 use webauthn_rs::prelude::{
     DiscoverableAuthentication, PasskeyRegistration, PublicKeyCredential,
-    RegisterPublicKeyCredential,
+    RegisterPublicKeyCredential, Webauthn,
 };
 
 impl Boss {
@@ -22,6 +22,10 @@ impl Boss {
         let expires = now + passkey::CEREMONY_MS;
         ceremonies.insert(id.clone(), Pending { ceremony, expires });
         Ok(id)
+    }
+
+    fn webauthn(&self, headers: &HeaderMap) -> Result<Webauthn, Failure> {
+        passkey::webauthn(headers, self.tls.is_some()).map_err(bad_request)
     }
 
     /// Ends a ceremony, which works once, handing back its state.
@@ -65,7 +69,6 @@ pub(super) fn who(
     let db = boss.db();
     let logged_out = db.logged_out().map_err(internal)?;
     let now = now();
-    // Logging in never takes away what logged out may do.
     let me = |name, role: Role| Me {
         name,
         role: role.max(logged_out),
@@ -421,17 +424,15 @@ pub(super) async fn new_passkey_options(
     };
     let owner = owner(&boss.db(), user)?;
     room(&owner, owner.keys.len(), MOST_PASSKEYS, "passkeys")?;
-    // The user's passkeys, as webauthn-rs keeps them.
-    let records = boss.db().user_passkeys(user).map_err(internal)?;
-    let existing: Vec<webauthn_rs::prelude::Passkey> = records
-        .iter()
-        .map(|r| serde_json::from_str(r).map_err(internal))
-        .collect::<Result<_, Failure>>()?;
     // An authenticator that already holds one of the user's passkeys says so instead of making
-    // another.
-    let exclude = existing.iter().map(|k| k.cred_id().clone()).collect();
-    let webauthn = passkey::webauthn(&headers, boss.tls.is_some()).map_err(bad_request)?;
-    let (options, state) = webauthn
+    // another. The db keeps each as webauthn-rs does.
+    let mut exclude = vec![];
+    for record in boss.db().user_passkeys(user).map_err(internal)? {
+        let key: webauthn_rs::prelude::Passkey = serde_json::from_str(&record).map_err(internal)?;
+        exclude.push(key.cred_id().clone());
+    }
+    let (options, state) = boss
+        .webauthn(&headers)?
         .start_passkey_registration(
             passkey::handle(user),
             &owner.name,
@@ -485,8 +486,8 @@ pub(super) async fn new_passkey(
     let Ceremony::Register { user, state } = boss.end_ceremony(&finish.ceremony)? else {
         return Err(bad_request("that ceremony was for logging in"));
     };
-    let webauthn = passkey::webauthn(&headers, boss.tls.is_some()).map_err(bad_request)?;
-    let made = webauthn
+    let made = boss
+        .webauthn(&headers)?
         .finish_passkey_registration(&finish.credential, &state)
         .map_err(|e| bad_request(format!("the passkey does not check out: {e}")))?;
     let credential = auth::hex(made.cred_id());
@@ -509,8 +510,8 @@ pub(super) async fn passkey_login_options(
     State(boss): State<Shared>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, Failure> {
-    let webauthn = passkey::webauthn(&headers, boss.tls.is_some()).map_err(bad_request)?;
-    let (options, state) = webauthn
+    let (options, state) = boss
+        .webauthn(&headers)?
         .start_discoverable_authentication()
         .map_err(internal)?;
     let ceremony = boss.begin_ceremony(Ceremony::Login(state))?;
@@ -530,12 +531,11 @@ pub(super) async fn passkey_login(
     let Ceremony::Login(state) = boss.end_ceremony(&finish.ceremony)? else {
         return Err(unauthorized("that ceremony was for adding a passkey"));
     };
-    let webauthn = passkey::webauthn(&headers, boss.tls.is_some()).map_err(bad_request)?;
+    let webauthn = boss.webauthn(&headers)?;
     let (handle, id) = webauthn
         .identify_discoverable_authentication(&finish.credential)
         .map_err(|e| unauthorized(format!("the passkey says nothing of whose it is: {e}")))?;
-    let credential = auth::hex(id);
-    let found = boss.db().passkey(&credential).map_err(internal)?;
+    let found = boss.db().passkey(&auth::hex(id)).map_err(internal)?;
     let found = found.filter(|(_, user, _)| passkey::user(handle) == *user);
     let Some((row, user, record)) = found else {
         return Err(unauthorized("that passkey is not, or no longer, anyone's"));
