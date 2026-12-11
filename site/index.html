@@ -32,25 +32,20 @@ body{font:400 17px/1.55 var(--bt-font);font-stretch:80%;-webkit-font-smoothing:a
 a{color:inherit}
 .wrap{width:100%;max-width:1200px;margin:0 auto;padding:0 clamp(20px,5vw,56px)}
 header{padding:20px 0}
-header .wrap{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header .wrap{display:flex}
 .brand{display:flex;align-items:center;gap:10px;min-height:44px;text-decoration:none}
 .brand img{height:28px;width:auto}
 .brand span{font:700 22px/1 var(--bt-font);font-stretch:62%;text-transform:uppercase;letter-spacing:0}
-.nav{display:flex;align-items:center;gap:18px}
-.nav a{font:600 13px/1 var(--bt-font);font-stretch:80%;text-transform:uppercase;letter-spacing:.08em;color:var(--bt-dim);text-decoration:none}
-.nav a:hover{color:var(--bt-white)}
 .bt-label{font:500 12px/1.2 var(--bt-font);font-stretch:62%;text-transform:uppercase;letter-spacing:.08em;color:var(--bt-dim)}
 main{flex:1;display:flex;align-items:center}
 .hero{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:clamp(32px,6vw,96px);align-items:center;padding-block:clamp(24px,5vh,64px)}
-.eyebrow{font:600 13px/1 var(--bt-font);font-stretch:80%;letter-spacing:.3em;text-transform:uppercase;color:var(--bt-orange);margin-bottom:20px}
 .mark{width:clamp(88px,9vw,128px);height:auto;display:block;margin-bottom:clamp(24px,3vw,36px)}
 h1{font:700 clamp(44px,6.4vw,92px)/.9 var(--bt-font);font-stretch:62%;text-transform:uppercase;letter-spacing:0}
 h1 .red{color:var(--bt-red)}
 .tag{font:700 clamp(22px,2.8vw,32px)/.95 var(--bt-font);font-stretch:62%;text-transform:uppercase;margin-top:28px}
-.copy{max-width:52ch;margin-top:18px;color:#d6d6d6}
 .feats{list-style:none;max-width:60ch;margin-top:24px;display:grid;gap:12px;color:#d6d6d6}
 .feats li{position:relative;padding-left:26px}
-.feats li::before{content:"";position:absolute;left:0;top:.42em;width:12px;height:12px;background:linear-gradient(135deg,var(--bt-amber),var(--bt-orange) 45%,var(--bt-red));clip-path:polygon(4px 0,100% 0,100% calc(100% - 4px),calc(100% - 4px) 100%,0 100%,0 4px)}
+.feats li::before{content:"";position:absolute;left:0;top:.51em;width:13px;height:9px;background:linear-gradient(135deg,var(--bt-amber),var(--bt-orange) 45%,var(--bt-red));clip-path:polygon(0 0,100% 50%,0 100%,33.5% 50%)}
 .feats b{font-weight:600;color:var(--bt-white)}
 .cta{display:flex;gap:16px;align-items:center;margin-top:36px;flex-wrap:wrap}
 button.btn{border:0;cursor:pointer;color:inherit;font:inherit}
@@ -60,7 +55,6 @@ button.btn{border:0;cursor:pointer;color:inherit;font:inherit}
 .arch button[aria-pressed="true"]{background:var(--bt-red);border-color:var(--bt-red)}
 .cmd{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;min-width:0;max-width:100%;border:1px solid var(--bt-line);padding:10px}
 .cmd code{flex:1 1 12rem;min-width:0;overflow-wrap:anywhere;font:400 13px/1.5 var(--bt-mono);font-stretch:75%}
-.hint{margin-top:8px;color:var(--bt-dim);font-size:14px}
 section{min-width:0}
 .btn{--cut:10px;position:relative;display:inline-block;height:44px;text-decoration:none;
  clip-path:polygon(var(--cut) 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%,0 var(--cut));background:var(--bt-red);padding:1px}
@@ -76,7 +70,7 @@ section{min-width:0}
 .win{border:1px solid var(--bt-line);background:#070707;min-width:0;max-width:100%;overflow:hidden}
 .win-bar{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--bt-line)}
 pre{font:400 13px/1.6 var(--bt-mono);font-stretch:75%;padding:18px 16px;overflow-x:auto;color:#e8e8e8;min-width:0;max-width:100%}
-.k{color:var(--bt-orange)}.s{color:var(--bt-amber)}.c{color:#6b6b6b}.f{color:var(--bt-white);font-weight:600}
+.k{color:var(--bt-orange)}.s{color:var(--bt-amber)}.f{color:var(--bt-white);font-weight:600}
 .grid{display:grid;grid-template-columns:auto 1.3fr 6px repeat(4,1fr);column-gap:3px;row-gap:3px;padding:14px 14px 16px;overflow:hidden}
 .grid .st{font:700 14px/1 var(--bt-font);font-stretch:62%;text-align:center;padding-bottom:6px;border-bottom:1px solid #333;grid-row:1}
 .grid .tn{grid-row:2;height:78px;position:relative}
@@ -89,28 +83,22 @@ footer{padding:16px 0;border-top:1px solid #111}
 footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:center}
 footer a{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;color:var(--bt-dim);text-decoration:none}
 footer a:hover{color:var(--bt-white)}
-@media (max-width:900px){.hero{grid-template-columns:1fr}.side{max-width:560px}.nav a:not(.btn){display:none}}
+@media (max-width:900px){.hero{grid-template-columns:1fr}.side{max-width:560px}}
 @media (max-width:480px){.grid i{height:14px}.grid .tn{height:70px}}
 </style>
 </head>
 <body>
 <header><div class="wrap">
  <a class="brand" href="/" aria-label="bettertest home"><img src="/assets/bt-mark-gradient.svg" alt="" width="33" height="28"><span>Bettertest</span></a>
- <nav class="nav" aria-label="Primary">
-  <a href="https://github.com/ivhacks/bettertest">GitHub</a>
-  <a href="https://real-live.bettertest.dev">Live</a>
- </nav>
 </div></header>
 <main><div class="wrap hero">
  <section>
   <img class="mark" src="/assets/bt-mark-gradient.svg" alt="" width="168" height="143">
   <h1>Testing that<br><span class="red">doesn't suck.</span></h1>
   <p class="tag">Pipelines in real Python. Not YAML.</p>
-  <p class="copy">Open source, fully local, designed to be airgapped. The engine is Rust.</p>
   <ul class="feats">
-   <li><b>Pipelines in real Python.</b> Not YAML.</li>
    <li><b>Open source,</b> fully local, designed to be airgapped.</li>
-   <li><b>Written in Rust</b> with a focus on speed and reliability.</li>
+   <li><b>Written in Rust.</b></li>
   </ul>
   <div class="cta">
    <button class="btn" id="try-now" type="button"><span>Try now →</span></button>
@@ -126,16 +114,14 @@ footer a:hover{color:var(--bt-white)}
     <code id="try-cmd"></code>
     <button type="button" id="try-copy">Copy</button>
    </div>
-   <p class="hint">One paste. Installs to ~/.local/bin, runs boss and worker, and prints both links.</p>
   </div>
  </section>
  <aside class="side" aria-hidden="true">
   <div class="win">
-   <div class="win-bar"><span class="bt-label">pipedefs/test.py</span><span class="bt-label">python</span></div>
+   <div class="win-bar"><span class="bt-label">pipedefs/test.py</span></div>
 <pre><span class="k">from</span> bettertest <span class="k">import</span> Stage, run, task
 
 <span class="k">class</span> <span class="f">Test</span>(Stage):
-    <span class="c"># Plain Python. No YAML.</span>
     <span class="k">@task</span>(WORKER, IMAGE)
     <span class="k">def</span> <span class="f">unit</span>():
         run(<span class="s">"cd /src &amp;&amp; cargo test"</span>)</pre>
