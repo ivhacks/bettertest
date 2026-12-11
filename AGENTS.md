@@ -296,7 +296,7 @@ Off by default: the boss speaks plain HTTP, and nobody deploying it meets a cert
 ### Persistence
 
 - sqlite at `/var/tmp/bettertest/bettertest.db`, rusqlite bundled, WAL, `synchronous=NORMAL`, foreign keys on.
-- **No migrations, until release.** `schema.sql` is the schema, as if the db had never been any other way. A new db gets it; a db with any tables is used as it is. Every change to it is a breaking one: change `schema.sql` in place, and delete the old db. No version tracking, no upgrade code, no compatibility with older dbs or older workers: none of that until Iv says bettertest is released and backward compatibility starts to matter.
+- **No migrations, until release.** `schema.sql` is the schema, as if the db had never been any other way. A new db gets it; a db that has `task_runs` is used as it is, except that the db of 0.2.0, which its packages keep through an upgrade, gets the `tests` and `tests_failed` columns it predates (`db::prepare`). Every change to it is a breaking one: change `schema.sql` in place, and delete the old db. No version tracking, no upgrade code, no compatibility with older dbs or older workers: none of that until Iv says bettertest is released and backward compatibility starts to matter.
 - Tables: `pl_runs`, `stage_runs`, `task_runs`, `log_lines` (one row per line; the lines a task prints within 20 ms of each other are written in one transaction). Order is insertion order (`rowid`).
 - **Heartbeats.** The boss writes a worker's to the `heartbeats` table whenever its `/events` stream says anything (a keep-alive every 15 s). Once one is gone, the db says when it went.
 - Runs a boss left `running` when it stopped go on when it starts again (see Restarting the boss or a worker).

@@ -382,3 +382,53 @@ fn a_task_run_again_is_retention_s_to_deal_with_again() {
     assert!(db.log(old).unwrap().is_empty());
     assert_eq!(db.deleted(old).unwrap(), (Some(later), None));
 }
+
+#[test]
+fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
+    // The 0.2.0 packages keep their db in /var/tmp/bettertest through an upgrade, made with the
+    // schema that release shipped: it predates tests().
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("schema-0.2.0.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "INSERT INTO pl_runs (id, pipeline, state) VALUES
+             ('00000000-0000-0000-0000-000000000001', 'sqlite', 'pass');
+         INSERT INTO stage_runs (id, pl_run_id, name) VALUES
+             ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'Test');
+         INSERT INTO task_runs (id, stage_run_id, name, state, started_at, ended_at) VALUES
+             ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000002',
+              'select1', 'pass', 1000, 2000);
+         INSERT INTO heartbeats (who, at) VALUES ('boss', 2000);",
+    )
+    .unwrap();
+    let mut db = prepare(conn).unwrap();
+
+    let old = db.runs("sqlite", 50).unwrap();
+    assert_eq!(old.len(), 1);
+    let select1 = &old[0].stages[0].tasks[0];
+    assert_eq!(
+        (select1.name.as_str(), select1.state, select1.tests),
+        ("select1", TaskState::Pass, None)
+    );
+
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Test".into(),
+            sandbox: None,
+            tasks: vec![task("select1")],
+        }],
+        sandboxes: Default::default(),
+    };
+    let run = db
+        .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let id = run.stages[0].tasks[0].id;
+    let tests = Tests {
+        total: 1234,
+        failed: 0,
+    };
+    db.set_tests(id, tests).unwrap();
+    let runs = db.runs("sqlite", 50).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].stages[0].tasks[0].tests, Some(tests));
+}

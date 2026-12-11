@@ -405,3 +405,48 @@ class Install(Stage):
     let target = ("target".to_string(), "container:c1".to_string());
     assert!(form_fields(&seen[1]).contains(&target));
 }
+
+/// What a task printed just before its timeout ran out is in its log: it says where the task was
+/// when it was killed. The boss holds lines for LINES_WAIT to write them together, longer than the
+/// time this task has, so a line that arrived is still held when the timeout hits.
+#[tokio::test]
+async fn the_last_lines_before_a_timeout_stay_in_the_log() {
+    let mut task = task();
+    task.timeout = Some(0.015);
+    assert!(Duration::from_secs_f64(0.015) < LINES_WAIT);
+    // A loaded machine may take longer than the timeout to deliver the line; then try again.
+    for _ in 0..10 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let _ = sock.read(&mut [0u8; 65536]);
+            let reply = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n\
+                         event: stdout\ndata: stuck in fts5aa-1.2\n\n";
+            let _ = sock.write_all(reply.as_bytes());
+            // Then nothing, as a task that hangs.
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let mut io = memo(false);
+        let passed = run_task(
+            &http().unwrap(),
+            &url,
+            "",
+            "T",
+            &task,
+            &Target::None,
+            &mut io,
+        )
+        .await;
+        assert!(!passed);
+        assert_eq!(
+            io.lines.last().map(String::as_str),
+            Some("timed out after 0.0s")
+        );
+        if io.lines.len() > 1 {
+            assert_eq!(io.lines, ["stuck in fts5aa-1.2", "timed out after 0.0s"]);
+            return;
+        }
+    }
+    panic!("the line the task printed before it timed out never reached its log");
+}

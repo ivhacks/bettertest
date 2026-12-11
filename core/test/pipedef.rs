@@ -522,3 +522,49 @@ def no_bars(run):
         serde_json::json!([{"name": "bars", "wide": true, "figure": figure}])
     );
 }
+
+/// The sqlite pipeline: Build, then every script testrunner.tcl's full run has, each a task named
+/// after its file, in the order testrunner.tcl started them, all at once in one container of the
+/// image Build made. Two scripts named alike would leave one task for both, and a lost test.
+#[test]
+fn the_sqlite_pipedef_has_a_task_per_script_in_testrunner_s_order() {
+    let source = include_str!("../../pipedefs/sqlite.py");
+    let pipeline = run(parse(source)).expect("pipedef");
+    let names =
+        |stage: &Stage| -> Vec<String> { stage.tasks.iter().map(|t| t.name.clone()).collect() };
+    let [build, test] = &pipeline.stages[..] else {
+        panic!("{:?}", pipeline.stages);
+    };
+    assert_eq!(
+        (build.name.as_str(), names(build)),
+        ("Build", vec!["testfixture".to_string()])
+    );
+    assert_eq!(build.sandbox, None);
+    assert_eq!(test.name, "Test");
+    let sandbox = test.sandbox.as_ref().expect("Test shares a container");
+    assert_eq!(sandbox.image.as_deref(), Some("bettertest-sqlite:3540100"));
+    assert!(sandbox.parallel);
+    assert_eq!(sandbox.labels, ["x86"]);
+
+    let scripts = source.split(r#"SCRIPTS = """"#).nth(1).unwrap();
+    let scripts = scripts.split(r#"""""#).next().unwrap();
+    let expected: Vec<String> = (scripts.split_whitespace())
+        .map(|path| {
+            path.rsplit('/')
+                .next()
+                .unwrap()
+                .trim_end_matches(".test")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(expected.len(), 1520);
+    assert_eq!(names(test), expected);
+    assert_eq!(expected[..2], ["shared3", "sort4"]);
+    let unique: std::collections::BTreeSet<_> = expected.iter().collect();
+    assert_eq!(unique.len(), expected.len());
+    assert!(
+        test.tasks
+            .iter()
+            .all(|t| t.timeout.is_none() && t.image.is_none())
+    );
+}
