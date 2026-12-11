@@ -578,23 +578,25 @@ async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, F
     let Some(path) = binary_file(&name) else {
         return Err(not_found("such binary"));
     };
-    let (length, body) = file_body(&path).await.map_err(|e| match e.kind() {
+    let body = file_body(&path).await.map_err(|e| match e.kind() {
         ErrorKind::NotFound => not_found(format!("{name} in {DL_DIR}")),
         _ => internal(e),
     })?;
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream".to_string()),
         (header::CACHE_CONTROL, "no-cache".to_string()),
-        (header::CONTENT_LENGTH, length.to_string()),
     ];
     Ok((headers, body).into_response())
 }
 
-/// The file at `path` as a response body, streamed, and its length.
-pub(crate) async fn file_body(path: &Path) -> std::io::Result<(u64, Body)> {
+/// The file at `path` as a response body, streamed, with its length.
+pub(crate) async fn file_body(path: &Path) -> std::io::Result<impl IntoResponse> {
     let file = tokio::fs::File::open(path).await?;
-    let length = file.metadata().await?.len();
-    Ok((length, Body::from_stream(ReaderStream::new(file))))
+    let length = file.metadata().await?.len().to_string();
+    Ok((
+        [(header::CONTENT_LENGTH, length)],
+        Body::from_stream(ReaderStream::new(file)),
+    ))
 }
 
 /// There is no landing page: `/` is the first pipeline's page. It is served here rather than

@@ -373,18 +373,14 @@ impl Db {
         Ok(runs)
     }
 
-    /// The run a task belongs to, and the name of the task's stage.
-    pub fn task(&self, id: Uuid) -> rusqlite::Result<Option<(Run, String)>> {
+    /// The id of the run a task belongs to, and the name of the task's stage.
+    pub fn task(&self, id: Uuid) -> rusqlite::Result<Option<(Uuid, String)>> {
         let sql = "SELECT stage_runs.pl_run_id, stage_runs.name FROM task_runs
              JOIN stage_runs ON stage_runs.id = task_runs.stage_run_id
              WHERE task_runs.id = ?1";
-        let found = self.one(sql, [id.to_string()], |row| {
+        self.one(sql, [id.to_string()], |row| {
             Ok((text(row, 0, uuid)?, row.get(1)?))
-        })?;
-        let Some((run_id, stage)) = found else {
-            return Ok(None);
-        };
-        Ok(self.run(run_id)?.map(|run| (run, stage)))
+        })
     }
 
     pub fn settings(&self) -> rusqlite::Result<Settings> {
@@ -472,10 +468,12 @@ impl Db {
                 (SELECT count(*) FROM credentials c WHERE c.user_id = u.id AND kind = 'password'),
                 (SELECT count(*) FROM api_tokens t WHERE t.user_id = u.id)
              FROM users u ORDER BY id != 0, name";
-        // Each user's client certificates, oldest first.
+        // Each user's client certificates and passkeys, oldest first.
         let certificates =
             "SELECT id, json_extract(data, '$.label'), json_extract(data, '$.expires')
              FROM credentials WHERE user_id = ?1 AND kind = 'certificate' ORDER BY id";
+        let passkeys = "SELECT id, json_extract(data, '$.label')
+             FROM credentials WHERE user_id = ?1 AND kind = 'passkey' ORDER BY id";
         self.all(sql, [], |row| {
             let (id, name, role) = user(row)?;
             Ok(User {
@@ -488,7 +486,10 @@ impl Db {
                     let (id, label, expires) = (row.get(0)?, row.get(1)?, row.get(2)?);
                     Ok(Certificate { id, label, expires })
                 })?,
-                keys: self.passkeys(id)?,
+                keys: self.all(passkeys, [id], |row| {
+                    let (id, label) = (row.get(0)?, row.get(1)?);
+                    Ok(Passkey { id, label })
+                })?,
             })
         })
     }
@@ -511,16 +512,6 @@ impl Db {
     pub fn revoke_credential(&self, credential: i64) -> rusqlite::Result<usize> {
         let sql = "DELETE FROM credentials WHERE id = ?1 AND kind IN ('certificate', 'passkey')";
         self.conn.execute(sql, [credential])
-    }
-
-    /// A user's passkeys, oldest first.
-    pub fn passkeys(&self, user: i64) -> rusqlite::Result<Vec<Passkey>> {
-        let sql = "SELECT id, json_extract(data, '$.label')
-             FROM credentials WHERE user_id = ?1 AND kind = 'passkey' ORDER BY id";
-        self.all(sql, [user], |row| {
-            let (id, label) = (row.get(0)?, row.get(1)?);
-            Ok(Passkey { id, label })
-        })
     }
 
     /// Records a passkey of `user`: webauthn-rs's record of it (its credential id, public key and
@@ -570,12 +561,6 @@ impl Db {
         let sql = "SELECT role FROM users WHERE id = 0";
         self.conn
             .query_row(sql, [], |row| text(row, 0, Role::parse))
-    }
-
-    /// The name of a user, for a passkey's label and the authenticator's prompt.
-    pub fn user_name(&self, user: i64) -> rusqlite::Result<Option<String>> {
-        let sql = "SELECT name FROM users WHERE id = ?1 AND id != 0";
-        self.one(sql, [user], |row| row.get(0))
     }
 
     /// The id, name and role of the user whose client certificate has this fingerprint.

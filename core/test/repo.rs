@@ -1,17 +1,47 @@
 // Tests of repo.rs, a child module of it (see the #[path] at its end), so they
 // reach what it keeps private.
 
-use super::{Repo, credential, status_call, status_request};
+use super::{Repo, credential, status_call};
 use reqwest::Url;
 
 fn url(text: &str) -> Url {
     Url::parse(text).unwrap()
 }
 
+/// A commit-status post, as status_call makes it: where, the JSON body, whether it is GitHub's
+/// (which names itself), and the request built.
+struct Call {
+    url: Url,
+    body: serde_json::Value,
+    github: bool,
+    sent: reqwest::Request,
+}
+
+fn post(
+    repo: &Url,
+    sha: &str,
+    context: &str,
+    state: &str,
+    description: &str,
+    link: Option<&str>,
+) -> Result<Call, String> {
+    let http = reqwest::Client::new();
+    let (url, request) = status_call(&http, repo, sha, context, state, description, link)?;
+    let sent = request.build().unwrap();
+    assert_eq!(sent.url(), &url);
+    let body = sent.body().unwrap().as_bytes().unwrap();
+    Ok(Call {
+        body: serde_json::from_slice(body).unwrap(),
+        github: sent.headers().get("user-agent").is_some(),
+        url,
+        sent,
+    })
+}
+
 #[test]
 fn github_status_uses_api_github_com() {
     let repo = url("https://ci:secret@github.com/ivhacks/bettertest.git");
-    let call = status_call(
+    let call = post(
         &repo,
         "e0346054145650540e333eba6e18d3a853a53823",
         "bettertest",
@@ -34,7 +64,7 @@ fn github_status_uses_api_github_com() {
         "https://boss.example/pipeline/bettertest"
     );
 
-    let www = status_call(
+    let www = post(
         &url("https://www.github.com/ivhacks/bettertest.git"),
         "abc",
         "bettertest",
@@ -54,7 +84,7 @@ fn github_status_uses_api_github_com() {
 #[test]
 fn github_warning_becomes_failure_and_description_is_capped() {
     let long = "x".repeat(180);
-    let call = status_call(
+    let call = post(
         &url("https://github.com/ivhacks/bettertest.git"),
         "abc",
         "bettertest",
@@ -79,7 +109,7 @@ fn github_warning_becomes_failure_and_description_is_capped() {
 
 #[test]
 fn gitea_status_stays_on_the_repo_host() {
-    let call = status_call(
+    let call = post(
         &url("http://ci:secret@forge.example/team/app.git"),
         "abc",
         "app",
@@ -115,10 +145,10 @@ fn credential_is_the_password_or_else_the_username() {
 
 #[test]
 fn github_status_names_itself_and_keeps_the_token_out_of_the_url() {
-    let http = reqwest::Client::new();
     let repo = url("https://ci:secret@github.com/ivhacks/bettertest.git");
-    let call = status_call(&repo, "abc", "bettertest", "pending", "running", None).unwrap();
-    let sent = status_request(&http, &call, &repo).build().unwrap();
+    let sent = post(&repo, "abc", "bettertest", "pending", "running", None)
+        .unwrap()
+        .sent;
     assert_eq!(sent.headers().get("user-agent").unwrap(), "bettertest");
     assert_eq!(
         sent.headers().get("accept").unwrap(),
@@ -136,17 +166,19 @@ fn github_status_names_itself_and_keeps_the_token_out_of_the_url() {
     assert!(!sent.url().as_str().contains("ci:"));
 
     let public = url("https://github.com/ivhacks/bettertest.git");
-    let anonymous = status_request(&http, &call, &public).build().unwrap();
+    let anonymous = post(&public, "abc", "bettertest", "pending", "running", None)
+        .unwrap()
+        .sent;
     assert_eq!(anonymous.headers().get("user-agent").unwrap(), "bettertest");
     assert!(anonymous.headers().get("authorization").is_none());
 }
 
 #[test]
 fn gitea_status_sends_the_repo_credentials_as_basic_auth() {
-    let http = reqwest::Client::new();
     let repo = url("http://ci:secret@forge.example/team/app.git");
-    let call = status_call(&repo, "abc", "app", "pending", "running", None).unwrap();
-    let sent = status_request(&http, &call, &repo).build().unwrap();
+    let sent = post(&repo, "abc", "app", "pending", "running", None)
+        .unwrap()
+        .sent;
     let authorization = sent.headers().get("authorization").unwrap();
     // base64 of ci:secret
     assert_eq!(authorization, "Basic Y2k6c2VjcmV0");
@@ -156,7 +188,7 @@ fn gitea_status_sends_the_repo_credentials_as_basic_auth() {
 
 #[test]
 fn status_refuses_a_sha_git_could_read_as_an_option() {
-    let err = status_call(
+    let err = post(
         &url("https://github.com/ivhacks/bettertest.git"),
         "--upload-pack",
         "bettertest",
@@ -173,13 +205,12 @@ fn status_refuses_a_sha_git_could_read_as_an_option() {
 fn a_status_without_a_link_sends_null_to_gitea_and_nothing_to_github() {
     let gitea = url("http://ci:secret@forge.example/team/app.git");
     let github = url("https://token@github.com/team/app.git");
-    let call = status_call(&gitea, "abc", "app", "success", "passed", None).unwrap();
+    let call = post(&gitea, "abc", "app", "success", "passed", None).unwrap();
     assert_eq!(call.body.get("target_url"), Some(&serde_json::Value::Null));
-    let call = status_call(&github, "abc", "app", "success", "passed", None).unwrap();
+    let call = post(&github, "abc", "app", "success", "passed", None).unwrap();
     assert_eq!(call.body.get("target_url"), None);
     for repo in [gitea, github] {
-        let call =
-            status_call(&repo, "abc", "app", "success", "passed", Some("http://b/p")).unwrap();
+        let call = post(&repo, "abc", "app", "success", "passed", Some("http://b/p")).unwrap();
         assert_eq!(call.body["target_url"], "http://b/p");
     }
 }

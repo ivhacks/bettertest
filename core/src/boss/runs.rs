@@ -196,8 +196,21 @@ pub(super) async fn start_run(
         }
         _ => None,
     };
-    let loaded = load_pipeline(&boss, &name, commit.as_ref()).await?;
-    begin_run(&boss, &headers, &name, loaded, commit, BTreeMap::new()).map(Json)
+    let (source, pipeline) = load_pipeline(&boss, &name, commit.as_ref()).await?;
+    let (pipeline, link) = (
+        pipeline.map_err(unprocessable)?,
+        link(&boss, &headers, &name),
+    );
+    begin_run(
+        &boss,
+        &name,
+        source,
+        pipeline,
+        commit,
+        BTreeMap::new(),
+        link,
+    )
+    .map(Json)
 }
 
 /// Where people see pipeline `name`, as the one who called us reached us.
@@ -207,19 +220,17 @@ pub(super) fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<Strin
     Some(format!("{scheme}://{host}/pipeline/{name}"))
 }
 
-/// Starts a run of pipeline `name`, `loaded` as load_pipeline gives it (422 when it does not parse),
-/// at `commit`, carrying over the `carried` tasks of an earlier run. `headers` are those of the
-/// request that started it, for the link the forge shows.
+/// Starts a run of pipeline `name`, parsed from `source`, at `commit`, carrying over the `carried`
+/// tasks of an earlier run. `link` is where the forge links to.
 pub(super) fn begin_run(
     boss: &Shared,
-    headers: &HeaderMap,
     name: &str,
-    (source, pipeline): (String, Result<Pipeline, String>),
+    source: String,
+    pipeline: Pipeline,
     commit: Option<Commit>,
     carried: BTreeMap<(String, String), TaskRun>,
+    link: Option<String>,
 ) -> Result<Run, Failure> {
-    let pipeline = pipeline.map_err(unprocessable)?;
-    let link = link(boss, headers, name);
     for url in pipeline.workers() {
         boss.enroll(url);
     }
@@ -438,19 +449,23 @@ pub(super) async fn push_hook(
             branch: branch.to_string(),
         };
         let source = repo.show(&commit.sha, &path).await.map_err(internal)?;
-        let pipeline = pipedef::parse(&source).await;
-        if let Err(e) = &pipeline {
-            eprintln!("{name} at {}: the pipedef is broken: {e}", commit.label());
-            let link = link(&boss, &headers, &name);
-            let (http, sha, broken) = (&boss.http, &commit.sha, "the pipedef is broken");
-            let reported = repo.report(http, sha, &name, "failure", broken, link.as_deref());
-            if let Err(e) = reported.await {
-                eprintln!("could not tell {} about it: {e}", repo.public);
+        let link = link(&boss, &headers, &name);
+        let pipeline = match pipedef::parse(&source).await {
+            Ok(pipeline) => pipeline,
+            Err(e) => {
+                eprintln!("{name} at {}: the pipedef is broken: {e}", commit.label());
+                let (http, sha, broken) = (&boss.http, &commit.sha, "the pipedef is broken");
+                let reported = repo.report(http, sha, &name, "failure", broken, link.as_deref());
+                if let Err(e) = reported.await {
+                    eprintln!("could not tell {} about it: {e}", repo.public);
+                }
+                continue;
             }
-            continue;
-        }
-        let (loaded, commit, carried) = ((source, pipeline), Some(commit), BTreeMap::new());
-        runs.push(begin_run(&boss, &headers, &name, loaded, commit, carried)?);
+        };
+        let (commit, carried) = (Some(commit), BTreeMap::new());
+        runs.push(begin_run(
+            &boss, &name, source, pipeline, commit, carried, link,
+        )?);
     }
     Ok(Json(runs))
 }
@@ -500,8 +515,17 @@ pub(super) async fn restart(
     let (source, pipeline) = load_pipeline(&boss, &name, earlier.commit.as_ref()).await?;
     let pipeline = pipeline.map_err(unprocessable)?;
     let carried = carry_over(&earlier, &pipeline, stage, task)?;
-    let loaded = (source, Ok(pipeline));
-    begin_run(&boss, &headers, &name, loaded, earlier.commit, carried).map(Json)
+    let link = link(&boss, &headers, &name);
+    begin_run(
+        &boss,
+        &name,
+        source,
+        pipeline,
+        earlier.commit,
+        carried,
+        link,
+    )
+    .map(Json)
 }
 
 /// Where a restart from stage `at` (or of only its `task`) really starts. A sandbox of the
@@ -699,19 +723,6 @@ impl Running {
         self.boss.log(id, LogStream::Bettertest, why);
         self.end(id, false);
         false
-    }
-
-    /// A worker for task `id` (see Boss::claim_worker). `named` is a worker url from the pipedef, or
-    /// the worker a sandbox of this run is already on.
-    async fn claim(
-        &self,
-        id: Uuid,
-        named: Option<&str>,
-        labels: &[String],
-    ) -> Result<String, String> {
-        (self.boss)
-            .claim_worker(&self.run, id, named, labels, &self.cancelled)
-            .await
     }
 
     /// Starts `sandbox` on `worker` for task `id`, whose log shows it.
@@ -1193,6 +1204,9 @@ pub(super) async fn task_events(
         let Some((run, stage)) = db.task(id)? else {
             return Ok(None);
         };
+        let Some(run) = db.run(run)? else {
+            return Ok(None);
+        };
         let mut tasks = run.stages.iter().flat_map(|s| &s.tasks);
         let Some(task) = tasks.find(|t| t.id == id).cloned() else {
             return Ok(None);
@@ -1200,7 +1214,7 @@ pub(super) async fn task_events(
         // A task a restart carried over shows the log and artifacts of the run that ran it.
         let ran = task.carried_from.unwrap_or(id);
         let earlier = task.carried_from.map(|from| db.task(from)).transpose()?;
-        let carried_from = earlier.flatten().map(|(run, _)| run.id);
+        let carried_from = earlier.flatten().map(|(run, _)| run);
         let lines = db.log(ran)?;
         let artifacts = db.artifacts(ran)?;
         let (log_deleted, artifacts_deleted) = db.deleted(ran)?;

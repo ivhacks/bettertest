@@ -6,8 +6,21 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// A self-signed certificate for localhost and its key, as PEM files in a fresh directory.
+/// A self-signed certificate for localhost and its key, good for a day, as PEM files in a fresh
+/// directory.
 fn localhost_certificate() -> (std::path::PathBuf, std::path::PathBuf) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = now.as_secs() as i64;
+    localhost_certificate_good(now, now + 86_400)
+}
+
+/// The same, good from `not_before` to `not_after` (unix seconds).
+fn localhost_certificate_good(
+    not_before: i64,
+    not_after: i64,
+) -> (std::path::PathBuf, std::path::PathBuf) {
     let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
     let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
     let mut name = X509NameBuilder::new().unwrap();
@@ -19,9 +32,9 @@ fn localhost_certificate() -> (std::path::PathBuf, std::path::PathBuf) {
     cert.set_subject_name(&name).unwrap();
     cert.set_issuer_name(&name).unwrap();
     cert.set_pubkey(&key).unwrap();
-    cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+    cert.set_not_before(&Asn1Time::from_unix(not_before).unwrap())
         .unwrap();
-    cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
+    cert.set_not_after(&Asn1Time::from_unix(not_after).unwrap())
         .unwrap();
     cert.sign(&key, MessageDigest::sha256()).unwrap();
     let dir = std::env::temp_dir().join(format!("bettertest-tls-{}", uuid::Uuid::new_v4()));
@@ -129,27 +142,25 @@ fn an_expired_certificate_is_refused_saying_when() {
     let (cert, key) = localhost_certificate();
     let https = load(&cert, &key).unwrap().https().unwrap();
     assert_eq!(https.names, ["localhost"]);
+    std::fs::remove_dir_all(cert.parent().unwrap()).unwrap();
 
-    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
-    let pkey = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
-    let mut name = X509NameBuilder::new().unwrap();
-    name.append_entry_by_nid(Nid::COMMONNAME, "localhost")
-        .unwrap();
-    let name = name.build();
-    let mut old = X509::builder().unwrap();
-    old.set_version(2).unwrap();
-    old.set_subject_name(&name).unwrap();
-    old.set_issuer_name(&name).unwrap();
-    old.set_pubkey(&pkey).unwrap();
-    old.set_not_before(&Asn1Time::from_unix(1_600_000_000).unwrap())
-        .unwrap();
-    old.set_not_after(&Asn1Time::from_unix(1_700_000_000).unwrap())
-        .unwrap();
-    old.sign(&pkey, MessageDigest::sha256()).unwrap();
-    std::fs::write(&cert, old.build().to_pem().unwrap()).unwrap();
-    std::fs::write(&key, pkey.private_key_to_pem_pkcs8().unwrap()).unwrap();
+    let (cert, key) = localhost_certificate_good(1_600_000_000, 1_700_000_000);
     let refused = load(&cert, &key).err();
     let said = format!("{} expired on Nov 14 22:13:20 2023 GMT", cert.display());
     assert_eq!(refused, Some(said));
+    std::fs::remove_dir_all(cert.parent().unwrap()).unwrap();
+}
+
+/// Expiry is a moment, not a day: a certificate that ran out a few hours ago, today, is refused too.
+#[test]
+fn a_certificate_that_expired_hours_ago_is_refused() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = now.as_secs() as i64;
+    let (cert, key) = localhost_certificate_good(now - 86_400, now - 3 * 3600);
+    let expired = Asn1Time::from_unix(now - 3 * 3600).unwrap();
+    let said = format!("{} expired on {}", cert.display(), *expired);
+    assert_eq!(load(&cert, &key).err(), Some(said));
     std::fs::remove_dir_all(cert.parent().unwrap()).unwrap();
 }

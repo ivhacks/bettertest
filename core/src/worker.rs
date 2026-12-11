@@ -9,7 +9,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{ConnectInfo, Multipart, Path, State, multipart::MultipartError},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
@@ -71,12 +71,9 @@ pub struct Started {
     pub id: String,
 }
 
-/// The fields of a `start-task` form.
+/// The fields of a `start-task` form, but for the pipedef, stage and task.
 #[derive(Default)]
 struct StartTask {
-    pipedef: String,
-    stage: String,
-    task: String,
     // "container:<id>" or "vm:<id>". Absent for a task without a sandbox.
     target: Option<String>,
     // The pipeline and run the task belongs to. Absent when dispatch runs it outside any run.
@@ -514,12 +511,9 @@ async fn start_task(
         }
     }
     let missing = |field: &str| bad_request(format!("{field} is missing"));
-    let req = StartTask {
-        pipedef: pipedef.ok_or_else(|| missing("pipedef"))?,
-        stage: stage.ok_or_else(|| missing("stage"))?,
-        task: task.ok_or_else(|| missing("task"))?,
-        ..req
-    };
+    let pipedef = pipedef.ok_or_else(|| missing("pipedef"))?;
+    let stage = stage.ok_or_else(|| missing("stage"))?;
+    let task = task.ok_or_else(|| missing("task"))?;
     let files = TaskFiles::create().map_err(internal)?;
 
     // Where run() in python sends commands: the task's sandbox, as `start-task` names it
@@ -605,8 +599,8 @@ async fn start_task(
         "boss_address": req.boss_name.as_ref().map(|_| address.to_string()),
         "run": req.run,
     });
-    let task = Some((req.stage.as_str(), req.task.as_str()));
-    let payload = pipedef::glue_stdin(&req.pipedef, target, task_files, task, Some(&src), None);
+    let task = Some((stage.as_str(), task.as_str()));
+    let payload = pipedef::glue_stdin(&pipedef, target, task_files, task, Some(&src), None);
 
     let (tx, rx) = mpsc::channel::<Event>(64);
     let mut quit = shared.quit;
@@ -727,9 +721,9 @@ async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response
     };
     let path = workdir::dir("tasks").map_err(internal)?;
     let path = path.join(format!("{id}/outputs/{name}"));
-    let (length, body) = (boss::file_body(&path).await)
+    let body = (boss::file_body(&path).await)
         .map_err(|e| (StatusCode::NOT_FOUND, format!("{}: {e}", path.display())))?;
-    Ok(([(header::CONTENT_LENGTH, length.to_string())], body).into_response())
+    Ok(body.into_response())
 }
 
 /// Sends each line of `reader` as an SSE event named `event`. Err means the receiver hung up.

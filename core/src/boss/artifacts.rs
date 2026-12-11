@@ -192,7 +192,7 @@ pub(super) async fn file_response(
     name: &str,
     attachment: bool,
 ) -> Result<Response, Failure> {
-    let (length, body) = file_body(path).await.map_err(|e| match e.kind() {
+    let body = file_body(path).await.map_err(|e| match e.kind() {
         ErrorKind::NotFound => not_found(format!("artifact {name}")),
         _ => internal(e),
     })?;
@@ -202,7 +202,6 @@ pub(super) async fn file_response(
     };
     let headers = [
         (header::CONTENT_TYPE, kind.to_string()),
-        (header::CONTENT_LENGTH, length.to_string()),
         (
             header::CONTENT_SECURITY_POLICY,
             "sandbox allow-scripts".into(),

@@ -913,7 +913,6 @@ def wait_frame(page):
             const header = document.querySelector("header");
             const img = document.querySelector("header .home img");
             return header && getComputedStyle(header).display === "flex"
-                && document.body.hasAttribute("data-frame")
                 && !document.body.hasAttribute("data-started")
                 && img && img.complete
                 && document.fonts.status === "loaded";

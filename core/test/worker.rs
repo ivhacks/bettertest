@@ -16,9 +16,6 @@ fn start_task(
     boss_port: Option<u16>,
 ) -> StartTask {
     StartTask {
-        pipedef: String::new(),
-        stage: String::new(),
-        task: String::new(),
         target: None,
         pipeline: pipeline.map(str::to_string),
         run: run.map(str::to_string),

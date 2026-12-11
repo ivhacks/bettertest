@@ -762,7 +762,8 @@ async fn a_passkey_logs_its_user_in_until_copied_or_revoked() {
 
     // Revoked, it logs nobody in, and makes room for another.
     let iv_id = user_id(&boss, "iv");
-    let first = boss.db().passkeys(iv_id).unwrap()[0].id;
+    let users = boss.db().users().unwrap();
+    let first = users.iter().find(|u| u.id == iv_id).unwrap().keys[0].id;
     let revoked = iv
         .post("/api/revoke-credential", json!({"id": first}))
         .await;
@@ -894,4 +895,78 @@ async fn reading_is_reading_whatever_the_method_or_slash() {
         (users.status, users.body.as_str()),
         (StatusCode::UNAUTHORIZED, why)
     );
+}
+
+/// A boss that speaks HTTPS, with a self-signed certificate for localhost.
+fn boss_with_https() -> Shared {
+    use openssl::{asn1::Asn1Time, ec, hash::MessageDigest, nid::Nid, pkey::PKey, x509};
+    let group = ec::EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    let key = PKey::from_ec_key(ec::EcKey::generate(&group).unwrap()).unwrap();
+    let mut name = x509::X509NameBuilder::new().unwrap();
+    name.append_entry_by_nid(Nid::COMMONNAME, "localhost")
+        .unwrap();
+    let name = name.build();
+    let mut cert = x509::X509::builder().unwrap();
+    cert.set_version(2).unwrap();
+    cert.set_subject_name(&name).unwrap();
+    cert.set_issuer_name(&name).unwrap();
+    cert.set_pubkey(&key).unwrap();
+    cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
+        .unwrap();
+    cert.sign(&key, MessageDigest::sha256()).unwrap();
+    let dir = std::env::temp_dir().join(format!("bettertest-users-tls-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (cert_path, key_path) = (dir.join("boss.crt"), dir.join("boss.key"));
+    std::fs::write(&cert_path, cert.build().to_pem().unwrap()).unwrap();
+    std::fs::write(&key_path, key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+    let tls = tls::load(&cert_path, &key_path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut boss = boss(BTreeMap::new());
+    Arc::get_mut(&mut boss).unwrap().tls = Some(tls);
+    boss
+}
+
+/// Over HTTPS, a user gets certificates numbered on, at most MOST_CERTIFICATES of them. Nobody gets
+/// one for logged out or for a user who is not there.
+#[tokio::test]
+async fn a_user_gets_at_most_five_certificates_and_only_a_user_who_is_there() {
+    let boss = boss_with_https();
+    let iv = boss.db().add_user("iv", Role::Admin).unwrap();
+    let make = |id: i64| {
+        let id = serde_json::from_value(json!({ "id": id })).unwrap();
+        new_certificate(State(boss.clone()), Json(id))
+    };
+    for n in 1..=MOST_CERTIFICATES {
+        let made = make(iv).await.unwrap().0;
+        assert_eq!(made.label, format!("iv {n}"));
+    }
+    let full = make(iv).await.err().unwrap();
+    let why = "iv has 5 certificates already: revoke one first";
+    assert_eq!(full, (StatusCode::CONFLICT, why.to_string()));
+    for nobody in [0, iv + 1] {
+        let refused = make(nobody).await.err().unwrap();
+        assert_eq!(
+            refused,
+            (StatusCode::NOT_FOUND, format!("no user {nobody}"))
+        );
+    }
+}
+
+/// Nobody gets a passkey for logged out or for a user who is not there, from an admin either.
+#[tokio::test]
+async fn no_passkey_for_logged_out_or_a_user_who_is_not_there() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    for nobody in [0, 7] {
+        let answer = anyone
+            .post("/api/new-passkey-options", json!({"id": nobody}))
+            .await;
+        assert_eq!(
+            (answer.status, answer.body),
+            (StatusCode::NOT_FOUND, format!("no user {nobody}"))
+        );
+    }
+    assert!(boss.db().users().unwrap().iter().all(|u| u.keys.is_empty()));
 }
