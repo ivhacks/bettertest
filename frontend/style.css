@@ -743,11 +743,16 @@ select {
     padding: 0 8px;
 }
 
+/* A phone's width, at most. */
 .login {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
     gap: 10px;
+    max-width: 400px;
+}
+
+.login input {
+    width: auto;
 }
 
 .token {
@@ -834,12 +839,30 @@ select {
         order: 1;
     }
 
-    /* Cells too narrow to aim at give their taps to the row, which opens its run. */
+    /* Too narrow to tell a stage's tasks apart: one cell stands for them all (`most` in view.rs),
+       each stage as wide as the next, names small enough that five lie flat at 390px. */
     .grid {
         position: relative;
+        grid-template-columns: max-content repeat(var(--stages), minmax(0, 1fr)) !important;
+        font-size: 17px;
     }
 
-    .grid .cell:not(.fail) {
+    .grid :is(thead tr + tr, .cell:not(.most)) {
+        display: none;
+    }
+
+    .grid .most {
+        padding-left: min(10px, 10%) !important;
+    }
+
+    .grid .stage {
+        grid-column: auto !important;
+        margin-left: min(10px, 10%);
+    }
+
+    /* Cells too narrow to aim at give their taps to the row, which opens its run; a failed one
+       keeps its own (below). */
+    .grid .cell {
         pointer-events: none;
     }
 
@@ -912,6 +935,7 @@ select {
     }
 
     .cell.fail a {
+        pointer-events: auto;
         position: relative;
         z-index: 1;
         margin-inline: min(0px, 50% - 5px);

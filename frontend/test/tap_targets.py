@@ -157,8 +157,10 @@ def grid_cells_stand_tall(browsers, base):
             page = context.new_page()
             for path in ["/pipeline/app", "/pipeline/many_stages"]:
                 pipeline_page.settle(page, base + path, ".grid tbody td")
+                # The cells shown: on a phone one stands for each stage.
                 heights = page.evaluate(
                     "() => [...document.querySelectorAll('.grid tbody .cell a')]"
+                    ".filter(a => a.getClientRects().length)"
                     ".map(a => a.getBoundingClientRect().height)"
                 )
                 if not heights:

@@ -108,7 +108,7 @@ fn grid_matches_tasks_by_name() {
             html! { <tr></tr> }
         )),
         concat!(
-            r#"<table style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr)" class="grid"><style></style><thead>"#,
+            r#"<table style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid"><style></style><thead>"#,
             r#"<tr><th class="run"></th><th style="grid-column: span 1; --tasks: 1" class="stage"><span>Build</span></th>"#,
             r#"<th style="grid-column: span 2; --tasks: 2" class="stage"><span>Test</span></th></tr>"#,
             r#"<tr><th></th><th class="task first"><span>compile</span></th><th class="task first"><span>unit</span></th>"#,
@@ -120,8 +120,8 @@ fn grid_matches_tasks_by_name() {
         run_row(&pipeline(), &runs[0]),
         concat!(
             r#"<th class="run running"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th>"#,
-            r#"<td class="cell pass first"><a href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></td>"#,
-            r#"<td class="cell running first"><a href="/task/00000000-0000-0000-0000-000000000003" title="unit: running" draggable="false"></a></td>"#,
+            r#"<td class="cell pass first most"><a href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></td>"#,
+            r#"<td class="cell running first most"><a href="/task/00000000-0000-0000-0000-000000000003" title="unit: running" draggable="false"></a></td>"#,
             r#"<td class="cell"></td>"#,
         )
     );
@@ -143,7 +143,7 @@ fn tilted_names_and_dense_stages() {
     assert_eq!(
         to_html(&grid(&pipeline(), &layout, html! {})),
         concat!(
-            r#"<table style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr)" class="grid">"#,
+            r#"<table style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid">"#,
             r#"<style>.grid tbody td:nth-child(n+4):nth-child(-n+4) { padding-left: 0 }</style><thead>"#,
             r#"<tr class="tilted"><th style="height: 50px" class="run"></th>"#,
             r#"<th style="grid-column: span 1; --tasks: 1" class="stage"><span style="transform: rotate(-90.00deg)">Build</span></th>"#,
@@ -178,10 +178,91 @@ fn tilted_names_and_dense_stages() {
     assert_eq!(
         run_row(&pipeline(), &run),
         concat!(
-            r#"<th class="run pass"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th><td class="cell first"></td>"#,
-            r#"<td class="cell pass first"><a href="/task/00000000-0000-0000-0000-000000000003" title="unit: pass" draggable="false"></a></td>"#,
+            r#"<th class="run pass"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th><td class="cell first most"></td>"#,
+            r#"<td class="cell pass first most"><a href="/task/00000000-0000-0000-0000-000000000003" title="unit: pass" draggable="false"></a></td>"#,
             r#"<td class="cell"></td>"#,
         )
+    );
+}
+
+/// On a phone a stage is one cell: the task most in need of a look stands for it, marked `most`. A
+/// failure before anything running, running before pending, pending before skipped, skipped before
+/// passed, the first of equals; a stage the run predates is its first, empty cell (otherwise the
+/// stages after it would take its column).
+#[test]
+fn one_task_stands_for_each_stage_on_a_phone() {
+    use TaskState::*;
+    let stages = [
+        ("Fails", vec![Pass, Skipped, Running, Fail, Pending, Fail]),
+        ("Runs", vec![Pass, Pending, Running]),
+        ("Waits", vec![Pass, Skipped, Pending]),
+        ("Cancelled", vec![Pass, Skipped]),
+        ("Passes", vec![Pass, Pass]),
+        ("New", vec![]),
+    ];
+    let pipeline = Pipeline {
+        stages: (stages.iter())
+            .map(|(name, states)| Stage {
+                name: name.to_string(),
+                sandbox: None,
+                // A stage the run predates still has its tasks in the pipedef.
+                tasks: (0..states.len().max(2))
+                    .map(|t| task(&format!("t{t}")))
+                    .collect(),
+            })
+            .collect(),
+        sandboxes: Default::default(),
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Running,
+        stages: (stages.iter())
+            .map(|(name, states)| StageRun {
+                name: name.to_string(),
+                tasks: (states.iter().enumerate())
+                    .map(|(t, state)| TaskRun {
+                        id: id(t as u128 + 2),
+                        name: format!("t{t}"),
+                        state: *state,
+                        started: None,
+                        ended: None,
+                        carried_from: None,
+                        tests: None,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        commit: None,
+    };
+    let row = run_row(&pipeline, &run);
+    // By stage, the classes of each cell.
+    let cells: Vec<&str> = (row.split(r#"<td class=""#).skip(1))
+        .map(|cell| cell.split('"').next().unwrap_or_default())
+        .filter(|class| class.starts_with("cell"))
+        .collect();
+    let mut at = 0;
+    let picked: Vec<(usize, &str)> = (pipeline.stages.iter())
+        .map(|stage| {
+            let shown = &cells[at..at + stage.tasks.len()];
+            at += stage.tasks.len();
+            let most: Vec<usize> = (0..shown.len())
+                .filter(|c| shown[*c].ends_with(" most"))
+                .collect();
+            assert_eq!(most.len(), 1, "{}: {shown:?}", stage.name);
+            (most[0], shown[most[0]])
+        })
+        .collect();
+    assert_eq!(
+        picked,
+        [
+            (3, "cell fail most"),
+            (2, "cell running most"),
+            (2, "cell pending most"),
+            (1, "cell skipped most"),
+            (0, "cell pass first most"),
+            (0, "cell first most"),
+        ]
     );
 }
 
@@ -223,8 +304,8 @@ fn a_failed_run_names_what_failed() {
         run_row(&pipeline, &run),
         concat!(
             r#"<th class="run fail"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th>"#,
-            r#"<td class="cell pass first"><a href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></td>"#,
-            r#"<td class="cell fail first"><a href="/task/00000000-0000-0000-0000-000000000003" title="unit: fail" draggable="false"></a></td>"#,
+            r#"<td class="cell pass first most"><a href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></td>"#,
+            r#"<td class="cell fail first most"><a href="/task/00000000-0000-0000-0000-000000000003" title="unit: fail" draggable="false"></a></td>"#,
             r#"<td class="cell fail"><a href="/task/00000000-0000-0000-0000-000000000004" title="e2e&lt;b&gt;: fail" draggable="false"></a></td>"#,
             r#"<td class="failed">Test.unit, Test.e2e&lt;b&gt;</td>"#,
         )
@@ -396,7 +477,7 @@ fn finished_tasks_keep_their_runtime() {
     assert_eq!(
         run_row(&pipeline, &run),
         concat!(
-            r#"<th class="run fail"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th><td class="cell fail first">"#,
+            r#"<th class="run fail"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th><td class="cell fail first most">"#,
             r#"<a href="/task/00000000-0000-0000-0000-000000000002" title="compile: fail in 1m 23s" draggable="false"></a></td>"#,
             r#"<td class="failed">Build.compile</td>"#,
         )
@@ -436,7 +517,7 @@ fn skipped_tasks_are_no_link() {
         run_row(&pipeline, &run),
         concat!(
             r#"<th class="run fail"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th>"#,
-            r#"<td class="cell skipped first"></td>"#,
+            r#"<td class="cell skipped first most"></td>"#,
         )
     );
 }
@@ -535,7 +616,7 @@ fn carried_over_tasks_say_where_from() {
     assert_eq!(
         run_row(&pipeline, &run),
         concat!(
-            r#"<th class="run pass"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th><td class="cell pass carried first">"#,
+            r#"<th class="run pass"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></th><td class="cell pass carried first most">"#,
             r#"<a href="/task/00000000-0000-0000-0000-000000000005" title="unit: pass, carried over" draggable="false"></a></td>"#,
         )
     );

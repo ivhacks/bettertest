@@ -93,9 +93,8 @@ export function plot(element, figure) {
                 // Not green, red or orange: a series in one would read as a task's state.
                 colorway: [color("--text"), "#ffb700", color("--muted")],
                 margin: { l: 16, r: 16, t: 16, b: 16 },
-                // Category labels as far apart as numeric ones, flat or upright: slanted, long ones
-                // run into each other. Left to itself Plotly labels every category, 20px apart.
-                xaxis: { ...axis, nticks: Math.min(Math.max(Math.round(element.clientWidth / 80), 4), 9) + 1, autotickangles: [0, 90] },
+                // Every category labeled, flat or upright: slanted, long names run into each other.
+                xaxis: { ...axis, autotickangles: [0, 90] },
                 yaxis: axis,
                 hoverlabel: { bgcolor: color("--surface"), bordercolor: color("--line"), font: text },
             },

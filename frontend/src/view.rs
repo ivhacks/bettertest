@@ -147,7 +147,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
-        <table class="grid" style={format!("grid-template-columns: {columns}")}>
+        <table class="grid" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
             <style>{ dense_rule(pipeline, layout) }</style>
             <thead>
                 <tr class={stages.class()}>
@@ -214,22 +214,37 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     escape(&mut row, &run_href(run));
     let _ = write!(row, r#"">{}</a></th>"#, short_id(run.id));
     let mut failed = vec![];
+    use TaskState::*;
     for stage in &pipeline.stages {
+        let get = |task: &Task| {
+            task_runs
+                .get(&(stage.name.as_str(), task.name.as_str()))
+                .copied()
+        };
+        // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all,
+        // the task most in need of a look (see style.css).
+        let order = [Fail, Running, Pending, Skipped, Pass].map(Some);
+        let rank = |task| order.iter().position(|s| *s == get(task).map(|t| t.state));
+        let pick = (stage.tasks.iter().enumerate()).min_by_key(|(_, task)| rank(task).unwrap_or(5));
         for (t, task) in stage.tasks.iter().enumerate() {
             let first = if t == 0 { " first" } else { "" };
-            let Some(task_run) = task_runs.get(&(stage.name.as_str(), task.name.as_str())) else {
-                let _ = write!(row, r#"<td class="cell{first}"></td>"#);
+            let most = pick.filter(|(p, _)| *p == t).map_or("", |_| " most");
+            let Some(task_run) = get(task) else {
+                let _ = write!(row, r#"<td class="cell{first}{most}"></td>"#);
                 continue;
             };
             let state = task_run.state.as_str();
-            if task_run.state == TaskState::Fail {
+            if task_run.state == Fail {
                 failed.push(format!("{}.{}", stage.name, task.name));
             }
             let carried = task_run.carried_from.is_some();
             let carried_class = if carried { " carried" } else { "" };
-            let _ = write!(row, r#"<td class="cell {state}{carried_class}{first}">"#);
+            let _ = write!(
+                row,
+                r#"<td class="cell {state}{carried_class}{first}{most}">"#
+            );
             // A skipped task never ran: it has no page worth opening.
-            if task_run.state != TaskState::Skipped {
+            if task_run.state != Skipped {
                 // The cell says whose it is: a dense stage hides its tasks' names. A running
                 // task's time would go stale in a tooltip, so only finished ones say.
                 let _ = write!(row, r#"<a href="/task/{}" title=""#, task_run.id);
