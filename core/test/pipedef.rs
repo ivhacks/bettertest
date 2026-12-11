@@ -220,16 +220,17 @@ def broken(run):
         views[0],
         serde_json::json!({"name": "passed", "wide": false, "figure": {"data": [{"type": "indicator", "value": 22}]}})
     );
-    // A carried over task's log is the one of the task that really ran.
+    // A view asks by the task's own id, carried over or not: the db answers a carried task with
+    // the log of the task that really ran.
     let unit = format!("log of {}", Uuid::from_u128(2));
-    let e2e = format!("log of {}", Uuid::from_u128(9));
+    let e2e = format!("log of {}", Uuid::from_u128(3));
     assert_eq!(
         views[1]["figure"]["data"][0]["cells"]["values"],
         serde_json::json!([unit, e2e])
     );
     assert_eq!(
         *asked.lock().expect("asked"),
-        [Uuid::from_u128(2), Uuid::from_u128(9)]
+        [Uuid::from_u128(2), Uuid::from_u128(3)]
     );
     let page = format!(
         "/api/run/{}/artifact/Test/e2e/report.html",

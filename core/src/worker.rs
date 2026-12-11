@@ -137,6 +137,8 @@ impl Drop for TaskFiles {
     }
 }
 
+type Fork = Arc<AsyncMutex<Option<(String, ChildStdin, u32)>>>;
+
 /// What the worker's handlers share: its VMs, and a permit for each task it may run at once.
 #[derive(Clone)]
 struct Shared {
@@ -144,7 +146,7 @@ struct Shared {
     slots: Arc<Semaphore>,
     /// Per pipeline, the pipedef of its last task, and the stdin and pid of the python that forks
     /// its tasks (see glue.py).
-    forks: Arc<Mutex<HashMap<Option<String>, Arc<AsyncMutex<Option<(String, ChildStdin, u32)>>>>>>,
+    forks: Arc<Mutex<HashMap<Option<String>, Fork>>>,
     /// True once the worker is stopping and its tasks have to end.
     quit: watch::Receiver<bool>,
 }
@@ -276,7 +278,7 @@ async fn events(
 
 async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>, Failure> {
     let image = if req.image.starts_with("http://") || req.image.starts_with("https://") {
-        load_image(&req.image).await?
+        load_image(&req.image).await.map_err(internal)?
     } else {
         req.image
     };
@@ -389,26 +391,22 @@ pub fn cache_key(url: &str) -> String {
 
 /// Makes the `docker save` tarball at `url` available as a local image, downloading it only the
 /// first time. Returns the local image name.
-async fn load_image(url: &str) -> Result<String, Failure> {
+async fn load_image(url: &str) -> Result<String, String> {
     let name = format!("bettertest-artifact:{}", cache_key(url));
     if docker(&["image", "inspect", &name]).await.is_ok() {
         return Ok(name);
     }
 
-    let response = client::check(url, reqwest::get(url).await).await;
-    let response = response.map_err(internal)?;
-    let load = output(Command::new("docker").arg("load"), Some((response, url))).await;
-    let stdout = load.map_err(internal)?;
+    let response = client::check(url, reqwest::get(url).await).await?;
+    let stdout = output(Command::new("docker").arg("load"), Some((response, url))).await?;
     // docker load prints "Loaded image: <name>", or "Loaded image ID: <id>" for untagged images.
     let Some(loaded) = stdout.lines().find_map(|line| {
         line.strip_prefix("Loaded image: ")
             .or_else(|| line.strip_prefix("Loaded image ID: "))
     }) else {
-        return Err(internal(format!("unexpected docker load output: {stdout}")));
+        return Err(format!("unexpected docker load output: {stdout}"));
     };
-    docker(&["tag", loaded.trim(), &name])
-        .await
-        .map_err(internal)?;
+    docker(&["tag", loaded.trim(), &name]).await?;
     Ok(name)
 }
 
@@ -451,11 +449,11 @@ async fn vm_cloud_init(
     vms.cloud_init(&id, &file).ok_or(StatusCode::NOT_FOUND)
 }
 
-async fn vm_ready(State(Shared { vms, .. }): State<Shared>, Path(id): Path<String>) -> StatusCode {
-    match vms.ready(&id) {
-        true => StatusCode::OK,
-        false => StatusCode::NOT_FOUND,
-    }
+async fn vm_ready(
+    State(Shared { vms, .. }): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<(), StatusCode> {
+    vms.ready(&id).then_some(()).ok_or(StatusCode::NOT_FOUND)
 }
 
 /// Streams the task body's output as SSE: `stdout` and `stderr` lines, then an `artifact` event
@@ -607,7 +605,7 @@ async fn start_task(
         .map(|pid| Kill(-pid));
     let mut code = BufReader::new(code).lines();
 
-    let (tx, rx) = mpsc::channel::<Event>(64);
+    let (tx, rx) = mpsc::channel(64);
     let mut quit = shared.quit;
     spawn(async move {
         let finished = async {
@@ -641,28 +639,27 @@ async fn start_task(
             Ok(published) => published,
             Err(e) => {
                 let line = format!("could not list the task's artifacts: {e}");
-                let _ = tx.send(Event::default().event("stderr").data(line)).await;
+                let _ = tx.send(("stderr", line)).await;
                 vec![]
             }
         };
         for name in published {
             let artifact = format!("{}/{name}", files.id);
-            let event = Event::default().event("artifact").data(artifact);
-            if tx.send(event).await.is_err() {
+            if tx.send(("artifact", artifact)).await.is_err() {
                 return;
             }
         }
         // What the task said of its tests with tests(), as one line of json.
         if let Ok(tests) = fs::read_to_string(files.dir.join("tests")) {
-            let _ = tx.send(Event::default().event("tests").data(tests)).await;
+            let _ = tx.send(("tests", tests)).await;
         }
-        let exit = Event::default().event("exit").data(code.to_string());
-        let _ = tx.send(exit).await;
+        let _ = tx.send(("exit", code.to_string())).await;
         // Dropping `files` removes them, so wait until the caller has what it wants.
         tx.closed().await;
     });
 
-    let stream = ReceiverStream::new(rx).map(Ok::<_, Infallible>);
+    let stream = ReceiverStream::new(rx)
+        .map(|(event, data)| Ok::<_, Infallible>(Event::default().event(event).data(data)));
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
@@ -719,8 +716,8 @@ async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response
 /// Sends each line of `reader` as an SSE event named `event`. Err means the receiver hung up.
 async fn pump(
     reader: impl AsyncRead + Unpin,
-    tx: &mpsc::Sender<Event>,
-    event: &str,
+    tx: &mpsc::Sender<(&'static str, String)>,
+    event: &'static str,
 ) -> Result<(), ()> {
     // Split raw bytes, not text: a task can print anything, including invalid UTF-8.
     let mut lines = BufReader::new(reader).split(b'\n');
@@ -729,9 +726,7 @@ async fn pump(
         // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so treat
         // each redraw as its own line.
         for line in text.trim_matches('\r').split('\r') {
-            tx.send(Event::default().event(event).data(line))
-                .await
-                .map_err(|_| ())?;
+            tx.send((event, line.to_string())).await.map_err(|_| ())?;
         }
     }
     Ok(())

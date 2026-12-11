@@ -143,7 +143,8 @@ SIDEWAYS = """() => {
             problems.push(`${name(e)} reaches ${box.left.toFixed(1)}..${box.right.toFixed(1)}px`);
         }
     }
-    const line = document.querySelector('.grid th.task span')?.offsetHeight;
+    // A name's line, 1.2em of the grid's font: a phone hides the task names, and may hide all.
+    const line = 1.2 * parseFloat(getComputedStyle(document.querySelector('.grid') || document.body).fontSize);
     let before = null;
     for (const stage of document.querySelectorAll('.grid th.stage span')) {
         if (stage.scrollWidth > stage.clientWidth || getComputedStyle(stage).textOverflow !== 'clip') {

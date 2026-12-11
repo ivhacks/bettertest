@@ -55,7 +55,7 @@ enum Command {
         #[arg(long = "sources")]
         sources_file: Option<PathBuf>,
         /// Port the web UI and API listen on.
-        #[arg(long, default_value_t = boss::LISTEN_PORT, value_parser = clap::value_parser!(u16).range(1..))]
+        #[arg(long, default_value_t = boss::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
         boss_port: u16,
         #[command(flatten)]
         https: Https,
@@ -68,10 +68,10 @@ enum Command {
         labels: Vec<String>,
         /// How many tasks it runs at once. One unless the machine is plain compute: a fixture with
         /// hardware on it can rarely run two tests at the same time.
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        #[arg(long, default_value_t = 1, value_parser = value_parser!(u32).range(1..))]
         tasks: u32,
         /// Port this worker listens on.
-        #[arg(long, default_value_t = worker::LISTEN_PORT, value_parser = clap::value_parser!(u16).range(1..))]
+        #[arg(long, default_value_t = worker::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
         worker_port: u16,
     },
     /// Run one task on its worker, without a boss, and print its log.
@@ -110,10 +110,10 @@ enum Command {
         sources: Vec<String>,
 
         /// Port the boss's web UI and API listen on.
-        #[arg(long, default_value_t = boss::LISTEN_PORT, value_parser = clap::value_parser!(u16).range(1..))]
+        #[arg(long, default_value_t = boss::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
         boss_port: u16,
         /// Port the worker listens on.
-        #[arg(long, default_value_t = worker::LISTEN_PORT, value_parser = clap::value_parser!(u16).range(1..))]
+        #[arg(long, default_value_t = worker::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
         worker_port: u16,
         #[command(flatten)]
         https: Https,

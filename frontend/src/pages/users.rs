@@ -241,7 +241,12 @@ impl Component for UsersPage {
                 </>
             },
             true if self.notice.is_none() => view::loading(),
-            true => html! {},
+            // Under why not, the way on where logging in could help.
+            true => html! {
+                if crate::me().is_some_and(|me| !me.logged_in) {
+                    <a href="/login?next=/users">{ "Log In" }</a>
+                }
+            },
         };
         html! {
             <>

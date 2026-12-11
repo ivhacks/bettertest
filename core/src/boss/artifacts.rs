@@ -52,11 +52,13 @@ impl Boss {
             ));
         }
         if !published.iter().any(|a| a.name == name) {
-            let names: Vec<&str> = published.iter().map(|a| a.name.as_str()).collect();
-            let names = Some(names.join(", ")).filter(|names| !names.is_empty());
-            let names = names.unwrap_or_else(|| "nothing".into());
+            let mut names: Vec<&str> = published.iter().map(|a| a.name.as_str()).collect();
+            if names.is_empty() {
+                names.push("nothing");
+            }
             return Err(format!(
-                "{producer} published no artifact named '{name}'{in_run}. It published: {names}."
+                "{producer} published no artifact named '{name}'{in_run}. It published: {}.",
+                names.join(", ")
             ));
         }
         let dir = task_artifacts_dir(id).map_err(|e| e.to_string())?;
@@ -77,7 +79,7 @@ impl Boss {
         let db = self.db();
         let text = |e: rusqlite::Error| e.to_string();
         let known =
-            self.pipedef(pipeline).is_some() || !db.runs(pipeline, 1).map_err(text)?.is_empty();
+            self.pipedef(pipeline).is_ok() || !db.runs(pipeline, 1).map_err(text)?.is_empty();
         if !known {
             return Err(format!("{cant}: there is no pipeline named '{pipeline}'."));
         }

@@ -301,8 +301,7 @@ impl Db {
 
     pub fn run(&self, id: Uuid) -> rusqlite::Result<Option<Run>> {
         let chosen = "SELECT rowid FROM pl_runs WHERE id = ?1";
-        let runs = self.runs_where(chosen, [id.to_string()])?;
-        Ok(runs.into_iter().next())
+        Ok(self.runs_where(chosen, [id.to_string()])?.pop())
     }
 
     /// The newest `limit` runs of `pipeline`, newest first.
@@ -392,8 +391,8 @@ impl Db {
     pub fn settings(&self) -> rusqlite::Result<Settings> {
         let days = |name: &str| {
             let sql = "SELECT value FROM settings WHERE name = ?1";
-            let value: Option<String> = self.one(sql, [name], |row| row.get(0))?;
-            Ok::<_, rusqlite::Error>(value.and_then(|v| v.parse().ok()))
+            let value = self.one(sql, [name], |row| row.get::<_, String>(0));
+            value.map(|v| v.and_then(|v| v.parse().ok()))
         };
         Ok(Settings {
             artifact_days: days(ARTIFACT_DAYS)?,

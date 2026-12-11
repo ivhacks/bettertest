@@ -573,9 +573,7 @@ async fn install_sh(
 }
 
 async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
-    let Some(path) = binary_file(&name) else {
-        return Err(not_found("such binary"));
-    };
+    let path = binary_file(&name).ok_or_else(|| not_found("such binary"))?;
     let body = file_body(&path).await.map_err(|e| match e.kind() {
         ErrorKind::NotFound => not_found(format!("{name} in {DL_DIR}")),
         _ => internal(e),
@@ -714,8 +712,9 @@ impl Boss {
         lock(&self.pipedefs).keys().cloned().collect()
     }
 
-    fn pipedef(&self, name: &str) -> Option<Pipedef> {
-        lock(&self.pipedefs).get(name).cloned()
+    fn pipedef(&self, name: &str) -> Result<Pipedef, Failure> {
+        let found = lock(&self.pipedefs).get(name).cloned();
+        found.ok_or_else(|| not_found(format!("pipeline {name}")))
     }
 
     fn repo(&self, index: usize) -> Result<&Repo, Failure> {
@@ -773,7 +772,7 @@ impl Boss {
 
     /// Tells the forge how a run of a pipeline in a repo is doing on its commit.
     async fn report(&self, run: &Run, state: &str, description: &str, link: Option<&str>) {
-        let Some(Pipedef::Repo { repo, .. }) = self.pipedef(&run.pipeline) else {
+        let Ok(Pipedef::Repo { repo, .. }) = self.pipedef(&run.pipeline) else {
             return;
         };
         let (Some(commit), Some(repo)) = (&run.commit, self.repos.get(repo)) else {

@@ -84,9 +84,9 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
         let common = leaf.subject_name().entries_by_nid(Nid::COMMONNAME).next();
         names.extend(common.and_then(|e| e.data().to_string().ok()));
     }
-    let Some(first) = names.first() else {
-        return Err(format!("{cert_name} names no host"));
-    };
+    let first = names
+        .first()
+        .ok_or_else(|| format!("{cert_name} names no host"))?;
     // Workers reach the boss by its address, never by DNS, so any name the certificate covers will
     // do: for *.site.example, boss.site.example.
     let name = first.replace("*.", "boss.");

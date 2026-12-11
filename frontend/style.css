@@ -101,11 +101,15 @@ header .home img {
     height: 30px;
 }
 
-header .context {
+header :is(.context, .actions) {
     display: flex;
-    flex: 1;
     flex-wrap: wrap;
     align-items: center;
+    gap: 10px;
+}
+
+header .context {
+    flex: 1;
     gap: 10px 26px;
     overflow-x: clip;
     overflow-wrap: anywhere;
@@ -122,13 +126,6 @@ header .state {
     margin-left: 10px;
 }
 
-header .actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-}
-
 header .links {
     display: flex;
     flex-shrink: 0;
@@ -137,8 +134,7 @@ header .links {
 
 .menu:popover-open {
     --cut: 16px;
-    display: flex;
-    flex-direction: column;
+    display: grid;
     gap: 10px;
     padding: 16px;
     border: none;
@@ -231,19 +227,15 @@ button:focus-visible,
     background: color-mix(in srgb, var(--text) 22%, transparent);
 }
 
-button:active,
-button:active::before,
-.icon:active,
-.icon:active::before,
+:is(button, .icon):active,
+:is(button, .icon):active::before,
 .cell a:active {
     background: #ffffff;
     color: #000000;
 }
 
-button.released,
-button.released::before,
-.icon.released,
-.icon.released::before,
+:is(button, .icon).released,
+:is(button, .icon).released::before,
 .cell a.released {
     animation: released var(--fade) ease-out;
 }
@@ -345,7 +337,8 @@ main {
 
 /* A line under each stage, its tasks' width, past the gap before it: a margin, not padding. */
 .grid .stage {
-    margin-left: min(10px, 10% / var(--tasks, 1));
+    grid-column: span var(--tasks);
+    margin-left: min(10px, 10% / var(--tasks));
     border-bottom: 1px solid var(--line);
     container-type: inline-size;
 }
@@ -477,19 +470,17 @@ header :is(.commit, .worker, .runtime) {
     color: #000000;
 }
 
-.note {
+.note,
+.artifacts {
     margin: 0;
     padding: 8px 16px;
     border-bottom: 1px solid var(--line);
-    color: var(--muted);
 }
 
 .artifacts {
     display: flex;
     flex-wrap: wrap;
     gap: 4px 20px;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
 }
 
@@ -519,10 +510,6 @@ main.follow > * {
 
 .log .stderr {
     color: var(--fail);
-}
-
-.log .bettertest {
-    color: var(--muted);
 }
 
 .add {
@@ -634,7 +621,9 @@ input:focus {
 .workers .problem,
 .workers .since,
 .empty,
-.menu .me {
+.note,
+.menu .me,
+.log .bettertest {
     color: var(--muted);
 }
 
@@ -662,10 +651,15 @@ input:focus {
     background: var(--surface);
 }
 
-.window h2 {
-    margin: 0 0 12px;
-    font: 700 40px/1 var(--font);
+h2 {
+    margin: 0 0 8px;
+    font: 700 24px/1 var(--font);
     font-stretch: 62%;
+}
+
+.window h2 {
+    margin-bottom: 12px;
+    font-size: 40px;
 }
 
 .window p {
@@ -690,12 +684,6 @@ input:focus {
     margin-top: 32px;
 }
 
-.https h2 {
-    margin: 0 0 8px;
-    font: 700 24px/1 var(--font);
-    font-stretch: 62%;
-}
-
 .https p {
     margin: 0;
 }
@@ -705,9 +693,8 @@ input:focus {
 }
 
 .settings {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
+    display: grid;
+    justify-items: start;
     gap: 12px;
 }
 
@@ -743,11 +730,15 @@ select {
     padding: 0 8px;
 }
 
+/* A phone's width, at most. */
 .login {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
+    display: grid;
     gap: 10px;
+    max-width: 400px;
+}
+
+.login input {
+    width: auto;
 }
 
 .token {
@@ -834,12 +825,29 @@ select {
         order: 1;
     }
 
-    /* Cells too narrow to aim at give their taps to the row, which opens its run. */
+    /* Too narrow to tell a stage's tasks apart: one cell stands for them all (`most` in view.rs),
+       each stage as wide as the next, names small enough that five lie flat at 390px. */
     .grid {
         position: relative;
+        grid-template-columns: max-content repeat(var(--stages), minmax(0, 1fr)) !important;
+        font-size: 17px;
     }
 
-    .grid .cell:not(.fail) {
+    .grid :is(thead tr + tr, .cell:not(.most)) {
+        display: none;
+    }
+
+    .grid .most {
+        padding-left: min(10px, 10%) !important;
+    }
+
+    .grid .stage {
+        --tasks: 1 !important;
+    }
+
+    /* Cells too narrow to aim at give their taps to the row, which opens its run; a failed one
+       keeps its own (below). */
+    .grid .cell {
         pointer-events: none;
     }
 
@@ -855,6 +863,7 @@ select {
 /* A finger needs 44px to hit what it aims at: on a touch screen, and at a phone's width anyway. */
 @media (pointer: coarse), (max-width: 640px) {
     header a,
+    main > a,
     .tab,
     .artifacts a,
     .results a,
@@ -868,6 +877,7 @@ select {
     }
 
     header a,
+    main > a,
     .tab,
     .artifacts a,
     .results a,
@@ -912,6 +922,7 @@ select {
     }
 
     .cell.fail a {
+        pointer-events: auto;
         position: relative;
         z-index: 1;
         margin-inline: min(0px, 50% - 5px);

@@ -613,7 +613,7 @@ def log(task: Callable[[], None]) -> str:
     _, _, task_run = _run_task(task)
     # To the boss, which answers on stdin: see glue.py.
     print(
-        json.dumps({"log": task_run["carried_from"] or task_run["id"]}),
+        json.dumps({"log": task_run["id"]}),
         file=sys.__stdout__,
         flush=True,
     )

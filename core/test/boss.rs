@@ -1134,7 +1134,7 @@ async fn a_run_the_previous_boss_left_going_goes_on_and_passes() {
 async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
     let url = worker_hanging_once(0, Arc::new(AtomicUsize::new(0))).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
-    let Some(Pipedef::File(file)) = boss.pipedef("app") else {
+    let Ok(Pipedef::File(file)) = boss.pipedef("app") else {
         panic!("app is a file");
     };
     std::fs::write(&file, source.replace("Second", "Renamed")).expect("edit the pipedef");

@@ -86,6 +86,37 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
     assert!(db.running_runs().unwrap().is_empty());
 }
 
+#[test]
+fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
+    let mut db = db();
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Test".into(),
+            sandbox: None,
+            tasks: vec![task("unit")],
+        }],
+        sandboxes: Default::default(),
+    };
+    let ran = db
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let task = ran.stages[0].tasks[0].clone();
+    let line = LogLine {
+        stream: LogStream::Stdout,
+        line: "ok".into(),
+    };
+    db.append_log(task.id, std::slice::from_ref(&line)).unwrap();
+    let carried = BTreeMap::from([(("Test".into(), "unit".into()), task.clone())]);
+    let restart = db.insert_run("app", &pipeline, None, &carried).unwrap();
+    let again = &restart.stages[0].tasks[0];
+    assert_eq!(again.carried_from, Some(task.id));
+    assert_eq!(db.log(again.id).unwrap(), std::slice::from_ref(&line));
+    // Carried once more, it still points at the task that ran.
+    let carried = BTreeMap::from([(("Test".into(), "unit".into()), again.clone())]);
+    let third = db.insert_run("app", &pipeline, None, &carried).unwrap();
+    assert_eq!(db.log(third.stages[0].tasks[0].id).unwrap(), [line]);
+}
+
 /// A run of two tasks: `old` ended on day 0, `newer` on day 20.
 fn two_tasks(db: &mut Db) -> (Uuid, Uuid) {
     let pipeline = Pipeline {

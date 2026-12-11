@@ -290,8 +290,9 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     };
     let columns = sizes(".grid th.task", |e| e.get_bounding_client_rect().width());
     let labels = sizes(".grid th.task span", |e| e.offset_width().into());
-    let line = sizes(".grid th.task span", |e| e.offset_height().into());
-    let line = line.first().copied().unwrap_or(0.0);
+    // Stage names are as tall as task names, which a phone hides.
+    let line = sizes(".grid th span", |e| e.offset_height().into());
+    let line = line.into_iter().fold(0.0, f64::max);
     // A stage whose columns are narrower than a line cannot show its tasks' names, even
     // upright: its tasks run together and leave their names to the tooltips.
     let mut dense = vec![];
@@ -308,7 +309,7 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     let stage_columns = sizes(".grid th.stage", |e| e.get_bounding_client_rect().width());
     let stage_labels = sizes(".grid th.stage span", |e| e.offset_width().into());
     view::GridLayout {
-        // Stage names are as tall as task names. A stage's rises from where the stage starts.
+        // A stage's name rises from where the stage starts.
         stages: view::label_layout(&stage_columns, &stage_labels, line, 0.0),
         tasks: view::label_layout(&columns, &shown, line, 0.5),
         dense,

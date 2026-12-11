@@ -63,7 +63,8 @@ else:
         channels[0].sendall(f"{code}\n".encode())
         os._exit(0)
     for fd, channel in enumerate(channels):
-        os.dup2(nobody if fd == 0 else channel.fileno(), fd)
+        if fd:
+            os.dup2(channel.fileno(), fd)
         channel.close()
     os.chdir("src")
 if broken:

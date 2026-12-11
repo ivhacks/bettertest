@@ -15,17 +15,18 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   with the scrollbars a desktop browser draws (Playwright hides them by default) and on a phone;
 - the grid's scrollbar keeps a lane of its own: the cells are as wide whether or not the grid
   scrolls, never under it, and the last row shows whole once scrolled to the end;
-- a chart's category labels sit at least LABELS_APART px apart on a phone, and all of them show at
-  1280;
+- a chart labels every bar at every width, and no label runs into another (the 12/11 QA could not
+  read the names of half the bars on a phone);
 - every task's row of the results lays out alike: its outcome, stage and name on one line, how long
   it took below;
 - views leave no gap: each row of them fills the width, a lone view included;
 - a finished task's page (worker, time, three restart buttons, artifacts, notes and a log line
   longer than any phone) fits: nothing past the window's edge or cut off, nothing scrolls sideways;
-- on a phone a failed task's cell stands the row's full height, at least 10px wide where its column
-  is narrower, and takes a tap 44px across (the 12/6 QA found a thin red sliver), and the run names
-  the task that failed under its row (the 12/7 QA could not tell which it was); with a mouse at
-  1280, where the cell's tooltip names it, the row says nothing more;
+- on a phone each stage is one cell, standing in its own column: the task most in need of a look
+  (the 12/11 QA found task cells 7 to 9px wide); a failed one stands the row's full height and
+  takes a tap 44px across, or its column's width where that is more (the 12/6 QA found a thin red
+  sliver), and the run names the task that failed under its row (the 12/7 QA could not tell which
+  it was); with a mouse at 1280, where the cell's tooltip names it, the row says nothing more;
 - New Run sits beside the header's icons at 320 and 390px, with no mark beside them; the icons are
   labelled 44px squares in the same place on every page;
 - New Run starts the page's part of the header at every width, at the left edge on a phone (the
@@ -41,7 +42,8 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - no page, at 320 or 390px, has anything past the window's edge or cut off within itself;
 - each settings row keeps to one line at 320px;
 - a running run's page and task page fit a phone with their Cancel Run;
-- logged out below admin, the users page shows the boss's refusal and no form;
+- logged out below admin, the users page shows the boss's refusal, no form, and Log In under it,
+  which goes to the login page and back there;
 - where the grid has no room for task names, each cell still names its task and links its page;
 - a run none of whose tasks said what its tests did shows no tests total.
 
@@ -98,7 +100,6 @@ UNDER_WAY = "75d7a9c1-8b42-401d-bc3c-4db2dcbd6cfa"
 WAITING = "c2872d3b-6e5e-4bce-95c2-ad5370f2434f"
 PHONES = [320, 390]
 FINGER = 44
-LABELS_APART = 30
 # Whitespace between a worker's fields on a phone: far more than between the words of one (the
 # 12/7 7pm QA found 16px too little to tell them apart).
 GAP = 24
@@ -286,15 +287,17 @@ def settle(page, url, ready):
 
 # Down the middle of each cell, and across each row through the middle of its cells: how many whole
 # pixels a tap lands on the link of the row's run, and which link takes a tap elsewhere. A failed
-# cell takes the taps 22px either side of its middle: the cells there are left out.
+# cell takes the taps 22px either side of its middle: the cells there are left out. A phone shows one
+# cell a stage, its `most`.
 ROW_TAPS = """() => [...document.querySelectorAll('.grid tbody th.run')].map(th => {
     const run = th.querySelector('a');
     const lands = (x, y) => run.contains(document.elementFromPoint(x, y));
-    const failed = th.parentElement.querySelector('td.cell.fail');
-    const middle = failed && failed.getBoundingClientRect().left + failed.getBoundingClientRect().width / 2;
-    // Whole pixels: its 44px can reach a 45th.
-    const near = x => failed && Math.abs(middle - x) < 23;
-    const cells = [...th.parentElement.querySelectorAll('td.cell')];
+    const failed = th.parentElement.querySelector('td.cell.most.fail');
+    const link = failed && failed.querySelector('a').getBoundingClientRect();
+    const middle = failed && link.left + link.width / 2;
+    // Whole pixels: its 44px, or its own width where that is more, can reach one more.
+    const near = x => failed && Math.abs(middle - x) < Math.max(22, link.width / 2) + 1;
+    const cells = [...th.parentElement.querySelectorAll('td.cell.most')];
     const y = cells[0].getBoundingClientRect().top + cells[0].getBoundingClientRect().height / 2;
     const downs = cells.flatMap(cell => {
         const box = cell.getBoundingClientRect();
@@ -330,6 +333,10 @@ def rows_open_their_run_at_a_phones_width(engines, base):
                 where = f"{name} {width}px{' touch' if touch else ''}"
                 settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell a")
                 rows = page.evaluate(ROW_TAPS)
+                # One cell a stage, each standing in its own stage's column.
+                for row in rows:
+                    if len(row["downs"]) + bool(row["failed"]) != len(STAGES):
+                        failures.append(f"{where}: row {row['run']} shows {len(row['downs'])} cells")
                 if len(rows) != 5:
                     failures.append(f"{where}: {len(rows)} rows")
                 for row in rows:
@@ -351,8 +358,8 @@ def rows_open_their_run_at_a_phones_width(engines, base):
                 if page.url != base + failed["href"]:
                     failures.append(f"{where}: the failed cell opened {page.url}")
                 page.go_back()
-                page.wait_for_selector(".grid tbody td.cell a")
-                cell = page.locator(".grid tbody tr:not(:has(td.fail)) td.cell.pass").last
+                page.wait_for_selector(".grid tbody td.cell.most a")
+                cell = page.locator(".grid tbody tr:not(:has(td.fail)) td.cell.pass.most").last
                 box = cell.bounding_box()
                 press(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                 page.wait_for_url(lambda url: url != grid)
@@ -713,7 +720,7 @@ CHART_LABELS = """() => [...document.querySelectorAll('.view')].map(view => ({
 }))"""
 
 
-def chart_labels_keep_apart(browser, base):
+def charts_name_every_bar(browser, base):
     failures = []
     for width in PHONES + [1280]:
         page = browser.new_page(viewport={"width": width, "height": 800})
@@ -725,13 +732,10 @@ def chart_labels_keep_apart(browser, base):
             if not boxes:
                 failures.append(f"{where}: no labels")
             pairs = list(zip(boxes, boxes[1:]))
-            gaps = [b["left"] - a["left"] for a, b in pairs]
-            if width in PHONES and gaps and min(gaps) < LABELS_APART:
-                failures.append(f"{where}: labels {min(gaps):.0f}px apart")
             # Slanted, a long label's box reaches over its neighbour's.
             if any(a["right"] > b["left"] and a["bottom"] > b["top"] for a, b in pairs):
                 failures.append(f"{where}: labels run into each other: {boxes}")
-            if width == 1280 and len(boxes) != categories:
+            if len(boxes) != categories:
                 failures.append(f"{where}: {len(boxes)} labels for {categories} bars")
         page.close()
     assert not failures, "\n".join(failures)
@@ -948,21 +952,23 @@ def task_page_fits_a_phone(browser, base):
 # The failed cell: its column, the color's box, how tall the cells beside it stand, and how many
 # whole pixels across the middle of the row a tap lands on it.
 FAILED_CELL = """() => {
-    const cell = document.querySelector('.grid tbody td.cell.fail');
+    // A phone shows one cell a stage.
+    const cell = document.querySelector('.grid tbody td.cell.most.fail');
     const a = cell.querySelector('a');
     const box = cell.getBoundingClientRect();
     const color = a.getBoundingClientRect();
-    const beside = cell.previousElementSibling.querySelector('a').getBoundingClientRect();
+    const shown = [...cell.parentElement.querySelectorAll('td.cell.most')];
+    const beside = shown[shown.indexOf(cell) - 1].querySelector('a').getBoundingClientRect();
     const y = box.top + box.height / 2;
     let across = 0;
     for (let x = Math.floor(box.left) - 40; x < box.right + 40; x++) {
         if (a.contains(document.elementFromPoint(x, y))) across++;
     }
     const failed = cell.parentElement.querySelector('.failed');
-    const shown = failed && failed.checkVisibility();
+    const named = failed && failed.checkVisibility();
     return {column: box.width, row: box.height, width: color.width, height: color.height, beside: beside.height, across,
-            named: shown ? failed.textContent : null, below: shown ? failed.getBoundingClientRect().top - box.bottom : null,
-            red: shown && getComputedStyle(failed).color === getComputedStyle(a).backgroundColor};
+            named: named ? failed.textContent : null, below: named ? failed.getBoundingClientRect().top - box.bottom : null,
+            red: named && getComputedStyle(failed).color === getComputedStyle(a).backgroundColor};
 }"""
 
 
@@ -979,10 +985,6 @@ def failures_stand_out_on_a_phone(browser, base):
             settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell.fail a")
             cell = page.evaluate(FAILED_CELL)
             where = f"{width}px{' touch' if touch else ''}: {cell}"
-            if cell["column"] >= FINGER:
-                failures.append(
-                    f"{where}: the column is a finger wide, so this checks nothing"
-                )
             if cell["width"] < 10 - 0.5:
                 failures.append(f"{where}: its red is under 10px wide")
             if cell["height"] < cell["row"] - 0.5 or cell["beside"] >= cell["height"]:
@@ -1388,13 +1390,20 @@ def users_form_only_for_admins(browser, base):
             notice = page.inner_text("pre.notice")
             if "admin" not in notice:
                 failures.append(f"{width}px: the notice says {notice!r}")
-            shown = page.locator("main :is(form, input, select, button, table)").count()
+            shown = page.locator("main :is(form, input, select, table)").count()
             if shown:
                 failures.append(
                     f"{width}px: {shown} form controls or tables under the refusal"
                 )
-            if page.inner_text("main").strip():
-                failures.append(f"{width}px: main says {page.inner_text('main')!r}")
+            # The 12/11 QA found the refusal alone, with no way on.
+            login = page.locator("main > a")
+            box = login.bounding_box() if login.count() == 1 else None
+            if not box or login.inner_text() != "Log In" or box["height"] < FINGER - 0.5:
+                failures.append(f"{width}px: no Log In a finger tall under the refusal: {box}")
+            else:
+                login.click()
+                page.wait_for_url(f"{base}/login?next=/users")
+                page.wait_for_selector("form.login")
             page.close()
     finally:
         shell.ME, shell.USERS = me, users
@@ -1468,7 +1477,7 @@ def main():
                 (separators_never_dangle, browser),
                 (totals_stay_whole, scrollbars),
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
-                (chart_labels_keep_apart, browser),
+                (charts_name_every_bar, browser),
                 (task_rows_lay_out_alike, browser),
                 (views_leave_no_gap, browser),
                 (task_page_fits_a_phone, browser),
