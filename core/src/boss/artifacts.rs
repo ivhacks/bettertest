@@ -227,7 +227,16 @@ pub(super) async fn put_artifact(
     // hard link into place: that fails rather than overwrites if someone else got there first.
     let partial = path.with_file_name(format!(".{name}.{}", Uuid::new_v4().simple()));
     let file = workdir::new_shared_file(&partial).map_err(internal)?;
-    let written = write_body(tokio::fs::File::from_std(file), body).await;
+    let mut file = tokio::fs::File::from_std(file);
+    let mut stream = body.into_data_stream();
+    let written = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| format!("upload interrupted: {e}"))?;
+            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        }
+        file.flush().await.map_err(|e| e.to_string())
+    };
+    let written = written.await;
     let linked = written.and_then(|()| fs::hard_link(&partial, &path).map_err(|e| e.to_string()));
     let _ = fs::remove_file(&partial);
     match linked {
@@ -235,13 +244,4 @@ pub(super) async fn put_artifact(
         Err(e) if path.exists() => Err(conflict(format!("artifact {name} already exists: {e}"))),
         Err(e) => Err(internal(e)),
     }
-}
-
-async fn write_body(mut file: tokio::fs::File, body: Body) -> Result<(), String> {
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("upload interrupted: {e}"))?;
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-    }
-    file.flush().await.map_err(|e| e.to_string())
 }

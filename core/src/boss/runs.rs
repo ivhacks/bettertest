@@ -1124,7 +1124,7 @@ pub(super) async fn get_views(
     let run = find_run(&boss, &id)?;
     let source = load_source(&boss, &run.pipeline, run.commit.as_ref()).await?;
     let log = |task| boss.db().log(task).map(log_text).map_err(|e| e.to_string());
-    let views = pipedef::views(&source.map_err(unprocessable)?, &run, log).await;
+    let views = pipedef::ask("views", &source.map_err(unprocessable)?, Some(&run), log).await;
     let headers = [(header::CONTENT_TYPE, "application/json")];
     Ok((headers, views.map_err(unprocessable)?).into_response())
 }

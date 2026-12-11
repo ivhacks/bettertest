@@ -416,15 +416,15 @@ impl Db {
         tx.commit()
     }
 
-    /// Deletes the logs of up to `limit` tasks that ended before `cutoff` and marks them deleted
-    /// at `now`. Returns how many tasks it dealt with.
-    pub fn expire_logs(&mut self, cutoff: u64, now: u64, limit: i64) -> rusqlite::Result<usize> {
+    /// Deletes the logs of up to 100 tasks that ended before `cutoff` and marks them deleted at
+    /// `now`. Returns how many tasks it dealt with.
+    pub fn expire_logs(&mut self, cutoff: u64, now: u64) -> rusqlite::Result<usize> {
         let tx = self.conn.transaction()?;
         let ids: Vec<String> = tx
             .prepare_cached(
-                "SELECT id FROM task_runs WHERE log_deleted_at IS NULL AND ended_at < ?1 LIMIT ?2",
+                "SELECT id FROM task_runs WHERE log_deleted_at IS NULL AND ended_at < ?1 LIMIT 100",
             )?
-            .query_map((to_sql(cutoff), limit), |row| row.get(0))?
+            .query_map([to_sql(cutoff)], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for id in &ids {
             tx.execute("DELETE FROM log_lines WHERE task_run_id = ?1", [id])?;
@@ -435,12 +435,12 @@ impl Db {
         Ok(ids.len())
     }
 
-    /// Up to `limit` tasks that ended before `cutoff` and still have artifacts.
-    pub fn expiring_artifacts(&self, cutoff: u64, limit: i64) -> rusqlite::Result<Vec<Uuid>> {
+    /// Up to 100 tasks that ended before `cutoff` and still have artifacts.
+    pub fn expiring_artifacts(&self, cutoff: u64) -> rusqlite::Result<Vec<Uuid>> {
         let sql = "SELECT DISTINCT task_artifacts.task_run_id FROM task_artifacts
              JOIN task_runs ON task_runs.id = task_artifacts.task_run_id
-             WHERE task_runs.ended_at < ?1 LIMIT ?2";
-        self.all(sql, (to_sql(cutoff), limit), |row| text(row, 0, uuid))
+             WHERE task_runs.ended_at < ?1 LIMIT 100";
+        self.all(sql, [to_sql(cutoff)], |row| text(row, 0, uuid))
     }
 
     /// The artifacts of `tasks` are gone, deleted by retention at `now`.
@@ -472,6 +472,10 @@ impl Db {
                 (SELECT count(*) FROM credentials c WHERE c.user_id = u.id AND kind = 'password'),
                 (SELECT count(*) FROM api_tokens t WHERE t.user_id = u.id)
              FROM users u ORDER BY id != 0, name";
+        // Each user's client certificates, oldest first.
+        let certificates =
+            "SELECT id, json_extract(data, '$.label'), json_extract(data, '$.expires')
+             FROM credentials WHERE user_id = ?1 AND kind = 'certificate' ORDER BY id";
         self.all(sql, [], |row| {
             let (id, name, role) = user(row)?;
             Ok(User {
@@ -480,19 +484,12 @@ impl Db {
                 role,
                 passwords: row.get(3)?,
                 tokens: row.get(4)?,
-                certs: self.certificates(id)?,
+                certs: self.all(certificates, [id], |row| {
+                    let (id, label, expires) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                    Ok(Certificate { id, label, expires })
+                })?,
                 keys: self.passkeys(id)?,
             })
-        })
-    }
-
-    /// A user's client certificates, oldest first.
-    pub fn certificates(&self, user: i64) -> rusqlite::Result<Vec<Certificate>> {
-        let sql = "SELECT id, json_extract(data, '$.label'), json_extract(data, '$.expires')
-             FROM credentials WHERE user_id = ?1 AND kind = 'certificate' ORDER BY id";
-        self.all(sql, [user], |row| {
-            let (id, label, expires) = (row.get(0)?, row.get(1)?, row.get(2)?);
-            Ok(Certificate { id, label, expires })
         })
     }
 

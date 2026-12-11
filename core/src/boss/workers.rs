@@ -157,24 +157,6 @@ impl Boss {
         }
     }
 
-    /// Stops keeping a connection to the worker at `url`. False if the boss did not know it.
-    pub(super) fn forget(&self, url: &str) -> rusqlite::Result<bool> {
-        let url = worker_key(url);
-        self.change_workers(|db, workers| {
-            if !workers.contains_key(url) {
-                return Ok((None, false));
-            }
-            db.forget_worker(url)?;
-            if let Some(watcher) = workers.remove(url).and_then(|w| w.watcher) {
-                watcher.abort();
-            }
-            let event = Event::WorkerForgotten {
-                url: url.to_string(),
-            };
-            Ok((Some(event), true))
-        })
-    }
-
     /// Worker `url` is restarting, and takes its tasks and sandboxes with it. Every run with either
     /// there stops, as a cancelled one does, then goes on from where it was (see resume).
     pub(super) fn worker_stopping(&self, url: &str) {
@@ -361,14 +343,10 @@ pub(super) const COMEBACK: u64 = 2 * 60 * 1000;
 /// (one, for labels of three letters or fewer, where two would make most labels alike).
 pub(super) fn similar_label(a: &str, b: &str) -> bool {
     let most = 1 + usize::from(a.chars().count().min(b.chars().count()) > 3);
-    edit_distance(&a.to_lowercase(), &b.to_lowercase()) <= most
-}
-
-/// How many letters to insert, delete or change to turn `a` into `b` (Levenshtein).
-pub(super) fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
+    // Levenshtein: how many letters to insert, delete or change to turn `a` into `b`.
+    let b: Vec<char> = b.to_lowercase().chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
+    for (i, ca) in a.to_lowercase().chars().enumerate() {
         let mut next = vec![i + 1];
         for (j, cb) in b.iter().enumerate() {
             let change = row.get(j).copied().unwrap_or(0) + usize::from(ca != *cb);
@@ -378,7 +356,7 @@ pub(super) fn edit_distance(a: &str, b: &str) -> usize {
         }
         row = next;
     }
-    row.last().copied().unwrap_or(0)
+    row.last().copied().unwrap_or(0) <= most
 }
 
 /// Keeps a connection to the worker at `url` (its /events stream) for as long as the boss knows the
@@ -496,7 +474,21 @@ pub(super) async fn forget_worker(
     State(boss): State<Shared>,
     Json(WorkerUrl { url }): Json<WorkerUrl>,
 ) -> Result<StatusCode, Failure> {
-    let forgot = boss.forget(&url).map_err(internal)?;
+    let key = worker_key(&url);
+    let forgot = boss.change_workers(|db, workers| {
+        if !workers.contains_key(key) {
+            return Ok((None, false));
+        }
+        db.forget_worker(key)?;
+        if let Some(watcher) = workers.remove(key).and_then(|w| w.watcher) {
+            watcher.abort();
+        }
+        let event = Event::WorkerForgotten {
+            url: key.to_string(),
+        };
+        Ok((Some(event), true))
+    });
+    let forgot = forgot.map_err(internal)?;
     let gone = forgot.then_some(StatusCode::NO_CONTENT);
     gone.ok_or_else(|| not_found(format!("worker {url}")))
 }

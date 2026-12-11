@@ -167,8 +167,20 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
             boss_port,
             https,
         } => {
+            // One source per line, ignoring blank lines and lines starting with #.
             if let Some(file) = sources_file {
-                sources.extend(read_sources(&file)?);
+                let text = std::fs::read_to_string(&file)
+                    .map_err(|e| format!("could not read sources from {}: {e}", file.display()))?;
+                let listed: Vec<String> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .map(String::from)
+                    .collect();
+                if listed.is_empty() {
+                    return Err(format!("{} lists no sources", file.display()).into());
+                }
+                sources.extend(listed);
             }
             boss::entry(sources, https.load()?, boss_port, None).await?;
         }
@@ -203,22 +215,6 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// The sources in `file`: one per line, ignoring blank lines and lines starting with #.
-fn read_sources(file: &std::path::Path) -> Result<Vec<String>, Box<dyn Error>> {
-    let text = std::fs::read_to_string(file)
-        .map_err(|e| format!("could not read sources from {}: {e}", file.display()))?;
-    let sources: Vec<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(String::from)
-        .collect();
-    if sources.is_empty() {
-        return Err(format!("{} lists no sources", file.display()).into());
-    }
-    Ok(sources)
 }
 
 /// Locks a mutex. A poisoned mutex only means another thread panicked while holding it, and with

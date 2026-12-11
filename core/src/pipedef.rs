@@ -63,17 +63,6 @@ pub async fn parse(pipedef: &str) -> Result<Pipeline, String> {
     serde_json::from_str(&json).map_err(|e| format!("pipedef dumped bad json: {e}"))
 }
 
-/// Draws the pipedef's views of `run` in python and returns them as JSON for the results page
-/// (views_json in the library). As they draw, views ask for the logs of tasks, which `log` reads.
-/// Err is python's complaint.
-pub async fn views(
-    pipedef: &str,
-    run: &Run,
-    log: impl Fn(Uuid) -> Result<String, String>,
-) -> Result<String, String> {
-    ask("views", pipedef, Some(run), log).await
-}
-
 /// How long python may take to parse a pipedef, or to draw all of a run's views: a pipedef's top
 /// level can hang, and a boss waits on parsing before it listens.
 const PYTHON_TIME: Duration = Duration::from_secs(60);
@@ -85,8 +74,9 @@ struct Ask {
 }
 
 /// Has glue.py do `command` with the pipedef and returns the line it answers with, answering its
-/// questions for the logs of tasks with `log` meanwhile. Err is python's complaint.
-async fn ask(
+/// questions for the logs of tasks with `log` meanwhile. Err is python's complaint. "views" draws
+/// the pipedef's views of `run` as JSON for the results page (views_json in the library).
+pub async fn ask(
     command: &str,
     pipedef: &str,
     run: Option<&Run>,

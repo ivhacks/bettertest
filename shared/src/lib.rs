@@ -293,7 +293,7 @@ pub struct Settings {
 }
 
 /// What saving the settings deleted right away: how many tasks lost their log and their artifacts.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Swept {
     pub logs: usize,
     pub artifacts: usize,
@@ -523,16 +523,6 @@ impl Run {
         if let Some(t) = tasks.find(|t| Some(t.id) == event.task()) {
             t.apply(event);
         }
-    }
-
-    /// Whether every task of every stage before `stage` passed. Only then did `stage` run, and only
-    /// then can a restart start from it.
-    pub fn passed_before(&self, stage: &str) -> bool {
-        self.stages
-            .iter()
-            .take_while(|s| s.name != stage)
-            .flat_map(|s| &s.tasks)
-            .all(|t| t.state == TaskState::Pass)
     }
 
     /// Task `task` of stage `stage`.

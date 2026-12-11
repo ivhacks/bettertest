@@ -90,19 +90,12 @@ pub struct GridLayout {
 }
 
 /// How one row of names lies.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default)]
 pub struct Tilt {
     // The names tilt up by this many degrees, all the same. 0 is flat.
     pub angle: f64,
     // The height of the row, in px. 0 leaves it to the browser.
     pub height: f64,
-}
-
-/// How wide each stage is, relative to the others. More tasks make a stage wider, but each of
-/// them narrower: a stage of 2 is √2 as wide as a stage of 1, so each task gets 71% of the single
-/// one's width, not 50%.
-pub fn stage_weight(tasks: usize) -> f64 {
-    (tasks as f64).sqrt()
 }
 
 /// How names `labels` px long lie, each centered on a column `columns` px wide, with lines `line`
@@ -139,13 +132,14 @@ pub fn label_layout(columns: &[f64], labels: &[f64], line: f64, from: f64) -> Ti
 
 /// One row per run, newest on top. The columns are the tasks of the pipedef as it is now. A run
 /// from before a task existed shows an empty cell there. A CSS grid, one track per task, each
-/// stage `stage_weight` wide; stages sit further apart than tasks. `rows` are rows whose cells
-/// `run_row` makes.
+/// stage as wide as the square root of its tasks: more tasks make a stage wider, but each of them
+/// narrower, so each of a stage of 2 gets 71% of a single task's width, not 50%. Stages sit
+/// further apart than tasks. `rows` are rows whose cells `run_row` makes.
 pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     // The run ids' own width: a running run is cancelled from its results or a task's page.
     let mut columns = String::from("max-content");
     for stage in &pipeline.stages {
-        let each = stage_weight(stage.tasks.len()) / stage.tasks.len() as f64;
+        let each = (stage.tasks.len() as f64).sqrt() / stage.tasks.len() as f64;
         for _ in &stage.tasks {
             // minmax(0, …): the weights alone size the columns, never the names in them.
             columns.push_str(&format!(" minmax(0, {each:.4}fr)"));
@@ -469,10 +463,12 @@ pub fn restart_buttons(run: &Run, stage: &str, task: &TaskRun, restart: &Callbac
         let onclick = restart.reform(move |_| url.clone());
         html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
     };
+    let mut before = run.stages.iter().take_while(|s| s.name != stage);
+    let ran = before.all(|s| s.tasks.iter().all(|t| t.state == TaskState::Pass));
     html! {
         <span class="restart" role="group" aria-label="Restart">
             { "Restart" }
-            if run.passed_before(stage) {
+            if ran {
                 { button(format!("{from_stage}/{}", task.name), "Task", task.state == TaskState::Fail) }
                 { button(from_stage, "Stage", false) }
             }

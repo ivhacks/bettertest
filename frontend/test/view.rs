@@ -236,21 +236,10 @@ fn a_failed_run_names_what_failed() {
 }
 
 #[test]
-fn stages_with_more_tasks_are_wider_but_each_task_narrower() {
-    let one = stage_weight(1);
-    let two = stage_weight(2);
-    assert!(two > one);
-    assert!(two / 2.0 > one / 2.0);
-    assert!(two / 2.0 < one);
-}
-
-#[test]
 fn names_lie_as_flat_as_they_can() {
     // Every name fits its column: flat.
-    assert_eq!(
-        label_layout(&[100.0, 100.0], &[60.0, 90.0], 24.0, 0.5),
-        Tilt::default()
-    );
+    let flat = label_layout(&[100.0, 100.0], &[60.0, 90.0], 24.0, 0.5);
+    assert_eq!((flat.angle, flat.height), (0.0, 0.0));
     // One does not: all tilt, by the angle that leaves neighbours half a line clear across, 36px
     // over 100.
     let tilt = label_layout(&[100.0, 100.0, 300.0], &[60.0, 150.0, 10.0], 24.0, 0.5);
