@@ -1110,20 +1110,22 @@ fn results_put_failures_first_then_the_slowest() {
         )
     };
     // Failed without a failed test (none reported, or none failed) is an error, not a failure.
+    // The totals name what they count, tasks or tests (the 12/11 QA found "31 pass" beside
+    // "19 tests, 0 failed"), passed tasks first, as how far the run got.
     let expected = [
         concat!(
-            r#"<p class="totals"><span class="state fail">1 fail</span><span class="state error">2 error</span>"#,
-            r#"<span class="state skipped">1 skipped</span><span class="state pass">2 pass</span>"#,
-            r#"<span>1,032,528 tests, 2 failed</span></p><table class="results">"#,
+            r#"<p class="totals"><span>2 of 6 tasks passed</span><span class="state failed">1 failed</span>"#,
+            r#"<span class="state errored">2 errored</span><span class="state skipped">1 skipped</span>"#,
+            r#"<span>2 of 1,032,528 tests failed</span></p><table class="results">"#,
             r#"<thead><tr><th></th><th>Stage</th><th>Task</th><th>Took</th><th>Tests</th><th>Failed</th></tr></thead><tbody>"#,
         )
         .to_string(),
-        row("fail", "Test", 5, "fts", "1.0s", "1,234", "2"),
-        row("error", "Test", 6, "busy", "7.0s", "10", "0"),
-        row("error", "Test", 4, "crash", "5.0s", "", ""),
+        row("failed", "Test", 5, "fts", "1.0s", "1,234", "2"),
+        row("errored", "Test", 6, "busy", "7.0s", "10", "0"),
+        row("errored", "Test", 4, "crash", "5.0s", "", ""),
         row("skipped", "Report", 7, "summary", "", "", ""),
-        row("pass", "Build", 2, "testfixture", "1m 30s", "", ""),
-        row("pass", "Test", 3, "quick", "2.0s", "1,031,284", "0"),
+        row("passed", "Build", 2, "testfixture", "1m 30s", "", ""),
+        row("passed", "Test", 3, "quick", "2.0s", "1,031,284", "0"),
         "</tbody></table>".to_string(),
     ];
     assert_eq!(
@@ -1225,8 +1227,8 @@ fn a_running_run_can_be_cancelled() {
     let cancelled = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
     let heard = cancelled.clone();
     let cancel = Callback::from(move |id: String| heard.borrow_mut().push(id));
-    // No task has said what its tests did: no "0 tests, 0 failed".
-    let totals = r#"<p class="totals"></p>"#;
+    // No task has said what its tests did: no "0 of 0 tests failed".
+    let totals = r#"<p class="totals"><span>0 of 0 tasks passed</span></p>"#;
     let table = concat!(
         r#"<table class="results"><thead><tr><th></th><th>Stage</th><th>Task</th><th>Took</th>"#,
         r#"<th>Tests</th><th>Failed</th></tr></thead><tbody></tbody></table>"#,

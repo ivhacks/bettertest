@@ -460,7 +460,8 @@ header :is(.commit, .worker, .runtime) {
 }
 
 .state.fail,
-.state.error {
+.state.failed,
+.state.errored {
     background: var(--fail);
     color: #ffffff;
 }
@@ -846,9 +847,16 @@ select {
     }
 
     /* Cells too narrow to aim at give their taps to the row, which opens its run; a failed one
-       keeps its own (below). */
+       keeps its own (below). A column 44px across, less the gap's tenth of it, is wide enough. */
     .grid .cell {
         pointer-events: none;
+        container-type: inline-size;
+    }
+
+    .grid .cell a {
+        @container (width >= 39.6px) {
+            pointer-events: auto;
+        }
     }
 
     .grid .run a::after {
@@ -891,9 +899,9 @@ select {
         vertical-align: middle;
     }
 
-    /* A grid row is 44px tall, 32 of it color; a cell's link takes taps anywhere in it, gap too. A
-       column narrower than a finger can give no more: wider would land taps on the neighbour, and
-       the grid never scrolls sideways. */
+    /* A grid row is 44px tall, 32 of it color; a cell's link stands all of it and takes taps
+       anywhere in it, gap too. A column narrower than a finger can give no more: wider would land
+       taps on the neighbour, and the grid never scrolls sideways. */
     .grid {
         row-gap: 0;
     }
@@ -908,6 +916,11 @@ select {
         padding-block: 6px;
     }
 
+    .cell a {
+        margin-block: -6px;
+        border-block: 6px solid var(--background);
+    }
+
     .cell a::after {
         content: "";
         position: absolute;
@@ -916,12 +929,8 @@ select {
 
     /* A failure stands full height, at least 10px wide, and takes taps 44px across, over its
        neighbours: its column may be a few pixels. */
-    .grid .cell.fail {
-        height: 44px;
-        padding-block: 0;
-    }
-
     .cell.fail a {
+        border-color: transparent;
         pointer-events: auto;
         position: relative;
         z-index: 1;
