@@ -336,6 +336,64 @@ def test_the_login_page_sends_someone_logged_in_on(browser, base, device):
         context.close()
 
 
+def test_logging_in_comes_back_to_the_run_it_was_sent(browser, base, device):
+    """A link to a run's results, on a boss that lets nobody in without logging in, comes back to
+    that run once logged in, not to the grid of its pipeline."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    logged_in = shell.ME
+    try:
+        results = f"/pipeline/app?run={shell.RUN}"
+        shell.ME = b'{"name":"logged out","role":"none","logged_in":false}'
+        page.goto(base + results)
+        page.wait_for_url(base + "/login?next=" + results, timeout=10_000)
+        page.wait_for_selector("body[data-started] form.login")
+        page.fill("input[autocomplete=username]", "iv")
+        page.fill("input[autocomplete=current-password]", "correct horse")
+        shell.ME = logged_in
+        page.click("form.login button.primary")
+        page.wait_for_url(base + results, timeout=10_000)
+        page.wait_for_selector(".results")
+    finally:
+        shell.ME = logged_in
+        context.close()
+
+
+def test_a_refusal_shows_until_a_change_goes_through(browser, base, device):
+    """The users page says why the boss refused a change until a later change goes through, whatever
+    the change: a refusal left up would read as the later change failing too."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    users = shell.USERS
+    iv = {
+        "id": 1,
+        "name": "iv",
+        "role": "admin",
+        "passwords": 1,
+        "tokens": 0,
+        "certs": [],
+        "keys": [],
+    }
+    shell.USERS = json.dumps([shell.LOGGED_OUT, iv]).encode()
+    refusal = "that would leave nobody able to administer this boss"
+    try:
+        page.goto(base + "/users")
+        row = page.locator("table.users tr").filter(
+            has=page.locator("td.name", has_text="iv")
+        )
+        remove = row.locator("button", has_text="Remove")
+        shell.REFUSED["/api/remove-user"] = refusal
+        remove.click()
+        page.locator("pre.notice", has_text=refusal).wait_for(timeout=10_000)
+        del shell.REFUSED["/api/remove-user"]
+        remove.click()
+        page.locator("pre.notice").wait_for(state="detached", timeout=10_000)
+    finally:
+        shell.REFUSED.clear()
+        shell.USERS = users
+        context.close()
+
+
 def main():
     if shell.dist_stale():
         raise SystemExit(
@@ -364,6 +422,8 @@ def main():
                     test_pages_fit_and_fill_the_width,
                     test_logging_out_shows_it,
                     test_the_login_page_sends_someone_logged_in_on,
+                    test_logging_in_comes_back_to_the_run_it_was_sent,
+                    test_a_refusal_shows_until_a_change_goes_through,
                 ]
                 for test in tests:
                     for engine, device in [("chromium", desktop), ("webkit", iphone)]:

@@ -101,7 +101,7 @@ impl Boss {
                 several => {
                     let ids: Vec<String> = several
                         .iter()
-                        .map(|id| id.simple().to_string().chars().take(12).collect())
+                        .map(|id| format!("{:.12}", id.simple().to_string()))
                         .collect();
                     return Err(format!(
                         "{cant}: run id {run} could be any of {}. Use more of it.",

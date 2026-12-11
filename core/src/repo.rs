@@ -248,7 +248,7 @@ fn status_call(
         let path = format!("/repos/{full_name}/statuses/{sha}");
         // A cancelled run is `warning` on Forgejo and Gitea. GitHub would reject that state.
         let state = if state == "warning" { "failure" } else { state };
-        (url, path, state, description.chars().take(140).collect())
+        (url, path, state, format!("{description:.140}"))
     } else {
         let url = public(repo);
         let path = format!("/api/v1/repos/{full_name}/statuses/{sha}");

@@ -263,6 +263,8 @@ LOGGED_OUT = {
     "keys": [],
 }
 USERS = json.dumps([LOGGED_OUT]).encode()
+# POSTs the boss refuses, by path, with why: a test sets them, the rest go through.
+REFUSED = {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -274,8 +276,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length)
-        if urlparse(self.path).path == "/api/startup-error":
+        path = urlparse(self.path).path
+        if path == "/api/startup-error":
             STARTUP_ERRORS.append(body.decode("utf-8", "replace"))
+        if path in REFUSED:
+            refusal = REFUSED[path].encode()
+            self.send_response(409)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(refusal)))
+            self.end_headers()
+            self.wfile.write(refusal)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", "2")

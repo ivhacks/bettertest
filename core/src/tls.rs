@@ -9,6 +9,7 @@ use axum::{
     extract::connect_info::Connected,
     serve::{IncomingStream, Listener},
 };
+use bettertest_shared::Https;
 use openssl::{
     asn1::Asn1Time,
     bn::{BigNum, MsbOption},
@@ -42,7 +43,8 @@ pub struct Tls {
     acceptor: SslAcceptor,
     // The one workers check it against: its first name, or one its first wildcard covers.
     pub name: String,
-    pub https: bettertest_shared::Https,
+    // Every name it covers.
+    names: Vec<String>,
 }
 
 /// Loads the certificate (with any intermediates after it) and its key, both PEM. Err says what is
@@ -73,11 +75,8 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
     let Some(leaf) = acceptor.context().certificate() else {
         return Err(format!("{cert_name} is not a PEM certificate"));
     };
-    let now = Asn1Time::days_from_now(0).map_err(|e| e.to_string())?;
-    let days_left = now.diff(leaf.not_after()).map_err(|e| e.to_string())?.days;
-    let expires = leaf.not_after().to_string();
-    if days_left < 0 {
-        return Err(format!("{cert_name} expired on {expires}"));
+    if leaf.not_after() < Asn1Time::days_from_now(0).map_err(|e| e.to_string())? {
+        return Err(format!("{cert_name} expired on {}", leaf.not_after()));
     }
     let sans = leaf.subject_alt_names().into_iter().flatten();
     let mut names: Vec<String> = sans.filter_map(|n| n.dnsname().map(String::from)).collect();
@@ -94,12 +93,21 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
     Ok(Tls {
         acceptor,
         name,
-        https: bettertest_shared::Https {
-            names,
-            expires,
-            days_left,
-        },
+        names,
     })
+}
+
+impl Tls {
+    /// For the settings page, as of now: a boss runs for years on one certificate.
+    pub fn https(&self) -> Option<Https> {
+        let expires = self.acceptor.context().certificate()?.not_after();
+        let days_left = Asn1Time::days_from_now(0).ok()?.diff(expires).ok()?.days;
+        Some(Https {
+            names: self.names.clone(),
+            expires: expires.to_string(),
+            days_left,
+        })
+    }
 }
 
 /// Accepts connections on `listener` and shakes hands with each, on its own, so a slow one blocks

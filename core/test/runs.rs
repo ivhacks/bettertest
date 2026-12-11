@@ -1005,3 +1005,36 @@ class Test(Stage):
     let missing = get_task_log(State(boss.clone()), AxumPath(nobody.to_string())).await;
     assert_eq!(missing, Err(not_found(format!("task {nobody}"))));
 }
+
+/// A task waiting for a slot on the only worker with its labels fails once that worker is
+/// forgotten, saying no worker has them, rather than wait on for a worker the boss no longer knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_the_worker_a_task_waits_for_fails_the_task() {
+    let url = quick_worker().await;
+    // The worker takes one task at a time, and runs one that never ends.
+    let boss = boss(workers(&[(&url, &["x86"], 1, 1)]));
+    let source = "from bettertest import Labels, Stage, task\n\n\nclass Label(Labels):\n    \
+                  x86 = \"x86\"\n\n\nclass Build(Stage):\n    labels = (Label.x86,)\n\n    \
+                  @task()\n    def compile():\n        pass\n";
+    let file = std::env::temp_dir().join(format!("app-{}.py", Uuid::new_v4()));
+    std::fs::write(&file, source).unwrap();
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let loaded = runs::load_pipeline(&boss, "app", None).await.unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let mut events = boss.events.subscribe();
+    let headers = HeaderMap::new();
+    let run = begin_run(&boss, &headers, "app", loaded, None, BTreeMap::new()).unwrap();
+    let task = run.stages[0].tasks[0].id;
+    until_logged(&mut events, task, "waiting: ").await;
+
+    let forget = forget_worker(State(boss.clone()), Json(WorkerUrl { url: url.clone() }));
+    assert_eq!(forget.await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(states(&kept), named(&[("Build.compile", Fail)]));
+    let log = log_text(&boss, task);
+    let why = "no connected worker has labels x86. Connected workers: none. The workers page \
+               shows them all.";
+    assert_eq!(log.last().map(String::as_str), Some(why), "{log:?}");
+    assert!(lock(&boss.waiting).is_empty());
+}

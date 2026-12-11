@@ -198,8 +198,7 @@ pub struct Commit {
 impl Commit {
     /// "main @ 3fe66e3", for people to read.
     pub fn label(&self) -> String {
-        let short: String = self.sha.chars().take(7).collect();
-        format!("{} @ {short}", self.branch)
+        format!("{} @ {:.7}", self.branch, self.sha)
     }
 }
 
@@ -508,7 +507,7 @@ impl Event {
 /// The first 6 hex digits of a run's id, the way git abbreviates commit hashes. For people to read;
 /// links and the API use the full id.
 pub fn short_id(id: Uuid) -> String {
-    id.simple().to_string().chars().take(6).collect()
+    format!("{:.6}", id.simple().to_string())
 }
 
 impl Run {

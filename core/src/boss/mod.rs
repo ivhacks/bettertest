@@ -234,8 +234,10 @@ pub async fn entry(
     match &boss.tls {
         Some(tls) => {
             println!("boss web ui at https://{}:{port}", tls.name);
-            let names = tls.https.names.join(", ");
-            println!("certificate for {names}, expires {}", tls.https.expires);
+            if let Some(https) = tls.https() {
+                let names = https.names.join(", ");
+                println!("certificate for {names}, expires {}", https.expires);
+            }
             axum::serve(tls::listen(listener, tls)?, service).await?;
         }
         None => {
@@ -352,7 +354,7 @@ fn parse_id(id: &str) -> Result<Uuid, Failure> {
 /// Whether the boss speaks HTTPS, and with which certificate. It is set by `--cert` and `--key` at
 /// start, so this only reads.
 async fn get_https(State(boss): State<Shared>) -> Json<Option<Https>> {
-    Json(boss.tls.as_ref().map(|tls| tls.https.clone()))
+    Json(boss.tls.as_ref().and_then(tls::Tls::https))
 }
 
 async fn get_settings(State(boss): State<Shared>) -> Result<Json<Settings>, Failure> {
