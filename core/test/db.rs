@@ -122,24 +122,54 @@ fn logs_go_once_their_days_are_up() {
 
     // Day 29: nothing is 30 days old yet.
     let now = START + 29 * DAY;
-    assert_eq!(db.expire_logs(now - keep, now, 100).unwrap(), 0);
+    assert_eq!(db.expire_logs(now - keep, now).unwrap(), 0);
     assert_eq!(db.log(old).unwrap().len(), 1);
 
     // Day 31: the task that ended on day 0 loses its log, the one from day 20 keeps it.
     let now = START + 31 * DAY;
-    assert_eq!(db.expire_logs(now - keep, now, 100).unwrap(), 1);
+    assert_eq!(db.expire_logs(now - keep, now).unwrap(), 1);
     assert!(db.log(old).unwrap().is_empty());
     assert_eq!(db.log(newer).unwrap().len(), 1);
     assert_eq!(db.deleted(old).unwrap(), (Some(now), None));
     assert_eq!(db.deleted(newer).unwrap(), (None, None));
 
     // Done once: the next sweep has nothing left to do for it.
-    assert_eq!(db.expire_logs(now - keep, now, 100).unwrap(), 0);
+    assert_eq!(db.expire_logs(now - keep, now).unwrap(), 0);
 
     // Day 51: the other one goes too.
     let now = START + 51 * DAY;
-    assert_eq!(db.expire_logs(now - keep, now, 100).unwrap(), 1);
+    assert_eq!(db.expire_logs(now - keep, now).unwrap(), 1);
     assert!(db.log(newer).unwrap().is_empty());
+}
+
+/// Retention deals with 100 tasks at a time, so running tasks can log in between batches.
+#[test]
+fn retention_takes_a_hundred_tasks_at_a_time() {
+    let mut db = db();
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Test".into(),
+            sandbox: None,
+            tasks: (0..101).map(|i| task(&format!("t{i}"))).collect(),
+        }],
+        sandboxes: Default::default(),
+    };
+    let run = db
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let artifact = Artifact {
+        name: "app.deb".into(),
+        size: 3,
+    };
+    for task in &run.stages[0].tasks {
+        db.start_task(task.id, "http://worker:7358", START).unwrap();
+        db.add_artifact(task.id, &artifact).unwrap();
+        db.set_task_state(task.id, TaskState::Pass, START).unwrap();
+    }
+    let now = START + DAY;
+    assert_eq!(db.expiring_artifacts(now).unwrap().len(), 100);
+    assert_eq!(db.expire_logs(now, now).unwrap(), 100);
+    assert_eq!(db.expire_logs(now, now).unwrap(), 1);
 }
 
 #[test]
@@ -149,17 +179,17 @@ fn artifacts_go_once_their_days_are_up() {
     let keep = 7 * DAY;
 
     let now = START + 6 * DAY;
-    assert!(db.expiring_artifacts(now - keep, 100).unwrap().is_empty());
+    assert!(db.expiring_artifacts(now - keep).unwrap().is_empty());
 
     let now = START + 8 * DAY;
-    let expiring = db.expiring_artifacts(now - keep, 100).unwrap();
+    let expiring = db.expiring_artifacts(now - keep).unwrap();
     assert_eq!(expiring, [old]);
     db.forget_artifacts(&expiring, now).unwrap();
     assert!(db.artifacts(old).unwrap().is_empty());
     assert_eq!(db.artifacts(newer).unwrap().len(), 1);
     assert_eq!(db.deleted(old).unwrap(), (None, Some(now)));
     // Gone means gone for good: nothing is left to find.
-    assert!(db.expiring_artifacts(now - keep, 100).unwrap().is_empty());
+    assert!(db.expiring_artifacts(now - keep).unwrap().is_empty());
     let latest = db.latest_run_with_artifact("app", "Test", "old", "app.deb");
     assert_eq!(latest.unwrap(), None);
 }
@@ -186,7 +216,7 @@ fn running_tasks_are_never_expired() {
     };
     db.append_log(id, std::slice::from_ref(&line)).unwrap();
     let now = START + 1000 * DAY;
-    assert_eq!(db.expire_logs(now - DAY, now, 100).unwrap(), 0);
+    assert_eq!(db.expire_logs(now - DAY, now).unwrap(), 0);
     assert_eq!(db.log(id).unwrap().len(), 1);
 }
 
@@ -326,7 +356,7 @@ fn a_task_run_again_is_retention_s_to_deal_with_again() {
     let (old, _) = two_tasks(&mut db);
     let now = START + 31 * DAY;
     let cutoff = now - 30 * DAY;
-    assert_eq!(db.expire_logs(cutoff, now, 100).unwrap(), 1);
+    assert_eq!(db.expire_logs(cutoff, now).unwrap(), 1);
     db.forget_artifacts(&[old], now).unwrap();
     assert_eq!(db.deleted(old).unwrap(), (Some(now), Some(now)));
 
@@ -348,7 +378,7 @@ fn a_task_run_again_is_retention_s_to_deal_with_again() {
 
     // A month on, it goes again, with the other task's, which ended on day 20.
     let later = now + 31 * DAY;
-    assert_eq!(db.expire_logs(later - 30 * DAY, later, 100).unwrap(), 2);
+    assert_eq!(db.expire_logs(later - 30 * DAY, later).unwrap(), 2);
     assert!(db.log(old).unwrap().is_empty());
     assert_eq!(db.deleted(old).unwrap(), (Some(later), None));
 }

@@ -473,7 +473,23 @@ async fn vm_ready(State(Shared { vms, .. }): State<Shared>, Path(id): Path<Strin
     }
 }
 
-async fn read_start_task(mut form: Multipart) -> Result<StartTask, Failure> {
+/// Streams the task body's output as SSE: `stdout` and `stderr` lines, then an `artifact` event
+/// for each file it published (`<id>/<name>`, for `GET /output/<id>/<name>`), then `exit`. The
+/// files stay until the caller hangs up, so it fetches them as the events arrive.
+async fn start_task(
+    State(shared): State<Shared>,
+    ConnectInfo(caller): ConnectInfo<SocketAddr>,
+    mut form: Multipart,
+) -> Result<impl IntoResponse, Failure> {
+    // Held while the task process is running. Released when that process has exited, before the
+    // exit event: the boss starts the next task as soon as it sees that event, and the connection
+    // stays open until the boss has read it. Holding the permit until hangup makes the next
+    // start-task a 409 on a worker that takes one task at a time.
+    let Ok(slot) = shared.slots.clone().try_acquire_owned() else {
+        return Err(conflict(
+            "this worker is busy: it runs as many tasks at once as it was started to (worker --tasks)",
+        ));
+    };
     let bad = |e: MultipartError| bad_request(e.body_text());
     let (mut pipedef, mut stage, mut task) = (None, None, None);
     let mut req = StartTask::default();
@@ -498,35 +514,37 @@ async fn read_start_task(mut form: Multipart) -> Result<StartTask, Failure> {
         }
     }
     let missing = |field: &str| bad_request(format!("{field} is missing"));
-    Ok(StartTask {
+    let req = StartTask {
         pipedef: pipedef.ok_or_else(|| missing("pipedef"))?,
         stage: stage.ok_or_else(|| missing("stage"))?,
         task: task.ok_or_else(|| missing("task"))?,
         ..req
-    })
-}
-
-/// Streams the task body's output as SSE: `stdout` and `stderr` lines, then an `artifact` event
-/// for each file it published (`<id>/<name>`, for `GET /output/<id>/<name>`), then `exit`. The
-/// files stay until the caller hangs up, so it fetches them as the events arrive.
-async fn start_task(
-    State(shared): State<Shared>,
-    ConnectInfo(caller): ConnectInfo<SocketAddr>,
-    form: Multipart,
-) -> Result<impl IntoResponse, Failure> {
-    // Held while the task process is running. Released when that process has exited, before the
-    // exit event: the boss starts the next task as soon as it sees that event, and the connection
-    // stays open until the boss has read it. Holding the permit until hangup makes the next
-    // start-task a 409 on a worker that takes one task at a time.
-    let Ok(slot) = shared.slots.clone().try_acquire_owned() else {
-        return Err(conflict(
-            "this worker is busy: it runs as many tasks at once as it was started to (worker --tasks)",
-        ));
     };
-    let req = read_start_task(form).await?;
     let files = TaskFiles::create().map_err(internal)?;
 
-    let target = python_target(&shared.vms, req.target.as_deref())?;
+    // Where run() in python sends commands: the task's sandbox, as `start-task` names it
+    // (`container:<id>`, `vm:<id>`), or none.
+    let target = match req.target.as_deref().map(|t| t.split_once(':')) {
+        None => serde_json::Value::Null,
+        Some(Some(("container", id))) => {
+            let commands = channel(id).map_err(internal)?.join("commands");
+            serde_json::json!({"kind": "container", "id": id, "commands": commands})
+        }
+        Some(Some(("vm", id))) => {
+            let (port, key) = shared
+                .vms
+                .ssh(id)
+                .ok_or_else(|| not_found(format!("vm {id}")))?;
+            let reboot = format!("http://127.0.0.1:{}/vm/{id}/reboot", shared.vms.port);
+            let ssh = tools::path("ssh").map_err(internal)?;
+            let scp = tools::path("scp").map_err(internal)?;
+            serde_json::json!({
+                "kind": "vm", "port": port, "key": key, "reboot": reboot, "ssh": ssh, "scp": scp,
+                "options": vm::SSH_OPTIONS,
+            })
+        }
+        Some(_) => return Err(bad_request("bad target")),
+    };
     // A task of a run talks to the boss, which is whoever just called: IP from this connection,
     // listen port from the form (TCP's source port is ephemeral).
     let address = SocketAddr::new(
@@ -661,29 +679,6 @@ async fn ready_python() -> Result<Child, String> {
     let library = pipedef::library_line();
     stdin.write_all(&library).await.map_err(|e| e.to_string())?;
     Ok(child)
-}
-
-/// Where run() in python sends commands: the task's sandbox, as `start-task` names it
-/// (`container:<id>`, `vm:<id>`), or none.
-fn python_target(vms: &vm::Vms, target: Option<&str>) -> Result<serde_json::Value, Failure> {
-    Ok(match target.map(|t| t.split_once(':')) {
-        None => serde_json::Value::Null,
-        Some(Some(("container", id))) => {
-            let commands = channel(id).map_err(internal)?.join("commands");
-            serde_json::json!({"kind": "container", "id": id, "commands": commands})
-        }
-        Some(Some(("vm", id))) => {
-            let (port, key) = vms.ssh(id).ok_or_else(|| not_found(format!("vm {id}")))?;
-            let reboot = format!("http://127.0.0.1:{}/vm/{id}/reboot", vms.port);
-            let ssh = tools::path("ssh").map_err(internal)?;
-            let scp = tools::path("scp").map_err(internal)?;
-            serde_json::json!({
-                "kind": "vm", "port": port, "key": key, "reboot": reboot, "ssh": ssh, "scp": scp,
-                "options": vm::SSH_OPTIONS,
-            })
-        }
-        Some(_) => return Err(bad_request("bad target")),
-    })
 }
 
 /// The boss a task of a run fetches its commit and artifacts from, which called from `address`.

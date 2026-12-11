@@ -137,11 +137,6 @@ pub fn navigate(url: &str) {
     }
 }
 
-/// A page the shell draws itself. Anything else (an artifact, the API) is a real navigation.
-pub fn is_app_path(path: &str) -> bool {
-    page(path, true).is_some()
-}
-
 /// The page at `url`, on screen or kept behind it (see `App::pages`). One pipeline page covers
 /// every pipeline and its results, so switching tabs keeps the grid up until the snapshot it
 /// switched to can replace it. A task page is one task's: another task's is a new page.
@@ -209,7 +204,7 @@ fn redirect(url: &str) -> Option<String> {
     }
     me().filter(|me| me.logged_in && !locked_out)?;
     let next = url.strip_prefix("/login?next=").unwrap_or_default();
-    let app = is_app_path(next) && kind(next) != "login";
+    let app = page(next, true).is_some() && kind(next) != "login";
     Some(if app { next } else { "/" }.to_string())
 }
 
@@ -226,7 +221,8 @@ fn app_link(event: &Event) -> Option<String> {
     if anchor.has_attribute("download")
         || !matches!(anchor.target().as_str(), "" | "_self")
         || anchor.origin() != window().location().origin().ok()?
-        || !is_app_path(&anchor.pathname())
+        // A page the shell draws itself. Anything else (an artifact, the API) is a real navigation.
+        || page(&anchor.pathname(), true).is_none()
     {
         return None;
     }
@@ -371,8 +367,14 @@ impl App {
     /// kept go once left.
     fn show(&mut self, url: String, replace: bool) {
         let to = kind(&url);
+        // The released mark comes off every button. The page left keeps its buttons, hidden, and
+        // showing it again would play the fade of the one pressed to leave it. The list is live:
+        // a button leaves it as it loses the mark, so it is walked from the end.
         if to != kind(&self.url) {
-            unmark_released();
+            let marked = document().get_elements_by_class_name("released");
+            for button in (0..marked.length()).rev().filter_map(|i| marked.item(i)) {
+                let _ = button.class_list().remove_1("released");
+            }
         }
         if url != self.url {
             write_history(&url, replace);
@@ -442,16 +444,6 @@ fn menu() -> Html {
     });
     me().map(|me| view::menu(&me, logout, passkey))
         .unwrap_or_default()
-}
-
-/// Takes the released mark off every button, as the page on screen changes. The page left keeps
-/// its buttons, hidden, and showing it again would play the fade of the one pressed to leave it.
-fn unmark_released() {
-    // Live: a button leaves it as it loses the mark, so it is walked from the end.
-    let marked = document().get_elements_by_class_name("released");
-    for button in (0..marked.length()).rev().filter_map(|i| marked.item(i)) {
-        let _ = button.class_list().remove_1("released");
-    }
 }
 
 /// A pressed button, or grid cell, fades back from white once released (`@keyframes released` in

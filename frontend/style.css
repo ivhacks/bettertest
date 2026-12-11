@@ -340,7 +340,7 @@ main {
 }
 
 .grid .first {
-    padding-left: min(10px, 10% / var(--tasks, 1));
+    padding-left: min(10px, 10%);
 }
 
 /* A line under each stage, its tasks' width, past the gap before it: a margin, not padding. */

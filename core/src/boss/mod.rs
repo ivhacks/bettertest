@@ -196,7 +196,17 @@ pub async fn entry(
     if let Some(url) = local_worker {
         boss.enroll(url);
     }
-    spawn(sweep_hourly(boss.clone()));
+    // Retention keeps up with the clock once an hour, which is plenty for settings counted in days.
+    let swept = boss.clone();
+    spawn(async move {
+        let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
+        loop {
+            hourly.tick().await;
+            if let Err(e) = swept.sweep() {
+                eprintln!("retention failed: {e}");
+            }
+        }
+    });
     for index in 0..boss.repos.len() {
         boss.fetch(index).await;
     }
@@ -337,17 +347,6 @@ fn unauthorized(why: impl ToString) -> Failure {
 
 fn parse_id(id: &str) -> Result<Uuid, Failure> {
     Uuid::parse_str(id).map_err(|_| bad_request(format!("{id:?} is not a uuid")))
-}
-
-/// Retention keeps up with the clock once an hour, which is plenty for settings counted in days.
-async fn sweep_hourly(boss: Shared) {
-    let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
-    loop {
-        hourly.tick().await;
-        if let Err(e) = boss.sweep() {
-            eprintln!("retention failed: {e}");
-        }
-    }
 }
 
 /// Whether the boss speaks HTTPS, and with which certificate. It is set by `--cert` and `--key` at
@@ -840,19 +839,18 @@ impl Boss {
     /// artifacts.
     fn sweep(&self) -> Result<Swept, Box<dyn Error>> {
         let now = now();
-        const BATCH: i64 = 100;
         const DAY: u64 = 24 * 60 * 60 * 1000;
         let settings = self.db().settings()?;
         let cutoff = |days: u32| now.saturating_sub(u64::from(days) * DAY);
         let (mut logs, mut artifacts) = (0, 0);
         if let Some(days) = settings.log_days {
-            while let n @ 1.. = self.db().expire_logs(cutoff(days), now, BATCH)? {
+            while let n @ 1.. = self.db().expire_logs(cutoff(days), now)? {
                 logs += n;
             }
         }
         if let Some(days) = settings.artifact_days {
             loop {
-                let tasks = self.db().expiring_artifacts(cutoff(days), BATCH)?;
+                let tasks = self.db().expiring_artifacts(cutoff(days))?;
                 if tasks.is_empty() {
                     break;
                 }

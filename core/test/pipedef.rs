@@ -1,6 +1,6 @@
 // Tests of pipedef.rs, a child module of it (see the #[path] at its end).
 
-use super::{glue, glue_stdin, library_line, parse, views};
+use super::{ask, glue, glue_stdin, library_line, parse};
 use bettertest_shared::*;
 use serde_json::Value;
 use std::future::Future;
@@ -215,7 +215,7 @@ def broken(run):
         asked.lock().expect("asked").push(task);
         Ok(format!("log of {task}"))
     };
-    let views = run(views(source, &a_run(), log)).expect("views");
+    let views = run(ask("views", source, Some(&a_run()), log)).expect("views");
     let views: serde_json::Value = serde_json::from_str(&views).expect("json");
     assert_eq!(
         views[0],
@@ -254,8 +254,10 @@ def broken(run):
 
 #[test]
 fn views_of_a_broken_pipedef_say_why() {
-    let err =
-        run(views("import nonexistent", &a_run(), |_| Ok(String::new()))).expect_err("broken");
+    let err = run(ask("views", "import nonexistent", Some(&a_run()), |_| {
+        Ok(String::new())
+    }))
+    .expect_err("broken");
     assert!(
         err.contains("ModuleNotFoundError: No module named 'nonexistent'"),
         "{err}"
@@ -291,7 +293,10 @@ unit.__qualname__ = "Test.unit"
 def logs(run):
     return {"data": [log(unit)]}
 "#;
-    let err = run(views(source, &a_run(), |_| Err("the db is gone".into()))).expect_err("no log");
+    let err = run(ask("views", source, Some(&a_run()), |_| {
+        Err("the db is gone".into())
+    }))
+    .expect_err("no log");
     assert_eq!(err, "the db is gone");
 }
 

@@ -531,10 +531,10 @@ fn a_named_worker_url_with_a_slash_after_it_is_that_worker() {
 
 #[test]
 fn labels_one_typo_away_are_named() {
-    assert_eq!(edit_distance("gpu", "gpu"), 0);
-    assert_eq!(edit_distance("gpu", "gpuu"), 1);
-    assert_eq!(edit_distance("pcba-rig", "pcb-rigg"), 2);
-    assert_eq!(edit_distance("", "arm"), 3);
+    assert!(similar_label("gpu", "gpu"));
+    assert!(similar_label("pcba-rig", "pcb-rigg"));
+    assert!(!similar_label("pcba-rig", "pcb-riggs"));
+    assert!(!similar_label("", "arm"));
     assert!(similar_label("GPU", "gpu"));
     assert!(similar_label("gpuu", "gpu"));
     assert!(similar_label("pcba-rig", "pcba_rigs"));

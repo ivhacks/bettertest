@@ -26,7 +26,7 @@ menuentry 'Debian GNU/Linux' {\n\
 menuentry 'recovery' {\n\
 \tlinuxefi /boot/vmlinuz root=PARTUUID=abc ro single\n\
 }\n";
-    let once = extend_linux_cmdline(cfg, EMULATED_KERNEL_ARGS).unwrap();
+    let once = extend_linux_cmdline(cfg).unwrap();
     let extended = format!(
         "\
 menuentry 'Debian GNU/Linux' {{\n\
@@ -39,11 +39,11 @@ menuentry 'recovery' {{\n\
     );
     assert_eq!(once, extended);
     // A last line without a newline keeps going without one.
-    let last = extend_linux_cmdline("  linux /vmlinuz", "x=1").unwrap();
-    assert_eq!(last, "  linux /vmlinuz x=1");
-    let twice = extend_linux_cmdline(&once, EMULATED_KERNEL_ARGS).unwrap();
+    let last = extend_linux_cmdline("  linux /vmlinuz").unwrap();
+    assert_eq!(last, format!("  linux /vmlinuz {EMULATED_KERNEL_ARGS}"));
+    let twice = extend_linux_cmdline(&once).unwrap();
     assert_eq!(once, twice);
-    let err = extend_linux_cmdline("set default=0\n", EMULATED_KERNEL_ARGS).unwrap_err();
+    let err = extend_linux_cmdline("set default=0\n").unwrap_err();
     assert!(err.contains("no linux command"), "{err}");
 }
 

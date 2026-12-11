@@ -72,7 +72,19 @@ impl Vms {
     /// is the image's architecture, this worker's own when None.
     pub async fn start(&self, image_url: &str, arch: Option<Arch>) -> Result<String, String> {
         let arch = arch.unwrap_or(NATIVE);
-        let qemu = qemu(arch)?;
+        // qemu for a vm of `arch`, with the machine it needs. Its firmware is among the tools.
+        let mut qemu = match arch {
+            Arch::X86_64 => Command::new(tools::path("qemu-system-x86_64")?),
+            Arch::Aarch64 => {
+                let mut qemu = Command::new(tools::path("qemu-system-aarch64")?);
+                // virt is qemu's machine made for vms; arm boots a disk image through UEFI. With
+                // highmem=off everything sits below 4 GiB, which an M1's kvm can map.
+                qemu.args(["-M", "virt,gic-version=max,highmem=off", "-bios"])
+                    .arg(tools::path("edk2-aarch64-code.fd")?);
+                qemu
+            }
+        };
+        qemu.arg("-L").arg(tools::path("")?);
         let base = cached_image(image_url).await?;
         let timeout = if arch == NATIVE {
             NATIVE_BOOT_TIMEOUT
@@ -267,23 +279,6 @@ pub const NATIVE: Arch = Arch::Aarch64;
 #[cfg(not(target_arch = "aarch64"))]
 pub const NATIVE: Arch = Arch::X86_64;
 
-/// qemu for a vm of `arch`, with the machine it needs. Its firmware is among the tools.
-fn qemu(arch: Arch) -> Result<Command, String> {
-    let mut qemu = match arch {
-        Arch::X86_64 => Command::new(tools::path("qemu-system-x86_64")?),
-        Arch::Aarch64 => {
-            let mut qemu = Command::new(tools::path("qemu-system-aarch64")?);
-            // virt is qemu's machine made for vms; arm boots a disk image through UEFI. With
-            // highmem=off everything sits below 4 GiB, which an M1's kvm can map.
-            qemu.args(["-M", "virt,gic-version=max,highmem=off", "-bios"])
-                .arg(tools::path("edk2-aarch64-code.fd")?);
-            qemu
-        }
-    };
-    qemu.arg("-L").arg(tools::path("")?);
-    Ok(qemu)
-}
-
 fn user_data(public_key: &str, host: &str) -> String {
     // bettertest-ready runs at the end of every boot, after sshd is up, and tells the worker. On the
     // first boot, runcmd starts sshd before enabling it. Debian's ssh.service also answers to
@@ -433,9 +428,19 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     };
     // Always write a new inode. An image whose text is already right can still have grub.cfg
     // pointing at a deleted inode, and skipping the write would stamp that image as done.
-    let updated = extend_linux_cmdline(&grub, EMULATED_KERNEL_ARGS)?;
+    let updated = extend_linux_cmdline(&grub)?;
     fs::write(&grub_file.0, &updated).map_err(|e| e.to_string())?;
-    replace_grub(&spec, &cfg_path, &grub_file.0)?;
+    // The old name goes first, then the file is written as a new inode. debugfs `ln` does not keep
+    // a link count, and writing a second name while the old entry still points at a deleted inode
+    // makes debugfs reuse that inode and the entry stays deleted. Reading the file cannot tell: a
+    // deleted inode still returns its old bytes.
+    let _ = debugfs(&spec, &format!("rm {cfg_path}"), true);
+    let write = format!("write {} {cfg_path}", grub_file.0.display());
+    debugfs(&spec, &write, true)?;
+    let final_text = debugfs(&spec, &format!("cat {cfg_path}"), false)?;
+    if !final_text.contains(EMULATED_KERNEL_ARGS) {
+        return Err("grub.cfg is missing the emulated boot timeout".to_string());
+    }
     // It has to pass a read-only check: a directory entry aimed at a deleted inode still reads
     // back the old bytes, so reading grub.cfg is not enough.
     tool("e2fsck", &["-fn", &spec])
@@ -537,24 +542,9 @@ fn find_grub(spec: &str) -> Result<Option<(String, String)>, String> {
     Ok(None)
 }
 
-/// Replaces grub.cfg with the host file. The old name is removed first, then the file is written
-/// as a new inode. debugfs `ln` does not keep a link count, and writing a second name while the
-/// old entry still points at a deleted inode makes debugfs reuse that inode and the entry stays
-/// deleted. Reading the file cannot tell: a deleted inode still returns its old bytes.
-fn replace_grub(spec: &str, cfg_path: &str, host_file: &Path) -> Result<(), String> {
-    let _ = debugfs(spec, &format!("rm {cfg_path}"), true);
-    let write = format!("write {} {cfg_path}", host_file.display());
-    debugfs(spec, &write, true)?;
-    let final_text = debugfs(spec, &format!("cat {cfg_path}"), false)?;
-    if !final_text.contains(EMULATED_KERNEL_ARGS) {
-        return Err("grub.cfg is missing the emulated boot timeout".to_string());
-    }
-    Ok(())
-}
-
-/// Adds `extra` to every grub `linux` / `linuxefi` command. Existing copies of these timeouts are
-/// replaced, so a later change of the values does not stack.
-fn extend_linux_cmdline(cfg: &str, extra: &str) -> Result<String, String> {
+/// Adds `EMULATED_KERNEL_ARGS` to every grub `linux` / `linuxefi` command. Existing copies of
+/// these timeouts are replaced, so a later change of the values does not stack.
+fn extend_linux_cmdline(cfg: &str) -> Result<String, String> {
     let mut changed = false;
     let mut out = String::new();
     for line in cfg.split_inclusive('\n') {
@@ -572,7 +562,10 @@ fn extend_linux_cmdline(cfg: &str, extra: &str) -> Result<String, String> {
             })
             .collect();
         let newline = if line.ends_with('\n') { "\n" } else { "" };
-        out.push_str(&format!("{indent}{} {extra}{newline}", kept.join(" ")));
+        out.push_str(&format!(
+            "{indent}{} {EMULATED_KERNEL_ARGS}{newline}",
+            kept.join(" ")
+        ));
         changed = true;
     }
     changed.then_some(out).ok_or_else(|| {
