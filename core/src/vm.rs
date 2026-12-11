@@ -127,6 +127,7 @@ impl Vms {
             Command::new(tools::path("ssh-keygen")?)
                 .args(["-q", "-t", "ed25519", "-N", "", "-f"])
                 .arg(&key),
+            None,
         )
         .await?;
         let public_key = fs::read_to_string(dir.join("key.pub")).map_err(|e| e.to_string())?;
@@ -138,6 +139,7 @@ impl Vms {
                 .args(["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b"])
                 .arg(base)
                 .arg(&disk),
+            None,
         )
         .await?;
 

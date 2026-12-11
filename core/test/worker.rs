@@ -538,7 +538,7 @@ class C(Stage):
 #[tokio::test]
 async fn a_missing_program_is_named_as_not_installed() {
     let mut command = tokio::process::Command::new("bettertest-no-such-program");
-    let err = output(&mut command).await.unwrap_err();
+    let err = output(&mut command, None).await.unwrap_err();
     assert_eq!(
         err,
         "bettertest-no-such-program is not installed on this worker"
@@ -1038,4 +1038,40 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
         .send()
         .await
         .unwrap();
+}
+
+/// Cached vm images, docker-loaded tarballs and repo mirrors are named by cache_key: a new name
+/// for the same url would download each again beside the old one on every upgraded install.
+#[test]
+fn cache_keys_stay_the_names_existing_caches_have() {
+    let debian =
+        "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2";
+    assert_eq!(cache_key(""), "cbf29ce484222325");
+    assert_eq!(cache_key(debian), "fa0975d49654b7e4");
+    assert_eq!(
+        cache_key("http://forge:3000/team/app.git"),
+        "df3605fa1c0864cf"
+    );
+}
+
+/// A pipedef whose top level never ends reads none of its tasks' requests, and once they fill its
+/// python's stdin, writing another waits. That holds up its own pipeline, never another's.
+#[tokio::test]
+async fn a_pipedef_whose_top_level_hangs_holds_up_no_other_pipeline() {
+    let url = worker(4).await;
+    let hangs = "import time\ntime.sleep(600)\n";
+    // Requests this long fill a pipe: 64 KiB, or 256 KiB with 16 KiB pages.
+    let name = "x".repeat(400_000);
+    for _ in 0..3 {
+        let form = form(hangs, &name).text("pipeline", "hangs");
+        let form = form.text("run", Uuid::new_v4().to_string());
+        let request = reqwest::Client::new().post(format!("{url}/start-task"));
+        tokio::spawn(request.multipart(form).send());
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let healthy = said(&url, PIPEDEF, "noop");
+    let log = timeout(Duration::from_secs(20), healthy)
+        .await
+        .expect("held up");
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
 }
