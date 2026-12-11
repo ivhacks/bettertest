@@ -4,8 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Row, types::Type};
 use std::{collections::BTreeMap, error::Error, io::ErrorKind};
 use uuid::Uuid;
 
-/// The schema of a new db. Until bettertest is released, a db that has another one is deleted, not
-/// upgraded.
+/// The schema of a new db.
 const SCHEMA: &str = include_str!("../schema.sql");
 
 pub struct Db {
@@ -28,16 +27,19 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
     Ok(prepare(conn)?)
 }
 
-/// Turns on foreign keys, and gives a new db the schema.
+/// Turns on foreign keys, and gives a new db the schema. The 0.2.0 packages' db, kept through an
+/// upgrade, gets the test counts it predates.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    let tables: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE type = 'table'",
-        [],
-        |row| row.get(0),
-    )?;
-    if tables == 0 {
-        conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
+    let has = |sql| conn.prepare(sql).is_ok();
+    if !has("SELECT tests FROM task_runs") {
+        let sql = if has("SELECT 1 FROM task_runs") {
+            "ALTER TABLE task_runs ADD tests INTEGER;
+             ALTER TABLE task_runs ADD tests_failed INTEGER;"
+        } else {
+            SCHEMA
+        };
+        conn.execute_batch(&format!("BEGIN; {sql} COMMIT;"))?;
     }
     Ok(Db { conn })
 }
@@ -685,7 +687,7 @@ impl Db {
         Ok(())
     }
 
-    /// Records that `who` (`boss`, or a worker's url) was alive at `at`.
+    /// Records that worker `who` was alive at `at`.
     pub fn heartbeat(&self, who: &str, at: u64) -> rusqlite::Result<usize> {
         let sql = "INSERT INTO heartbeats (who, at) VALUES (?1, ?2)
              ON CONFLICT (who) DO UPDATE SET at = excluded.at";

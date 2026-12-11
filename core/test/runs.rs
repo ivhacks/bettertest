@@ -999,3 +999,130 @@ async fn forgetting_the_worker_a_task_waits_for_fails_the_task() {
     assert_eq!(log.last().map(String::as_str), Some(why), "{log:?}");
     assert!(lock(&boss.waiting).is_empty());
 }
+
+/// The boss died while the sqlite pipeline's Test stage ran (its tasks all at once in one shared
+/// container): one script had passed and said its test counts, one had said them but not yet
+/// exited, two had not started. The run goes on from Test, whole: Build is not built again, every
+/// script runs again in a new container, and none keeps the counts of its cut-short try, so the
+/// results page adds up only what this try said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_boss_restart_mid_parallel_stage_runs_the_stage_again_without_its_old_counts() {
+    let (url, calls) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
+    let source = "from bettertest import Stage, task
+
+
+class Build(Stage):
+    worker = \"WORKER\"
+
+    @task()
+    def testfixture():
+        pass
+
+
+class Test(Stage):
+    worker = \"WORKER\"
+    image = \"bettertest-sqlite\"
+    parallel = True
+
+    @task()
+    def select1():
+        pass
+
+    @task()
+    def fts5aa():
+        pass
+
+    @task()
+    def wal3():
+        pass
+
+    @task()
+    def btree02():
+        pass
+"
+    .replace("WORKER", &url);
+    let file = std::env::temp_dir().join(format!("sqlite-{}.py", Uuid::new_v4()));
+    fs::write(&file, &source).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 8)]));
+    lock(&boss.pipedefs).insert("sqlite".into(), Pipedef::File(file.clone()));
+    let (_, pipeline) = runs::load_pipeline(&boss, "sqlite", None).await.unwrap();
+    let run = (boss.db())
+        .insert_run("sqlite", &pipeline.unwrap(), None, &BTreeMap::new())
+        .unwrap();
+    let id = |stage: usize, task: usize| run.stages[stage].tasks[task].id;
+    let counts = |total, failed| Tests { total, failed };
+    {
+        let db = boss.db();
+        db.start_task(id(0, 0), &url, 1).unwrap();
+        db.set_task_state(id(0, 0), Pass, 2).unwrap();
+        db.start_task(id(1, 0), &url, 3).unwrap();
+        db.set_tests(id(1, 0), counts(1234, 0)).unwrap();
+        db.set_task_state(id(1, 0), Pass, 4).unwrap();
+        db.start_task(id(1, 1), &url, 3).unwrap();
+        db.set_tests(id(1, 1), counts(99, 2)).unwrap();
+    }
+    let mut events = boss.events.subscribe();
+    spawn(resume(
+        boss.clone(),
+        run.id,
+        "the boss restarted".into(),
+        None,
+    ));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
+    fs::remove_file(&file).unwrap();
+
+    let mut calls = lock(&calls).clone();
+    calls[1..5].sort();
+    assert_eq!(
+        calls,
+        [
+            "start c1",
+            "btree02 in container:c1",
+            "fts5aa in container:c1",
+            "select1 in container:c1",
+            "wal3 in container:c1",
+            "stop c1"
+        ]
+    );
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(kept.stages[0].tasks[0], run_task_as(&run, 0, 0, &url, 1, 2));
+    assert!(
+        kept.stages[1]
+            .tasks
+            .iter()
+            .all(|t| t.state == Pass && t.tests.is_none())
+    );
+    let again = "the boss restarted: running this again";
+    for (task, cut_short) in [(0, true), (1, true), (2, false), (3, false)] {
+        let log = log_text(&boss, id(1, task));
+        assert_eq!(
+            log.first().map(String::as_str) == Some(again),
+            cut_short,
+            "{log:?}"
+        );
+        assert_eq!(
+            log.last().map(String::as_str),
+            Some("exit code 0"),
+            "{log:?}"
+        );
+    }
+}
+
+/// Task `task` of stage `stage` of `run`, as it is once it passed on `worker` from `started` to
+/// `ended`.
+fn run_task_as(
+    run: &Run,
+    stage: usize,
+    task: usize,
+    worker: &str,
+    started: u64,
+    ended: u64,
+) -> TaskRun {
+    TaskRun {
+        state: Pass,
+        worker: Some(worker.to_string()),
+        started: Some(started),
+        ended: Some(ended),
+        ..run.stages[stage].tasks[task].clone()
+    }
+}

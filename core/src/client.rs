@@ -189,13 +189,26 @@ pub async fn run_task(
     io: &mut impl TaskIo,
 ) -> bool {
     // A timeout too big for a Duration is as good as none.
-    let limit = task
-        .timeout
-        .and_then(|t| Duration::try_from_secs_f64(t).ok());
+    let limit = (task.timeout)
+        .and_then(|t| Duration::try_from_secs_f64(t).ok())
+        .unwrap_or(Duration::MAX);
+    // Output waits up to LINES_WAIT to be logged with what comes next, or with how the task ends.
+    let mut lines = vec![];
+    // start_task adds the boss's fields.
+    let form = || {
+        let form = Form::new()
+            .text("pipedef", pipedef.to_string())
+            .text("stage", stage.to_string())
+            .text("task", task.name.clone());
+        match target {
+            Some(Sandboxed { kind, id }) => form.text("target", format!("{kind}:{id}")),
+            None => form,
+        }
+    };
     let started = async {
         let mut said = false;
         loop {
-            match start_task(http, worker, pipedef, stage, task, target, io).await {
+            match start_task(http, worker, form(), io, &mut lines).await {
                 Ok(code) => return Ok(code),
                 Err(StartError::Failed(e)) => return Err(e),
                 // The boss's own count said this worker had a slot. The worker disagreed: a task
@@ -215,24 +228,18 @@ pub async fn run_task(
             }
         }
     };
-    let ended = match limit {
-        // Giving up drops the connection to the worker, which kills the task and all it started.
-        Some(limit) => tokio::time::timeout(limit, started).await.map_err(|_| {
-            let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
-            format!("timed out after {}", duration(ms))
-        }),
-        None => Ok(started.await),
+    // Giving up drops the connection to the worker, which kills the task and all it started.
+    let ended = tokio::time::timeout(limit, started).await.map_err(|_| {
+        let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+        format!("timed out after {}", duration(ms))
+    });
+    io.log_lines(lines);
+    let (said, passed) = match ended.flatten() {
+        Ok(code) => (format!("exit code {code}"), code == 0),
+        Err(e) => (e, false),
     };
-    match ended.and_then(|exit| exit) {
-        Ok(exit_code) => {
-            io.log(LogStream::Bettertest, format!("exit code {exit_code}"));
-            exit_code == 0
-        }
-        Err(e) => {
-            io.log(LogStream::Bettertest, e);
-            false
-        }
-    }
+    io.log(LogStream::Bettertest, said);
+    passed
 }
 
 /// Streams the task body's output into the log, saves the artifacts it published, and returns its
@@ -240,19 +247,10 @@ pub async fn run_task(
 async fn start_task(
     http: &Client,
     worker: &str,
-    pipedef: &str,
-    stage: &str,
-    task: &Task,
-    target: &Target,
+    mut form: Form,
     io: &mut impl TaskIo,
+    lines: &mut Vec<LogLine>,
 ) -> Result<i32, StartError> {
-    let mut form = Form::new()
-        .text("pipedef", pipedef.to_string())
-        .text("stage", stage.to_string())
-        .text("task", task.name.clone());
-    if let Some(Sandboxed { kind, id }) = target {
-        form = form.text("target", format!("{kind}:{id}"));
-    }
     if let Some(boss) = io.boss() {
         form = form
             .text("pipeline", boss.run.pipeline.clone())
@@ -279,10 +277,8 @@ async fn start_task(
 
     let mut events = SseDecoder::default();
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
-    // What the task printed waits up to LINES_WAIT to be logged with what it prints next.
-    let mut lines = vec![];
     let mut log_at = None;
-    let exit = 'stream: loop {
+    'stream: loop {
         let log_time = async {
             match log_at {
                 Some(at) => tokio::time::sleep_until(at).await,
@@ -294,7 +290,7 @@ async fn start_task(
             chunk = tokio::time::timeout(QUIET, response.chunk()) => chunk,
             reason = cancellation(&mut cancelled) => break Err(reason.into()),
             () = log_time => {
-                io.log_lines(std::mem::take(&mut lines));
+                io.log_lines(std::mem::take(lines));
                 log_at = None;
                 continue;
             }
@@ -319,7 +315,7 @@ async fn start_task(
                     lines.push(LogLine { stream, line: data });
                 }
                 "artifact" => {
-                    io.log_lines(std::mem::take(&mut lines));
+                    io.log_lines(std::mem::take(lines));
                     let outputs = io.outputs()?;
                     let artifact = save_artifact(http, worker, &data, &outputs).await?;
                     let kept = format!("kept artifact {} ({} bytes)", artifact.name, artifact.size);
@@ -327,7 +323,7 @@ async fn start_task(
                     io.saved(artifact);
                 }
                 "tests" => {
-                    io.log_lines(std::mem::take(&mut lines));
+                    io.log_lines(std::mem::take(lines));
                     let tests: Tests = serde_json::from_str(&data)
                         .map_err(|e| format!("bad tests {data:?}: {e}"))?;
                     let said = format!("{} tests, {} failed", tests.total, tests.failed);
@@ -345,9 +341,7 @@ async fn start_task(
         if !lines.is_empty() && log_at.is_none() {
             log_at = Some(tokio::time::Instant::now() + LINES_WAIT);
         }
-    };
-    io.log_lines(lines);
-    exit
+    }
 }
 
 /// One write per line would take most of the boss's time.

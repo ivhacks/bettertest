@@ -1,5 +1,5 @@
--- The boss's db. A new db gets this schema; one that has any tables is used as it is. Until
--- bettertest is released, a change here is a breaking one: delete the old db (see AGENTS.md).
+-- The boss's db. A new db gets this schema (db.rs's prepare). A change here is a breaking one:
+-- delete the old db (see AGENTS.md).
 --
 -- Rows come back in insertion order (rowid): runs oldest first, stages and tasks in the order they
 -- run. Times are milliseconds since 1970 by the boss's clock. UUIDs are TEXT.
