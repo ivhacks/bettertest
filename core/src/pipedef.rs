@@ -9,34 +9,12 @@ use tokio::{
 use uuid::Uuid;
 
 // The python half of bettertest travels inside the binary. Nothing is installed on any machine.
-const LIBRARY: &str = include_str!("../../pylib/src/bettertest/__init__.py");
+pub const LIBRARY: &str = include_str!("../../pylib/src/bettertest/__init__.py");
 const GLUE: &str = include_str!("../scripts/glue.py");
 
-/// The first line glue.py reads from stdin.
-pub fn library_line() -> Vec<u8> {
-    format!("{}\n", Value::from(LIBRARY)).into_bytes()
-}
-
-/// What glue.py reads from stdin after the library, on one line. `target` tells run() where to
-/// send commands, `files` where the task's artifacts go and come from (both null while parsing).
-/// `task` is the stage and task to start, in the directory `cwd`. `run` is the one views draw.
-pub fn glue_stdin(
-    pipedef: &str,
-    target: Value,
-    files: Value,
-    task: Option<(&str, &str)>,
-    cwd: Option<&std::path::Path>,
-    run: Option<&Run>,
-) -> Vec<u8> {
-    let line = serde_json::json!({
-        "pipedef": pipedef,
-        "target": target,
-        "files": files,
-        "task": task,
-        "cwd": cwd,
-        "run": run,
-    });
-    format!("{line}\n").into_bytes()
+/// A line of glue.py's input: the library, then the pipedef, then what to do with it (see glue.py).
+pub fn line(value: impl Into<Value>) -> Vec<u8> {
+    format!("{}\n", value.into()).into_bytes()
 }
 
 /// glue.py, started to do `command` with the pipedef, its pipes ready to talk to.
@@ -51,8 +29,6 @@ pub fn glue(command: &str) -> Result<Child, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        // A group of its own, so whatever a task starts can be killed with it.
-        .process_group(0)
         .spawn()
         .map_err(|e| format!("could not start python3: {e}"))
 }
@@ -65,7 +41,7 @@ pub async fn parse(pipedef: &str) -> Result<Pipeline, String> {
 
 /// How long python may take to parse a pipedef, or to draw all of a run's views: a pipedef's top
 /// level can hang, and a boss waits on parsing before it listens.
-const PYTHON_TIME: Duration = Duration::from_secs(60);
+pub const PYTHON_TIME: Duration = Duration::from_secs(60);
 
 /// A view's question to the boss, from log() in the library.
 #[derive(Deserialize)]
@@ -88,8 +64,12 @@ pub async fn ask(
     else {
         return Err("python3 has no pipes".into());
     };
-    let line = glue_stdin(pipedef, Value::Null, Value::Null, None, None, run);
-    let input = [library_line(), line].concat();
+    let input = [
+        line(LIBRARY),
+        line(pipedef),
+        line(serde_json::json!({ "run": run })),
+    ]
+    .concat();
     // Owning stdin, this closes it once done, which ends a python still waiting for an answer.
     let talk = async move {
         let failed = |e: std::io::Error| format!("python3 failed: {e}");
@@ -99,9 +79,10 @@ pub async fn ask(
             let Ok(Ask { log: task }) = serde_json::from_str(&line) else {
                 return Ok(Some(line));
             };
-            let mut answer = Value::from(log(task)?).to_string();
-            answer.push('\n');
-            stdin.write_all(answer.as_bytes()).await.map_err(failed)?;
+            stdin
+                .write_all(&self::line(log(task)?))
+                .await
+                .map_err(failed)?;
         }
         Ok::<_, String>(None)
     };

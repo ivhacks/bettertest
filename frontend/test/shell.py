@@ -120,7 +120,6 @@ def task_run(task_id, name):
         "id": task_id,
         "name": name,
         "state": "pass",
-        "worker": "http://worker:7358",
         "started": 1_000,
         "ended": 2_500,
         "carried_from": None,

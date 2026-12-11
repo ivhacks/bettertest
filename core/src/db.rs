@@ -1,6 +1,9 @@
 use crate::workdir;
 use bettertest_shared::*;
-use rusqlite::{Connection, OptionalExtension, Row, types::Type};
+use rusqlite::{
+    Connection, OptionalExtension, Row,
+    types::{Type, ValueRef},
+};
 use std::{collections::BTreeMap, error::Error, io::ErrorKind};
 use uuid::Uuid;
 
@@ -46,8 +49,8 @@ pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
 
 /// Reads a TEXT column through `parse`, so a malformed value is an error rather than a panic.
 fn text<T>(row: &Row, idx: usize, parse: impl Fn(&str) -> Option<T>) -> rusqlite::Result<T> {
-    let s: String = row.get(idx)?;
-    parse(&s).ok_or_else(|| {
+    let s = row.get_ref(idx)?.as_str()?;
+    parse(s).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
             idx,
             Type::Text,
@@ -115,6 +118,12 @@ impl Db {
         carried: &BTreeMap<(String, String), TaskRun>,
     ) -> rusqlite::Result<Run> {
         let tx = self.conn.transaction()?;
+        // Consecutive ids from a random one: random ids were half the gzipped pipeline page.
+        let mut last = Uuid::new_v4().as_u128();
+        let mut id = || {
+            last = last.wrapping_add(1);
+            Uuid::from_u128(last)
+        };
         let run = Run {
             id: Uuid::new_v4(),
             pipeline: name.to_string(),
@@ -131,12 +140,12 @@ impl Db {
                             let key = (stage.name.clone(), task.name.clone());
                             match carried.get(&key) {
                                 Some(earlier) => TaskRun {
-                                    id: Uuid::new_v4(),
+                                    id: id(),
                                     // A carried task points at the one that really ran.
                                     carried_from: Some(earlier.carried_from.unwrap_or(earlier.id)),
                                     ..earlier.clone()
                                 },
-                                None => TaskRun::pending(Uuid::new_v4(), task.name.clone()),
+                                None => TaskRun::pending(id(), task.name.clone()),
                             }
                         })
                         .collect(),
@@ -158,15 +167,15 @@ impl Db {
             for task in &stage.tasks {
                 tx.execute(
                     "INSERT INTO task_runs
-                     (id, stage_run_id, name, state, worker, started_at, ended_at, carried_from,
-                      tests, tests_failed)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     (id, stage_run_id, name, state, started_at, ended_at, carried_from, tests,
+                      tests_failed, worker)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                             (SELECT worker FROM task_runs WHERE id = ?7))",
                     (
                         task.id.to_string(),
                         &stage_id,
                         &task.name,
                         task.state.as_str(),
-                        &task.worker,
                         task.started.map(to_sql),
                         task.ended.map(to_sql),
                         task.carried_from.map(|id| id.to_string()),
@@ -291,78 +300,73 @@ impl Db {
     }
 
     pub fn run(&self, id: Uuid) -> rusqlite::Result<Option<Run>> {
-        let runs = self.runs_where(
-            "SELECT rowid, * FROM pl_runs WHERE id = ?1",
-            [id.to_string()],
-        )?;
+        let chosen = "SELECT rowid FROM pl_runs WHERE id = ?1";
+        let runs = self.runs_where(chosen, [id.to_string()])?;
         Ok(runs.into_iter().next())
     }
 
     /// The newest `limit` runs of `pipeline`, newest first.
     pub fn runs(&self, pipeline: &str, limit: i64) -> rusqlite::Result<Vec<Run>> {
         self.runs_where(
-            "SELECT rowid, * FROM pl_runs WHERE pipeline = ?1 ORDER BY rowid DESC LIMIT ?2",
+            "SELECT rowid FROM pl_runs WHERE pipeline = ?1 ORDER BY rowid DESC LIMIT ?2",
             (pipeline, limit),
         )
     }
 
-    /// The runs `chosen` picks out of pl_runs (its rows, with their rowid), newest first, with
-    /// their stages and tasks: one query, one row per task, which the rows of a run's stages and
-    /// tasks join onto. A run or stage with no tasks still has its row, with the task's NULL.
+    /// The runs `chosen` picks out of pl_runs (their rowids), newest first, with their stages and
+    /// tasks: one query, one row per task, which the rows of a run's stages and tasks join onto. A
+    /// run or stage with no tasks still has its row, with the task's NULL. Joined onto pl_runs
+    /// itself, the rows come in order without sqlite sorting them.
     fn runs_where(
         &self,
         chosen: &str,
         params: impl rusqlite::Params,
     ) -> rusqlite::Result<Vec<Run>> {
         let sql = format!(
-            "SELECT r.id, r.pipeline, r.state, r.commit_sha, r.branch, s.id, s.name,
-                    t.id, t.name, t.state, t.worker, t.started_at, t.ended_at, t.carried_from,
-                    t.tests, t.tests_failed
-             FROM ({chosen}) r
+            "SELECT r.rowid, r.id, r.pipeline, r.state, r.commit_sha, r.branch, s.rowid, s.name,
+                    t.id, t.name, t.state, t.started_at, t.ended_at, t.carried_from, t.tests,
+                    t.tests_failed
+             FROM pl_runs r
              LEFT JOIN stage_runs s ON s.pl_run_id = r.id
              LEFT JOIN task_runs t ON t.stage_run_id = s.id
+             WHERE r.rowid IN ({chosen})
              ORDER BY r.rowid DESC, s.rowid, t.rowid"
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let mut rows = statement.query(params)?;
         let mut runs: Vec<Run> = vec![];
-        // The stage the last row was of, so that the next row of it adds to it.
-        let mut last_stage: Option<String> = None;
+        // The rowids of the run and stage of the last row, which the next row may add to.
+        let mut last = (None, None);
         while let Some(row) = rows.next()? {
-            let id = text(row, 0, uuid)?;
-            if runs.last().is_none_or(|run| run.id != id) {
-                let (sha, branch): (Option<String>, Option<String>) = (row.get(3)?, row.get(4)?);
+            let ids: (Option<i64>, Option<i64>) = (row.get(0)?, row.get(6)?);
+            if last.0 != ids.0 {
+                let (sha, branch): (Option<String>, Option<String>) = (row.get(4)?, row.get(5)?);
                 runs.push(Run {
-                    id,
-                    pipeline: row.get(1)?,
-                    state: text(row, 2, RunState::parse)?,
+                    id: text(row, 1, uuid)?,
+                    pipeline: row.get(2)?,
+                    state: text(row, 3, RunState::parse)?,
                     stages: vec![],
                     commit: sha.zip(branch).map(|(sha, branch)| Commit { sha, branch }),
                 });
-                last_stage = None;
             }
             let Some(run) = runs.last_mut() else { continue };
-            let Some(stage) = row.get::<_, Option<String>>(5)? else {
-                continue;
-            };
-            if last_stage.as_ref() != Some(&stage) {
+            if ids.1.is_some() && last != ids {
                 run.stages.push(StageRun {
-                    name: row.get(6)?,
+                    name: row.get(7)?,
                     tasks: vec![],
                 });
-                last_stage = Some(stage);
             }
+            last = ids;
             let Some(stage) = run.stages.last_mut() else {
                 continue;
             };
-            if row.get::<_, Option<String>>(7)?.is_none() {
+            if row.get_ref(8)? == ValueRef::Null {
                 continue;
             }
             stage.tasks.push(TaskRun {
-                id: text(row, 7, uuid)?,
-                name: row.get(8)?,
-                state: text(row, 9, TaskState::parse)?,
-                worker: row.get(10)?,
+                id: text(row, 8, uuid)?,
+                name: row.get(9)?,
+                state: text(row, 10, TaskState::parse)?,
                 started: row.get::<_, Option<i64>>(11)?.map(from_sql),
                 ended: row.get::<_, Option<i64>>(12)?.map(from_sql),
                 carried_from: row.get::<_, Option<String>>(13)?.as_deref().and_then(uuid),
@@ -375,13 +379,13 @@ impl Db {
         Ok(runs)
     }
 
-    /// The id of the run a task belongs to, and the name of the task's stage.
-    pub fn task(&self, id: Uuid) -> rusqlite::Result<Option<(Uuid, String)>> {
-        let sql = "SELECT stage_runs.pl_run_id, stage_runs.name FROM task_runs
+    /// The id of the run a task belongs to, the name of the task's stage, and the worker it ran on.
+    pub fn task(&self, id: Uuid) -> rusqlite::Result<Option<(Uuid, String, Option<String>)>> {
+        let sql = "SELECT stage_runs.pl_run_id, stage_runs.name, worker FROM task_runs
              JOIN stage_runs ON stage_runs.id = task_runs.stage_run_id
              WHERE task_runs.id = ?1";
         self.one(sql, [id.to_string()], |row| {
-            Ok((text(row, 0, uuid)?, row.get(1)?))
+            Ok((text(row, 0, uuid)?, row.get(1)?, row.get(2)?))
         })
     }
 
@@ -496,39 +500,23 @@ impl Db {
         })
     }
 
-    /// Records a client certificate of `user` by its fingerprint: the boss keeps nothing else of it.
-    pub fn add_certificate(
+    /// Records a way `user` logs in of `kind`: a client certificate by its label, fingerprint and
+    /// expiry, as the boss keeps nothing else of it, or a passkey: its label, its id as the browser
+    /// names it (`credential`), and webauthn-rs's record of it (public key and signature counter).
+    pub fn add_credential(
         &self,
         user: i64,
-        label: &str,
-        fingerprint: &str,
-        expires: &str,
+        kind: &str,
+        data: serde_json::Value,
     ) -> rusqlite::Result<usize> {
-        let data =
-            serde_json::json!({ "label": label, "fingerprint": fingerprint, "expires": expires });
-        let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, 'certificate', ?2)";
-        self.conn.execute(sql, (user, data.to_string()))
+        let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, ?2, ?3)";
+        self.conn.execute(sql, (user, kind, data.to_string()))
     }
 
     /// Revokes a client certificate or a passkey: from now on it logs nobody in.
     pub fn revoke_credential(&self, credential: i64) -> rusqlite::Result<usize> {
         let sql = "DELETE FROM credentials WHERE id = ?1 AND kind IN ('certificate', 'passkey')";
         self.conn.execute(sql, [credential])
-    }
-
-    /// Records a passkey of `user`: webauthn-rs's record of it (its credential id, public key and
-    /// signature counter), as JSON, under `credential`, its id as the browser names it.
-    pub fn add_passkey(
-        &self,
-        user: i64,
-        label: &str,
-        credential: &str,
-        passkey: &serde_json::Value,
-    ) -> rusqlite::Result<usize> {
-        let data =
-            serde_json::json!({ "label": label, "credential": credential, "passkey": passkey });
-        let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, 'passkey', ?2)";
-        self.conn.execute(sql, (user, data.to_string()))
     }
 
     /// The passkey with this credential id: its row, whose it is, and webauthn-rs's record of it.

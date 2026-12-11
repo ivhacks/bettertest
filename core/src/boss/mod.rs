@@ -65,9 +65,6 @@ struct Boss {
     // Pipeline name (the pipedef's file name without .py) to where its pipedef is. Repos add the
     // pipedefs their default branch has whenever they are fetched.
     pipedefs: Mutex<BTreeMap<String, Pipedef>>,
-    // By pipeline name, the source it last parsed and what parsing it gave, so that a run starts
-    // python only when the pipedef changed. One per pipeline, whichever commit it was.
-    parsed: Mutex<HashMap<String, (String, Pipeline)>>,
     // By pipeline name, the pipeline as its page shows it.
     shown: Mutex<HashMap<String, Shown>>,
     repos: Vec<Repo>,
@@ -101,8 +98,10 @@ struct Boss {
 /// in memory, so that a page load starts no python and reads no pipedef. A repo's are parsed again
 /// whenever it is fetched. A file's are parsed again once the file changed: `stamp` is when it was
 /// modified, and its size, as of the parse, which a page load compares with the file's (a stat).
+/// A run of the same `source` starts no python either.
 struct Shown {
     stamp: Option<(SystemTime, u64)>,
+    source: String,
     pipeline: Result<Pipeline, String>,
 }
 
@@ -173,17 +172,16 @@ pub async fn entry(
     let (events, _) = broadcast::channel(4096);
     let boss = Arc::new(Boss {
         pipedefs: Mutex::new(names),
-        parsed: Mutex::new(HashMap::new()),
-        shown: Mutex::new(HashMap::new()),
+        shown: Mutex::default(),
         repos,
-        going: Mutex::new(HashMap::new()),
+        going: Mutex::default(),
         db: Mutex::new(db),
-        workers: Mutex::new(BTreeMap::new()),
-        task_tokens: Mutex::new(HashMap::new()),
-        ceremonies: Mutex::new(HashMap::new()),
+        workers: Mutex::default(),
+        task_tokens: Mutex::default(),
+        ceremonies: Mutex::default(),
         events,
         freed: Notify::new(),
-        waiting: Mutex::new(BTreeMap::new()),
+        waiting: Mutex::default(),
         http: client::http()?,
         tls,
         port,
@@ -583,8 +581,8 @@ async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, F
         _ => internal(e),
     })?;
     let headers = [
-        (header::CONTENT_TYPE, "application/octet-stream".to_string()),
-        (header::CACHE_CONTROL, "no-cache".to_string()),
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (header::CACHE_CONTROL, "no-cache"),
     ];
     Ok((headers, body).into_response())
 }

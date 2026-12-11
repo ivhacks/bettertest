@@ -1085,7 +1085,9 @@ class Test(Stage):
         ]
     );
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    assert_eq!(kept.stages[0].tasks[0], run_task_as(&run, 0, 0, &url, 1, 2));
+    assert_eq!(kept.stages[0].tasks[0], run_task_as(&run, 0, 0, 1, 2));
+    let (.., worker) = boss.db().task(run.stages[0].tasks[0].id).unwrap().unwrap();
+    assert_eq!(worker, Some(url.clone()));
     assert!(
         kept.stages[1]
             .tasks
@@ -1108,19 +1110,10 @@ class Test(Stage):
     }
 }
 
-/// Task `task` of stage `stage` of `run`, as it is once it passed on `worker` from `started` to
-/// `ended`.
-fn run_task_as(
-    run: &Run,
-    stage: usize,
-    task: usize,
-    worker: &str,
-    started: u64,
-    ended: u64,
-) -> TaskRun {
+/// Task `task` of stage `stage` of `run`, as it is once it passed from `started` to `ended`.
+fn run_task_as(run: &Run, stage: usize, task: usize, started: u64, ended: u64) -> TaskRun {
     TaskRun {
         state: Pass,
-        worker: Some(worker.to_string()),
         started: Some(started),
         ended: Some(ended),
         ..run.stages[stage].tasks[task].clone()

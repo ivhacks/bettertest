@@ -362,7 +362,11 @@ pub(super) async fn new_certificate(
     let made = tokio::task::spawn_blocking(move || tls::client_certificate(&name, &made_label));
     let made = made.await.map_err(internal)?.map_err(internal)?;
     boss.db()
-        .add_certificate(user.id, &label, &made.fingerprint, &made.expires)
+        .add_credential(
+            user.id,
+            "certificate",
+            serde_json::json!({ "label": label, "fingerprint": made.fingerprint, "expires": made.expires }),
+        )
         .map_err(internal)?;
     Ok(Json(NewCertificate {
         label,
@@ -494,8 +498,8 @@ pub(super) async fn new_passkey(
         return Err(conflict("that passkey is added already"));
     }
     let label = next_label(&owner.name, owner.keys.iter().map(|k| &k.label));
-    db.add_passkey(user, &label, &credential, &record)
-        .map_err(internal)?;
+    let data = serde_json::json!({ "label": label, "credential": credential, "passkey": record });
+    db.add_credential(user, "passkey", data).map_err(internal)?;
     Ok(Json(serde_json::json!({ "label": label })))
 }
 

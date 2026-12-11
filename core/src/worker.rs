@@ -4,7 +4,9 @@
 
 use crate::{
     boss::{self, Failure, bad_request, conflict, internal, not_found},
-    client, lock, pipedef, tools, vm, workdir,
+    client, lock,
+    pipedef::{self, line},
+    tools, vm, workdir,
 };
 use axum::{
     Json, Router,
@@ -20,6 +22,7 @@ use axum::{
 use bettertest_shared::{Arch, WorkerInfo, valid_artifact_name};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     convert::Infallible,
     error::Error,
     fs, io,
@@ -30,11 +33,11 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
-    net::TcpListener,
-    process::{Child, Command},
+    net::{TcpListener, UnixListener},
+    process::{ChildStdin, Command},
     signal::unix::{SignalKind, signal},
     spawn,
-    sync::{Semaphore, mpsc, watch},
+    sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
     time::{Duration, timeout},
 };
 use tokio_stream::{
@@ -139,9 +142,9 @@ impl Drop for TaskFiles {
 struct Shared {
     vms: Arc<vm::Vms>,
     slots: Arc<Semaphore>,
-    /// Pythons started before there was a task for them, at most one a slot (see ready_python).
-    ready: Arc<Mutex<Vec<Child>>>,
-    capacity: usize,
+    /// Per pipeline, the pipedef of its last task, and the stdin and pid of the python that forks
+    /// its tasks (see glue.py).
+    forks: Arc<Mutex<HashMap<Option<String>, Arc<AsyncMutex<Option<(String, ChildStdin, u32)>>>>>>,
     /// True once the worker is stopping and its tasks have to end.
     quit: watch::Receiver<bool>,
 }
@@ -191,8 +194,7 @@ pub async fn entry(
     let shared = Shared {
         vms: Arc::new(vm::Vms::new(port)),
         slots: Arc::new(Semaphore::new(capacity as usize)),
-        ready: Arc::default(),
-        capacity: capacity as usize,
+        forks: Arc::default(),
         quit: quitting,
     };
     let router = router(shared.clone(), labels, capacity, stopping.clone());
@@ -282,9 +284,12 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
     let channel = channel(&id).map_err(internal)?;
     workdir::shared_dir(&channel).map_err(internal)?;
     let commands = channel.join("commands");
-    output(Command::new("mkfifo").args(["-m", "666"]).arg(&commands))
-        .await
-        .map_err(internal)?;
+    output(
+        Command::new("mkfifo").args(["-m", "666"]).arg(&commands),
+        None,
+    )
+    .await
+    .map_err(internal)?;
     let mount = format!("{}:/.bettertest:z", channel.display());
     let mut run = Command::new("docker");
     run.args(["run", "--detach", "--init", "--label", CONTAINER_LABEL])
@@ -292,7 +297,7 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
         .args(["--entrypoint", "/bin/sh", &image, "-c", SERVE_COMMANDS]);
     // docker run returns before the loop opens `commands`, which run() needs open.
     let started = async {
-        output(&mut run).await?;
+        output(&mut run, None).await?;
         docker(&["exec", &id, "sh", "-c", ": >/.bettertest/commands"]).await
     };
     if let Err(e) = started.await {
@@ -336,20 +341,34 @@ async fn remove_leftover_containers() -> Result<(), String> {
 }
 
 async fn docker(args: &[&str]) -> Result<String, String> {
-    output(Command::new("docker").args(args)).await
+    output(Command::new("docker").args(args), None).await
 }
 
-/// Runs a command to completion. Ok is its stdout; Err explains what went wrong.
-pub async fn output(command: &mut Command) -> Result<String, String> {
+/// Runs a command to completion, streaming the body of `response` from the url beside it, if any,
+/// into its stdin. Ok is its stdout; Err explains what went wrong.
+pub async fn output(
+    command: &mut Command,
+    response: Option<(reqwest::Response, &str)>,
+) -> Result<String, String> {
     let program = command.as_std().get_program().display().to_string();
-    let output = command
-        .stdin(Stdio::null())
-        .output()
-        .await
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("{program} is not installed on this worker"),
             _ => format!("could not run {program}: {e}"),
         })?;
+    if let (Some((mut response, url)), Some(mut stdin)) = (response, child.stdin.take()) {
+        let lost = |e: reqwest::Error| format!("lost connection to {url}: {}", client::why(&e));
+        while let Some(chunk) = response.chunk().await.map_err(lost)? {
+            let written = stdin.write_all(&chunk).await;
+            written.map_err(|e| format!("{program} stopped reading: {e}"))?;
+        }
+    }
+    // Not killed when dropped: that closes stdin, which ends tar and docker load anyway.
+    let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("{program} failed: {stderr}"));
@@ -378,7 +397,7 @@ async fn load_image(url: &str) -> Result<String, Failure> {
 
     let response = client::check(url, reqwest::get(url).await).await;
     let response = response.map_err(internal)?;
-    let load = feed(response, url, Command::new("docker").arg("load")).await;
+    let load = output(Command::new("docker").arg("load"), Some((response, url))).await;
     let stdout = load.map_err(internal)?;
     // docker load prints "Loaded image: <name>", or "Loaded image ID: <id>" for untagged images.
     let Some(loaded) = stdout.lines().find_map(|line| {
@@ -391,37 +410,6 @@ async fn load_image(url: &str) -> Result<String, Failure> {
         .await
         .map_err(internal)?;
     Ok(name)
-}
-
-/// Streams the body of `response`, from `url`, into `command` and waits for it to end. Ok is what it
-/// printed; Err is its complaint, or what else went wrong.
-async fn feed(
-    mut response: reqwest::Response,
-    url: &str,
-    command: &mut Command,
-) -> Result<String, String> {
-    let program = command.as_std().get_program().display().to_string();
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("could not run {program}: {e}"))?;
-    let Some(mut stdin) = child.stdin.take() else {
-        return Err(format!("{program} has no stdin"));
-    };
-    let lost = |e: reqwest::Error| format!("lost connection to {url}: {}", client::why(&e));
-    while let Some(chunk) = response.chunk().await.map_err(lost)? {
-        let written = stdin.write_all(&chunk).await;
-        written.map_err(|e| format!("{program} stopped reading: {e}"))?;
-    }
-    drop(stdin);
-    let finished = child.wait_with_output().await.map_err(|e| e.to_string())?;
-    if !finished.status.success() {
-        return Err(String::from_utf8_lossy(&finished.stderr).into_owned());
-    }
-    Ok(String::from_utf8_lossy(&finished.stdout).into_owned())
 }
 
 async fn start_vm(
@@ -525,16 +513,12 @@ async fn start_task(
             serde_json::json!({"kind": "container", "id": id, "commands": commands})
         }
         Some(Some(("vm", id))) => {
-            let (port, key) = shared
-                .vms
-                .ssh(id)
-                .ok_or_else(|| not_found(format!("vm {id}")))?;
+            let options = (shared.vms.ssh(id)).ok_or_else(|| not_found(format!("vm {id}")))?;
             let reboot = format!("http://127.0.0.1:{}/vm/{id}/reboot", shared.vms.port);
             let ssh = tools::path("ssh").map_err(internal)?;
             let scp = tools::path("scp").map_err(internal)?;
             serde_json::json!({
-                "kind": "vm", "port": port, "key": key, "reboot": reboot, "ssh": ssh, "scp": scp,
-                "options": vm::SSH_OPTIONS,
+                "kind": "vm", "reboot": reboot, "ssh": ssh, "scp": scp, "options": options,
             })
         }
         Some(_) => return Err(bad_request("bad target")),
@@ -546,7 +530,6 @@ async fn start_task(
         req.boss_port.unwrap_or(boss::LISTEN_PORT),
     );
     let boss = boss_url(&req, address)?;
-    let src = files.dir.join("src");
     if let (Some(_), Some(boss), Some(run)) = (&req.commit, &boss, &req.run) {
         let mut http = reqwest::Client::builder();
         if let Some(name) = &req.boss_name {
@@ -562,65 +545,84 @@ async fn start_task(
             .await
             .map_err(internal)?;
         let mut tar = Command::new("tar");
-        tar.args(["-x", "-C"]).arg(&src);
-        feed(response, &url, &mut tar)
+        tar.args(["-x", "-C"]).arg(files.dir.join("src"));
+        output(&mut tar, Some((response, &url)))
             .await
             .map_err(|e| internal(format!("could not unpack {url}: {e}")))?;
     }
 
-    let ready = lock(&shared.ready).pop();
-    let mut child = match ready {
-        Some(child) => child,
-        None => ready_python().await.map_err(internal)?,
-    };
-    let (ready, capacity) = (shared.ready.clone(), shared.capacity);
-    spawn(async move {
-        // Failing, it fails the next task too, which says why.
-        if let Ok(child) = ready_python().await {
-            let mut ready = lock(&ready);
-            if ready.len() < capacity {
-                ready.push(child);
+    let listener = UnixListener::bind(files.dir.join("s")).map_err(internal)?;
+    let payload = line(serde_json::json!({
+        "target": target,
+        "files": {
+            "dir": files.dir,
+            "boss": boss,
+            "boss_token": req.boss_token,
+            // Where the boss is, when its url names a host DNS may not know (HTTPS).
+            "boss_address": req.boss_name.as_ref().map(|_| address.to_string()),
+            "run": req.run,
+        },
+        "task": [stage, task],
+    }));
+    // The python of the pipeline's last task forks this one, if it ran this pipedef. Another's
+    // stdin closes, and it forks what it was given, then exits. A pipedef whose top level hangs
+    // reads no requests, and once they fill its stdin, writing another waits: for its pipeline only.
+    let fork = (lock(&shared.forks).entry(req.pipeline.clone()).or_default()).clone();
+    let mut pid = None;
+    let start = async {
+        let mut fork = fork.lock().await;
+        let mut python = fork.take().filter(|(source, ..)| *source == pipedef);
+        if let Some((_, stdin, old)) = &mut python {
+            pid = Some(*old);
+            if stdin.write_all(&payload).await.is_err() {
+                python = None; // It died (OOM, a pkill).
             }
         }
-    });
-    let group = child.id().map(ProcessGroup);
-    let (Some(mut stdin), Some(stdout), Some(stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        return Err(internal("python3 is missing a pipe"));
+        if python.is_none() {
+            let mut child = pipedef::glue("start").map_err(internal)?;
+            let mut stdin = (child.stdin.take()).ok_or_else(|| internal("python3 has no stdin"))?;
+            pid = child.id();
+            // Rather than killed when dropped.
+            spawn(async move { child.wait().await });
+            let payload = [line(pipedef::LIBRARY), line(pipedef.as_str()), payload].concat();
+            (stdin.write_all(&payload).await).map_err(internal)?;
+            python = pid.map(|pid| (pipedef, stdin, pid));
+        }
+        *fork = python;
+        drop(fork);
+        let accept = async || Ok(listener.accept().await.map_err(internal)?.0);
+        Ok([accept().await?, accept().await?, accept().await?])
     };
-    let task_files = serde_json::json!({
-        "outputs": files.dir.join("outputs"),
-        "tests": files.dir.join("tests"),
-        "inputs": files.dir.join("inputs"),
-        "boss": boss,
-        "boss_token": req.boss_token,
-        // Where the boss is, when its url names a host DNS may not know (HTTPS).
-        "boss_address": req.boss_name.as_ref().map(|_| address.to_string()),
-        "run": req.run,
-    });
-    let task = Some((stage.as_str(), task.as_str()));
-    let payload = pipedef::glue_stdin(&pipedef, target, task_files, task, Some(&src), None);
+    // A pipedef whose top level never ends gets as long as parsing would, then its python goes.
+    let Ok(channels) = timeout(pipedef::PYTHON_TIME, start).await else {
+        lock(&shared.forks).remove(&req.pipeline);
+        drop(pid.map(|pid| Kill(pid as i32)));
+        return Err(internal("python3 did not start the task"));
+    };
+    let [code, stdout, stderr] = channels?;
+    let group = code
+        .peer_cred()
+        .ok()
+        .and_then(|cred| cred.pid())
+        .map(|pid| Kill(-pid));
+    let mut code = BufReader::new(code).lines();
 
     let (tx, rx) = mpsc::channel::<Event>(64);
     let mut quit = shared.quit;
     spawn(async move {
-        // A failed write means python died early. Its stderr and exit code will say why.
-        let _ = stdin.write_all(&payload).await;
-        drop(stdin);
         let finished = async {
             tokio::try_join!(
                 pump(stdout, &tx, "stdout"),
                 pump(stderr, &tx, "stderr"),
                 async {
-                    let status = child.wait().await;
+                    let code = code.next_line().await;
                     // What python left running would hold its pipes open.
                     drop(group);
-                    Ok(status)
+                    Ok(code)
                 },
             )
         };
-        // Returning early drops `child`, which kills the task, and `slot`.
+        // Returning early drops `group`, which kills the task, and `slot`.
         let status = tokio::select! {
             _ = tx.closed() => return, // The caller hung up.
             Ok(_) = quit.wait_for(|quit| *quit) => return, // The worker is stopping.
@@ -629,10 +631,10 @@ async fn start_task(
         // The task is no longer running. Free the slot before the caller hears that, so it can
         // start another task while it is still reading this stream.
         drop(slot);
-        // No exit code means a signal killed it.
+        // No exit code means a signal killed it, or the fork that waited for it.
         let code = match status {
-            Ok((.., Ok(status))) => status.code().unwrap_or(-1),
-            Ok((.., Err(_))) => -1,
+            Ok((.., Ok(Some(code)))) => code.parse().unwrap_or(-1),
+            Ok(_) => -1,
             Err(()) => return, // The caller hung up mid-line.
         };
         let published = match files.published() {
@@ -664,30 +666,17 @@ async fn start_task(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
-/// A python that has the library and waits for the rest of glue.py's input, to start a task. Most of
-/// starting a task is starting python and the library.
-async fn ready_python() -> Result<Child, String> {
-    let mut child = pipedef::glue("start")?;
-    let stdin = child.stdin.as_mut().ok_or("python3 is missing a pipe")?;
-    // Fits in the pipe, so this does not wait for python.
-    let library = pipedef::library_line();
-    stdin.write_all(&library).await.map_err(|e| e.to_string())?;
-    Ok(child)
-}
-
 /// The boss a task of a run fetches its commit and artifacts from, which called from `address`.
 /// None for a task of no run: dispatch is not a boss.
 fn boss_url(req: &StartTask, address: SocketAddr) -> Result<Option<String>, Failure> {
-    Ok(match (&req.pipeline, &req.run, &req.boss_name) {
-        (Some(_), Some(run), None) if Uuid::parse_str(run).is_ok() => {
-            Some(format!("http://{address}"))
-        }
+    let run = req.run.as_deref().map(Uuid::parse_str);
+    Ok(match (&req.pipeline, run, &req.boss_name) {
+        (Some(_), Some(Ok(_)), None) => Some(format!("http://{address}")),
         // Over HTTPS, the certificate is for a name the boss may have no DNS record for. The task
         // connects to the address the boss called from, and checks the certificate against the name.
         // Nothing in the name that could turn the url into another one.
-        (Some(_), Some(run), Some(name))
-            if Uuid::parse_str(run).is_ok()
-                && !name.is_empty()
+        (Some(_), Some(Ok(_)), Some(name))
+            if !name.is_empty()
                 && name
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.')) =>
@@ -699,16 +688,17 @@ fn boss_url(req: &StartTask, address: SocketAddr) -> Result<Option<String>, Fail
     })
 }
 
-/// Every process a task started: python, and whatever it ran. Dropping this kills them all, so a
-/// task that times out or is hung up on leaves nothing behind, not even a subprocess it started.
-struct ProcessGroup(u32);
+/// A process, or, negative, a process group: every process a task started, python and whatever it
+/// ran. Dropping this kills them all, so a task that times out or is hung up on leaves nothing
+/// behind, not even a subprocess it started.
+struct Kill(i32);
 
-impl Drop for ProcessGroup {
+impl Drop for Kill {
     fn drop(&mut self) {
         // std cannot signal a process group. The shell's builtin kill can, and unlike kill(1) the
         // shell is on every machine. Failing means nothing was left to kill.
         let _ = Command::new("sh")
-            .args(["-c", &format!("kill -KILL -{}", self.0)])
+            .args(["-c", &format!("kill -KILL {}", self.0)])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();

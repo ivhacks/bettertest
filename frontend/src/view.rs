@@ -57,7 +57,7 @@ pub fn loading() -> Html {
 }
 
 pub fn notice(text: &Option<String>) -> Html {
-    html! { { for text.iter().map(|text| html! { <pre class="notice">{ text }</pre> }) } }
+    html! { if let Some(text) = text { <pre class="notice">{ text }</pre> } }
 }
 
 /// In place of the results of run `id`, which the snapshot does not hold.
@@ -438,11 +438,9 @@ fn count(n: u64) -> String {
 
 /// Where and how long the task ran (so far, by `now`), for the right end of the header. Nothing
 /// before it has started.
-pub fn task_facts(task: &TaskRun, now: u64) -> Html {
-    let worker = task.worker.as_ref().map(|worker| {
-        let host = worker
-            .split_once("://")
-            .map_or(worker.as_str(), |(_, host)| host);
+pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
+    let worker = worker.map(|worker| {
+        let host = worker.split_once("://").map_or(worker, |(_, host)| host);
         html! { <span class="worker">{ "on " }{ host }</span> }
     });
     let runtime = task
@@ -656,9 +654,9 @@ pub fn https(https: &Option<Https>) -> Html {
                     1 => "1 day".to_string(),
                     n => format!("{n} days"),
                 };
-                html! {
-                    <pre class="notice">{ format!("The certificate expires in {days}. Restart the boss with a new one before then.") }</pre>
-                }
+                notice(&Some(format!(
+                    "The certificate expires in {days}. Restart the boss with a new one before then."
+                )))
             }),
         ),
     };

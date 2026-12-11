@@ -94,8 +94,6 @@ pub struct TaskRun {
     pub id: Uuid,
     pub name: String,
     pub state: TaskState,
-    // The worker it ran on. None until it starts.
-    pub worker: Option<String>,
     // When it started and ended, in milliseconds since 1970 by the boss's clock.
     pub started: Option<u64>,
     pub ended: Option<u64>,
@@ -134,9 +132,8 @@ impl TaskRun {
     /// `event` is about this task.
     fn apply(&mut self, event: &Event) {
         match event {
-            Event::TaskStarted { worker, at, .. } => {
+            Event::TaskStarted { at, .. } => {
                 self.state = TaskState::Running;
-                self.worker = Some(worker.clone());
                 self.started = Some(*at);
             }
             // Put back to run again: as in the db, nothing of its last try stays.
@@ -279,6 +276,8 @@ pub struct TaskSnapshot {
     pub artifacts_deleted: Option<u64>,
     pub stage: String,
     pub task: TaskRun,
+    // The worker it ran on. None until it starts.
+    pub worker: Option<String>,
     pub lines: Vec<LogLine>,
     pub artifacts: Vec<Artifact>,
 }
@@ -579,10 +578,15 @@ impl TaskSnapshot {
         match event {
             Event::Log { line, .. } => self.lines.push(line.clone()),
             Event::Artifact { artifact, .. } => self.artifacts.push(artifact.clone()),
+            Event::TaskStarted { worker, .. } => {
+                self.task.apply(event);
+                self.worker = Some(worker.clone());
+            }
             _ => {
                 self.task.apply(event);
                 // Put back to pending: its artifacts are gone, and a carried task's log was another's.
                 if self.task.state == TaskState::Pending {
+                    self.worker = None;
                     self.artifacts.clear();
                     if self.carried_from.take().is_some() {
                         self.lines.clear();

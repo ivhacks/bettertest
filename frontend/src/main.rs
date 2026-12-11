@@ -556,6 +556,12 @@ fn monotonic() -> f64 {
     window().performance().map_or(0.0, |p| p.now())
 }
 
+/// The boss's clock now, from what it was at `then` on the browser's. Whole milliseconds are
+/// plenty, and a clock that ran backwards counts as standing still.
+fn boss_now((boss, then): (u64, f64)) -> u64 {
+    boss + (monotonic() - then).max(0.0) as u64
+}
+
 #[cfg(test)]
 #[path = "../test/shell_nav.rs"]
 mod shell_nav;

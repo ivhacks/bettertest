@@ -14,7 +14,6 @@ fn run(n: u128) -> Run {
                 id: Uuid::from_u128(n + 100),
                 name: "unit".into(),
                 state: TaskState::Pending,
-                worker: None,
                 started: None,
                 ended: None,
                 carried_from: None,
@@ -131,6 +130,7 @@ fn test_counts_land_on_their_task() {
         artifacts_deleted: None,
         stage: "Test".into(),
         task: run(1).stages[0].tasks[0].clone(),
+        worker: None,
         lines: vec![],
         artifacts: vec![],
     };
@@ -187,7 +187,6 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
     let earlier = Uuid::from_u128(7);
     ran.stages[0].tasks[0] = TaskRun {
         state: TaskState::Skipped,
-        worker: Some("http://w:7358".into()),
         started: Some(5),
         ended: Some(9),
         carried_from: Some(Uuid::from_u128(77)),
@@ -221,6 +220,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         artifacts_deleted: None,
         stage: "Test".into(),
         task: ran.stages[0].tasks[0].clone(),
+        worker: Some("http://w:7358".into()),
         lines: vec![LogLine {
             stream: LogStream::Stdout,
             line: "the earlier run's log".into(),
@@ -247,6 +247,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         artifacts_deleted: None,
         stage: "Test".into(),
         task: run(1).stages[0].tasks[0].clone(),
+        worker: None,
         lines: vec![again],
         artifacts: vec![],
     };
@@ -298,6 +299,7 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
         artifacts_deleted: None,
         stage: "Test".into(),
         task: run(1).stages[0].tasks[0].clone(),
+        worker: None,
         lines: vec![],
         artifacts: vec![],
     };

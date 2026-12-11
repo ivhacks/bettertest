@@ -88,8 +88,7 @@ async fn worker_stopping(capacity: usize, stopping: watch::Sender<bool>) -> Stri
     let shared = Shared {
         vms: Arc::new(vm::Vms::new(1)),
         slots: Arc::new(Semaphore::new(capacity)),
-        ready: Arc::default(),
-        capacity,
+        forks: Arc::default(),
         quit: watch::channel(false).1,
     };
     let app = router(shared, vec!["x86".into()], capacity as u32, stopping);
@@ -539,7 +538,7 @@ class C(Stage):
 #[tokio::test]
 async fn a_missing_program_is_named_as_not_installed() {
     let mut command = tokio::process::Command::new("bettertest-no-such-program");
-    let err = output(&mut command).await.unwrap_err();
+    let err = output(&mut command, None).await.unwrap_err();
     assert_eq!(
         err,
         "bettertest-no-such-program is not installed on this worker"
@@ -576,6 +575,223 @@ fn form(pipedef: &str, task: &str) -> reqwest::multipart::Form {
         .text("pipedef", pipedef.to_string())
         .text("stage", "T")
         .text("task", task.to_string())
+}
+
+/// Starts task `task` of `pipedef` on the worker at `url`, and returns what it said, to its exit.
+async fn said(url: &str, pipedef: &str, task: &str) -> String {
+    let client = reqwest::Client::new();
+    let request = client.post(format!("{url}/start-task"));
+    let mut response = request.multipart(form(pipedef, task)).send().await.unwrap();
+    until_event(&mut response, "exit").await
+}
+
+/// A worker runs a pipedef's top level once for all its tasks, each a fork of the python that ran
+/// it: running the sqlite pipeline's for each of its 1520 tasks took longer than many of them do.
+/// A pipedef that changed runs again. Each task still starts from the pipedef as its top level
+/// left it, whatever the tasks before it did.
+#[tokio::test]
+async fn a_pipedef_runs_once_for_all_its_tasks_and_again_once_changed() {
+    let url = worker(2).await;
+    let ran = workdir::dir("pipedef-runs")
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    let pipedef = |version: u32| {
+        format!(
+            r#"
+from bettertest import Stage, task
+
+with open({ran:?}, "a") as f:
+    f.write("{version}\n")
+seen = []
+
+class T(Stage):
+    @task()
+    def count():
+        seen.append(1)
+        print(f"version {version}, seen {{len(seen)}}")
+"#
+        )
+    };
+    for version in [1, 1, 1, 2, 2, 1] {
+        let log = said(&url, &pipedef(version), "count").await;
+        assert_eq!(events(&log, "exit"), ["0"], "{log}");
+        let seen = format!("version {version}, seen 1");
+        assert_eq!(events(&log, "stdout"), [seen], "{log}");
+    }
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "1\n2\n1\n");
+    fs::remove_file(&ran).unwrap();
+}
+
+/// A task reads nothing on stdin, though the python it is a fork of reads every task's request
+/// there, tokens and all: two tasks asked for at once arrive while it still runs the pipedef, and
+/// it reads them in one go.
+#[tokio::test]
+async fn a_task_reads_no_other_task_s_request_on_stdin() {
+    let url = worker(2).await;
+    let pipedef = "
+import sys, time
+from bettertest import Stage, task
+
+time.sleep(0.5)
+
+class T(Stage):
+    @task()
+    def peek():
+        print(repr(sys.stdin.read()))
+";
+    let (first, second) = tokio::join!(said(&url, pipedef, "peek"), said(&url, pipedef, "peek"));
+    for log in [first, second] {
+        assert_eq!(events(&log, "stdout"), ["''"], "{log}");
+    }
+}
+
+/// Two pipelines' tasks started on one worker at once (a push starts every pipeline of the commit
+/// together) must both run: starting the second pipedef's python must not kill the first one's
+/// before it has forked the task it was already given.
+#[tokio::test]
+async fn tasks_of_two_pipedefs_started_at_once_both_run() {
+    let url = worker(2).await;
+    let pipedef = |name: &str| {
+        format!(
+            "import time\nfrom bettertest import Stage, task\n\ntime.sleep(0.5)\n\nclass T(Stage):\n    @task()\n    def {name}():\n        print('{name} ran')\n"
+        )
+    };
+    let start = |pipedef: String, task: &'static str| {
+        let url = url.clone();
+        async move {
+            let client = reqwest::Client::new();
+            let request = client.post(format!("{url}/start-task"));
+            let response = request.multipart(form(&pipedef, task)).send();
+            let mut response = timeout(Duration::from_secs(20), response).await;
+            match response {
+                Err(_) => format!("{task}: no answer in 20s"),
+                Ok(Err(e)) => format!("{task}: {e}"),
+                Ok(Ok(ref mut r)) if !r.status().is_success() => {
+                    format!("{task}: {}", r.status())
+                }
+                Ok(Ok(mut r)) => until_event(&mut r, "exit").await,
+            }
+        }
+    };
+    let (a, b) = tokio::join!(start(pipedef("one"), "one"), start(pipedef("two"), "two"));
+    assert_eq!(events(&a, "stdout"), ["one ran"], "{a}");
+    assert_eq!(events(&b, "stdout"), ["two ran"], "{b}");
+}
+
+/// Two pipelines whose tasks take turns on one worker each keep their python: neither runs its
+/// pipedef's top level again for every task of the other.
+#[tokio::test]
+async fn pipelines_taking_turns_on_a_worker_each_run_their_pipedef_once() {
+    let url = worker(1).await;
+    let ran = workdir::dir("pipedef-runs")
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    let pipedef = |name: &str| {
+        format!(
+            "from bettertest import Stage, task\n\nwith open({ran:?}, 'a') as f:\n    f.write('{name}\\n')\n\nclass T(Stage):\n    @task()\n    def go():\n        print('{name}')\n"
+        )
+    };
+    let run = Uuid::new_v4().to_string();
+    for name in ["a", "b", "a", "b", "a"] {
+        let form = form(&pipedef(name), "go")
+            .text("pipeline", name)
+            .text("run", run.clone());
+        let request = reqwest::Client::new().post(format!("{url}/start-task"));
+        let mut response = request.multipart(form).send().await.unwrap();
+        let log = until_event(&mut response, "exit").await;
+        assert_eq!(events(&log, "stdout"), [name], "{log}");
+    }
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "a\nb\n");
+    fs::remove_file(&ran).unwrap();
+}
+
+/// A python that died (the OOM killer, a pkill) is started again for the next task, rather than
+/// failing it, even while a task it forked still runs.
+#[tokio::test]
+async fn a_task_runs_though_the_python_of_its_pipedef_was_killed() {
+    let url = worker(2).await;
+    let pipedef = "
+import os, time
+from bettertest import Stage, task
+
+PYTHON = os.getpid()
+
+class T(Stage):
+    @task()
+    def pid():
+        print(PYTHON)
+
+    @task()
+    def wait():
+        print(PYTHON)
+        time.sleep(60)
+";
+    let request = reqwest::Client::new().post(format!("{url}/start-task"));
+    let mut waiting = request
+        .multipart(form(pipedef, "wait"))
+        .send()
+        .await
+        .unwrap();
+    let log = until_event(&mut waiting, "stdout").await;
+    let [python] = &events(&log, "stdout")[..] else {
+        panic!("{log}");
+    };
+    Command::new("kill")
+        .args(["-KILL", python])
+        .status()
+        .await
+        .unwrap();
+    until_gone(python).await;
+    let log = said(&url, pipedef, "pid").await;
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    let pid = events(&log, "stdout");
+    assert_eq!(pid.len(), 1, "{log}");
+    assert_ne!(pid, [python.clone()], "{log}");
+}
+
+/// What a pipedef's top level raises on the worker, each of its tasks raises, with the traceback.
+#[tokio::test]
+async fn every_task_of_a_pipedef_whose_top_level_raises_fails_saying_why() {
+    let url = worker(1).await;
+    let pipedef = "from bettertest import Stage, task\n\nraise ValueError('no config')\n";
+    for _ in 0..2 {
+        let log = said(&url, pipedef, "noop").await;
+        assert_eq!(events(&log, "exit"), ["1"], "{log}");
+        let stderr = events(&log, "stderr");
+        assert!(
+            stderr
+                .iter()
+                .any(|l| l.contains(r#"File "pipedef.py", line 3"#)),
+            "{log}"
+        );
+        assert_eq!(
+            stderr.last().map(String::as_str),
+            Some("ValueError: no config")
+        );
+    }
+}
+
+/// A task's exit code reaches the caller, and one a signal killed exits -1.
+#[tokio::test]
+async fn a_task_s_exit_code_reaches_the_caller() {
+    let url = worker(1).await;
+    let pipedef = "
+import os, signal, sys
+from bettertest import Stage, task
+
+class T(Stage):
+    @task()
+    def three():
+        sys.exit(3)
+
+    @task()
+    def killed():
+        os.kill(os.getpid(), signal.SIGKILL)
+";
+    for (task, code) in [("three", "3"), ("killed", "-1")] {
+        let log = said(&url, pipedef, task).await;
+        assert_eq!(events(&log, "exit"), [code], "{log}");
+    }
 }
 
 /// Reads `response` until it has said `event`, within 10 s. What it said so far.
@@ -822,4 +1038,40 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
         .send()
         .await
         .unwrap();
+}
+
+/// Cached vm images, docker-loaded tarballs and repo mirrors are named by cache_key: a new name
+/// for the same url would download each again beside the old one on every upgraded install.
+#[test]
+fn cache_keys_stay_the_names_existing_caches_have() {
+    let debian =
+        "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2";
+    assert_eq!(cache_key(""), "cbf29ce484222325");
+    assert_eq!(cache_key(debian), "fa0975d49654b7e4");
+    assert_eq!(
+        cache_key("http://forge:3000/team/app.git"),
+        "df3605fa1c0864cf"
+    );
+}
+
+/// A pipedef whose top level never ends reads none of its tasks' requests, and once they fill its
+/// python's stdin, writing another waits. That holds up its own pipeline, never another's.
+#[tokio::test]
+async fn a_pipedef_whose_top_level_hangs_holds_up_no_other_pipeline() {
+    let url = worker(4).await;
+    let hangs = "import time\ntime.sleep(600)\n";
+    // Requests this long fill a pipe: 64 KiB, or 256 KiB with 16 KiB pages.
+    let name = "x".repeat(400_000);
+    for _ in 0..3 {
+        let form = form(hangs, &name).text("pipeline", "hangs");
+        let form = form.text("run", Uuid::new_v4().to_string());
+        let request = reqwest::Client::new().post(format!("{url}/start-task"));
+        tokio::spawn(request.multipart(form).send());
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let healthy = said(&url, PIPEDEF, "noop");
+    let log = timeout(Duration::from_secs(20), healthy)
+        .await
+        .expect("held up");
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
 }
