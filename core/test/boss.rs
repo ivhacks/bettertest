@@ -1042,9 +1042,7 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     let url = worker_hanging_once(2, calls.clone()).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
     let mut events = boss.events.subscribe();
-    let loaded = (source, Ok(pipeline));
-    let headers = HeaderMap::new();
-    let run = begin_run(&boss, &headers, "app", loaded, None, BTreeMap::new()).expect("run");
+    let run = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).expect("run");
     // Second.twice is running when the worker says it is stopping.
     let running = async {
         loop {
@@ -1206,21 +1204,19 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
     let (older, newer) = (insert(), insert());
     let compile = |run: &Run| run.stages[0].tasks[0].id;
     let (_cancel, cancelled) = watch::channel(None);
+    let running = |run: &Run| Running {
+        boss: boss.clone(),
+        run: Arc::new(run.clone()),
+        source: "".into(),
+        cancelled: cancelled.clone(),
+        spanning: Spanning::default(),
+    };
     let labels = vec!["x86".to_string()];
 
     let mut events = boss.events.subscribe();
     let waiting = {
-        let (boss, older, labels, cancelled) = (
-            boss.clone(),
-            older.clone(),
-            labels.clone(),
-            cancelled.clone(),
-        );
-        spawn(async move {
-            let task = compile(&older);
-            boss.claim_worker(&older, task, None, &labels, &cancelled)
-                .await
-        })
+        let (older, labels) = (running(&older), labels.clone());
+        spawn(async move { older.claim(compile(&older.run), None, &labels).await })
     };
     let says_waiting = async {
         loop {
@@ -1238,7 +1234,8 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
 
     // The slot frees, and the newer run asks for it before the older one's task has run again.
     boss.task_ended(Uuid::nil());
-    let asking = boss.claim_worker(&newer, compile(&newer), None, &labels, &cancelled);
+    let newer = running(&newer);
+    let asking = newer.claim(compile(&newer.run), None, &labels);
     let got = tokio::select! {
         biased;
         got = asking => Some(got),
@@ -1816,16 +1813,7 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
     let url = worker_hanging_once(1, calls.clone()).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
     let mut events = boss.events.subscribe();
-    let loaded = (source, Ok(pipeline));
-    let run = begin_run(
-        &boss,
-        &HeaderMap::new(),
-        "app",
-        loaded,
-        None,
-        BTreeMap::new(),
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap();
     let once = run.stages[0].tasks[0].id;
     let running = async {
         loop {
@@ -1926,9 +1914,7 @@ async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
     // The boss knows the worker by its url without the slash, as enrolling it leaves it.
     *lock(&boss.workers) = workers(&[(&url, &["x86"], 0, 1)]);
     let mut events = boss.events.subscribe();
-    let loaded = (source, Ok(pipeline));
-    let headers = HeaderMap::new();
-    let run = begin_run(&boss, &headers, "app", loaded, None, BTreeMap::new()).unwrap();
+    let run = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap();
     assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
     let kept = boss.db().run(run.id).unwrap().unwrap();
     for stage in &kept.stages {

@@ -2,40 +2,39 @@
 
 use super::*;
 
-impl Boss {
-    /// The worker for task `task` of `run`: the one it names, or one whose labels cover `labels`
-    /// (see `pick_worker`), once it has a free slot. Waits while every match is busy, and says so
+impl Running {
+    /// The worker for task `task`: `named` (a url from the pipedef, or the worker a sandbox of this
+    /// run is on), or one whose labels cover `labels` (see `pick_worker`), once it has a free slot. Waits while every match is busy, and says so
     /// in the task's log. A slot goes to the oldest run waiting that can use it, so newer runs
     /// never keep a run waiting (one the boss went on with after a restart, say). Err says why
     /// there is none, or that the run was cancelled meanwhile.
-    pub(super) async fn claim_worker(
+    pub(super) async fn claim(
         &self,
-        run: &Run,
         task: Uuid,
         named: Option<&str>,
         labels: &[String],
-        cancelled: &Cancelled,
     ) -> Result<String, String> {
-        let order = self.db().run_order(run.id).map_err(|e| e.to_string())?;
+        let (boss, run) = (&*self.boss, &self.run);
+        let order = boss.db().run_order(run.id).map_err(|e| e.to_string())?;
         let waiting = Waiting {
-            boss: self,
+            boss,
             key: (order, task),
         };
         let mut said = false;
         loop {
             // Listening before looking, so a slot freed in between is not missed.
-            let freed = self.freed.notified();
+            let freed = boss.freed.notified();
             tokio::pin!(freed);
             freed.as_mut().enable();
             let (busy, wake) = {
-                let db = self.db();
-                let mut workers = lock(&self.workers);
-                let mut queue = lock(&self.waiting);
+                let db = boss.db();
+                let mut workers = lock(&boss.workers);
+                let mut queue = lock(&boss.waiting);
                 let at = now();
                 let older: Vec<&Wants> = queue.range(..waiting.key).map(|(_, w)| w).collect();
                 match pick_worker(&workers, named, labels, at, &older)? {
                     Pick::Worker(worker) => {
-                        self.start_task_on(&db, &mut workers, run, task, &worker);
+                        boss.start_task_on(&db, &mut workers, run, task, &worker);
                         return Ok(worker);
                     }
                     // A worker waited for that is not back in time no longer is: look again then.
@@ -47,10 +46,10 @@ impl Boss {
                 }
             };
             if !said {
-                self.log(task, LogStream::Bettertest, format!("waiting: {busy}"));
+                boss.log(task, LogStream::Bettertest, format!("waiting: {busy}"));
                 said = true;
             }
-            let mut cancelled = Some(cancelled.clone());
+            let mut cancelled = Some(self.cancelled.clone());
             tokio::select! {
                 () = &mut freed => {}
                 () = sleep(wake.unwrap_or_default()), if wake.is_some() => {}
@@ -58,7 +57,9 @@ impl Boss {
             }
         }
     }
+}
 
+impl Boss {
     /// Records that task `task` of `run` runs on `worker` now, under the locks the caller holds.
     pub(super) fn start_task_on(
         &self,

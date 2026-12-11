@@ -45,7 +45,6 @@ fn main() {
         // stands down once data-started is set.
         if let Some(body) = document().body() {
             let _ = body.set_attribute("data-started", "");
-            let _ = body.remove_attribute("data-frame");
             body.set_text_content(None);
             yew::Renderer::<App>::with_root(body.into()).render();
         }

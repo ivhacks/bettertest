@@ -24,8 +24,7 @@ with an image. Tasks with a vm need nothing installed: the binary carries its ow
 
 %install
 install -D -m 755 %{_sourcedir}/target/%{_arch}-unknown-linux-musl/release/bettertest %{buildroot}%{_bindir}/bettertest
-install -D -m 644 %{_sourcedir}/packaging/bettertest-boss.service %{buildroot}%{_unitdir}/bettertest-boss.service
-install -D -m 644 %{_sourcedir}/packaging/bettertest-worker.service %{buildroot}%{_unitdir}/bettertest-worker.service
+install -D -m 644 -t %{buildroot}%{_unitdir} %{_sourcedir}/packaging/bettertest-*.service
 install -D -m 644 %{_sourcedir}/packaging/sysusers.conf %{buildroot}%{_sysusersdir}/bettertest.conf
 install -D -m 644 %{_sourcedir}/pipedefs/helloworld.py %{buildroot}%{_sysconfdir}/bettertest/pipedefs/helloworld.py
 install -D -m 644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/bettertest/LICENSE
@@ -50,8 +49,7 @@ systemctl daemon-reload
 %files
 %license %{_licensedir}/bettertest/LICENSE
 %{_bindir}/bettertest
-%{_unitdir}/bettertest-boss.service
-%{_unitdir}/bettertest-worker.service
+%{_unitdir}/bettertest-*.service
 %{_sysusersdir}/bettertest.conf
 %dir %{_sysconfdir}/bettertest
 %dir %{_sysconfdir}/bettertest/pipedefs

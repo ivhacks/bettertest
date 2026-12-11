@@ -9,7 +9,9 @@ use std::{
 /// A self-signed certificate for localhost and its key, good for a day, as PEM files in a fresh
 /// directory.
 fn localhost_certificate() -> (std::path::PathBuf, std::path::PathBuf) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
     let now = now.as_secs() as i64;
     localhost_certificate_good(now, now + 86_400)
 }
@@ -152,11 +154,13 @@ fn an_expired_certificate_is_refused_saying_when() {
 /// Expiry is a moment, not a day: a certificate that ran out a few hours ago, today, is refused too.
 #[test]
 fn a_certificate_that_expired_hours_ago_is_refused() {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
     let now = now.as_secs() as i64;
     let (cert, key) = localhost_certificate_good(now - 86_400, now - 3 * 3600);
     let expired = Asn1Time::from_unix(now - 3 * 3600).unwrap();
-    let said = format!("{} expired on {}", cert.display(), &*expired);
+    let said = format!("{} expired on {}", cert.display(), *expired);
     assert_eq!(load(&cert, &key).err(), Some(said));
     std::fs::remove_dir_all(cert.parent().unwrap()).unwrap();
 }

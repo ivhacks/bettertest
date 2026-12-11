@@ -355,15 +355,8 @@ pub(super) async fn new_certificate(
         let why = "certificate login needs HTTPS: start the boss with --cert and --key";
         return Err(conflict(why));
     }
-    let users = boss.db().users().map_err(internal)?;
-    let Some(owner) = users.iter().find(|u| u.id == user.id && u.id != 0) else {
-        return Err(not_found(format!("user {}", user.id)));
-    };
-    if owner.certs.len() >= MOST_CERTIFICATES {
-        let name = &owner.name;
-        let why = format!("{name} has {MOST_CERTIFICATES} certificates already: revoke one first");
-        return Err(conflict(why));
-    }
+    let owner = owner(&boss.db(), user.id)?;
+    room(&owner, owner.certs.len(), MOST_CERTIFICATES, "certificates")?;
     let label = next_label(&owner.name, owner.certs.iter().map(|c| &c.label));
     let (name, made_label) = (owner.name.clone(), label.clone());
     let made = tokio::task::spawn_blocking(move || tls::client_certificate(&name, &made_label));
@@ -422,21 +415,25 @@ pub(super) async fn new_passkey_options(
             return Err(unauthorized(why));
         }
     };
-    let name = boss.db().user_name(user).map_err(internal)?;
-    let name = name.ok_or_else(|| not_found(format!("user {user}")))?;
+    let owner = owner(&boss.db(), user)?;
+    room(&owner, owner.keys.len(), MOST_PASSKEYS, "passkeys")?;
     // The user's passkeys, as webauthn-rs keeps them.
     let records = boss.db().user_passkeys(user).map_err(internal)?;
     let existing: Vec<webauthn_rs::prelude::Passkey> = records
         .iter()
         .map(|r| serde_json::from_str(r).map_err(internal))
         .collect::<Result<_, Failure>>()?;
-    room_for_passkey(&name, existing.len())?;
     // An authenticator that already holds one of the user's passkeys says so instead of making
     // another.
     let exclude = existing.iter().map(|k| k.cred_id().clone()).collect();
     let webauthn = passkey::webauthn(&headers, boss.tls.is_some()).map_err(bad_request)?;
     let (options, state) = webauthn
-        .start_passkey_registration(passkey::handle(user), &name, &name, Some(exclude))
+        .start_passkey_registration(
+            passkey::handle(user),
+            &owner.name,
+            &owner.name,
+            Some(exclude),
+        )
         .map_err(internal)?;
     let mut options = serde_json::to_value(options.public_key).map_err(internal)?;
     // Discoverable, so logging in needs no name: the authenticator offers the boss's passkeys.
@@ -449,13 +446,22 @@ pub(super) async fn new_passkey_options(
     })))
 }
 
-/// Refuses another passkey to a user who has `count`, at most.
-fn room_for_passkey(name: &str, count: usize) -> Result<(), Failure> {
-    if count < MOST_PASSKEYS {
+/// User `id`, with every way they log in. Never logged out, whom no credential is for.
+fn owner(db: &Db, id: i64) -> Result<User, Failure> {
+    let users = db.users().map_err(internal)?;
+    let user = users.into_iter().find(|u| u.id == id && id != 0);
+    user.ok_or_else(|| not_found(format!("user {id}")))
+}
+
+/// Refuses another of `what` to `owner`, who has `have`, at most `most`.
+fn room(owner: &User, have: usize, most: usize, what: &str) -> Result<(), Failure> {
+    if have < most {
         return Ok(());
     }
-    let why = format!("{name} has {MOST_PASSKEYS} passkeys already: revoke one first");
-    Err(conflict(why))
+    let name = &owner.name;
+    Err(conflict(format!(
+        "{name} has {most} {what} already: revoke one first"
+    )))
 }
 
 /// What the browser sends back to finish a ceremony: its id, and the credential in its JSON form
@@ -482,15 +488,12 @@ pub(super) async fn new_passkey(
     let credential = auth::hex(made.cred_id());
     let record = serde_json::to_value(&made).map_err(internal)?;
     let db = boss.db();
-    let Some(name) = db.user_name(user).map_err(internal)? else {
-        return Err(not_found(format!("user {user}")));
-    };
-    let keys = db.passkeys(user).map_err(internal)?;
-    room_for_passkey(&name, keys.len())?;
+    let owner = owner(&db, user)?;
+    room(&owner, owner.keys.len(), MOST_PASSKEYS, "passkeys")?;
     if db.passkey(&credential).map_err(internal)?.is_some() {
         return Err(conflict("that passkey is added already"));
     }
-    let label = next_label(&name, keys.iter().map(|k| &k.label));
+    let label = next_label(&owner.name, owner.keys.iter().map(|k| &k.label));
     db.add_passkey(user, &label, &credential, &record)
         .map_err(internal)?;
     Ok(Json(serde_json::json!({ "label": label })))

@@ -366,14 +366,14 @@ pub struct Https {
 }
 
 /// A new API token, shown this once: the db keeps only its hash.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct NewToken {
     pub token: String,
 }
 
 /// A new client certificate, shown this once: its label, its PKCS#12 file (base64) and the file's
 /// password.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct NewCertificate {
     pub label: String,
     pub p12: String,

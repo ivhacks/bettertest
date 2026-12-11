@@ -181,19 +181,10 @@ impl Repo {
         description: &str,
         link: Option<&str>,
     ) -> Result<(), String> {
-        let call = status_call(&self.url, sha, context, state, description, link)?;
-        let request = status_request(http, &call, &self.url);
-        client::check(call.url.as_str(), request.send().await).await?;
+        let (url, request) = status_call(http, &self.url, sha, context, state, description, link)?;
+        client::check(url.as_str(), request.send().await).await?;
         Ok(())
     }
-}
-
-/// One commit-status post: where, and the JSON body. `github` selects GitHub's auth and response
-/// shape. The url has no credentials.
-struct StatusCall {
-    url: Url,
-    body: serde_json::Value,
-    github: bool,
 }
 
 /// owner/name, as the forge calls the repo at `url`.
@@ -210,34 +201,21 @@ fn credential(url: &Url) -> Option<&str> {
     (!token.is_empty()).then_some(token)
 }
 
-/// GitHub rejects a status post that has no User-Agent with 403 ("administrative rules"), before
-/// it even checks the token. The header is set on the request so a client whose default agent is
-/// empty still satisfies that rule. The credentials of `repo`, the repo's url, go in a header, never
-/// in `call.url`, which is what a failure logs.
-fn status_request(http: &Client, call: &StatusCall, repo: &Url) -> reqwest::RequestBuilder {
-    let request = http.post(call.url.clone()).json(&call.body);
-    if !call.github {
-        return request.basic_auth(repo.username(), repo.password());
-    }
-    let request = request
-        .header("user-agent", "bettertest")
-        .header("accept", "application/vnd.github+json");
-    match credential(repo) {
-        Some(token) => request.bearer_auth(token),
-        None => request,
-    }
-}
-
-/// Forgejo's and Gitea's status API on the repo's own host, or GitHub's on api.github.com.
-/// GitHub has no `warning` state and keeps at most 140 characters of description.
+/// One commit-status post to Forgejo's and Gitea's status API on the repo's own host, or GitHub's
+/// on api.github.com, and its url. The credentials of `repo`, the repo's url, go in a header, never
+/// in that url, which is what a failure logs. GitHub has no `warning` state and keeps at most 140
+/// characters of description. It rejects a status post that has no User-Agent with 403
+/// ("administrative rules"), before it even checks the token: the header is set on the request so
+/// a client whose default agent is empty still satisfies that rule.
 fn status_call(
+    http: &Client,
     repo: &Url,
     sha: &str,
     context: &str,
     state: &str,
     description: &str,
     link: Option<&str>,
-) -> Result<StatusCall, String> {
+) -> Result<(Url, reqwest::RequestBuilder), String> {
     let sha = checked(sha)?;
     let full_name = full_name(repo);
     let github = repo.host_str().is_some_and(|host| {
@@ -263,7 +241,17 @@ fn status_call(
     if link.is_some() || !github {
         body["target_url"] = link.into();
     }
-    Ok(StatusCall { url, body, github })
+    let request = http.post(url.clone()).json(&body);
+    if !github {
+        return Ok((url, request.basic_auth(repo.username(), repo.password())));
+    }
+    let request = request
+        .header("user-agent", "bettertest")
+        .header("accept", "application/vnd.github+json");
+    match credential(repo) {
+        Some(token) => Ok((url, request.bearer_auth(token))),
+        None => Ok((url, request)),
+    }
 }
 
 /// `text` in a file only this user can read, removed when dropped. Not 0666 like everything else in
