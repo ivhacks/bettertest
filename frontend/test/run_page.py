@@ -16,6 +16,9 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   with the scrollbars a desktop browser draws (Playwright hides them by default) and on a phone;
 - the grid's scrollbar keeps a lane of its own: the cells are as wide whether or not the grid
   scrolls, never under it, and the last row shows whole once scrolled to the end;
+- each bar of bettertest's own timing charts, drawn by its pipedef's code, says its time once, and
+  hovering it names its time and limit;
+- a link to a run the page no longer holds says so, naming the run;
 - a chart labels every bar at every width, and no label runs into another (the 12/11 QA could not
   read the names of half the bars on a phone);
 - every task's row of the results lays out alike: its outcome, stage and name on one line, how long
@@ -53,7 +56,9 @@ Playwright's image (see shell_nav.rs, which runs it in cargo test).
 """
 
 import json
+import runpy
 import sys
+from pathlib import Path
 
 import shell
 
@@ -245,37 +250,41 @@ def waiting_task():
     }
 
 
-def timing_chart(name, wide, labels):
-    """As .bettertest/bettertest.py's views draw the speed checks' timings."""
-    figure = {
-        "data": [
-            {
-                "type": "bar",
-                "x": labels,
-                "y": [100 + 7 * i for i in range(len(labels))],
-                "text": [f"{100 + 7 * i} ms" for i in range(len(labels))],
-                "textposition": "outside",
-            }
-        ],
-        "layout": {"yaxis": {"ticksuffix": " ms", "rangemode": "tozero"}},
-    }
-    return {"name": name, "wide": wide, "figure": figure}
-
-
 PAGES = ["pipeline", "task", "workers", "settings", "users"]
-VIEWS = [
-    timing_chart(
-        "cold_load_ms",
-        True,
-        [f"cold {how} {page}" for page in PAGES for how in ("first paint", "loaded")],
-    ),
-    timing_chart("tab_switch_ms", False, ["tab switch"]),
-    timing_chart(
-        "navigation_ms",
-        True,
-        [f"{how} {page}" for page in PAGES[1:] for how in ("navigate to", "back from")],
-    ),
-]
+# What each speed check of .bettertest/bettertest.py logs: a timing for each of these, under its
+# limit.
+TIMINGS = {
+    "cold_loads": [
+        f"cold {how} {page}" for page in PAGES for how in ("first paint", "loaded")
+    ],
+    "tab_switch": ["tab switch"],
+    "navigation": [
+        f"{how} {page}" for page in PAGES[1:] for how in ("navigate to", "back from")
+    ],
+}
+LIMIT = 400
+
+
+def drawn_views():
+    """The views of bettertest's own pipedef, drawn by its own code and the library's, as the boss
+    draws them, from logs as frontend/test/speed.py prints them."""
+    repo = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(repo / "pylib" / "src"))
+    import bettertest
+
+    def log(task):
+        timings = enumerate(TIMINGS[task.__name__])
+        return "".join(
+            f"{what}: {100 + 7 * i} ms, limit {LIMIT} ms\n" for i, what in timings
+        )
+
+    # Before the pipedef imports it.
+    bettertest.log = log
+    pipedef = runpy.run_path(str(repo / ".bettertest" / "bettertest.py"))
+    return json.loads(bettertest.views_json(pipedef))
+
+
+VIEWS = drawn_views()
 
 
 def settle(page, url, ready):
@@ -756,6 +765,34 @@ def charts_name_every_bar(browser, base):
                 failures.append(f"{where}: {len(boxes)} labels for {categories} bars")
         page.close()
     assert not failures, "\n".join(failures)
+
+
+def charts_say_each_time_once(browser, base):
+    """Each bar of the pipedef's own timing charts reads "100 ms", and hovering it names its time
+    and its limit, each once: the review of #89 found "100 ms ms", the y axis's suffix and the
+    hover text's both."""
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    settle(page, f"{base}/pipeline/selftest?run={RUN}", ".view .xtick")
+    bar = page.locator(".view .barlayer .point path").first
+    label = page.locator(".view .bartext").first.text_content()
+    box = bar.bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    hover = page.locator(".view .hoverlayer .hovertext")
+    hover.wait_for()
+    text = hover.text_content()
+    page.close()
+    assert label == "100 ms", f"the bar reads {label!r}"
+    assert text == f"cold first paint pipeline: 100 ms, limit {LIMIT} ms", f"its hover reads {text!r}"
+
+
+def unknown_runs_say_why(browser, base):
+    """A link to a run the page's snapshot no longer holds names the run, not the pipeline."""
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    gone = "6dfde700-0000-4000-8000-000000000000"
+    settle(page, f"{base}/pipeline/selftest?run={gone}", "pre.notice")
+    text = page.locator("main pre.notice").text_content()
+    page.close()
+    assert text == f"run {gone} is not one of the 50 newest", text
 
 
 # Each results row: where its name and how long it took are, against the row.
@@ -1495,6 +1532,8 @@ def main():
                 (totals_stay_whole, scrollbars),
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
                 (charts_name_every_bar, browser),
+                (charts_say_each_time_once, browser),
+                (unknown_runs_say_why, browser),
                 (task_rows_lay_out_alike, browser),
                 (views_leave_no_gap, browser),
                 (task_page_fits_a_phone, browser),

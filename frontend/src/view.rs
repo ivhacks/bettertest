@@ -57,12 +57,6 @@ pub fn notice(text: &Option<String>) -> Html {
     html! { if let Some(text) = text { <pre class="notice">{ text }</pre> } }
 }
 
-/// In place of the results of run `id`, which the snapshot does not hold.
-pub fn not_recent(id: &str) -> Html {
-    let why = format!("run {id} is not one of the {RECENT_RUNS} newest");
-    notice(&Some(why))
-}
-
 /// One tab per pipeline along the bottom, like sheets in a spreadsheet.
 pub fn tabs(names: &[String], current: &str) -> Html {
     html! {
@@ -388,12 +382,9 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
                 <div class="add">{ cancel_button(run, cancel) }</div>
             }
             <p class="totals">
-                <span>{ format!("{} of {} tasks passed", of("passed"), tasks.len()) }</span>
+                { tally(of("passed") as u64, tasks.len() as u64, "task", "passed") }
                 { for others }
-                // "0 tests" says nothing of tasks that run none.
-                if total > 0 {
-                    <span>{ format!("{} of {} tests failed", count(failed), count(total)) }</span>
-                }
+                { tally(failed, total, "test", "failed") }
             </p>
             { views }
             <table class="results">
@@ -440,6 +431,12 @@ pub fn views(views: &[View], figure: impl Fn(&serde_json::Value) -> Html) -> Htm
             }) }
         </section>
     }
+}
+
+/// "2 of 6 tasks passed", "0 of 1 test failed". None at all shows nothing: "0 tests" says nothing.
+fn tally(part: u64, total: u64, noun: &str, verb: &str) -> Html {
+    let s = if total == 1 { "" } else { "s" };
+    html! { if total > 0 { <span>{ format!("{} of {} {noun}{s} {verb}", count(part), count(total)) }</span> } }
 }
 
 /// "1,031,284": a count, for people to read.

@@ -2,9 +2,9 @@
 // pipeline page (nothing scrolls sideways, grid cells answer like buttons). The browser runs in
 // Playwright's own image, so this needs nothing from the machine but docker. It tests the frontend
 // that frontend/build.sh built (./build.sh runs it), and fails saying so when that is missing or
-// older than the source. By hand, from frontend/, once this test has built the image:
-//   docker run --rm --init -v "$PWD:/frontend:ro,z" -w /frontend bettertest-test-playwright \
-//     python3 test/shell.py    (or test/pipeline_page.py)
+// older than the source. By hand, from the repo, once this test has built the image:
+//   docker run --rm --init -v "$PWD:/repo:ro,z" -w /repo bettertest-test-playwright \
+//     python3 frontend/test/shell.py    (or frontend/test/pipeline_page.py)
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -55,9 +55,10 @@ fn repo() -> String {
     repo.to_str().expect("repo path").to_string()
 }
 
-/// Runs `script` in Playwright's image against the built frontend.
+/// Runs `script` of frontend/ in Playwright's image against the built frontend. The whole repo is
+/// there: run_page.py draws its views with .bettertest/bettertest.py's own code.
 fn playwright(script: &str) {
-    playwright_at(env!("CARGO_MANIFEST_DIR"), "/frontend", script);
+    playwright_at(&repo(), "/repo", &format!("frontend/{script}"));
 }
 
 /// `source` mounted at `workdir`, then `python3 script` there.

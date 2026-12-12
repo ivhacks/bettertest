@@ -512,22 +512,21 @@ def page_timings(mode: str) -> None:
 
 
 def timing_chart(shown) -> dict:
-    timings = [
-        (what, int(ms), int(limit)) for what, ms, limit in TIMING.findall(log(shown))
-    ]
+    timings = TIMING.findall(log(shown))
     bar = {
         "type": "bar",
         "x": [what for what, _, _ in timings],
         "y": [ms for _, ms, _ in timings],
         "customdata": [limit for _, _, limit in timings],
-        "text": [f"{ms} ms" for _, ms, _ in timings],
+        "texttemplate": "%{y}",
         "textposition": "outside",
         "marker": {
             "color": [
-                "#2ea44f" if ms <= limit else "#e5484d" for _, ms, limit in timings
+                "#2ea44f" if int(ms) <= int(limit) else "#e5484d"
+                for _, ms, limit in timings
             ]
         },
-        "hovertemplate": "%{x}: %{y} ms, limit %{customdata} ms<extra></extra>",
+        "hovertemplate": "%{x}: %{y}, limit %{customdata} ms<extra></extra>",
     }
     return {
         "data": [bar],

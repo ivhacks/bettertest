@@ -1052,15 +1052,6 @@ fn tabs_mark_the_current_pipeline() {
     );
 }
 
-/// A results link to a run the snapshot no longer holds names the run, not the pipeline.
-#[test]
-fn not_recent_names_the_run() {
-    assert_eq!(
-        to_html(&not_recent("6dfde7")),
-        r#"<pre class="notice">run 6dfde7 is not one of the 50 newest</pre>"#
-    );
-}
-
 /// Until its data arrives, a page says so in words: no skeleton, no spinner.
 #[test]
 fn loading_says_so() {
@@ -1182,6 +1173,66 @@ KeyError: 'x'</pre></figure>"#,
     assert_eq!(to_html(&super::views(&[], figure)), "");
 }
 
+/// One task or test is "task" and "test", any other number "tasks" and "tests" (the review of
+/// #89 found "1 of 1 tasks passed"), and none at all says nothing.
+#[test]
+fn tallies_count_in_words() {
+    let tally = |part, total, noun, verb| to_html(&tally(part, total, noun, verb));
+    assert_eq!(
+        tally(1, 1, "task", "passed"),
+        "<span>1 of 1 task passed</span>"
+    );
+    assert_eq!(
+        tally(0, 1, "test", "failed"),
+        "<span>0 of 1 test failed</span>"
+    );
+    assert_eq!(
+        tally(1, 2, "task", "passed"),
+        "<span>1 of 2 tasks passed</span>"
+    );
+    assert_eq!(
+        tally(0, 1_520, "test", "failed"),
+        "<span>0 of 1,520 tests failed</span>"
+    );
+    assert_eq!(tally(0, 0, "task", "passed"), "");
+    assert_eq!(tally(0, 0, "test", "failed"), "");
+}
+
+/// A run of one task that ran one test, which passed, says so in the singular.
+#[test]
+fn results_of_one_task_and_one_test() {
+    let task = TaskRun {
+        id: id(2),
+        name: "unit".into(),
+        state: TaskState::Pass,
+        started: Some(1_000),
+        ended: Some(2_000),
+        carried_from: None,
+        tests: Some(Tests {
+            total: 1,
+            failed: 0,
+        }),
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Pass,
+        stages: vec![StageRun {
+            name: "Test".into(),
+            tasks: vec![task],
+        }],
+        commit: None,
+    };
+    let html = to_html(&results(&run, &Callback::noop(), html! {}));
+    let totals = html.split("<table").next();
+    assert_eq!(
+        totals,
+        Some(
+            r#"<p class="totals"><span>1 of 1 task passed</span><span>0 of 1 test failed</span></p>"#
+        )
+    );
+}
+
 #[test]
 fn counts_group_their_thousands() {
     assert_eq!(count(0), "0");
@@ -1227,8 +1278,9 @@ fn a_running_run_can_be_cancelled() {
     let cancelled = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
     let heard = cancelled.clone();
     let cancel = Callback::from(move |id: String| heard.borrow_mut().push(id));
-    // No task has said what its tests did: no "0 of 0 tests failed".
-    let totals = r#"<p class="totals"><span>0 of 0 tasks passed</span></p>"#;
+    // A run of no tasks, none of which said what its tests did: no "0 of 0 tasks passed", no
+    // "0 of 0 tests failed".
+    let totals = r#"<p class="totals"></p>"#;
     let table = concat!(
         r#"<table class="results"><thead><tr><th></th><th>Stage</th><th>Task</th><th>Took</th>"#,
         r#"<th>Tests</th><th>Failed</th></tr></thead><tbody></tbody></table>"#,
