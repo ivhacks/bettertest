@@ -1182,16 +1182,16 @@ pub(super) async fn task_events(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
     let id = parse_id(&id)?;
-    let task_snapshot = move |db: &Db| {
+    let snapshot = move |db: &Db| {
         let Some((run, stage, worker)) = db.task(id)? else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         let Some(run) = db.run(run)? else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         let mut tasks = run.stages.iter().flat_map(|s| &s.tasks);
         let Some(task) = tasks.find(|t| t.id == id).cloned() else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         // A task a restart carried over shows the log and artifacts of the run that ran it.
         let ran = task.carried_from.unwrap_or(id);
@@ -1200,7 +1200,7 @@ pub(super) async fn task_events(
         let lines = db.log(ran)?;
         let artifacts = db.artifacts(ran)?;
         let (log_deleted, artifacts_deleted) = db.deleted(ran)?;
-        Ok(Some(TaskSnapshot {
+        Ok(vec![TaskSnapshot {
             now: now(),
             run,
             carried_from,
@@ -1211,9 +1211,8 @@ pub(super) async fn task_events(
             worker,
             lines,
             artifacts,
-        }))
+        }])
     };
-    let snapshot = move |db: &Db| task_snapshot(db).map(Vec::from_iter);
     let wanted = |snapshot: &TaskSnapshot, event: &Event| match event {
         Event::RunFinished { run, .. } => *run == snapshot.run.id,
         _ => event.task() == Some(snapshot.task.id),

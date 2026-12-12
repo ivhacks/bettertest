@@ -54,11 +54,13 @@ CREATE TABLE log_lines (
 );
 CREATE INDEX log_lines_by_task_run ON log_lines(task_run_id);
 
--- The log of a task that ended, packed: its lines as JSON, deflated. Lines it logs after that (its
--- sandbox stopping, say) go to log_lines, after these.
+-- The log of a task that ended, packed: its lines as JSON, deflated, up to the line of log_lines
+-- whose rowid is upto. Lines it logs after that (its sandbox stopping, say) go to log_lines, after
+-- these.
 CREATE TABLE logs (
     task_run_id      TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
-    packed           BLOB NOT NULL
+    packed           BLOB NOT NULL,
+    upto             INTEGER NOT NULL
 );
 
 -- Files tasks published with artifact(), each at /var/tmp/bettertest/task-artifacts/<task>/<name>.

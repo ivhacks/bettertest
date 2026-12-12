@@ -1113,7 +1113,7 @@ async fn a_run_the_previous_boss_left_going_goes_on_and_passes() {
         .expect("run");
     let (once, twice) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
     {
-        let mut db = boss.db();
+        let db = boss.db();
         db.start_task(once, &url, 1).expect("start");
         db.set_task_state(once, Pass, 2).expect("pass");
         db.start_task(twice, &url, 3).expect("start");
@@ -1154,7 +1154,7 @@ async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
             .expect("run");
         let (once, twice) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
         {
-            let mut db = boss.db();
+            let db = boss.db();
             db.start_task(once, &url, 1).expect("start");
             db.set_task_state(once, Pass, 2).expect("pass");
             db.start_task(twice, &url, 3).expect("start");

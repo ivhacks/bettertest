@@ -10,6 +10,8 @@ and a dozen tabs:
 - run ids are muted text, not link-colored;
 - switching to a big-ish pipeline (5 stages of 10 tasks, 50 runs: 2 500 cells) draws all its runs
   within SWITCH_MS of the tab's click.
+- a live change shows within LIVE_MS, and one that comes in the second after it shows at that
+  second's end: redraws wait for each other, and none is dropped;
 - once the page has loaded every pipeline behind the first, a tab paints its pipeline in the next
   frame and fetches nothing;
 - switching tabs, and going back and forward, never paints an intermediate frame: the grid does
@@ -247,6 +249,69 @@ def switching_pipelines_draws_at_once(browser, base):
             page.wait_for_selector(".grid th.stage >> text=VerifyEverythingInStep07")
         print(f"switching to big_ish took {[round(t) for t in took]} ms")
         assert min(took) < SWITCH_MS, f"switching to big_ish took {min(took):.0f} ms at best"
+    finally:
+        page.close()
+
+
+# Keeps the stream of every pipeline at window.__btStream, so a test can hand the page live events.
+STREAM = """(() => {
+    const Original = window.EventSource;
+    window.EventSource = class extends Original {
+        constructor(url, options) {
+            super(url, options);
+            if (new URL(url, location).pathname === '/api/pipelines/events') {
+                window.__btStream = this;
+            }
+        }
+    };
+})()"""
+
+# Has stage 5's two running tasks of run 3 pass, one, then the other once the first shows: when each
+# showed, in ms from the first event.
+LIVE = """([run, ids]) => new Promise(done => {
+    const pass = (task) => window.__btStream.dispatchEvent(new MessageEvent('message', {
+        data: JSON.stringify({Event: {TaskState: {pipeline: 'many_stages', run, task, state: 'pass', at: 3000}}}),
+    }));
+    const passed = (task) => document.querySelector(`a[href="/task/${task}"]`).closest('td').classList.contains('pass');
+    const start = performance.now();
+    const seen = {};
+    pass(ids[0]);
+    const look = () => {
+        const now = performance.now() - start;
+        if (seen.first === undefined && passed(ids[0])) {
+            seen.first = now;
+            pass(ids[1]);
+        }
+        if (seen.first !== undefined && passed(ids[1])) {
+            seen.second = now;
+        }
+        if (seen.second !== undefined || now > 3000) {
+            done(seen);
+        } else {
+            requestAnimationFrame(look);
+        }
+    };
+    requestAnimationFrame(look);
+})"""
+
+# A live change on a quiet pipeline (a new run, a task ending, a cancelled run) shows within this.
+LIVE_MS = 300
+
+
+def live_changes_show_at_once_then_wait_a_second(browser, base):
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        page.add_init_script(STREAM)
+        page.goto(f"{base}/pipeline/many_stages")
+        page.wait_for_selector(".grid tbody td.cell.running")
+        ids = [task_run(3, 5, t, "running")["id"] for t in range(2)]
+        seen = page.evaluate(LIVE, [run_id(3), ids])
+        print(f"live changes showed after {seen} ms")
+        assert seen.get("first", LIVE_MS) < LIVE_MS, f"the first change showed after {seen}"
+        assert "second" in seen, f"the change that came while waiting never showed: {seen}"
+        # Held to the end of the second the first opened, then drawn: never dropped.
+        held = seen["second"] - seen["first"]
+        assert 800 < held < 1600, f"the second change showed {held:.0f} ms after the first"
     finally:
         page.close()
 
@@ -741,6 +806,7 @@ def main():
                 nothing_scrolls_sideways,
                 cells_answer_like_buttons,
                 switching_pipelines_draws_at_once,
+                live_changes_show_at_once_then_wait_a_second,
                 loaded_tabs_switch_from_memory,
                 tabs_never_flicker,
             ]

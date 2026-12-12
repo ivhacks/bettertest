@@ -835,6 +835,9 @@ impl Boss {
             eprintln!("could not record task {task} as {}: {e}", state.as_str());
         }
         if state.is_over() {
+            if let Err(e) = db::pack_log(&self.db, task) {
+                eprintln!("could not pack the log of task {task}: {e}");
+            }
             self.task_ended(task);
         }
     }
