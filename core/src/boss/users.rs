@@ -359,8 +359,7 @@ pub(super) async fn new_certificate(
         let why = "certificate login needs HTTPS: start the boss with --cert and --key";
         return Err(conflict(why));
     }
-    let owner = owner(&boss.db(), user.id)?;
-    room(&owner, owner.certs.len(), MOST_CERTIFICATES, "certificates")?;
+    let owner = owner(&boss.db(), user.id, "certificates")?;
     let label = next_label(&owner.name, owner.certs.iter().map(|c| &c.label));
     let (name, made_label) = (owner.name.clone(), label.clone());
     let made = tokio::task::spawn_blocking(move || tls::client_certificate(&name, &made_label));
@@ -423,8 +422,7 @@ pub(super) async fn new_passkey_options(
             return Err(unauthorized(why));
         }
     };
-    let owner = owner(&boss.db(), user)?;
-    room(&owner, owner.keys.len(), MOST_PASSKEYS, "passkeys")?;
+    let owner = owner(&boss.db(), user, "passkeys")?;
     // An authenticator that already holds one of the user's passkeys says so instead of making
     // another. The db keeps each as webauthn-rs does.
     let mut exclude = vec![];
@@ -452,30 +450,31 @@ pub(super) async fn new_passkey_options(
     })))
 }
 
-/// User `id`, with every way they log in. Never logged out, whom no credential is for.
-fn owner(db: &Db, id: i64) -> Result<User, Failure> {
+/// User `id`, with every way they log in, who has room for another of `what`: "certificates" or
+/// "passkeys". Never logged out, whom no credential is for.
+fn owner(db: &Db, id: i64, what: &str) -> Result<User, Failure> {
     let users = db.users().map_err(internal)?;
     let user = users.into_iter().find(|u| u.id == id && id != 0);
-    user.ok_or_else(|| not_found(format!("user {id}")))
-}
-
-/// Refuses another of `what` to `owner`, who has `have`, at most `most`.
-fn room(owner: &User, have: usize, most: usize, what: &str) -> Result<(), Failure> {
-    if have < most {
-        return Ok(());
+    let user = user.ok_or_else(|| not_found(format!("user {id}")))?;
+    let (have, most) = match what {
+        "certificates" => (user.certs.len(), MOST_CERTIFICATES),
+        _ => (user.keys.len(), MOST_PASSKEYS),
+    };
+    if have >= most {
+        let name = &user.name;
+        return Err(conflict(format!(
+            "{name} has {most} {what} already: revoke one first"
+        )));
     }
-    let name = &owner.name;
-    Err(conflict(format!(
-        "{name} has {most} {what} already: revoke one first"
-    )))
+    Ok(user)
 }
 
 /// What the browser sends back to finish a ceremony: its id, and the credential in its JSON form
 /// (PublicKeyCredential.toJSON()).
 #[derive(Deserialize)]
 pub(super) struct Finish<T> {
-    pub(super) ceremony: String,
-    pub(super) credential: T,
+    ceremony: String,
+    credential: T,
 }
 
 /// Finishes adding a passkey, once webauthn-rs finds that what the authenticator made checks out.
@@ -494,8 +493,7 @@ pub(super) async fn new_passkey(
     let credential = auth::hex(made.cred_id());
     let record = serde_json::to_value(&made).map_err(internal)?;
     let db = boss.db();
-    let owner = owner(&db, user)?;
-    room(&owner, owner.keys.len(), MOST_PASSKEYS, "passkeys")?;
+    let owner = owner(&db, user, "passkeys")?;
     if db.passkey(&credential).map_err(internal)?.is_some() {
         return Err(conflict("that passkey is added already"));
     }

@@ -111,11 +111,10 @@ class Build(Stage):
 
     @task(image=PYTHON)
     def zipapp():
-        Path("app.py").write_text(APP)
-        Path("__main__.py").write_text(MAIN)
         run("mkdir /build")
-        copy("app.py", "/build/app.py")
-        copy("__main__.py", "/build/__main__.py")
+        for name, text in {"app.py": APP, "__main__.py": MAIN}.items():
+            Path(name).write_text(text)
+            copy(name, f"/build/{name}")
         run("python -m zipapp /build -o /app.pyz && ls -l /app.pyz")
         artifact("/app.pyz", name="app.pyz")
 

@@ -192,7 +192,6 @@ pub(super) async fn start_run(
     };
     let (source, pipeline) = load_pipeline(&boss, &name, commit.as_ref()).await?;
     let pipeline = pipeline.map_err(unprocessable)?;
-    let link = link(&boss, &headers, &name);
     begin_run(
         &boss,
         &name,
@@ -200,7 +199,7 @@ pub(super) async fn start_run(
         pipeline,
         commit,
         BTreeMap::new(),
-        link,
+        &headers,
     )
     .map(Json)
 }
@@ -213,7 +212,7 @@ pub(super) fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<Strin
 }
 
 /// Starts a run of pipeline `name`, parsed from `source`, at `commit`, carrying over the `carried`
-/// tasks of an earlier run. `link` is where the forge links to.
+/// tasks of an earlier run. The forge links to the pipeline as the request (`headers`) reached us.
 pub(super) fn begin_run(
     boss: &Shared,
     name: &str,
@@ -221,8 +220,9 @@ pub(super) fn begin_run(
     pipeline: Pipeline,
     commit: Option<Commit>,
     carried: BTreeMap<(String, String), TaskRun>,
-    link: Option<String>,
+    headers: &HeaderMap,
 ) -> Result<Run, Failure> {
+    let link = link(boss, headers, name);
     for url in pipeline.workers() {
         boss.enroll(url);
     }
@@ -441,12 +441,12 @@ pub(super) async fn push_hook(
             branch: branch.to_string(),
         };
         let source = repo.show(&commit.sha, &path).await.map_err(internal)?;
-        let link = link(&boss, &headers, &name);
         let pipeline = match pipedef::parse(&source).await {
             Ok(pipeline) => pipeline,
             Err(e) => {
                 eprintln!("{name} at {}: the pipedef is broken: {e}", commit.label());
                 let (http, sha, broken) = (&boss.http, &commit.sha, "the pipedef is broken");
+                let link = link(&boss, &headers, &name);
                 let reported = repo.report(http, sha, &name, "failure", broken, link.as_deref());
                 if let Err(e) = reported.await {
                     eprintln!("could not tell {} about it: {e}", repo.public);
@@ -456,7 +456,7 @@ pub(super) async fn push_hook(
         };
         let (commit, carried) = (Some(commit), BTreeMap::new());
         runs.push(begin_run(
-            &boss, &name, source, pipeline, commit, carried, link,
+            &boss, &name, source, pipeline, commit, carried, &headers,
         )?);
     }
     Ok(Json(runs))
@@ -507,7 +507,6 @@ pub(super) async fn restart(
     let (source, pipeline) = load_pipeline(&boss, &name, earlier.commit.as_ref()).await?;
     let pipeline = pipeline.map_err(unprocessable)?;
     let carried = carry_over(&earlier, &pipeline, stage, task)?;
-    let link = link(&boss, &headers, &name);
     begin_run(
         &boss,
         &name,
@@ -515,7 +514,7 @@ pub(super) async fn restart(
         pipeline,
         earlier.commit,
         carried,
-        link,
+        &headers,
     )
     .map(Json)
 }

@@ -23,7 +23,7 @@
 <style>
 @font-face{font-family:"Archivo";src:url(/assets/fonts/Archivo.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
 @font-face{font-family:"Martian Mono";src:url(/assets/fonts/MartianMono.woff2) format("woff2");font-weight:100 800;font-stretch:75% 112.5%;font-display:swap}
-:root{--bt-black:#000;--bt-white:#fff;--bt-red:#ff0000;--bt-orange:#ff6e00;--bt-amber:#ffb700;--bt-yellow:#ffff00;
+:root{--bt-black:#000;--bt-white:#fff;--bt-red:#ff0000;--bt-orange:#ff6e00;--bt-amber:#ffb700;
 --bt-pass:#00c853;--bt-fail:#ff0000;--bt-line:#1f1f1f;--bt-dim:#8a8a8a;
 --bt-font:"Archivo",system-ui,sans-serif;--bt-mono:"Martian Mono",ui-monospace,monospace}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -64,7 +64,6 @@ section{min-width:0}
 .btn:hover span,.btn:focus-visible span{background:var(--bt-red)}
 .btn:focus-visible{outline:none}
 .btn.ghost{background:var(--bt-line)}
-.btn.ghost span{background:var(--bt-black)}
 .btn.ghost:hover span,.btn.ghost:focus-visible span{background:#151515}
 .side{display:flex;flex-direction:column;gap:20px;min-width:0}
 .win{border:1px solid var(--bt-line);background:#070707;min-width:0;max-width:100%;overflow:hidden}
@@ -72,10 +71,14 @@ section{min-width:0}
 pre{font:400 13px/1.6 var(--bt-mono);font-stretch:75%;padding:18px 16px;overflow-x:auto;color:#e8e8e8;min-width:0;max-width:100%}
 .k{color:var(--bt-orange)}.s{color:var(--bt-amber)}.f{color:var(--bt-white);font-weight:600}
 .grid{display:grid;grid-template-columns:auto 1.3fr 6px repeat(4,1fr);column-gap:3px;row-gap:3px;padding:14px 14px 16px;overflow:hidden}
-.grid .st{font:700 14px/1 var(--bt-font);font-stretch:62%;text-align:center;padding-bottom:6px;border-bottom:1px solid #333;grid-row:1}
-.grid .tn{grid-row:2;height:78px;position:relative}
+.grid .st{font:700 14px/1 var(--bt-font);font-stretch:62%;text-align:center;padding-bottom:6px;border-bottom:1px solid #333;grid-column:2}
+.grid .st+.st{grid-column:4/8}
+/* Placed in order, row by row: a cell after the gap column says so, the rest follow. */
+.grid .st+.tn{grid-column:2}
+.grid .st+.tn+.tn,.grid .h+i+i{grid-column:4}
+.grid .tn{height:78px;position:relative}
 .grid .tn em{position:absolute;left:50%;bottom:4px;font:400 12px/1 var(--bt-font);font-stretch:62%;font-style:normal;color:#aaa;white-space:nowrap;transform:rotate(-35deg);transform-origin:left bottom}
-.grid .h{font:400 11px/1 var(--bt-mono);font-stretch:75%;color:var(--bt-dim);padding-right:10px;display:flex;align-items:center}
+.grid .h{grid-column:1;font:400 11px/1 var(--bt-mono);font-stretch:75%;color:var(--bt-dim);padding-right:10px;display:flex;align-items:center}
 .grid i{display:block;height:18px;background:var(--bt-pass)}
 .grid i.x{background:var(--bt-fail)}
 .grid i.n{background:#111}
@@ -129,15 +132,15 @@ footer a:hover{color:var(--bt-white)}
   <div class="win">
    <div class="win-bar"><span class="bt-label">runs</span><span class="bt-label">pipeline · bettertest</span></div>
    <div class="grid">
-    <span class="st" style="grid-area:1/2">Build</span><span class="st" style="grid-area:1/4/2/8">Debian</span>
-    <span class="tn" style="grid-area:2/2"><em>packages</em></span><span class="tn" style="grid-area:2/4"><em>install_package</em></span><span class="tn" style="grid-area:2/5"><em>reboot_vm</em></span><span class="tn" style="grid-area:2/6"><em>services_running</em></span><span class="tn" style="grid-area:2/7"><em>tests_run</em></span>
-    <span class="h" style="grid-area:3/1">7856e1</span><i class="p" style="grid-area:3/2"></i><i class="p" style="grid-area:3/4"></i><i class="p" style="grid-area:3/5"></i><i class="p" style="grid-area:3/6"></i><i class="p" style="grid-area:3/7"></i>
-    <span class="h" style="grid-area:4/1">784b75</span><i class="p" style="grid-area:4/2"></i><i class="x" style="grid-area:4/4"></i><i class="n" style="grid-area:4/5"></i><i class="n" style="grid-area:4/6"></i><i class="n" style="grid-area:4/7"></i>
-    <span class="h" style="grid-area:5/1">acc8c8</span><i class="p" style="grid-area:5/2"></i><i class="p" style="grid-area:5/4"></i><i class="p" style="grid-area:5/5"></i><i class="p" style="grid-area:5/6"></i><i class="p" style="grid-area:5/7"></i>
-    <span class="h" style="grid-area:6/1">698f04</span><i class="p" style="grid-area:6/2"></i><i class="p" style="grid-area:6/4"></i><i class="p" style="grid-area:6/5"></i><i class="p" style="grid-area:6/6"></i><i class="p" style="grid-area:6/7"></i>
-    <span class="h" style="grid-area:7/1">d6856d</span><i class="p" style="grid-area:7/2"></i><i class="p" style="grid-area:7/4"></i><i class="x" style="grid-area:7/5"></i><i class="n" style="grid-area:7/6"></i><i class="n" style="grid-area:7/7"></i>
-    <span class="h" style="grid-area:8/1">9acb8c</span><i class="p" style="grid-area:8/2"></i><i class="p" style="grid-area:8/4"></i><i class="p" style="grid-area:8/5"></i><i class="p" style="grid-area:8/6"></i><i class="p" style="grid-area:8/7"></i>
-    <span class="h" style="grid-area:9/1">6340a8</span><i class="x" style="grid-area:9/2"></i><i class="n" style="grid-area:9/4"></i><i class="n" style="grid-area:9/5"></i><i class="n" style="grid-area:9/6"></i><i class="n" style="grid-area:9/7"></i>
+    <span class="st">Build</span><span class="st">Debian</span>
+    <span class="tn"><em>packages</em></span><span class="tn"><em>install_package</em></span><span class="tn"><em>reboot_vm</em></span><span class="tn"><em>services_running</em></span><span class="tn"><em>tests_run</em></span>
+    <span class="h">7856e1</span><i></i><i></i><i></i><i></i><i></i>
+    <span class="h">784b75</span><i></i><i class="x"></i><i class="n"></i><i class="n"></i><i class="n"></i>
+    <span class="h">acc8c8</span><i></i><i></i><i></i><i></i><i></i>
+    <span class="h">698f04</span><i></i><i></i><i></i><i></i><i></i>
+    <span class="h">d6856d</span><i></i><i></i><i class="x"></i><i class="n"></i><i class="n"></i>
+    <span class="h">9acb8c</span><i></i><i></i><i></i><i></i><i></i>
+    <span class="h">6340a8</span><i class="x"></i><i class="n"></i><i class="n"></i><i class="n"></i><i class="n"></i>
    </div>
   </div>
  </aside>

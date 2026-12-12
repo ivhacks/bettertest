@@ -174,6 +174,69 @@ def grid_cells_stand_tall(browsers, base):
     assert not failures, "\n".join(failures)
 
 
+# What the boss hands over once, as /api/new-token and /api/new-certificate answer.
+TOKEN = {"token": "t0k3n"}
+CERTIFICATE = {"label": "alice 2", "p12": "UDEy", "password": "pa55word"}
+
+
+def secrets_show_once(browsers, base):
+    """New Token and New Certificate each open a window with the secret, shown this once, whose
+    targets take a finger too; Done closes it."""
+    failures = []
+    for name, browser in browsers:
+        for width in WIDTHS:
+            context = browser.new_context(
+                viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
+            )
+            page = context.new_page()
+            for api, answer in [("new-token", TOKEN), ("new-certificate", CERTIFICATE)]:
+                page.route(
+                    f"**/api/{api}",
+                    lambda route, _request, answer=answer: route.fulfill(json=answer),
+                )
+            pipeline_page.settle(page, base + "/users", "table.users .cert button")
+            where = f"{name} {width}px"
+            expected = [
+                (
+                    "New Token",
+                    "A token for alice",
+                    "Shown this once: copy it now. Scripts and curl send it as",
+                    "Authorization: Bearer t0k3n",
+                ),
+                (
+                    "New Certificate",
+                    "Certificate alice 2",
+                    "Download alice 2.p12, then import it into the browser (Settings,"
+                    " Certificates, Import) with this password. Both are shown this once.",
+                    "pa55word",
+                ),
+            ]
+            for button, title, about, secret in expected:
+                page.get_by_role("button", name=button).click()
+                window = page.locator(".window")
+                window.wait_for()
+                shown = (
+                    window.locator("h2").inner_text(),
+                    window.locator("p").inner_text(),
+                    window.locator("pre.token").inner_text(),
+                )
+                if shown != (title, about, secret):
+                    failures.append(f"{where} {button}: shows {shown}")
+                if button == "New Certificate":
+                    link = window.locator("a")
+                    got = (link.get_attribute("href"), link.get_attribute("download"))
+                    if got != ("data:application/x-pkcs12;base64,UDEy", "alice 2.p12"):
+                        failures.append(f"{where}: the download is {got}")
+                for area in filter(too_small, page.evaluate(HIT_AREAS, FINGER)):
+                    if "Done" in area["target"]:
+                        failures.append(f"{where} {button}: Done takes {area['width']}x{area['height']}px")
+                page.get_by_role("button", name="Done").click()
+                if page.locator(".window").count():
+                    failures.append(f"{where} {button}: Done left the window open")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
 def main():
     if shell.dist_stale():
         raise SystemExit(
@@ -195,7 +258,7 @@ def main():
             browsers = [("chromium", chromium), ("webkit", webkit)]
             failed = False
             try:
-                for test in (tap_targets_take_a_finger, grid_cells_stand_tall):
+                for test in (tap_targets_take_a_finger, grid_cells_stand_tall, secrets_show_once):
                     try:
                         test(browsers, base)
                         print(f"PASS {test.__name__}")

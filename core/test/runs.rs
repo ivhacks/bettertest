@@ -62,7 +62,16 @@ async fn run_to_end(url: &str, source: &str) -> (Shared, Run) {
     let (source, pipeline) = runs::load_pipeline(&boss, "app", None).await.unwrap();
     let mut events = boss.events.subscribe();
     let pipeline = pipeline.unwrap();
-    let run = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        source,
+        pipeline,
+        None,
+        BTreeMap::new(),
+        &HeaderMap::new(),
+    )
+    .unwrap();
     finished(&mut events, run.id).await;
     fs::remove_file(&file).unwrap();
     let run = boss.db().run(run.id).unwrap().unwrap();
@@ -592,7 +601,16 @@ async fn a_run_restarts_once_over_carrying_over_what_passed() {
     let url = worker_hanging_once(1, calls.clone()).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
     let mut events = boss.events.subscribe();
-    let first = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap();
+    let first = begin_run(
+        &boss,
+        "app",
+        source,
+        pipeline,
+        None,
+        BTreeMap::new(),
+        &HeaderMap::new(),
+    )
+    .unwrap();
     let restart = |path: String| restart(State(boss.clone()), AxumPath(path), HeaderMap::new());
     let running = async {
         loop {
@@ -694,7 +712,16 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
     let mut events = boss.events.subscribe();
     let start = |source: &str| {
         let (source, pipeline) = (source.to_string(), pipeline.clone());
-        begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap()
+        begin_run(
+            &boss,
+            "app",
+            source,
+            pipeline,
+            None,
+            BTreeMap::new(),
+            &HeaderMap::new(),
+        )
+        .unwrap()
     };
     let run = start(&source);
     let once = run.stages[0].tasks[0].id;
@@ -771,7 +798,16 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
     let (source, pipeline) = runs::load_pipeline(&boss, "app", None).await.unwrap();
     let pipeline = pipeline.unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        source,
+        pipeline,
+        None,
+        BTreeMap::new(),
+        &HeaderMap::new(),
+    )
+    .unwrap();
     fs::remove_file(&file).unwrap();
     let push = run.stages[0].tasks[0].id;
     let asked = async {
@@ -943,7 +979,16 @@ class Test(Stage):
     let mut events = boss.events.subscribe();
     let (source, pipeline) = runs::load_pipeline(&boss, "app", None).await.unwrap();
     let pipeline = pipeline.unwrap();
-    let first = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap();
+    let first = begin_run(
+        &boss,
+        "app",
+        source,
+        pipeline,
+        None,
+        BTreeMap::new(),
+        &HeaderMap::new(),
+    )
+    .unwrap();
     assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
     let path = AxumPath(format!("{}/Test", first.id));
     let Json(again) = restart(State(boss.clone()), path, HeaderMap::new())
@@ -984,7 +1029,16 @@ async fn forgetting_the_worker_a_task_waits_for_fails_the_task() {
     let pipeline = pipeline.unwrap();
     std::fs::remove_file(&file).unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        source,
+        pipeline,
+        None,
+        BTreeMap::new(),
+        &HeaderMap::new(),
+    )
+    .unwrap();
     let task = run.stages[0].tasks[0].id;
     until_logged(&mut events, task, "waiting: ").await;
 

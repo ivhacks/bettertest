@@ -565,3 +565,83 @@ fn the_sqlite_pipedef_has_a_task_per_script_in_testrunner_s_order() {
             .all(|t| t.timeout.is_none() && t.image.is_none())
     );
 }
+
+/// What a task's get_artifact_this_run() and get_artifact() ask of the boss, and what they make of
+/// its answers: the run's artifact once, then the copy in inputs/; the token in every request; the
+/// run it came from, logged; and the boss's reason, when it has none, as the LookupError.
+#[test]
+fn a_task_fetches_artifacts_from_its_boss() {
+    let script = r#"
+import http.server, json, pathlib, sys, tempfile, threading, types
+library = types.ModuleType("bettertest")
+exec(sys.stdin.read(), library.__dict__)
+asked = []
+class Boss(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        asked.append([self.path, self.headers.get("Authorization")])
+        found = self.path.endswith("/made.txt")
+        body = b"made in a vm\n" if found else b"Build.packages published no artifact named 'gone.txt'."
+        self.send_response(200 if found else 404)
+        if found:
+            self.send_header("bettertest-run", "6dfde7aa-0000-4000-8000-000000000000")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_):
+        pass
+boss = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Boss)
+threading.Thread(target=boss.serve_forever, daemon=True).start()
+task = tempfile.mkdtemp()
+pathlib.Path(task, "inputs").mkdir()
+library._files = {"dir": task, "boss": f"http://127.0.0.1:{boss.server_port}", "boss_token": "t0k3n", "boss_address": None, "run": "r1"}
+class Build:
+    def packages():
+        pass
+this_run = library.get_artifact_this_run(Build.packages, name="made.txt")
+again = library.get_artifact_this_run(Build.packages, name="made.txt")
+latest = library.get_artifact(pipeline="app", stage="Build", task="packages", name="made.txt", run="latest")
+try:
+    library.get_artifact_this_run(Build.packages, name="gone.txt")
+    missing = None
+except LookupError as e:
+    missing = str(e)
+got = [p.relative_to(task).as_posix() for p in (this_run, again, latest)]
+print(json.dumps({"asked": asked, "got": got, "text": latest.read_text(), "missing": missing}))
+"#;
+    let mut python = std::process::Command::new("python3")
+        .args(["-I", "-c", script])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3");
+    use std::io::Write;
+    let mut stdin = python.stdin.take().unwrap();
+    stdin.write_all(LIBRARY.as_bytes()).unwrap();
+    drop(stdin);
+    let out = python.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let (said, result) = text.trim_end().rsplit_once('\n').unwrap();
+    // Only the run it named once it is from another run: this run's needs no saying.
+    assert_eq!(said, "got made.txt of app Build.packages from run 6dfde7");
+    let result: Value = serde_json::from_str(result).unwrap();
+    let artifact = "/api/run/r1/artifact/Build/packages";
+    let latest = "/api/pipeline/app/run/latest/artifact/Build/packages";
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "asked": [
+                [format!("{artifact}/made.txt"), "Bearer t0k3n"],
+                [format!("{latest}/made.txt"), "Bearer t0k3n"],
+                [format!("{artifact}/gone.txt"), "Bearer t0k3n"],
+            ],
+            "got": [
+                "inputs/this-run.Build.packages.made.txt",
+                "inputs/this-run.Build.packages.made.txt",
+                "inputs/app.latest.Build.packages.made.txt",
+            ],
+            "text": "made in a vm\n",
+            "missing": "Build.packages published no artifact named 'gone.txt'.",
+        })
+    );
+}
