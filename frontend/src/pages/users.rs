@@ -17,9 +17,9 @@ pub struct UsersPage {
     notice: Option<String>,
     // The user the set-password window is open for.
     password_for: Option<i64>,
-    // A new API token, and whose it is.
-    new_token: Option<(String, NewToken)>,
-    new_certificate: Option<NewCertificate>,
+    // A secret the boss hands over this once (an API token, a certificate's password): the
+    // window's title, what it says about it, and the secret.
+    secret: Option<(String, Html, String)>,
     new_name: NodeRef,
     new_role: NodeRef,
     new_password: NodeRef,
@@ -33,9 +33,8 @@ pub enum UsersMsg {
     Role(i64, Role),
     AskPassword(i64),
     NewToken(i64),
-    TokenMade(String, NewToken),
     NewCertificate(i64),
-    CertificateMade(NewCertificate),
+    Secret(String, Html, String),
     NewPasskey(i64),
     Revoke(i64),
     Cancel,
@@ -109,19 +108,28 @@ impl Component for UsersPage {
             UsersMsg::AskPassword(id) => self.password_for = Some(id),
             UsersMsg::Cancel => {
                 self.password_for = None;
-                self.new_token = None;
-                self.new_certificate = None;
+                self.secret = None;
             }
             UsersMsg::NewCertificate(id) => {
                 self.notice = None;
                 let request = Request::post("/api/new-certificate").json(&json!({ "id": id }));
-                let made = UsersMsg::CertificateMade;
+                let made = |NewCertificate {
+                                label,
+                                p12,
+                                password,
+                            }| {
+                    let about = html! {
+                        <>
+                            <a href={format!("data:application/x-pkcs12;base64,{p12}")} download={format!("{label}.p12")}>
+                                { format!("Download {label}.p12") }
+                            </a>
+                            { ", then import it into the browser (Settings, Certificates, Import) with this password. Both are shown this once." }
+                        </>
+                    };
+                    UsersMsg::Secret(format!("Certificate {label}"), about, password)
+                };
                 load(ctx.link(), request, made, UsersMsg::Notice);
                 return false;
-            }
-            UsersMsg::CertificateMade(made) => {
-                self.new_certificate = Some(made);
-                ctx.link().send_message(UsersMsg::Load);
             }
             UsersMsg::NewPasskey(id) => {
                 self.change(ctx, passkey::ceremony(true, json!({ "id": id })));
@@ -131,12 +139,17 @@ impl Component for UsersPage {
             UsersMsg::NewToken(id) => {
                 let name = self.name(id).to_string();
                 let request = Request::post("/api/new-token").json(&json!({ "id": id }));
-                let made = move |token| UsersMsg::TokenMade(name, token);
+                let made = move |NewToken { token }| {
+                    let about =
+                        html! { "Shown this once: copy it now. Scripts and curl send it as" };
+                    let header = format!("Authorization: Bearer {token}");
+                    UsersMsg::Secret(format!("A token for {name}"), about, header)
+                };
                 load(ctx.link(), request, made, UsersMsg::Notice);
                 return false;
             }
-            UsersMsg::TokenMade(name, token) => {
-                self.new_token = Some((name, token));
+            UsersMsg::Secret(title, about, secret) => {
+                self.secret = Some((title, about, secret));
                 ctx.link().send_message(UsersMsg::Load);
             }
             UsersMsg::SetPassword => {
@@ -190,37 +203,17 @@ impl Component for UsersPage {
                 </div>
             }
         });
-        // A secret the boss hands over this once.
-        let once = |title: String, about: Html, secret: &str| {
+        let secret_window = self.secret.as_ref().map(|(title, about, secret)| {
             html! {
                 <div class="backdrop">
                     <div class="window" role="dialog">
                         <h2>{ title }</h2>
-                        <p>{ about }</p>
+                        <p>{ about.clone() }</p>
                         <pre class="token">{ secret }</pre>
                         <div class="buttons"><button class="primary" onclick={link.callback(|_| UsersMsg::Cancel)}>{ "Done" }</button></div>
                     </div>
                 </div>
             }
-        };
-        let token_window = self.new_token.as_ref().map(|(name, NewToken { token })| {
-            let about = html! { "Shown this once: copy it now. Scripts and curl send it as" };
-            once(
-                format!("A token for {name}"),
-                about,
-                &format!("Authorization: Bearer {token}"),
-            )
-        });
-        let certificate_window = self.new_certificate.as_ref().map(|NewCertificate { label, p12, password }| {
-            let about = html! {
-                <>
-                    <a href={format!("data:application/x-pkcs12;base64,{p12}")} download={format!("{label}.p12")}>
-                        { format!("Download {label}.p12") }
-                    </a>
-                    { ", then import it into the browser (Settings, Certificates, Import) with this password. Both are shown this once." }
-                </>
-            };
-            once(format!("Certificate {label}"), about, password)
         });
         let actions = view::UserActions {
             change: link.callback(|(id, role)| UsersMsg::Role(id, role)),
@@ -253,8 +246,7 @@ impl Component for UsersPage {
                 { top(html! {}, html! {}, &self.notice) }
                 <main>{ body }</main>
                 { for window }
-                { for token_window }
-                { for certificate_window }
+                { for secret_window }
             </>
         }
     }

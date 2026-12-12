@@ -305,6 +305,11 @@ class Install(Stage):
                 " hasn't run yet. Move Reboot.made_later to a stage that runs before this one"
                 " for the artifact to be available.",
             ),
+            (
+                lambda: get_artifact_this_run(Prepare.made_on_worker, name="mdae.txt"),
+                "Prepare.made_on_worker published no artifact named 'mdae.txt'. It published:"
+                " made.txt.",
+            ),
         ]
         for fetch, expected in cases:
             try:
@@ -316,14 +321,6 @@ class Install(Stage):
                 raise AssertionError(
                     f"got an artifact that is not there, expected: {expected}"
                 )
-        try:
-            get_artifact_this_run(Prepare.made_on_worker, name="mdae.txt")
-        except LookupError as e:
-            print(e)
-            assert "published no artifact named 'mdae.txt'" in str(e)
-            assert "It published: made.txt." in str(e)
-        else:
-            raise AssertionError("got an artifact that was never published")
 
 
 def this_run() -> str:
@@ -441,33 +438,19 @@ assert run["state"] == "pass", run["state"]
     )
 
 
+def checks(sandbox: Sandbox) -> tuple:
+    """The checks of one distro, as tasks in its vm: services, web ui, tests run."""
+    made = (check_services_running, check_web_ui_visible, check_tests_run)
+    # A function of its own for each: @task marks the function it is given.
+    return tuple(task(sandbox=sandbox)(lambda check=check: check()) for check in made)
+
+
 class Check(Stage):
     """After the reboot: the services came back, the web ui is up, and a pipeline runs. The checks
     of one distro run one after another, in its vm; the distros side by side."""
 
-    @task(sandbox=DEBIAN)
-    def debian_services():
-        check_services_running()
-
-    @task(sandbox=DEBIAN)
-    def debian_web_ui():
-        check_web_ui_visible()
-
-    @task(sandbox=DEBIAN)
-    def debian_tests_run():
-        check_tests_run()
-
-    @task(sandbox=FEDORA)
-    def fedora_services():
-        check_services_running()
-
-    @task(sandbox=FEDORA)
-    def fedora_web_ui():
-        check_web_ui_visible()
-
-    @task(sandbox=FEDORA)
-    def fedora_tests_run():
-        check_tests_run()
+    debian_services, debian_web_ui, debian_tests_run = checks(DEBIAN)
+    fedora_services, fedora_web_ui, fedora_tests_run = checks(FEDORA)
 
     @task(sandbox=ARM)
     def arm_rebooted():

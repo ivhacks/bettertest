@@ -176,16 +176,6 @@ class Stage:
     parallel: bool = False
 
 
-def _tasks(stage: type[Stage]) -> list[tuple[str, Any]]:
-    """The tasks of `stage`, as (name, function). Any because @task gives the functions
-    attributes of its own."""
-    return [
-        (name, obj.__func__)
-        for name, obj in stage.__dict__.items()
-        if isinstance(obj, staticmethod) and hasattr(obj.__func__, "bettertest_task")
-    ]
-
-
 def _sandbox_json(
     owner: "type[Stage] | Sandbox", labels: list[str], parallel: bool
 ) -> dict:
@@ -220,22 +210,17 @@ def _label_values(owner: str, labels: Sequence[Labels]) -> list[str]:
     return values
 
 
-def _sandbox_names(pipedef: dict[str, Any]) -> dict[int, str]:
-    """The name of each Sandbox the pipedef declares, by id: the name it is assigned to."""
-    names: dict[int, str] = {}
-    for name, value in pipedef.items():
-        if isinstance(value, Sandbox):
-            if id(value) in names:
-                raise ValueError(
-                    f"Sandbox {names[id(value)]} is also called {name}: give it one name"
-                )
-            names[id(value)] = name
-    return names
-
-
 def dump_json(pipedef: dict[str, Any]) -> str:
     """The pipeline the pipedef (its module's namespace) defines, as JSON for the boss."""
-    sandbox_names = _sandbox_names(pipedef)
+    # The name of each Sandbox the pipedef declares, by id: the name it is assigned to.
+    sandbox_names: dict[int, str] = {}
+    for name, value in pipedef.items():
+        if isinstance(value, Sandbox):
+            if id(value) in sandbox_names:
+                raise ValueError(
+                    f"Sandbox {sandbox_names[id(value)]} is also called {name}: give it one name"
+                )
+            sandbox_names[id(value)] = name
     used: dict[str, dict] = {}
     declared = Labels.__subclasses__()
     if len(declared) > 1:
@@ -281,8 +266,12 @@ def dump_json(pipedef: dict[str, Any]) -> str:
         sandbox = _sandbox_json(stage, stage_labels, stage.parallel) if shared else None
 
         tasks = []
-        for task_name, fn in _tasks(stage):
-            own = fn.bettertest_task
+        for task_name, obj in stage.__dict__.items():
+            if not isinstance(obj, staticmethod):
+                continue
+            own = getattr(obj.__func__, "bettertest_task", None)
+            if own is None:
+                continue
             spanning = own["sandbox"]
             if shared and any(
                 v not in (None, ()) for k, v in own.items() if k != "timeout"
@@ -429,7 +418,7 @@ def reboot() -> None:
     if sandbox["kind"] != "vm":
         raise RuntimeError("reboot() needs the task to run in a vm")
     print("$ reboot", flush=True)
-    import urllib.error  # see _get
+    import urllib.error  # see _fetch
     import urllib.request
 
     request = urllib.request.Request(sandbox["reboot"], method="POST")
@@ -484,7 +473,7 @@ def get_artifact_this_run(task: Callable[[], None], *, name: str) -> Path:
     stage, _, task_name = qualname.rpartition(".")
     files = _task_files(f"Can't get artifact {name} of {qualname}")
     url = f"{files['boss']}/api/run/{files['run']}/artifact"
-    return _fetch(url, ["this-run", stage, task_name, name], None)
+    return _fetch(files, url, ["this-run", stage, task_name, name], None)
 
 
 def get_artifact(*, pipeline: str, stage: str, task: str, name: str, run: str) -> Path:
@@ -496,6 +485,7 @@ def get_artifact(*, pipeline: str, stage: str, task: str, name: str, run: str) -
     files = _task_files(f"Can't get artifact {name} of {pipeline} {stage}.{task}")
     url = f"{files['boss']}/api/pipeline/{urllib.parse.quote(pipeline)}/run/{run}/artifact"
     return _fetch(
+        files,
         url,
         [pipeline, run, stage, task, name],
         f"{name} of {pipeline} {stage}.{task}",
@@ -513,18 +503,29 @@ def _task_files(cant: str) -> dict:
     return _files
 
 
-def _get(url: str):
-    """GETs `url` from the boss. Over HTTPS its certificate is for a name DNS may not know, so this
-    connects to the address the boss called the worker from and checks the certificate against the
-    name in the url, with the machine's trust store."""
+def _fetch(files: dict, url: str, parts: list[str], announce: str | None) -> Path:
+    """Downloads `url` + /stage/task/name from the boss (`files` says where it is) into this task's
+    inputs, once. `parts` name the copy; `announce` says what it is, to log which run it came from.
+    """
+    for part in parts:
+        if not _ARTIFACT_NAME.fullmatch(part):
+            raise ValueError(
+                f"{part!r} is not a pipeline, run, stage, task or artifact name"
+            )
+    path = Path(files["dir"], "inputs", ".".join(parts))
+    if path.is_file():
+        return path
     # Here, not at the top: most tasks never get here, and importing these takes 25 ms.
     import http.client
     import socket
     import ssl
 
-    files = _files or {}
+    stage, task, name = parts[-3:]
+    parsed = urllib.parse.urlsplit(f"{url}/{stage}/{task}/{name}")
+    # Over HTTPS the boss's certificate is for a name DNS may not know, so this connects to the
+    # address the boss called the worker from and checks the certificate against the name in the
+    # url, with the machine's trust store.
     address = files.get("boss_address")
-    parsed = urllib.parse.urlsplit(url)
     if parsed.scheme == "https" and address:
         host, _, port = address.rpartition(":")
         context = ssl.create_default_context()
@@ -542,22 +543,7 @@ def _get(url: str):
     token = files.get("boss_token")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     connection.request("GET", parsed.path, headers=headers)
-    return connection.getresponse()
-
-
-def _fetch(url: str, parts: list[str], announce: str | None) -> Path:
-    """Downloads `url` + /stage/task/name into this task's inputs, once. `parts` name the copy;
-    `announce` says what it is, to log which run it came from."""
-    for part in parts:
-        if not _ARTIFACT_NAME.fullmatch(part):
-            raise ValueError(
-                f"{part!r} is not a pipeline, run, stage, task or artifact name"
-            )
-    path = Path(_files["dir"] if _files else "", "inputs", ".".join(parts))
-    if path.is_file():
-        return path
-    stage, task, name = parts[-3:]
-    response = _get(f"{url}/{stage}/{task}/{name}")
+    response = connection.getresponse()
     if response.status != 200:
         # The boss says why it has no such file. Its message is the whole story.
         raise LookupError(response.read().decode())

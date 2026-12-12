@@ -1040,7 +1040,16 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     let url = worker_hanging_once(2, calls.clone()).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).expect("run");
+    let run = begin_run(
+        &boss,
+        "app",
+        source,
+        pipeline,
+        None,
+        BTreeMap::new(),
+        &HeaderMap::new(),
+    )
+    .expect("run");
     // Second.twice is running when the worker says it is stopping.
     let running = async {
         loop {
@@ -1888,7 +1897,16 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
     let url = worker_hanging_once(1, calls.clone()).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        source,
+        pipeline,
+        None,
+        BTreeMap::new(),
+        &HeaderMap::new(),
+    )
+    .unwrap();
     let once = run.stages[0].tasks[0].id;
     let running = async {
         loop {
@@ -1989,7 +2007,16 @@ async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
     // The boss knows the worker by its url without the slash, as enrolling it leaves it.
     *lock(&boss.workers) = workers(&[(&url, &["x86"], 0, 1)]);
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        source,
+        pipeline,
+        None,
+        BTreeMap::new(),
+        &HeaderMap::new(),
+    )
+    .unwrap();
     assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
     let kept = boss.db().run(run.id).unwrap().unwrap();
     for stage in &kept.stages {

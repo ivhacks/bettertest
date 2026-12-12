@@ -196,15 +196,34 @@ fn retention_takes_a_hundred_tasks_at_a_time() {
         name: "app.deb".into(),
         size: 3,
     };
+    let line = LogLine {
+        stream: LogStream::Stdout,
+        line: "hello".into(),
+    };
     for task in &run.stages[0].tasks {
         db.start_task(task.id, "http://worker:7358", START).unwrap();
+        db.append_log(task.id, std::slice::from_ref(&line)).unwrap();
         db.add_artifact(task.id, &artifact).unwrap();
         db.set_task_state(task.id, TaskState::Pass, START).unwrap();
     }
     let now = START + DAY;
     assert_eq!(db.expiring_artifacts(now).unwrap().len(), 100);
+    // Exactly the tasks a batch marks deleted lose their lines: no more, no fewer.
+    let lost = |db: &Db| {
+        let tasks = run.stages[0].tasks.iter();
+        let both = |t: &&TaskRun| {
+            db.log(t.id).unwrap().is_empty() && db.deleted(t.id).unwrap().0 == Some(now)
+        };
+        let marked = tasks
+            .clone()
+            .filter(|t| db.deleted(t.id).unwrap().0.is_some())
+            .count();
+        (marked, tasks.filter(both).count())
+    };
     assert_eq!(db.expire_logs(now, now).unwrap(), 100);
+    assert_eq!(lost(&db), (100, 100));
     assert_eq!(db.expire_logs(now, now).unwrap(), 1);
+    assert_eq!(lost(&db), (101, 101));
 }
 
 #[test]
