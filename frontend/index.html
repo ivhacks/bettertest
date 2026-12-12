@@ -53,7 +53,7 @@
       var path = parts.join("/"), name = null;
       if (!parts.length) {
         var link = document.querySelector('link[rel="canonical"]');
-        var href = link ? link.getAttribute("href") || "" : "";
+        var href = link?.getAttribute("href") || "";
         var match = href.match(/\/pipeline\/([^/?#]+)/);
         name = match ? decode(match[1]) : "";
       } else if (parts[0] === "pipeline" && parts.length === 2) name = decode(parts[1]);

@@ -310,9 +310,8 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     for stage in &pipeline.stages {
         let packed = columns.get(at).is_some_and(|width| *width < line);
         dense.push(packed);
-        let end = (at + stage.tasks.len()).min(labels.len());
-        let names = labels.get(at..end).unwrap_or_default();
-        shown.extend(names.iter().map(|&label| if packed { 0.0 } else { label }));
+        let names = labels.iter().skip(at).take(stage.tasks.len());
+        shown.extend(names.map(|&label| if packed { 0.0 } else { label }));
         at += stage.tasks.len();
     }
     let stage_columns = sizes(".grid th.stage", |e| e.get_bounding_client_rect().width());

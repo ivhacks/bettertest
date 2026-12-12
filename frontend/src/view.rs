@@ -131,10 +131,8 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     let mut columns = String::from("max-content");
     for stage in &pipeline.stages {
         let each = (stage.tasks.len() as f64).sqrt() / stage.tasks.len() as f64;
-        for _ in &stage.tasks {
-            // minmax(0, …): the weights alone size the columns, never the names in them.
-            columns.push_str(&format!(" minmax(0, {each:.4}fr)"));
-        }
+        // minmax(0, …): the weights alone size the columns, never the names in them.
+        columns.push_str(&format!(" minmax(0, {each:.4}fr)").repeat(stage.tasks.len()));
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
@@ -414,7 +412,7 @@ pub fn views(views: &[View], figure: impl Fn(&serde_json::Value) -> Html) -> Htm
         return html! {};
     }
     let shown = |view: &View| match (&view.error, &view.figure, &view.page) {
-        (Some(error), _, _) => html! { <pre class="notice">{ error }</pre> },
+        (Some(_), _, _) => notice(&view.error),
         (None, Some(drawn), _) => figure(drawn),
         (None, None, Some(page)) => {
             html! { <iframe src={page.clone()} sandbox="allow-scripts" title={view.name.clone()}></iframe> }

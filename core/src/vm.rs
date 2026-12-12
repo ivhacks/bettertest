@@ -431,8 +431,7 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     // Debian's grub.cfg and Fedora's grub2 one. The edit is on a raw copy; the cached qcow is
     // replaced only after e2fsck accepts it, so a crash mid-edit leaves the previous image.
     let Some((cfg_path, grub)) = find_grub(&spec)? else {
-        write_marker(&marker)?;
-        return Ok(());
+        return write_marker(&marker);
     };
     // Always write a new inode. An image whose text is already right can still have grub.cfg
     // pointing at a deleted inode, and skipping the write would stamp that image as done.

@@ -142,7 +142,7 @@ impl Https {
 
 fn main() -> ExitCode {
     let ended = block_on(run(Args::parse().command)).map_err(Box::from);
-    ended.and_then(|ended| ended).unwrap_or_else(|e| {
+    ended.flatten().unwrap_or_else(|e| {
         eprintln!("error: {e}");
         ExitCode::FAILURE
     })

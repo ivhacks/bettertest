@@ -167,13 +167,13 @@ pub(super) async fn login(
 ) -> Result<Response, Failure> {
     let found = boss.db().password(&login.name).map_err(internal)?;
     // The same answer for an unknown name as for a wrong password, so it says nothing about who exists.
-    let refused = unauthorized("that name and password do not match");
-    let (user, stored) = found.ok_or_else(|| refused.clone())?;
+    let refused = || unauthorized("that name and password do not match");
+    let (user, stored) = found.ok_or_else(refused)?;
     // Argon2 takes a moment of CPU and memory on purpose: off the async threads.
     let checks =
         tokio::task::spawn_blocking(move || auth::check_password(&login.password, &stored));
     if !checks.await.map_err(internal)? {
-        return Err(refused);
+        return Err(refused());
     }
     start_session(&boss, user)
 }

@@ -519,8 +519,7 @@ fn download_arch(query: Option<&str>) -> Result<&'static str, &'static str> {
 /// `https://host:port` from the request, or nothing. The string is written into a shell script, so
 /// it may only be a host and a port.
 fn public_origin(https: bool, host: &str) -> Option<String> {
-    let ok = !host.is_empty()
-        && host.len() <= 253
+    let ok = host.len() <= 253
         && host.chars().any(|c| c.is_ascii_alphanumeric())
         && host
             .chars()

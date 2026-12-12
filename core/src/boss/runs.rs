@@ -118,13 +118,31 @@ pub(super) async fn pipelines_events(
     let mut parsed = vec![];
     for name in &pipelines {
         // One the boss cannot read shows why in place of its grid, as a broken pipedef does.
-        let pipeline = shown_and_enrolled(&boss, name).await;
-        parsed.push((name.clone(), pipeline.unwrap_or_else(|(_, why)| Err(why))));
+        let pipeline = shown_pipeline(&boss, name)
+            .await
+            .unwrap_or_else(|(_, why)| Err(why));
+        // Showing it enrolls the workers it names.
+        if let Ok(pipeline) = &pipeline {
+            for url in pipeline.workers() {
+                boss.enroll(url);
+            }
+        }
+        parsed.push((name.clone(), pipeline.map(Arc::new)));
     }
     parsed.sort_by_key(|(name, _)| Some(name) != first.first.as_ref());
+    // What each pipeline's page starts from: its pipedef as shown, and its newest runs.
     let snapshot = move |db: &Db| {
         (parsed.iter())
-            .map(|(name, pipeline)| pipeline_snapshot(db, name, &pipelines, pipeline))
+            .map(|(name, pipeline)| {
+                Ok(PipelineSnapshot {
+                    name: name.clone(),
+                    pipelines: pipelines.clone(),
+                    pipeline: pipeline.clone(),
+                    runs: (db.runs(name, RECENT_RUNS as i64)?.into_iter())
+                        .map(Arc::new)
+                        .collect(),
+                })
+            })
             .collect()
     };
     live(boss, &headers, snapshot, |_, event| event.run().is_some())
@@ -133,39 +151,6 @@ pub(super) async fn pipelines_events(
 #[derive(Deserialize)]
 pub(super) struct First {
     pub(super) first: Option<String>,
-}
-
-/// Pipeline `name` as its page shows it. Showing it enrolls the workers it names.
-async fn shown_and_enrolled(
-    boss: &Shared,
-    name: &str,
-) -> Result<Result<Arc<Pipeline>, String>, Failure> {
-    let pipeline = shown_pipeline(boss, name).await?;
-    if let Ok(pipeline) = &pipeline {
-        for url in pipeline.workers() {
-            boss.enroll(url);
-        }
-    }
-    Ok(pipeline.map(Arc::new))
-}
-
-/// What pipeline `name`'s page starts from: its pipedef as shown, and its newest runs.
-fn pipeline_snapshot(
-    db: &Db,
-    name: &str,
-    pipelines: &[String],
-    pipeline: &Result<Arc<Pipeline>, String>,
-) -> rusqlite::Result<PipelineSnapshot> {
-    Ok(PipelineSnapshot {
-        name: name.to_string(),
-        pipelines: pipelines.to_vec(),
-        pipeline: pipeline.clone(),
-        runs: db
-            .runs(name, RECENT_RUNS as i64)?
-            .into_iter()
-            .map(Arc::new)
-            .collect(),
-    })
 }
 
 /// Starts a run of `name`. A pipeline in a repo runs at the newest commit of the default branch.
