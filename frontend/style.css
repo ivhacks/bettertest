@@ -454,7 +454,7 @@ header :is(.commit, .worker, .runtime) {
     font: 13px/1 var(--mono);
 }
 
-/* Only what needs attention is a badge: a failure, or a task still running. */
+/* Only what needs attention is a badge: a failure. */
 .state {
     padding: 0 6px;
 }
@@ -464,11 +464,6 @@ header :is(.commit, .worker, .runtime) {
 .state.errored {
     background: var(--fail);
     color: #ffffff;
-}
-
-.state.running {
-    background: var(--running);
-    color: #000000;
 }
 
 .note,
@@ -826,12 +821,16 @@ select {
         order: 1;
     }
 
-    /* Too narrow to tell a stage's tasks apart: one cell stands for them all (`most` in view.rs),
-       each stage as wide as the next, names small enough that five lie flat at 390px. */
+    /* One cell stands for a stage's tasks (`most` in view.rs). Stages share the width, 2px apart,
+       a finger each at least (a pixel spare, so all fit one line where they can, five at 320px);
+       the rest wrap onto more lines under the run's id, their names alike. */
     .grid {
-        position: relative;
-        grid-template-columns: max-content repeat(var(--stages), minmax(0, 1fr)) !important;
+        grid-template-columns: 56px repeat(auto-fill, minmax(max(46px, (100% - 57px) / var(--stages)), 1fr)) !important;
         font-size: 17px;
+    }
+
+    .grid .run {
+        grid-area: auto / 1 / span var(--stages);
     }
 
     .grid :is(thead tr + tr, .cell:not(.most)) {
@@ -839,32 +838,12 @@ select {
     }
 
     .grid .most {
-        padding-left: min(10px, 10%) !important;
+        padding-left: 2px !important;
     }
 
     .grid .stage {
         --tasks: 1 !important;
-    }
-
-    /* Cells too narrow to aim at give their taps to the row, which opens its run; a failed one
-       keeps its own (below). A column 44px across, less the gap's tenth of it, is wide enough. */
-    .grid .cell {
-        pointer-events: none;
-        container-type: inline-size;
-    }
-
-    .grid .cell a {
-        @container (width >= 39.6px) {
-            pointer-events: auto;
-        }
-    }
-
-    .grid .run a::after {
-        content: "";
-        position: absolute;
-        left: 0;
-        right: 0;
-        height: 44px;
+        margin-left: 2px;
     }
 }
 
