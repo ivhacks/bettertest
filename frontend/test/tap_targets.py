@@ -5,9 +5,9 @@ Hit area is what the browser hit-tests, not the element's box: how many whole pi
 down, in one unbroken run through the target, a tap lands on it. So padding and pseudo-elements
 count, and a neighbour drawn over it does not. A grid cell's column can be a few pixels wide on a
 phone (there is no room for more tasks across it without scrolling sideways), so there a row takes
-the taps and opens its run (run_page.py checks that), and of the cells only a failed one is a
-target: 44px tall and 44px across, over its neighbours. A cell's color fills at least 32px of the
-row's height.
+the taps and opens its run, and of the narrow cells only a failed one is a target: 44px tall and
+44px across, over its neighbours. A cell in a column 44px or wider is a target of its own (the 12/11
+QA found them links only 32px tall), and every cell's link stands the row's full 44px.
 
 The boss is shell.py's stand-in, with pipeline_page.py's pipeline of 41 stages beside shell.py's
 one-task pipelines, a worker up and one down, and a user with a certificate and a passkey. Like shell.py, it runs in Playwright's image (see shell_nav.rs).
@@ -31,8 +31,6 @@ USER = {
     "certs": [{"id": 7, "label": "alice-1", "expires": "2028-12-07"}],
     "keys": [{"id": 8, "label": "YubiKey 5"}],
 }
-# How tall a grid cell's color stands on a phone: readable, and plainly the thing to tap.
-COLOR = 32
 
 # For each visible target: its hit area, and how wide its grid column is (null outside the grid).
 HIT_AREAS = """(finger) => {
@@ -42,8 +40,8 @@ HIT_AREAS = """(finger) => {
         const shown = target.getBoundingClientRect();
         if (!shown.width || !shown.height || getComputedStyle(target).visibility === 'hidden') continue;
         const cell = target.closest('.grid td');
-        // The row takes the taps of every other cell.
-        if (cell && !cell.matches('.fail')) continue;
+        // The row takes the taps of a cell too narrow to aim at.
+        if (cell && getComputedStyle(target).pointerEvents === 'none') continue;
         let box = (cell || target).getBoundingClientRect();
         // main scrolls under the header and above the tabs.
         const view = target.closest('main')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight};
@@ -157,18 +155,21 @@ def grid_cells_stand_tall(browsers, base):
             page = context.new_page()
             for path in ["/pipeline/app", "/pipeline/many_stages"]:
                 pipeline_page.settle(page, base + path, ".grid tbody td")
-                # The cells shown: on a phone one stands for each stage.
-                heights = page.evaluate(
+                # The cells shown, one for each stage: how tall each link stands, and its color.
+                cells = page.evaluate(
                     "() => [...document.querySelectorAll('.grid tbody .cell a')]"
                     ".filter(a => a.getClientRects().length)"
-                    ".map(a => a.getBoundingClientRect().height)"
+                    # clientHeight leaves out the borders, the page's color, above and below.
+                    ".map(a => [a.getBoundingClientRect().height, a.clientHeight])"
                 )
-                if not heights:
+                if not cells:
                     failures.append(f"{name} {width}px {path}: no cells")
-                elif min(heights) < COLOR:
-                    failures.append(
-                        f"{name} {width}px {path}: a cell's color is {min(heights)}px tall, under {COLOR}px"
-                    )
+                for link, color in cells:
+                    if link < FINGER or color < 32:
+                        failures.append(
+                            f"{name} {width}px {path}: a cell's link is {link}px tall, its color {color}px"
+                        )
+                        break
             context.close()
     assert not failures, "\n".join(failures)
 

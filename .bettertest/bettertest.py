@@ -25,10 +25,9 @@ That grub.cfg is written as a new file. A hard link debugfs does not count leave
 deleted inode, and the guest's journal takes it, so the next boot stops at the GRUB prompt.
 """
 
-import os
 import re
 import subprocess
-import tempfile
+from pathlib import Path
 
 import bettertest
 from bettertest import (
@@ -98,12 +97,10 @@ def build_binary(arch: str) -> str:
 
 
 def made_here(text: str, name: str = "made.txt") -> None:
-    """Publishes `name`, saying where it was made, from wherever the task runs."""
-    with tempfile.TemporaryDirectory() as scratch:
-        path = os.path.join(scratch, name)
-        with open(path, "w") as f:
-            f.write(text)
-        artifact(path, name=name)
+    """Publishes `name`, saying where it was made, from the task's own checkout, which the worker
+    deletes once the task is over."""
+    Path(name).write_text(text)
+    artifact(name, name=name)
 
 
 def docker_build(tag: str, file: str, context: str) -> None:
@@ -214,11 +211,8 @@ class Install(Stage):
     @task(sandbox=ARM)
     def arm():
         # Both ways: a file from the worker in, and one from the vm out, as an artifact.
-        with tempfile.TemporaryDirectory() as scratch:
-            path = os.path.join(scratch, "there.txt")
-            with open(path, "w") as f:
-                f.write("from the worker\n")
-            copy(path, "/tmp/there.txt")
+        Path("there.txt").write_text("from the worker\n")
+        copy("there.txt", "/tmp/there.txt")
         run(
             "test \"$(cat /tmp/there.txt)\" = 'from the worker' && echo 'from arm' > /tmp/back.txt"
         )
@@ -513,44 +507,30 @@ def page_timings(mode: str) -> None:
         raise SystemExit(f"over the limit: {', '.join(over)}")
 
 
-# The views: each page timing as a bar, its limit as an orange line across it.
+# The views: each page timing as a bar, green within its limit and red over it. Each timing has a
+# limit of its own, so a line per bar read as noise (the 12/11 QA); hovering a bar names its limit.
 
 
 def timing_chart(shown) -> dict:
-    timings = [
-        (what, int(ms), int(limit)) for what, ms, limit in TIMING.findall(log(shown))
-    ]
+    timings = TIMING.findall(log(shown))
     bar = {
         "type": "bar",
         "x": [what for what, _, _ in timings],
         "y": [ms for _, ms, _ in timings],
-        "text": [f"{ms} ms" for _, ms, _ in timings],
+        "customdata": [limit for _, _, limit in timings],
+        "texttemplate": "%{y}",
         "textposition": "outside",
         "marker": {
             "color": [
-                "#2ea44f" if ms <= limit else "#e5484d" for _, ms, limit in timings
+                "#2ea44f" if int(ms) <= int(limit) else "#e5484d"
+                for _, ms, limit in timings
             ]
         },
-        "hovertemplate": "%{x}: %{y} ms<extra></extra>",
+        "hovertemplate": "%{x}: %{y}, limit %{customdata} ms<extra></extra>",
     }
-    # A bar is 0.8 of its category wide, centred on the category's index.
-    limits = [
-        {
-            "type": "line",
-            "x0": i - 0.4,
-            "x1": i + 0.4,
-            "y0": limit,
-            "y1": limit,
-            "line": {"color": "#ff6e00", "width": 3},
-        }
-        for i, (_, _, limit) in enumerate(timings)
-    ]
     return {
         "data": [bar],
-        "layout": {
-            "shapes": limits,
-            "yaxis": {"ticksuffix": " ms", "rangemode": "tozero"},
-        },
+        "layout": {"yaxis": {"ticksuffix": " ms", "rangemode": "tozero"}},
     }
 
 

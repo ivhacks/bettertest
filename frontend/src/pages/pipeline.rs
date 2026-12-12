@@ -216,7 +216,9 @@ impl Component for PipelinePage {
                         };
                         view::results(run, &self.cancel, view::views(&self.views, figure))
                     }
-                    None => view::not_recent(id),
+                    None => view::notice(&Some(format!(
+                        "run {id} is not one of the {RECENT_RUNS} newest"
+                    ))),
                 }
             }
             (Some(snapshot), None) => match &snapshot.pipeline {

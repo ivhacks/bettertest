@@ -70,15 +70,16 @@ pub struct Pipeline {
 // One execution of a pipeline. A run captures its own stage/task structure when it is created,
 // so history stays intact when the pipedef changes later.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Most in need of a look first: the grid and a run's results sort tasks by it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskState {
+    Fail,
+    Running,
     #[default]
     Pending,
-    Running,
-    Pass,
-    Fail,
     Skipped,
+    Pass,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -57,12 +57,6 @@ pub fn notice(text: &Option<String>) -> Html {
     html! { if let Some(text) = text { <pre class="notice">{ text }</pre> } }
 }
 
-/// In place of the results of run `id`, which the snapshot does not hold.
-pub fn not_recent(id: &str) -> Html {
-    let why = format!("run {id} is not one of the {RECENT_RUNS} newest");
-    notice(&Some(why))
-}
-
 /// One tab per pipeline along the bottom, like sheets in a spreadsheet.
 pub fn tabs(names: &[String], current: &str) -> Html {
     html! {
@@ -219,21 +213,11 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
                 .copied()
         };
         // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all,
-        // the task most in need of a look (see style.css).
-        let order = [
-            Some(Fail),
-            Some(Running),
-            Some(Pending),
-            Some(Skipped),
-            Some(Pass),
-            None,
-        ];
-        let rank = |task| order.iter().position(|s| *s == get(task).map(|t| t.state));
-        let pick = stage
-            .tasks
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, task)| rank(task));
+        // the task most in need of a look (see style.css), then one that has not run.
+        let pick = stage.tasks.iter().enumerate().min_by_key(|(_, task)| {
+            let state = get(task).map(|t| t.state);
+            (state.is_none(), state)
+        });
         for (t, task) in stage.tasks.iter().enumerate() {
             let first = if t == 0 { " first" } else { "" };
             let most = pick.filter(|(p, _)| *p == t).map_or("", |_| " most");
@@ -362,20 +346,21 @@ fn run_href(run: &Run) -> String {
 /// Cancel Run heads a running run's: the header has no room for it at 320px.
 pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
     let outcome = |task: &TaskRun| match (task.state, task.tests) {
-        (TaskState::Fail, Some(tests)) if tests.failed > 0 => "fail",
-        (TaskState::Fail, _) => "error",
+        (TaskState::Fail, Some(tests)) if tests.failed > 0 => "failed",
+        (TaskState::Fail, _) => "errored",
+        (TaskState::Pass, _) => "passed",
         (state, _) => state.as_str(),
     };
-    const OUTCOMES: [&str; 6] = ["fail", "error", "running", "pending", "skipped", "pass"];
-    let rank = |task: &TaskRun| OUTCOMES.iter().position(|o| *o == outcome(task));
     let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
     let mut tasks: Vec<(&str, &TaskRun)> = (run.stages.iter())
         .flat_map(|stage| stage.tasks.iter().map(|task| (stage.name.as_str(), task)))
         .collect();
-    tasks.sort_by_key(|(_, task)| (rank(task), std::cmp::Reverse(took(task))));
-    let totals = OUTCOMES.iter().filter_map(|o| {
-        let n = tasks.iter().filter(|(_, task)| outcome(task) == *o).count();
-        (n > 0).then(|| html! { <span class={classes!("state", *o)}>{ format!("{n} {o}") }</span> })
+    // Fails first, those that failed a test before those that errored, then the slowest first.
+    tasks.sort_by_key(|(_, t)| (t.state, outcome(t) == "errored", std::cmp::Reverse(took(t))));
+    let of = |o: &str| tasks.iter().filter(|(_, task)| outcome(task) == o).count();
+    // Passed tasks lead, as how far the run got; the rest say what needs a look.
+    let others = ["failed", "errored", "running", "pending", "skipped"].map(|o| {
+        html! { if of(o) > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", of(o)) }</span> } }
     });
     let tests = tasks.iter().filter_map(|(_, task)| task.tests);
     let (total, failed) = tests.fold((0, 0), |(t, f), tests| (t + tests.total, f + tests.failed));
@@ -397,11 +382,9 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
                 <div class="add">{ cancel_button(run, cancel) }</div>
             }
             <p class="totals">
-                { for totals }
-                // "0 tests" says nothing of tasks that run none.
-                if total > 0 {
-                    <span>{ format!("{} tests, {} failed", count(total), count(failed)) }</span>
-                }
+                { tally(of("passed") as u64, tasks.len() as u64, "task", "passed") }
+                { for others }
+                { tally(failed, total, "test", "failed") }
             </p>
             { views }
             <table class="results">
@@ -448,6 +431,12 @@ pub fn views(views: &[View], figure: impl Fn(&serde_json::Value) -> Html) -> Htm
             }) }
         </section>
     }
+}
+
+/// "2 of 6 tasks passed", "0 of 1 test failed". None at all shows nothing: "0 tests" says nothing.
+fn tally(part: u64, total: u64, noun: &str, verb: &str) -> Html {
+    let s = if total == 1 { "" } else { "s" };
+    html! { if total > 0 { <span>{ format!("{} of {} {noun}{s} {verb}", count(part), count(total)) }</span> } }
 }
 
 /// "1,031,284": a count, for people to read.
