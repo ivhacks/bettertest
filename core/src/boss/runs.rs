@@ -104,28 +104,15 @@ pub(super) async fn get_pipeline(
     pipeline.map(Json).map_err(unprocessable)
 }
 
-pub(super) async fn pipeline_events(
-    State(boss): State<Shared>,
-    headers: HeaderMap,
-    AxumPath(name): AxumPath<String>,
-) -> Result<Response, Failure> {
-    let pipeline = shown_and_enrolled(&boss, &name).await?;
-    let pipelines = boss.pipelines();
-    let snapshot = move |db: &Db| pipeline_snapshot(db, &name, &pipelines, &pipeline).map(Some);
-    let wanted = |snapshot: &PipelineSnapshot, event: &Event| {
-        event
-            .run()
-            .is_some_and(|(pipeline, _)| pipeline == snapshot.name)
-    };
-    live(boss, &headers, snapshot, wanted)
-}
-
 /// Every pipeline's snapshot, then the events of all their runs: what the pipeline page holds so a
 /// tab paints from memory. One stream for them all, because over HTTP/1.1 a browser opens at most
-/// six connections to the boss, and a stream per pipeline would take every one of them.
+/// six connections to the boss, and a stream per pipeline would take every one of them. Each
+/// snapshot is a message of its own, the one `first` names (the page's) before the others, so the
+/// page shows its grid without waiting for every other pipeline's.
 pub(super) async fn pipelines_events(
     State(boss): State<Shared>,
     headers: HeaderMap,
+    Query(first): Query<First>,
 ) -> Result<Response, Failure> {
     let pipelines = boss.pipelines();
     let mut parsed = vec![];
@@ -134,14 +121,18 @@ pub(super) async fn pipelines_events(
         let pipeline = shown_and_enrolled(&boss, name).await;
         parsed.push((name.clone(), pipeline.unwrap_or_else(|(_, why)| Err(why))));
     }
+    parsed.sort_by_key(|(name, _)| Some(name) != first.first.as_ref());
     let snapshot = move |db: &Db| {
-        parsed
-            .iter()
+        (parsed.iter())
             .map(|(name, pipeline)| pipeline_snapshot(db, name, &pipelines, pipeline))
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map(Some)
+            .collect()
     };
     live(boss, &headers, snapshot, |_, event| event.run().is_some())
+}
+
+#[derive(Deserialize)]
+pub(super) struct First {
+    pub(super) first: Option<String>,
 }
 
 /// Pipeline `name` as its page shows it. Showing it enrolls the workers it names.
@@ -1141,7 +1132,7 @@ pub(super) async fn run_events(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
     let id = parse_id(&id)?;
-    let snapshot = move |db: &Db| db.run(id);
+    let snapshot = move |db: &Db| db.run(id).map(Vec::from_iter);
     let wanted = |run: &Run, event: &Event| event.run().is_some_and(|(_, id)| id == run.id);
     live(boss, &headers, snapshot, wanted)
 }
@@ -1193,14 +1184,14 @@ pub(super) async fn task_events(
     let id = parse_id(&id)?;
     let snapshot = move |db: &Db| {
         let Some((run, stage, worker)) = db.task(id)? else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         let Some(run) = db.run(run)? else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         let mut tasks = run.stages.iter().flat_map(|s| &s.tasks);
         let Some(task) = tasks.find(|t| t.id == id).cloned() else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         // A task a restart carried over shows the log and artifacts of the run that ran it.
         let ran = task.carried_from.unwrap_or(id);
@@ -1209,7 +1200,7 @@ pub(super) async fn task_events(
         let lines = db.log(ran)?;
         let artifacts = db.artifacts(ran)?;
         let (log_deleted, artifacts_deleted) = db.deleted(ran)?;
-        Ok(Some(TaskSnapshot {
+        Ok(vec![TaskSnapshot {
             now: now(),
             run,
             carried_from,
@@ -1220,7 +1211,7 @@ pub(super) async fn task_events(
             worker,
             lines,
             artifacts,
-        }))
+        }])
     };
     let wanted = |snapshot: &TaskSnapshot, event: &Event| match event {
         Event::RunFinished { run, .. } => *run == snapshot.run.id,

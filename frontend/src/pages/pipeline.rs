@@ -1,12 +1,12 @@
 // The pipeline page: the run grid, newest run on top, with New Run and the pipeline tabs. With
 // ?run=<id>, what the tasks of that run came to instead of the grid, under the pipedef's views.
-// One page stays mounted across pipelines and holds them all, live: it opens on the one the
-// URL names, then loads every pipeline in one stream behind it, so a tab paints from memory. A grid
-// shows its header, is measured, then gets its rows, before the browser paints (not_browser_env).
+// One page stays mounted across pipelines and holds them all, live, from one stream: the one the
+// URL names comes first, then every other, so a tab paints from memory. A grid shows its header,
+// is measured, then gets its rows, before the browser paints (not_browser_env).
 
 use crate::{act, cancel_run, follow, load, top, view};
 use bettertest_shared::*;
-use gloo::{events::EventListener, utils::window};
+use gloo::{events::EventListener, timers::callback::Timeout, utils::window};
 use gloo_net::http::Request;
 use std::{collections::HashMap, sync::Arc};
 use wasm_bindgen::JsCast;
@@ -34,15 +34,15 @@ pub struct PipelinePage {
     run: Option<String>,
     _resize: EventListener,
     _fonts: EventListener,
-    // The stream of the pipeline the page opened on, until its snapshot is in.
-    first: Option<crate::Followed>,
-    // Every pipeline's, opened then.
+    // Every pipeline's stream.
     all: Option<crate::Followed>,
+    // Set for a second after live events are drawn, while later ones wait (see Redraw).
+    redraw: Option<Timeout>,
+    stale: bool,
 }
 
 pub enum PipelineMsg {
-    First(Live<PipelineSnapshot>),
-    All(Live<Vec<PipelineSnapshot>>),
+    All(Live<PipelineSnapshot>),
     Notice(String),
     // The run the views were drawn for, so a late reply cannot land on another.
     Views(String, Vec<view::View>),
@@ -50,6 +50,10 @@ pub enum PipelineMsg {
     // How the named pipeline's grid lays out, measured on screen or off.
     Measured(String, view::GridLayout),
     Resized,
+    // Draws the live events since the last time, if any. A run of SQLite's 1520 tasks has ten a
+    // second, and drawn one by one, each laying out the grid again, they kept the browser busy all
+    // the time and froze it for seconds.
+    Redraw,
 }
 
 impl Component for PipelinePage {
@@ -62,9 +66,6 @@ impl Component for PipelinePage {
         // Names are measured in the embedded font, which may arrive after the first render.
         let fonts_loaded = resized.clone();
         let fonts = gloo::utils::document().fonts();
-        let url = format!("/api/pipeline/{}/events", ctx.props().id);
-        let first = (ctx.props().shown)
-            .then(|| follow(link, &url, PipelineMsg::First, PipelineMsg::Notice));
         Self {
             pipelines: HashMap::new(),
             layouts: HashMap::new(),
@@ -77,8 +78,9 @@ impl Component for PipelinePage {
             run: ctx.props().run.clone(),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
-            first,
-            all: None,
+            all: ctx.props().shown.then(|| follow_all(ctx)),
+            redraw: None,
+            stale: false,
         }
     }
 
@@ -87,7 +89,6 @@ impl Component for PipelinePage {
         // it hold a stream (see WorkersPage).
         if ctx.props().shown != old.shown {
             self.measure = true;
-            self.first = None;
             self.all = ctx.props().shown.then(|| follow_all(ctx));
         }
         if ctx.props().id != old.id {
@@ -105,23 +106,11 @@ impl Component for PipelinePage {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            // Already in when `first` closed.
-            PipelineMsg::First(_) if self.first.is_none() => return false,
-            PipelineMsg::First(Live::Snapshot(snapshot)) => {
+            PipelineMsg::All(Live::Snapshot(snapshot)) => {
                 self.keep(snapshot);
-                // Then every pipeline's, in its place: a browser opens six connections to the boss
-                // for all its tabs, and pages holding two each while loading could starve.
-                self.first = None;
-                self.all = Some(follow_all(ctx));
                 self.settle(ctx);
             }
-            PipelineMsg::All(Live::Snapshot(snapshots)) => {
-                for snapshot in snapshots {
-                    self.keep(snapshot);
-                }
-                self.settle(ctx);
-            }
-            PipelineMsg::First(Live::Event(event)) | PipelineMsg::All(Live::Event(event)) => {
+            PipelineMsg::All(Live::Event(event)) => {
                 let Some((name, _)) = event.run() else {
                     return false;
                 };
@@ -137,7 +126,22 @@ impl Component for PipelinePage {
                 {
                     draw_views(ctx, Some(id));
                 }
-                return shown;
+                self.stale |= shown;
+                // The first change shows at once (a new run, a click of Cancel Run); the rest wait.
+                if shown && self.redraw.is_none() {
+                    return Component::update(self, ctx, PipelineMsg::Redraw);
+                }
+                return false;
+            }
+            PipelineMsg::Redraw => {
+                self.redraw = None;
+                if !std::mem::take(&mut self.stale) {
+                    return false;
+                }
+                let link = ctx.link().clone();
+                let redraw = move || link.send_message(PipelineMsg::Redraw);
+                self.redraw = Some(Timeout::new(REDRAW_MS, redraw));
+                return true;
             }
             PipelineMsg::Notice(text) => self.notice = Some(text),
             PipelineMsg::Views(run, views) => {
@@ -278,6 +282,9 @@ impl PipelinePage {
     }
 }
 
+/// How long live events wait to be drawn, together: a second's worth is one layout of the grid.
+const REDRAW_MS: u32 = 1000;
+
 /// How the grid in `root` lays its names out. Rotation leaves offset sizes alone, so these are the
 /// flat sizes whatever the angle.
 fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
@@ -318,13 +325,10 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     }
 }
 
+/// Every pipeline's stream, the page's first.
 fn follow_all(ctx: &Context<PipelinePage>) -> crate::Followed {
-    follow(
-        ctx.link(),
-        "/api/pipelines/events",
-        PipelineMsg::All,
-        PipelineMsg::Notice,
-    )
+    let url = format!("/api/pipelines/events?first={}", ctx.props().id);
+    follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice)
 }
 
 /// Has the boss draw the views of `run` for its results.

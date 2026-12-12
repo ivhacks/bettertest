@@ -12,7 +12,7 @@ use crate::{
 use axum::{
     Json, Router,
     body::Body,
-    extract::{ConnectInfo, Path as AxumPath, State},
+    extract::{ConnectInfo, Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
@@ -252,7 +252,6 @@ fn router(boss: Shared) -> Router {
         .route("/api/pipelines", get(get_pipelines))
         .route("/api/pipelines/events", get(pipelines_events))
         .route("/api/pipeline/{name}", get(get_pipeline))
-        .route("/api/pipeline/{name}/events", get(pipeline_events))
         .route("/api/start-run/{name}", post(start_run))
         .route("/api/push-hook", post(push_hook))
         .route("/api/cancel-run/{run}", post(cancel_run))
@@ -375,20 +374,21 @@ async fn put_settings(
     boss.sweep().map(Json).map_err(internal)
 }
 
-/// An SSE stream that starts with a snapshot, then sends every event `wanted` keeps. A client too
-/// slow to keep up gets a fresh snapshot rather than a gap. `snapshot` returning None means there
+/// An SSE stream that starts with a snapshot, then sends every event `wanted` keeps of any part of
+/// it. A client too slow to keep up gets a fresh snapshot rather than a gap. `snapshot` is in parts,
+/// each a message of its own, so a page can show the first before the rest arrive; none means there
 /// is no such thing to watch. Gzipped when the browser takes gzip (`headers`), which shrinks a big
 /// snapshot about tenfold: each message is flushed through on its own, so none waits for the next.
-fn live<S: Serialize + Send + 'static>(
+fn live<S: Serialize + Send + Sync + 'static>(
     boss: Shared,
     headers: &HeaderMap,
-    snapshot: impl Fn(&Db) -> rusqlite::Result<Option<S>> + Send + 'static,
+    snapshot: impl Fn(&Db) -> rusqlite::Result<Vec<S>> + Send + 'static,
     wanted: impl Fn(&S, &Event) -> bool + Send + 'static,
 ) -> Result<Response, Failure> {
-    let (current, mut events) = boss.subscribe(&snapshot).map_err(internal)?;
-    let Some(mut current) = current else {
+    let (mut current, mut events) = boss.subscribe(&snapshot).map_err(internal)?;
+    if current.is_empty() {
         return Err((StatusCode::NOT_FOUND, "not found".into()));
-    };
+    }
     let gzip = accepts_gzip(headers);
     // One gzip stream for the whole connection, at the fastest level: a snapshot is mostly ids
     // and repeated names, which compress anyway.
@@ -400,9 +400,10 @@ fn live<S: Serialize + Send + 'static>(
         let ping = sleep(PING);
         tokio::pin!(ping);
         loop {
-            let message = sse_message(&Live::Snapshot(&current));
-            if !send(&tx, &mut wire, &message).await {
-                return;
+            for part in &current {
+                if !send(&tx, &mut wire, &sse_message(&Live::Snapshot(part))).await {
+                    return;
+                }
             }
             loop {
                 let received = tokio::select! {
@@ -411,7 +412,7 @@ fn live<S: Serialize + Send + 'static>(
                     () = &mut ping => None,
                 };
                 let message = match received {
-                    Some(Ok(event)) if wanted(&current, &event) => {
+                    Some(Ok(event)) if current.iter().any(|part| wanted(part, &event)) => {
                         sse_message(&Live::<&S>::Event(event))
                     }
                     Some(Ok(_)) => continue,
@@ -429,8 +430,10 @@ fn live<S: Serialize + Send + 'static>(
             }
             let fresh = boss.subscribe(&snapshot);
             let fresh = fresh.inspect_err(|e| eprintln!("could not take a fresh snapshot: {e}"));
-            let Ok((Some(fresh), rx)) = fresh else { return };
-            (current, events) = (fresh, rx);
+            match fresh {
+                Ok((fresh, rx)) if !fresh.is_empty() => (current, events) = (fresh, rx),
+                _ => return,
+            }
         }
     });
 

@@ -39,7 +39,7 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
@@ -237,7 +237,7 @@ PIPELINES = {
     "docs": snapshot(pipeline_body("docs", "spell", OTHER)),
 }
 
-# Cleared while a test holds back the stream of every pipeline, the one the page loads the other
+# Cleared while a test holds back every pipeline but the page's own, which the page loads the other
 # tabs from, so a switch can be watched with the previous grid still up. Every other stream
 # answers at once.
 RELEASED = threading.Event()
@@ -322,12 +322,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(USERS)
             return
         if path == "/api/pipelines/events":
-            every = [json.loads(body)["Snapshot"] for body in PIPELINES.values()]
-            self._sse(snapshot(every))
-            return
-        if path.startswith("/api/pipeline/") and path.endswith("/events"):
-            name = path.split("/")[3]
-            self._sse(PIPELINES.get(name, PIPELINES["app"]))
+            # The page's own pipeline first, then every other, each a message, as the boss sends.
+            first = parse_qs(urlparse(self.path).query).get("first", [""])[0]
+            self._sse(*sorted(PIPELINES.values(), key=lambda body: body != PIPELINES.get(first)))
             return
         if path.startswith("/api/task/") and path.endswith("/events"):
             task = path.split("/")[3]
@@ -395,17 +392,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _sse(self, body):
-        # One snapshot, then silence the client can hold. A closed stream would reconnect.
+    def _sse(self, body, *more):
+        # A snapshot, then silence the client can hold. A closed stream would reconnect.
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
-        # The stream is open and the snapshot has not arrived yet: the page must keep showing
-        # what it had, which a test can only see if this wait is long enough to paint.
         path = urlparse(self.path).path
-        if path == "/api/pipelines/events":
-            RELEASED.wait()
         if path in SILENT:
             SILENT.discard(path)
             self.wfile.flush()
@@ -414,6 +407,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(b"event: message\ndata: " + body + b"\n\n")
             self.wfile.flush()
+            # The rest have not arrived yet: the page must keep showing what it had, which a test
+            # can only see if this wait is long enough to paint.
+            if more:
+                RELEASED.wait()
+            for body in more:
+                self.wfile.write(b"event: message\ndata: " + body + b"\n\n")
+                self.wfile.flush()
             while True:
                 threading.Event().wait(15)
                 self.wfile.write(b"event: ping\ndata: \n\n")
@@ -1217,7 +1217,7 @@ def test_six_tabs_load_at_once(browser, base):
             page = context.new_page()
             page.on(
                 "response",
-                lambda r, n=n: r.url.endswith("/api/pipelines/events") and streamed.add(n),
+                lambda r, n=n: urlparse(r.url).path == "/api/pipelines/events" and streamed.add(n),
             )
             pages.append(page)
         for page in pages:
@@ -1263,7 +1263,7 @@ def test_pages_left_let_go_of_their_streams(browser, base):
                     raise AssertionError(f"tab {n + 1}: {icon} stayed on Loading…") from None
         last = pages[4]
         streams = []
-        last.on("request", lambda r: r.url.endswith("/events") and streams.append(r.url))
+        last.on("request", lambda r: urlparse(r.url).path.endswith("/events") and streams.append(r.url))
         last.goto(base + "/workers")
         try:
             last.wait_for_selector(NO_WORKERS, timeout=10_000)
@@ -1274,7 +1274,7 @@ def test_pages_left_let_go_of_their_streams(browser, base):
             last.locator(f'header .links > [aria-label="{icon}"]:visible').click()
             last.wait_for_selector(ready, timeout=10_000)
         last.wait_for_timeout(300)
-        wanted = ["/api/workers/events", "/api/pipeline/app/events", "/api/pipelines/events", "/api/workers/events"]
+        wanted = ["/api/workers/events", "/api/pipelines/events", "/api/workers/events"]
         got = [urlparse(url).path for url in streams]
         assert got == wanted, f"the fifth tab followed {got}, not {wanted}"
     finally:
