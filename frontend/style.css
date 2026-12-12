@@ -58,7 +58,7 @@ body {
     flex-direction: column;
     background: var(--background);
     color: var(--text);
-    font: 400 18px/1.5 var(--font);
+    font: 18px/1.5 var(--font);
     font-stretch: 80%;
 }
 
@@ -451,7 +451,7 @@ main {
 
 header :is(.commit, .worker, .runtime) {
     color: var(--muted);
-    font: 400 13px/1 var(--mono);
+    font: 13px/1 var(--mono);
 }
 
 /* Only what needs attention is a badge: a failure, or a task still running. */
@@ -504,7 +504,7 @@ main.follow > * {
 
 .log {
     margin: 0;
-    font: 400 13px/1.6 var(--mono);
+    font: 13px/1.6 var(--mono);
     white-space: pre-wrap;
     word-break: break-all;
 }
@@ -610,7 +610,7 @@ input:focus {
 .workers .url {
     padding-left: 10px;
     border-left: 4px solid transparent;
-    font: 400 13px/1.5 var(--mono);
+    font: 13px/1.5 var(--mono);
 }
 
 .workers .down .url {
@@ -747,7 +747,7 @@ select {
     padding: 8px;
     white-space: pre-wrap;
     background: var(--background);
-    font: 400 12px/1.5 var(--mono);
+    font: 12px/1.5 var(--mono);
 }
 
 .users .cert {
@@ -897,6 +897,12 @@ select {
 
     .results td {
         vertical-align: middle;
+    }
+
+    /* Taps above and below its line land on it, over the neighbours; the lines stay put. */
+    .window a {
+        position: relative;
+        padding-block: 12px;
     }
 
     /* A grid row is 44px tall, 32 of it color; a cell's link stands all of it and takes taps

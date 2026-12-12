@@ -92,7 +92,6 @@ pub fn token_hash(token: &str) -> String {
     hex(&sha256(token.as_bytes()))
 }
 
-/// The session token in a Cookie header, if there is one.
 pub fn session_token(cookies: &str) -> Option<&str> {
     cookies.split(';').find_map(|pair| {
         let (name, value) = pair.trim().split_once('=')?;

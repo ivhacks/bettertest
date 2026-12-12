@@ -170,8 +170,8 @@ pub(super) async fn login(
     let refused = unauthorized("that name and password do not match");
     let (user, stored) = found.ok_or_else(|| refused.clone())?;
     // Argon2 takes a moment of CPU and memory on purpose: off the async threads.
-    let password = login.password;
-    let checks = tokio::task::spawn_blocking(move || auth::check_password(&password, &stored));
+    let checks =
+        tokio::task::spawn_blocking(move || auth::check_password(&login.password, &stored));
     if !checks.await.map_err(internal)? {
         return Err(refused);
     }
@@ -359,9 +359,9 @@ pub(super) async fn new_certificate(
         let why = "certificate login needs HTTPS: start the boss with --cert and --key";
         return Err(conflict(why));
     }
-    let owner = owner(&boss.db(), user.id, "certificates")?;
+    let owner = owner(&boss.db(), user.id, Few::Certificates)?;
     let label = next_label(&owner.name, owner.certs.iter().map(|c| &c.label));
-    let (name, made_label) = (owner.name.clone(), label.clone());
+    let (name, made_label) = (owner.name, label.clone());
     let made = tokio::task::spawn_blocking(move || tls::client_certificate(&name, &made_label));
     let made = made.await.map_err(internal)?.map_err(internal)?;
     boss.db()
@@ -422,7 +422,7 @@ pub(super) async fn new_passkey_options(
             return Err(unauthorized(why));
         }
     };
-    let owner = owner(&boss.db(), user, "passkeys")?;
+    let owner = owner(&boss.db(), user, Few::Passkeys)?;
     // An authenticator that already holds one of the user's passkeys says so instead of making
     // another. The db keeps each as webauthn-rs does.
     let mut exclude = vec![];
@@ -450,15 +450,20 @@ pub(super) async fn new_passkey_options(
     })))
 }
 
-/// User `id`, with every way they log in, who has room for another of `what`: "certificates" or
-/// "passkeys". Never logged out, whom no credential is for.
-fn owner(db: &Db, id: i64, what: &str) -> Result<User, Failure> {
+enum Few {
+    Certificates,
+    Passkeys,
+}
+
+/// User `id`, with every way they log in, who has room for another of `what`. Never logged out,
+/// whom no credential is for.
+fn owner(db: &Db, id: i64, what: Few) -> Result<User, Failure> {
     let users = db.users().map_err(internal)?;
     let user = users.into_iter().find(|u| u.id == id && id != 0);
     let user = user.ok_or_else(|| not_found(format!("user {id}")))?;
-    let (have, most) = match what {
-        "certificates" => (user.certs.len(), MOST_CERTIFICATES),
-        _ => (user.keys.len(), MOST_PASSKEYS),
+    let (have, most, what) = match what {
+        Few::Certificates => (user.certs.len(), MOST_CERTIFICATES, "certificates"),
+        Few::Passkeys => (user.keys.len(), MOST_PASSKEYS, "passkeys"),
     };
     if have >= most {
         let name = &user.name;
@@ -493,7 +498,7 @@ pub(super) async fn new_passkey(
     let credential = auth::hex(made.cred_id());
     let record = serde_json::to_value(&made).map_err(internal)?;
     let db = boss.db();
-    let owner = owner(&db, user, "passkeys")?;
+    let owner = owner(&db, user, Few::Passkeys)?;
     if db.passkey(&credential).map_err(internal)?.is_some() {
         return Err(conflict("that passkey is added already"));
     }
