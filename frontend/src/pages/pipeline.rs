@@ -297,7 +297,7 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
             .map(|e| size(&e))
             .collect()
     };
-    // From `from` across each column to the grid's right edge.
+    // From `from` across each column to the grid's right edge, where a phone's lines of stages end.
     let edge = (root.query_selector(".grid").ok().flatten())
         .map_or(0.0, |g| g.get_bounding_client_rect().right());
     let rooms = |selector, from: f64| {

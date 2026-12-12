@@ -169,14 +169,15 @@ SIDEWAYS = """() => {
         const angle = Math.atan2(-b, a);
         const start = stage.getBoundingClientRect().left + line * Math.sin(angle);
         // Parallel neighbours are apart when they are a line apart across, or one ends before the next
-        // starts along them.
-        if (before) {
+        // starts along them. A phone's names wrapped onto another line have no neighbour before them.
+        const top = stage.parentElement.getBoundingClientRect().top;
+        if (before && Math.abs(top - before.top) < 1) {
             const apart = start - before.start;
             if (apart * Math.sin(angle) < line - 0.5 && apart * Math.cos(angle) < before.width - 0.5) {
                 problems.push(`stage ${stage.textContent} overlaps ${before.name}`);
             }
         }
-        before = {start, width, name: stage.textContent};
+        before = {start, width, top, name: stage.textContent};
     }
     return problems;
 }"""
@@ -462,16 +463,57 @@ def nothing_scrolls_sideways(browser, base):
 EDGE_STAGES = ["Build", "Test", "Lint", "Pack", "Publish_" + "every_package_" * 5, "Ship"]
 
 
-def edge_names():
+def edge_names(name="edge_names", stages=EDGE_STAGES):
     task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None}
     return {
-        "name": "edge_names",
-        "pipelines": ["many_stages", "big_ish", "edge_names"],
+        "name": name,
+        "pipelines": ["many_stages", "big_ish", name],
         "pipeline": {"Ok": {"stages": [{"name": n, "sandbox": None, "tasks": [{"name": "t", **task}]}
-                                       for n in EDGE_STAGES], "sandboxes": {}}},
+                                       for n in stages], "sandboxes": {}}},
         "runs": [],
     }
+
+
+# Pipelines yet to run with more stages than a phone fits on one line (11 at 320px, 14 at 390px,
+# where one line of them left each a column too narrow to name), so their names wrap.
+WRAPPED = [11, 14, STAGES]
+
+# Each stage name's outline as drawn, tilted: the corners of its box before the transform, moved
+# by it about its origin. Every name shown, inside the page, and no two crossing (by more than a
+# hair: separating axes).
+NAMES_CLEAR = """() => {
+    const problems = [];
+    const quads = [...document.querySelectorAll('.grid th.stage span')].map(s => {
+        const style = getComputedStyle(s);
+        if (s.getClientRects().length === 0 || style.visibility !== 'visible') problems.push(`${s.textContent} hidden`);
+        const m = new DOMMatrix(style.transform === 'none' ? undefined : style.transform);
+        const [ox, oy] = style.transformOrigin.split(' ').map(parseFloat);
+        const saved = s.style.transform;
+        s.style.transform = 'none';
+        const r = s.getBoundingClientRect();
+        s.style.transform = saved;
+        const at = (x, y) => {
+            const p = m.transformPoint(new DOMPoint(x - r.left - ox, y - r.top - oy));
+            return [p.x + r.left + ox, p.y + r.top + oy];
+        };
+        const quad = [at(r.left, r.top), at(r.right, r.top), at(r.right, r.bottom), at(r.left, r.bottom)];
+        if (quad.some(([x]) => x < -0.5 || x > innerWidth + 0.5)) problems.push(`${s.textContent} past the page`);
+        return [s.textContent, quad];
+    });
+    const crosses = (a, b) => [a, b].every(q => q.every((p, i) => {
+        const n = q[(i + 1) % 4];
+        const axis = [p[1] - n[1], n[0] - p[0]];
+        const span = quad => quad.map(([x, y]) => x * axis[0] + y * axis[1]);
+        const [sa, sb] = [span(a), span(b)];
+        const len = Math.hypot(...axis);
+        return Math.min(Math.max(...sa), Math.max(...sb)) - Math.max(Math.min(...sa), Math.min(...sb)) > 0.5 * len;
+    }));
+    quads.forEach(([na, a], i) => quads.slice(i + 1).forEach(([nb, b]) => {
+        if (crosses(a, b)) problems.push(`${na} crosses ${nb}`);
+    }));
+    return problems;
+}"""
 
 
 # The angle the stage names lie at, and the one label_layout gives them: the steepest of the
@@ -499,8 +541,12 @@ TILT = """() => {
 }"""
 
 
-def names_wait_for_runs_and_stay_inside(browser, base):
+def names_wait_for_runs_and_stay_inside(browser, webkit, base):
     shell.PIPELINES["edge_names"] = shell.snapshot(edge_names())
+    for n in WRAPPED:
+        shell.PIPELINES[f"wrapped_{n}"] = shell.snapshot(
+            edge_names(f"wrapped_{n}", [stage_name(s) for s in range(n)])
+        )
     failures = []
     try:
         context = browser.new_context(viewport={"width": 1280, "height": 800})
@@ -523,8 +569,25 @@ def names_wait_for_runs_and_stay_inside(browser, base):
             failures.append(f"320px: {shown[0]} of {len(EDGE_STAGES)} stage names show with no runs")
         failures += [f"320px: {p}" for p in page.evaluate(SIDEWAYS)]
         context.close()
+        for engine, b in (("chromium", browser), ("webkit", webkit)):
+            for width in (320, 390):
+                context = b.new_context(
+                    viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
+                )
+                page = context.new_page()
+                for n in WRAPPED:
+                    where = f"{engine} {width}px, {n} stages"
+                    settle(page, f"{base}/pipeline/wrapped_{n}", ".grid th.stage", "attached")
+                    shown = page.evaluate(SHOWN)
+                    if shown != [n, 0, 0]:
+                        failures.append(f"{where}: {shown[0]} of {n} stage names show with no runs")
+                    failures += [f"{where}: {p}" for p in page.evaluate(NAMES_CLEAR)]
+                    failures += [f"{where}: {p}" for p in page.evaluate(SIDEWAYS)]
+                context.close()
     finally:
         del shell.PIPELINES["edge_names"]
+        for n in WRAPPED:
+            del shell.PIPELINES[f"wrapped_{n}"]
     assert not failures, "\n".join(failures)
 
 
@@ -896,9 +959,12 @@ def main():
             def tabs_never_flicker(browser, base):
                 switching_tabs_never_flickers(browser, webkit, base)
 
+            def names_wait_for_runs_and_stay_inside_both(browser, base):
+                names_wait_for_runs_and_stay_inside(browser, webkit, base)
+
             tests = [
                 nothing_scrolls_sideways,
-                names_wait_for_runs_and_stay_inside,
+                names_wait_for_runs_and_stay_inside_both,
                 cells_answer_like_buttons,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,
