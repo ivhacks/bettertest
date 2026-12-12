@@ -865,7 +865,7 @@ async fn restarting_or_cancelling_answers_why_not_when_it_cannot() {
         (StatusCode::CONFLICT, running)
     );
     {
-        let db = boss.db();
+        let mut db = boss.db();
         db.set_task_state(once, Fail, 1).unwrap();
         db.set_task_state(twice, Skipped, 1).unwrap();
         db.set_run_state(run.id, RunState::Fail).unwrap();
@@ -926,7 +926,7 @@ async fn a_run_whose_pipeline_is_gone_after_a_restart_fails_saying_so() {
         .unwrap();
     let (once, twice) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
     {
-        let db = boss.db();
+        let mut db = boss.db();
         db.start_task(once, &url, 1).unwrap();
         db.set_task_state(once, Pass, 2).unwrap();
         db.start_task(twice, &url, 3).unwrap();
@@ -1106,7 +1106,7 @@ class Test(Stage):
     let id = |stage: usize, task: usize| run.stages[stage].tasks[task].id;
     let counts = |total, failed| Tests { total, failed };
     {
-        let db = boss.db();
+        let mut db = boss.db();
         db.start_task(id(0, 0), &url, 1).unwrap();
         db.set_task_state(id(0, 0), Pass, 2).unwrap();
         db.start_task(id(1, 0), &url, 3).unwrap();

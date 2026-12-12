@@ -1272,7 +1272,7 @@ def loading_says_so_until_the_runs_arrive(browser, base):
     for width in PHONES:
         page = browser.new_page(viewport={"width": width, "height": 800})
         held = []
-        page.route("**/api/pipeline*/**events", lambda route: held.append(route))
+        page.route("**/api/pipelines/events?*", lambda route: held.append(route))
         page.goto(f"{base}/pipeline/selftest")
         page.wait_for_selector("body[data-started] main .empty")
         page.wait_for_timeout(300)

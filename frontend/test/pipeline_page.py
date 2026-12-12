@@ -251,16 +251,22 @@ def switching_pipelines_draws_at_once(browser, base):
         page.close()
 
 
-# Sets window.__btLoaded once the stream of every pipeline has handed the page its snapshot. The
-# app's own listener runs in the same dispatch, and its work in microtasks after it: this timeout
-# comes later still.
+# Sets window.__btLoaded once the stream of every pipeline has handed the page each one's snapshot.
+# The app's own listener runs in the same dispatch, and its work in microtasks after it: this
+# timeout comes later still.
 LOADED = """(() => {
     const Original = window.EventSource;
     window.EventSource = class extends Original {
         constructor(url, options) {
             super(url, options);
-            if (String(url).endsWith('/api/pipelines/events')) {
-                this.addEventListener('message', () => setTimeout(() => { window.__btLoaded = true; }));
+            if (new URL(url, location).pathname === '/api/pipelines/events') {
+                let snapshots = 0;
+                this.addEventListener('message', (e) => {
+                    const snapshot = JSON.parse(e.data).Snapshot;
+                    if (snapshot && ++snapshots === snapshot.pipelines.length) {
+                        setTimeout(() => { window.__btLoaded = true; });
+                    }
+                });
             }
         }
     };

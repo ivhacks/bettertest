@@ -365,8 +365,9 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
     let tests = tasks.iter().filter_map(|(_, task)| task.tests);
     let (total, failed) = tests.fold((0, 0), |(t, f), tests| (t + tests.total, f + tests.failed));
     let rows = tasks.iter().map(|(stage, task)| {
+        // Keyed: a task that ends moves its row, rather than every row below rewriting its cells.
         html! {
-            <tr>
+            <tr key={task.id.to_string()}>
                 <td><span class={classes!("state", outcome(task))}>{ outcome(task) }</span></td>
                 <td>{ *stage }</td>
                 <td><a href={format!("/task/{}", task.id)}>{ &task.name }</a></td>

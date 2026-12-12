@@ -45,13 +45,21 @@ CREATE INDEX task_runs_by_stage_run ON task_runs(stage_run_id);
 -- Only the tasks whose logs retention has yet to look at, so each sweep reads just those.
 CREATE INDEX task_runs_keeping_logs ON task_runs(ended_at) WHERE log_deleted_at IS NULL;
 
--- One row per line, so appending is one insert no matter how long the log already is.
+-- One row per line, so appending is one insert no matter how long the log already is. Once the task
+-- ends, its lines move into logs.
 CREATE TABLE log_lines (
     task_run_id      TEXT NOT NULL REFERENCES task_runs(id) ON DELETE CASCADE,
     stream           TEXT NOT NULL CHECK (stream IN ('stdout', 'stderr', 'bettertest')),
     line             TEXT NOT NULL
 );
 CREATE INDEX log_lines_by_task_run ON log_lines(task_run_id);
+
+-- The log of a task that ended, packed: its lines as JSON, deflated. Lines it logs after that (its
+-- sandbox stopping, say) go to log_lines, after these.
+CREATE TABLE logs (
+    task_run_id      TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
+    packed           BLOB NOT NULL
+);
 
 -- Files tasks published with artifact(), each at /var/tmp/bettertest/task-artifacts/<task>/<name>.
 CREATE TABLE task_artifacts (

@@ -1113,7 +1113,7 @@ async fn a_run_the_previous_boss_left_going_goes_on_and_passes() {
         .expect("run");
     let (once, twice) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
     {
-        let db = boss.db();
+        let mut db = boss.db();
         db.start_task(once, &url, 1).expect("start");
         db.set_task_state(once, Pass, 2).expect("pass");
         db.start_task(twice, &url, 3).expect("start");
@@ -1154,7 +1154,7 @@ async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
             .expect("run");
         let (once, twice) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
         {
-            let db = boss.db();
+            let mut db = boss.db();
             db.start_task(once, &url, 1).expect("start");
             db.set_task_state(once, Pass, 2).expect("pass");
             db.start_task(twice, &url, 3).expect("start");
@@ -1450,7 +1450,10 @@ async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, String, 
         header::ACCEPT_ENCODING,
         "gzip, deflate, br".parse().unwrap(),
     )]);
-    let response = runs::pipeline_events(State(boss.clone()), headers, AxumPath(name.to_string()))
+    let first = Query(runs::First {
+        first: Some(name.to_string()),
+    });
+    let response = runs::pipelines_events(State(boss.clone()), headers, first)
         .await
         .expect("events");
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
@@ -1619,7 +1622,8 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
 }
 
 /// The pipeline page loads every pipeline in one stream (a browser opens at most six connections
-/// over HTTP/1.1): a snapshot of each, with its pipedef and runs, then the events of every one.
+/// over HTTP/1.1): a snapshot of each, with its pipedef and runs, the page's own first, each its own
+/// message, so the page draws its grid before the others arrive; then the events of every one.
 #[tokio::test]
 async fn every_pipeline_loads_in_one_stream_with_the_events_of_all() {
     use tokio_stream::StreamExt;
@@ -1644,12 +1648,15 @@ async fn every_pipeline_loads_in_one_stream_with_the_events_of_all() {
     };
     let old = start(&boss);
 
-    let response = runs::pipelines_events(State(boss.clone()), HeaderMap::new())
+    let first = Query(runs::First {
+        first: Some("second".into()),
+    });
+    let response = runs::pipelines_events(State(boss.clone()), HeaderMap::new(), first)
         .await
         .expect("events");
     let mut body = response.into_body().into_data_stream();
     let mut text = String::new();
-    let mut next = async || -> Live<Vec<PipelineSnapshot>> {
+    let mut next = async || -> Live<PipelineSnapshot> {
         while !text.contains("\n\n") {
             let bytes = body.next().await.expect("a message").expect("bytes");
             text.push_str(std::str::from_utf8(&bytes).expect("utf-8"));
@@ -1661,14 +1668,18 @@ async fn every_pipeline_loads_in_one_stream_with_the_events_of_all() {
         live
     };
 
-    let Live::Snapshot(snapshots) = next().await else {
-        panic!("expected a snapshot first");
-    };
+    let mut snapshots = vec![];
+    for _ in 0..2 {
+        let Live::Snapshot(snapshot) = next().await else {
+            panic!("expected a snapshot of each pipeline first");
+        };
+        snapshots.push(snapshot);
+    }
     let names: Vec<&str> = snapshots.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["first", "second"]);
+    assert_eq!(names, ["second", "first"]);
     let stages = |s: &PipelineSnapshot| s.pipeline.as_ref().expect("parses").stages.len();
     let runs = |s: &PipelineSnapshot| s.runs.iter().map(|run| run.id).collect::<Vec<_>>();
-    let (first_snapshot, second_snapshot) = (&snapshots[0], &snapshots[1]);
+    let (second_snapshot, first_snapshot) = (&snapshots[0], &snapshots[1]);
     assert_eq!((stages(first_snapshot), runs(first_snapshot)), (1, vec![]));
     assert_eq!(
         (stages(second_snapshot), runs(second_snapshot)),
@@ -1779,7 +1790,7 @@ fn install_arch_is_x86_64_or_aarch64() {
 #[tokio::test]
 async fn a_client_that_falls_behind_gets_a_fresh_snapshot() {
     let boss = boss(BTreeMap::new());
-    let snapshot = |db: &Db| db.settings().map(Some);
+    let snapshot = |db: &Db| db.settings().map(|settings| vec![settings]);
     let response = live(boss.clone(), &HeaderMap::new(), snapshot, |_, _| true).unwrap();
     let mut body = response.into_body().into_data_stream();
     // Nobody reads the stream meanwhile: more events than the broadcast keeps.
@@ -1947,7 +1958,7 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
 #[tokio::test]
 async fn a_live_stream_pings_while_every_event_is_for_someone_else() {
     let boss = boss(BTreeMap::new());
-    let snapshot = |db: &Db| db.settings().map(Some);
+    let snapshot = |db: &Db| db.settings().map(|settings| vec![settings]);
     let response = live(boss.clone(), &HeaderMap::new(), snapshot, |_, _| false).unwrap();
     let mut body = response.into_body().into_data_stream();
     let busy = boss.clone();
@@ -1982,7 +1993,7 @@ async fn a_live_stream_lets_go_once_the_browser_leaves() {
         if let Some(accept) = accept {
             headers.insert(header::ACCEPT_ENCODING, accept.parse().unwrap());
         }
-        let snapshot = |db: &Db| db.settings().map(Some);
+        let snapshot = |db: &Db| db.settings().map(|settings| vec![settings]);
         let response = live(boss.clone(), &headers, snapshot, |_, _| true).unwrap();
         let mut body = response.into_body().into_data_stream();
         assert!(body.next().await.unwrap().is_ok(), "the snapshot");

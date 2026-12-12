@@ -441,10 +441,10 @@ pub(super) async fn workers_events(
 ) -> Result<Response, Failure> {
     let workers = boss.clone();
     let snapshot = move |_: &Db| {
-        Ok(Some(WorkersSnapshot {
+        Ok(vec![WorkersSnapshot {
             now: now(),
             workers: workers.worker_list(),
-        }))
+        }])
     };
     let wanted = |_: &WorkersSnapshot, event: &Event| {
         matches!(event, Event::Worker(_) | Event::WorkerForgotten { .. })

@@ -157,7 +157,7 @@ def a_task():
 
 
 def newest_run(pipeline):
-    events = urllib.request.urlopen(f"{BOSS}/api/pipeline/{pipeline}/events")
+    events = urllib.request.urlopen(f"{BOSS}/api/pipelines/events?first={pipeline}")
     for line in events:
         if line.startswith(b"data: "):
             snapshot = json.loads(line[6:])["Snapshot"]
