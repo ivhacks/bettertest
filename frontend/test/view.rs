@@ -110,9 +110,9 @@ fn grid_matches_tasks_by_name() {
         concat!(
             r#"<table style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid"><style>"#,
             // Two stages a finger each past a run's id, or a cell a run.
-            r#"@container (width < 149px) { .grid :is(thead, .cell) { display: none } .grid .cell.whole { display: block; grid-column: 2 / -1 } }</style><thead>"#,
-            r#"<tr><th class="run"></th><th style="--tasks: 1" class="stage"><span>Build</span></th>"#,
-            r#"<th style="--tasks: 2" class="stage"><span>Test</span></th></tr>"#,
+            r#"@container (width < 149px) { .grid:has(.whole) :is(thead, .cell) { display: none } .grid .cell.whole { display: block; grid-column: 2 / -1 } }</style><thead>"#,
+            r#"<tr><th class="run"></th><th style="--tasks: 1; " class="stage"><span>Build</span></th>"#,
+            r#"<th style="--tasks: 2; " class="stage"><span>Test</span></th></tr>"#,
             r#"<tr><th></th><th class="task first"><span>compile</span></th><th class="task first"><span>unit</span></th>"#,
             r#"<th class="task"><span>e2e</span></th></tr></thead>"#,
             r#"<tbody><tr></tr></tbody></table>"#,
@@ -149,10 +149,11 @@ fn tilted_names_and_dense_stages() {
         concat!(
             r#"<table style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid">"#,
             r#"<style>.grid tbody td:nth-child(n+4):nth-child(-n+4) { padding-left: 0 }"#,
-            r#"@container (width < 149px) { .grid :is(thead, .cell) { display: none } .grid .cell.whole { display: block; grid-column: 2 / -1 } }</style><thead>"#,
-            r#"<tr class="tilted"><th style="height: 50px" class="run"></th>"#,
-            r#"<th style="--tasks: 1" class="stage"><span style="transform: rotate(-90.00deg)">Build</span></th>"#,
-            r#"<th style="--tasks: 2" class="stage"><span style="transform: rotate(-90.00deg)">Test</span></th></tr>"#,
+            r#"@container (width < 149px) { .grid:has(.whole) :is(thead, .cell) { display: none } .grid .cell.whole { display: block; grid-column: 2 / -1 } }</style><thead>"#,
+            // Each stage's name as tall as it needs, the line under it included.
+            r#"<tr class="tilted"><th class="run"></th>"#,
+            r#"<th style="--tasks: 1; height: 50px" class="stage"><span style="transform: rotate(-90.00deg)">Build</span></th>"#,
+            r#"<th style="--tasks: 2; height: 50px" class="stage"><span style="transform: rotate(-90.00deg)">Test</span></th></tr>"#,
             r#"<tr class="tilted"><th style="height: 84px"></th>"#,
             r#"<th style="height: 84px" class="task first"><span style="transform: rotate(-37.50deg)">compile</span></th>"#,
             r#"<th style="height: 84px" class="task first dense"><span style="transform: rotate(-37.50deg)">unit</span></th>"#,
@@ -323,31 +324,64 @@ fn a_failed_run_names_what_failed() {
 
 #[test]
 fn names_lie_as_flat_as_they_can() {
+    // Each name has the room from where it rises to the grid's right edge: from the middle of its
+    // column, the half of it and every column after it.
     // Every name fits its column: flat.
-    let flat = label_layout(&[100.0, 100.0], &[60.0, 90.0], 24.0, 0.5);
+    let flat = label_layout(&[100.0, 100.0], &[150.0, 50.0], &[60.0, 90.0], 24.0);
     assert_eq!((flat.angle, flat.height), (0.0, 0.0));
     // One does not: all tilt, by the angle that leaves neighbours half a line clear across, 36px
     // over 100.
-    let tilt = label_layout(&[100.0, 100.0, 300.0], &[60.0, 150.0, 10.0], 24.0, 0.5);
+    let tilt = label_layout(
+        &[100.0, 100.0, 300.0],
+        &[450.0, 350.0, 150.0],
+        &[60.0, 150.0, 10.0],
+        24.0,
+    );
     assert!((tilt.angle - 21.1).abs() < 0.1, "{}", tilt.angle);
     assert_eq!(tilt.height, 81.0);
     // The narrowest column sets the angle for all of them.
-    let narrow = label_layout(&[100.0, 50.0, 300.0], &[60.0, 150.0, 10.0], 24.0, 0.5);
+    let narrow = label_layout(
+        &[100.0, 50.0, 300.0],
+        &[400.0, 325.0, 150.0],
+        &[60.0, 150.0, 10.0],
+        24.0,
+    );
     assert!((narrow.angle - 46.1).abs() < 0.1, "{}", narrow.angle);
     // Columns narrower than the spacing stand the names upright.
-    let upright = label_layout(&[20.0], &[150.0], 24.0, 0.5);
+    let upright = label_layout(&[20.0], &[10.0], &[150.0], 24.0);
     assert_eq!(upright.angle, 90.0);
     // A name near the right edge tilts them all further, to stay inside the grid.
-    let edge = label_layout(&[100.0, 100.0], &[60.0, 150.0], 24.0, 0.5);
+    let edge = label_layout(&[100.0, 100.0], &[150.0, 50.0], &[60.0, 150.0], 24.0);
     assert!((edge.angle - 72.1).abs() < 0.1, "{}", edge.angle);
     // Rising from the start of its column rather than the middle, a name has the whole column
     // before the edge: 96px of its 120 across rather than 46.
-    let middle = label_layout(&[100.0, 100.0], &[60.0, 120.0], 24.0, 0.5);
+    let middle = label_layout(&[100.0, 100.0], &[150.0, 50.0], &[60.0, 120.0], 24.0);
     assert!((middle.angle - 67.5).abs() < 0.1, "{}", middle.angle);
-    let start = label_layout(&[100.0, 100.0], &[60.0, 120.0], 24.0, 0.0);
+    let start = label_layout(&[100.0, 100.0], &[200.0, 100.0], &[60.0, 120.0], 24.0);
     assert!((start.angle - 36.9).abs() < 0.1, "{}", start.angle);
+    // A phone's stages wrap onto more lines, each ending at the edge: the name ending the first
+    // line has only its own column, as the last of all does.
+    let one = label_layout(
+        &[50.0; 4],
+        &[200.0, 150.0, 100.0, 50.0],
+        &[10.0, 100.0, 10.0, 10.0],
+        24.0,
+    );
+    let two = label_layout(
+        &[50.0; 4],
+        &[100.0, 50.0, 100.0, 50.0],
+        &[10.0, 100.0, 10.0, 10.0],
+        24.0,
+    );
+    assert!((one.angle - 46.1).abs() < 0.1, "{}", one.angle);
+    assert!((two.angle - 62.6).abs() < 0.1, "{}", two.angle);
     // A dense stage's hidden names neither tilt the others nor need room, but leave theirs.
-    let hidden = label_layout(&[100.0, 10.0, 300.0], &[150.0, 0.0, 10.0], 24.0, 0.5);
+    let hidden = label_layout(
+        &[100.0, 10.0, 300.0],
+        &[360.0, 305.0, 150.0],
+        &[150.0, 0.0, 10.0],
+        24.0,
+    );
     assert!((hidden.angle - 21.1).abs() < 0.1, "{}", hidden.angle);
 }
 

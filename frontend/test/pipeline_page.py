@@ -10,6 +10,9 @@ and a dozen tabs:
 - every other run cell lights up when hovered, turns white when pressed and fades back once
   released, like a button (brand guide, "Hover, press, release");
 - run ids are muted text, not link-colored;
+- a pipeline of six stages with no runs yet shows its stage names at 320px, where runs would be one
+  cell each; at 1280px a long stage name tilts by the angle that keeps it inside the grid's right
+  edge, counted past the gaps between the stages after it;
 - switching to a big-ish pipeline (5 stages of 10 tasks, 50 runs: 2 500 cells) draws all its runs
   within SWITCH_MS of the tab's click.
 - a live change shows within LIVE_MS, and one that comes in the second after it shows at that
@@ -405,9 +408,9 @@ def loaded_tabs_switch_from_memory(browser, base):
         context.close()
 
 
-def settle(page, url, ready):
+def settle(page, url, ready, state="visible"):
     page.goto(url)
-    page.wait_for_selector(ready)
+    page.wait_for_selector(ready, state=state)
     page.evaluate("document.fonts.ready")
     # The grid measures its names after rendering, then renders again.
     page.wait_for_timeout(300)
@@ -451,6 +454,77 @@ def nothing_scrolls_sideways(browser, base):
                         f"{width}px: {shown[0]} stage names, {shown[1]} cells for a run (of {shown[2]} runs), not {want}"
                     )
         context.close()
+    assert not failures, "\n".join(failures)
+
+
+# Six stages, too many for 320px, and no runs yet. The fifth stage's name is the longest by far, so
+# the grid's right edge decides the angle at 1280px, and its room runs past one gap between stages.
+EDGE_STAGES = ["Build", "Test", "Lint", "Pack", "Publish_" + "every_package_" * 5, "Ship"]
+
+
+def edge_names():
+    task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+            "timeout": None, "sandbox": None}
+    return {
+        "name": "edge_names",
+        "pipelines": ["many_stages", "big_ish", "edge_names"],
+        "pipeline": {"Ok": {"stages": [{"name": n, "sandbox": None, "tasks": [{"name": "t", **task}]}
+                                       for n in EDGE_STAGES], "sandboxes": {}}},
+        "runs": [],
+    }
+
+
+# The angle the stage names lie at, and the one label_layout gives them: the steepest of the
+# narrowest stage's (neighbours half a line clear) and each name's, to end 4px inside the grid's
+# right edge, from where its stage starts; and that last again leaving out the gaps between
+# stages, as summing their widths would.
+TILT = """() => {
+    const grid = document.querySelector('.grid').getBoundingClientRect();
+    const spans = [...document.querySelectorAll('.grid th.stage span')];
+    const line = Math.max(...[...document.querySelectorAll('.grid th span')].map(s => s.offsetHeight));
+    const stages = spans.map(s => s.parentElement.getBoundingClientRect());
+    const narrowest = Math.min(...stages.map(r => r.width));
+    const deg = r => r * 180 / Math.PI;
+    const acos = x => Math.acos(Math.min(1, Math.max(0, x)));
+    let edge = 0, gapless = 0;
+    spans.forEach((s, i) => {
+        const after = stages.slice(i).reduce((sum, r) => sum + r.width, 0);
+        edge = Math.max(edge, acos((grid.right - stages[i].left - 4) / s.offsetWidth));
+        gapless = Math.max(gapless, acos((after - 4) / s.offsetWidth));
+    });
+    const spacing = Math.asin(Math.min(1, 1.5 * line / narrowest));
+    const [a, b] = new DOMMatrix(getComputedStyle(spans[0]).transform).toFloat64Array();
+    return {shown: deg(Math.atan2(-b, a)), edge: deg(Math.max(spacing, edge)),
+            gapless: deg(Math.max(spacing, gapless)), spacing: deg(spacing)};
+}"""
+
+
+def names_wait_for_runs_and_stay_inside(browser, base):
+    shell.PIPELINES["edge_names"] = shell.snapshot(edge_names())
+    failures = []
+    try:
+        context = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = context.new_page()
+        settle(page, base + "/pipeline/edge_names", ".grid th.stage")
+        tilt = page.evaluate(TILT)
+        if tilt["edge"] - tilt["spacing"] < 1 or abs(tilt["edge"] - tilt["gapless"]) < 0.5:
+            failures.append(f"1280px: the right edge does not decide the angle past a gap: {tilt}")
+        if abs(tilt["shown"] - tilt["edge"]) > 0.01:
+            failures.append(f"1280px: the names lie at {tilt['shown']:.2f}deg, not {tilt['edge']:.2f}: {tilt}")
+        context.close()
+        context = browser.new_context(
+            viewport={"width": 320, "height": 800}, is_mobile=True, has_touch=True
+        )
+        page = context.new_page()
+        # Rendered, shown or not: a blank grid is the failure to report.
+        settle(page, base + "/pipeline/edge_names", ".grid th.stage", "attached")
+        shown = page.evaluate(SHOWN)
+        if shown != [len(EDGE_STAGES), 0, 0]:
+            failures.append(f"320px: {shown[0]} of {len(EDGE_STAGES)} stage names show with no runs")
+        failures += [f"320px: {p}" for p in page.evaluate(SIDEWAYS)]
+        context.close()
+    finally:
+        del shell.PIPELINES["edge_names"]
     assert not failures, "\n".join(failures)
 
 
@@ -824,6 +898,7 @@ def main():
 
             tests = [
                 nothing_scrolls_sideways,
+                names_wait_for_runs_and_stay_inside,
                 cells_answer_like_buttons,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,

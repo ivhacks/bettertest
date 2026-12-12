@@ -89,12 +89,12 @@ pub struct Tilt {
     pub height: f64,
 }
 
-/// How names `labels` px long lie, each centered on a column `columns` px wide, with lines `line`
-/// px tall; a hidden name is 0 long. Flat when every name fits its column. Otherwise
-/// every name tilts by the one angle that keeps them as flat as possible while neighbours keep half
-/// a line clear between them across, so they never run together, and none reaches past the grid's
-/// right edge. A tilted name rises from `from` across its column: 0.5 its middle, 0 its start.
-pub fn label_layout(columns: &[f64], labels: &[f64], line: f64, from: f64) -> Tilt {
+/// How names `labels` px long lie, each over a column `columns` px wide, with lines `line` px
+/// tall; a hidden name is 0 long. Flat when every name fits its column. Otherwise every name tilts
+/// by the one angle that keeps them as flat as possible while neighbours keep half a line clear
+/// between them across, so they never run together, and none reaches past the grid's right edge,
+/// `rooms` px to the right of where each rises.
+pub fn label_layout(columns: &[f64], rooms: &[f64], labels: &[f64], line: f64) -> Tilt {
     // Room on either side of a name, so neighbours never touch.
     const MARGIN: f64 = 8.0;
     let shown = || (columns.iter().zip(labels)).filter(|(_, l)| **l > 0.0);
@@ -105,12 +105,8 @@ pub fn label_layout(columns: &[f64], labels: &[f64], line: f64, from: f64) -> Ti
     // Neighbouring names are parallel, one column apart: `narrowest * sin(angle)` apart across.
     let mut angle = (1.5 * line / narrowest).clamp(0.0, 1.0).asin();
     // A name rises to the right, `label * cos(angle)` across.
-    let mut room = -MARGIN / 2.0;
-    for (column, label) in columns.iter().zip(labels).rev() {
-        room += column;
-        if *label > 0.0 {
-            angle = angle.max(((room - column * from) / label).clamp(0.0, 1.0).acos());
-        }
+    for (room, label) in rooms.iter().zip(labels).filter(|(_, l)| **l > 0.0) {
+        angle = angle.max(((room - MARGIN / 2.0) / label).clamp(0.0, 1.0).acos());
     }
     let tallest = labels.iter().copied().fold(0.0, f64::max);
     let height = tallest * angle.sin() + line * angle.cos() + 4.0;
@@ -134,15 +130,21 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
         columns.push_str(&format!(" minmax(0, {each:.4}fr)").repeat(stage.tasks.len()));
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
+    // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px and a pixel
+    // spare), a run is one cell. A pipeline yet to run keeps its stage names.
+    let narrow = format!(
+        "@container (width < {}px) {{ .grid:has(.whole) :is(thead, .cell) {{ display: none }} \
+         .grid .cell.whole {{ display: block; grid-column: 2 / -1 }} }}",
+        57 + 46 * pipeline.stages.len()
+    );
     html! {
         <table class="grid" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
-            // A phone's stages that do not fit a finger (46px) each give way to a cell a run.
-            <style>{ dense_rule(pipeline, layout) }{ format!("@container (width < {}px) {{ .grid :is(thead, .cell) {{ display: none }} .grid .cell.whole {{ display: block; grid-column: 2 / -1 }} }}", 57 + 46 * pipeline.stages.len()) }</style>
+            <style>{ dense_rule(pipeline, layout) }{ narrow }</style>
             <thead>
                 <tr class={stages.class()}>
-                    <th class="run" style={stages.height()}></th>
+                    <th class="run"></th>
                     { for pipeline.stages.iter().map(|stage| html! {
-                        <th class="stage" style={format!("--tasks: {}", stage.tasks.len())}>
+                        <th class="stage" style={format!("--tasks: {}; {}", stage.tasks.len(), stages.height().unwrap_or_default())}>
                             <span style={stages.rotate()}>{ &stage.name }</span>
                         </th>
                     }) }

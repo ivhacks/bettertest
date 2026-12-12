@@ -912,7 +912,6 @@ select {
        neighbours: its column may be a few pixels. */
     .cell.fail a {
         border-color: transparent;
-        pointer-events: auto;
         position: relative;
         z-index: 1;
         margin-inline: min(0px, 50% - 5px);

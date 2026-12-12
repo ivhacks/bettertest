@@ -288,7 +288,7 @@ const REDRAW_MS: u32 = 1000;
 /// How the grid in `root` lays its names out. Rotation leaves offset sizes alone, so these are the
 /// flat sizes whatever the angle.
 fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
-    let sizes = |selector: &str, size: fn(&HtmlElement) -> f64| -> Vec<f64> {
+    let sizes = |selector: &str, size: &dyn Fn(&HtmlElement) -> f64| -> Vec<f64> {
         let Ok(list) = root.query_selector_all(selector) else {
             return vec![];
         };
@@ -297,10 +297,19 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
             .map(|e| size(&e))
             .collect()
     };
-    let columns = sizes(".grid th.task", |e| e.get_bounding_client_rect().width());
-    let labels = sizes(".grid th.task span", |e| e.offset_width().into());
+    // From `from` across each column to the grid's right edge.
+    let edge = (root.query_selector(".grid").ok().flatten())
+        .map_or(0.0, |g| g.get_bounding_client_rect().right());
+    let rooms = |selector, from: f64| {
+        sizes(selector, &|e| {
+            let r = e.get_bounding_client_rect();
+            edge - r.left() - r.width() * from
+        })
+    };
+    let columns = sizes(".grid th.task", &|e| e.get_bounding_client_rect().width());
+    let labels = sizes(".grid th.task span", &|e| e.offset_width().into());
     // Stage names are as tall as task names, which a phone hides.
-    let line = sizes(".grid th span", |e| e.offset_height().into());
+    let line = sizes(".grid th span", &|e| e.offset_height().into());
     let line = line.into_iter().fold(0.0, f64::max);
     // A stage whose columns are narrower than a line cannot show its tasks' names, even
     // upright: its tasks run together and leave their names to the tooltips.
@@ -314,12 +323,17 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
         shown.extend(names.map(|&label| if packed { 0.0 } else { label }));
         at += stage.tasks.len();
     }
-    let stage_columns = sizes(".grid th.stage", |e| e.get_bounding_client_rect().width());
-    let stage_labels = sizes(".grid th.stage span", |e| e.offset_width().into());
+    let stage_columns = sizes(".grid th.stage", &|e| e.get_bounding_client_rect().width());
+    let stage_labels = sizes(".grid th.stage span", &|e| e.offset_width().into());
     view::GridLayout {
         // A stage's name rises from where the stage starts.
-        stages: view::label_layout(&stage_columns, &stage_labels, line, 0.0),
-        tasks: view::label_layout(&columns, &shown, line, 0.5),
+        stages: view::label_layout(
+            &stage_columns,
+            &rooms(".grid th.stage", 0.0),
+            &stage_labels,
+            line,
+        ),
+        tasks: view::label_layout(&columns, &rooms(".grid th.task", 0.5), &shown, line),
         dense,
     }
 }
