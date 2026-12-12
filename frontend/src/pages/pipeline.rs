@@ -36,9 +36,8 @@ pub struct PipelinePage {
     _fonts: EventListener,
     // Every pipeline's stream.
     all: Option<crate::Followed>,
-    // Set for a second after a live event is drawn, while later ones wait (see Redraw).
+    // Set for a second after live events are drawn, while later ones wait (see Redraw).
     redraw: Option<Timeout>,
-    // Live events came in that second, to be drawn at its end.
     stale: bool,
 }
 
@@ -51,9 +50,9 @@ pub enum PipelineMsg {
     // How the named pipeline's grid lays out, measured on screen or off.
     Measured(String, view::GridLayout),
     Resized,
-    // A second after a live event was drawn: draws the ones since, if any. A run of SQLite's 1520
-    // tasks has ten a second, and drawn one by one, each laying out the grid again, they kept the
-    // browser busy all the time and froze it for seconds.
+    // Draws the live events since the last time, if any. A run of SQLite's 1520 tasks has ten a
+    // second, and drawn one by one, each laying out the grid again, they kept the browser busy all
+    // the time and froze it for seconds.
     Redraw,
 }
 
@@ -127,23 +126,21 @@ impl Component for PipelinePage {
                 {
                     draw_views(ctx, Some(id));
                 }
-                if !shown {
-                    return false;
-                }
+                self.stale |= shown;
                 // The first change shows at once (a new run, a click of Cancel Run); the rest wait.
-                if self.redraw.is_some() {
-                    self.stale = true;
-                    return false;
+                if shown && self.redraw.is_none() {
+                    return Component::update(self, ctx, PipelineMsg::Redraw);
                 }
-                self.hold_redraws(ctx);
-                return true;
+                return false;
             }
             PipelineMsg::Redraw => {
                 self.redraw = None;
                 if !std::mem::take(&mut self.stale) {
                     return false;
                 }
-                self.hold_redraws(ctx);
+                let link = ctx.link().clone();
+                let redraw = move || link.send_message(PipelineMsg::Redraw);
+                self.redraw = Some(Timeout::new(REDRAW_MS, redraw));
                 return true;
             }
             PipelineMsg::Notice(text) => self.notice = Some(text),
@@ -254,13 +251,6 @@ impl Component for PipelinePage {
 }
 
 impl PipelinePage {
-    /// Draws nothing more for REDRAW_MS, then what came in meanwhile.
-    fn hold_redraws(&mut self, ctx: &Context<Self>) {
-        let link = ctx.link().clone();
-        let redraw = move || link.send_message(PipelineMsg::Redraw);
-        self.redraw = Some(Timeout::new(REDRAW_MS, redraw));
-    }
-
     /// Holds `snapshot` in place of what the page had of its pipeline.
     fn keep(&mut self, snapshot: PipelineSnapshot) {
         let name = snapshot.name.clone();
@@ -292,8 +282,7 @@ impl PipelinePage {
     }
 }
 
-/// How long live events wait to be drawn, together, after one is: a second's worth is one layout of
-/// the grid.
+/// How long live events wait to be drawn, together: a second's worth is one layout of the grid.
 const REDRAW_MS: u32 = 1000;
 
 /// How the grid in `root` lays its names out. Rotation leaves offset sizes alone, so these are the

@@ -430,11 +430,10 @@ fn live<S: Serialize + Send + Sync + 'static>(
             }
             let fresh = boss.subscribe(&snapshot);
             let fresh = fresh.inspect_err(|e| eprintln!("could not take a fresh snapshot: {e}"));
-            let Ok((fresh, rx)) = fresh else { return };
-            if fresh.is_empty() {
-                return;
+            match fresh {
+                Ok((fresh, rx)) if !fresh.is_empty() => (current, events) = (fresh, rx),
+                _ => return,
             }
-            (current, events) = (fresh, rx);
         }
     });
 
@@ -835,9 +834,6 @@ impl Boss {
             eprintln!("could not record task {task} as {}: {e}", state.as_str());
         }
         if state.is_over() {
-            if let Err(e) = db::pack_log(&self.db, task) {
-                eprintln!("could not pack the log of task {task}: {e}");
-            }
             self.task_ended(task);
         }
     }

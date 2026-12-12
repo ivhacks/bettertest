@@ -1,21 +1,17 @@
-use crate::{lock, workdir};
+use crate::workdir;
 use bettertest_shared::*;
 use flate2::{
     Compression,
     read::{DeflateDecoder, DeflateEncoder},
 };
 use rusqlite::{
-    Connection,
-    Error::ToSqlConversionFailure,
-    OptionalExtension, Row,
+    Connection, OptionalExtension, Row,
     types::{Type, ValueRef},
 };
 use std::{
     collections::BTreeMap,
     error::Error,
-    io::{ErrorKind, Read},
-    sync::Mutex,
-    time::Duration,
+    io::{self, ErrorKind, Read},
 };
 use uuid::Uuid;
 
@@ -42,9 +38,8 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
     Ok(prepare(conn)?)
 }
 
-/// Turns on foreign keys, and gives a new db the schema. A db an older bettertest made, kept
-/// through an upgrade, gets what it predates: the 0.2.0 packages' the test counts, and any from
-/// before logs were packed the table they are packed into.
+/// Turns on foreign keys, and gives a new db the schema. An older db, kept through an upgrade, gets
+/// what it predates: the test counts (0.2.0's), and the table logs are packed into.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     let has = |sql| conn.prepare(sql).is_ok();
@@ -58,8 +53,7 @@ pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
             "SELECT 1 FROM logs",
             "CREATE TABLE logs (
                  task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
-                 packed      BLOB NOT NULL,
-                 upto        INTEGER NOT NULL
+                 packed      BLOB NOT NULL
              );",
         ),
     ];
@@ -110,14 +104,10 @@ fn user(row: &Row) -> rusqlite::Result<(i64, String, Role)> {
     Ok((row.get(0)?, row.get(1)?, text(row, 2, Role::parse)?))
 }
 
-/// The log of task `task`: what was packed of it, then the lines it logged since. With the rowid
-/// of the last of those lines, or of the last line packed when there are none.
-fn log_of(conn: &Connection, task: &str) -> rusqlite::Result<(Vec<LogLine>, i64)> {
-    let sql = "SELECT packed, upto FROM logs WHERE task_run_id = ?1";
-    let packed: Option<(Vec<u8>, i64)> = conn
-        .query_row(sql, [task], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
-    let (packed, mut upto) = packed.unzip();
+/// The log of task `task`: what was packed of it, then the lines it logged since.
+fn log_of(conn: &Connection, task: &str) -> rusqlite::Result<Vec<LogLine>> {
+    let sql = "SELECT packed FROM logs WHERE task_run_id = ?1";
+    let packed: Option<Vec<u8>> = conn.query_row(sql, [task], |row| row.get(0)).optional()?;
     let unpack = |packed: Vec<u8>| -> Result<Vec<LogLine>, Box<dyn Error + Send + Sync>> {
         // Read whole, then parsed: serde_json reads a reader a byte at a time.
         let mut json = vec![];
@@ -128,56 +118,35 @@ fn log_of(conn: &Connection, task: &str) -> rusqlite::Result<(Vec<LogLine>, i64)
         Ok(lines) => lines.unwrap_or_default(),
         Err(e) => return Err(rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, e)),
     };
-    // Lines packed whose rows are not deleted yet are in the packed log already.
-    let sql = "SELECT rowid, stream, line FROM log_lines WHERE task_run_id = ?1 AND rowid > ?2
-        ORDER BY rowid";
+    let sql = "SELECT stream, line FROM log_lines WHERE task_run_id = ?1 ORDER BY rowid";
     let mut rows = conn.prepare_cached(sql)?;
-    let rows = rows.query_map((task, upto.unwrap_or(0)), |row| {
-        let line = LogLine {
-            stream: text(row, 1, LogStream::parse)?,
-            line: row.get(2)?,
-        };
-        Ok((row.get(0)?, line))
+    let rows = rows.query_map([task], |row| {
+        Ok(LogLine {
+            stream: text(row, 0, LogStream::parse)?,
+            line: row.get(1)?,
+        })
     })?;
-    for row in rows {
-        let (rowid, line) = row?;
-        upto = Some(rowid);
-        lines.push(line);
+    for line in rows {
+        lines.push(line?);
     }
-    Ok((lines, upto.unwrap_or(0)))
+    Ok(lines)
 }
 
 /// Packs the log of task `task`, which ended, into one row of logs: a twentieth of the room its
 /// lines took one row each, which, a million lines to a run of SQLite's tests, is most of the db.
-/// A step at a time, each a short hold of the lock: a million lines take a fifth of a second to
-/// compress, and most of a second to delete, which kept every other write to the db waiting.
-pub fn pack_log(db: &Mutex<Db>, task: Uuid) -> rusqlite::Result<()> {
-    let task = task.to_string();
-    let (lines, upto) = log_of(&lock(db).conn, &task)?;
+fn pack_log(tx: &Connection, task: &str) -> rusqlite::Result<()> {
+    let lines = log_of(tx, task)?;
     if lines.is_empty() {
         return Ok(());
     }
     // Compressed whole: through the encoder a token at a time, it took ten times as long.
-    let json = serde_json::to_vec(&lines).map_err(|e| ToSqlConversionFailure(e.into()))?;
+    let json = serde_json::to_vec(&lines).map_err(io::Error::from);
     let mut packed = vec![];
-    let mut encoder = DeflateEncoder::new(&*json, Compression::fast());
-    if let Err(e) = encoder.read_to_end(&mut packed) {
-        return Err(ToSqlConversionFailure(e.into()));
-    }
-    // Lines logged meanwhile come after upto, and stay rows. A pack that took in more is kept.
-    let sql = "INSERT INTO logs (task_run_id, packed, upto) VALUES (?1, ?2, ?3)
-        ON CONFLICT (task_run_id) DO UPDATE SET packed = excluded.packed, upto = excluded.upto
-        WHERE excluded.upto > logs.upto";
-    lock(db).conn.execute(sql, (&task, packed, upto))?;
-    // The line at upto stays, read by nobody: a new row's rowid is one past the table's highest,
-    // and with it gone, lines logged later could take rowids at or below upto, and go unread.
-    let sql = "DELETE FROM log_lines WHERE rowid IN (SELECT rowid FROM log_lines
-        WHERE task_run_id = ?1 AND rowid < ?2 LIMIT 10000)";
-    while lock(db).conn.execute(sql, (&task, upto))? > 0 {
-        // A mutex hands itself back to the thread that let go of it, here before anyone waiting
-        // wakes: without this pause the others waited for every batch.
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    json.and_then(|json| DeflateEncoder::new(&*json, Compression::fast()).read_to_end(&mut packed))
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+    let sql = "INSERT OR REPLACE INTO logs (task_run_id, packed) VALUES (?1, ?2)";
+    tx.execute(sql, (task, packed))?;
+    tx.execute("DELETE FROM log_lines WHERE task_run_id = ?1", [task])?;
     Ok(())
 }
 
@@ -289,13 +258,20 @@ impl Db {
         Ok(run)
     }
 
-    /// Sets a task's state at time `at`, which is when it ended if the state is a final one.
+    /// Sets a task's state at time `at`, which is when it ended if the state is a final one. A
+    /// task that ended has its log packed.
     pub fn set_task_state(&self, task: Uuid, state: TaskState, at: u64) -> rusqlite::Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
         let ended = state.is_over().then(|| to_sql(at));
         let sql =
             "UPDATE task_runs SET state = ?1, ended_at = coalesce(?2, ended_at) WHERE id = ?3";
-        self.conn
-            .execute(sql, (state.as_str(), ended, task.to_string()))
+        let task = task.to_string();
+        let changed = tx.execute(sql, (state.as_str(), ended, &task))?;
+        if state.is_over() {
+            pack_log(&tx, &task)?;
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Marks a task as running on `worker` since `at`.
@@ -336,10 +312,8 @@ impl Db {
     /// Of a task a restart carried over, the log of the task that ran.
     pub fn log(&self, task: Uuid) -> rusqlite::Result<Vec<LogLine>> {
         let sql = "SELECT COALESCE(carried_from, id) FROM task_runs WHERE id = ?1";
-        match self.one(sql, [task.to_string()], |row| row.get::<_, String>(0))? {
-            Some(ran) => Ok(log_of(&self.conn, &ran)?.0),
-            None => Ok(vec![]),
-        }
+        let ran: Option<String> = self.one(sql, [task.to_string()], |row| row.get(0))?;
+        ran.map_or(Ok(vec![]), |ran| log_of(&self.conn, &ran))
     }
 
     pub fn task_state(&self, task: Uuid) -> rusqlite::Result<Option<TaskState>> {

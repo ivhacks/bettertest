@@ -493,9 +493,7 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
     };
     db.append_log(id, std::slice::from_ref(&line)).unwrap();
     db.set_task_state(id, TaskState::Pass, 3000).unwrap();
-    let db = Mutex::new(db);
-    pack_log(&db, id).unwrap();
-    assert_eq!(lock(&db).log(id).unwrap(), [line]);
+    assert_eq!(db.log(id).unwrap(), [line]);
 }
 
 /// A run's tasks take consecutive ids, from a random one, across its stages and the tasks a
@@ -538,8 +536,7 @@ fn a_run_s_tasks_take_consecutive_ids() {
 /// A task that ends has its log packed into one row of logs, its lines gone from log_lines: a run
 /// of SQLite's tests logs a million lines, which one row each made 140 MB of db a run. Read back,
 /// the log is the same, and lines logged after the end (a sandbox stopping) come after it. Run
-/// again, a rewound task packs its new lines in with the old. The row of the last line packed stays,
-/// so later lines take higher rowids, and is not read twice.
+/// again, a rewound task packs its new lines in with the old.
 #[test]
 fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
     let mut db = db();
@@ -566,41 +563,29 @@ fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
     db.append_log(id, &lines).unwrap();
     let text: i64 = lines.iter().map(|l| l.line.len() as i64).sum();
     db.set_task_state(id, TaskState::Pass, START + 1).unwrap();
-    let db = Mutex::new(db);
-    pack_log(&db, id).unwrap();
 
-    let count = |table: &str| -> i64 {
+    let count = |db: &Db, table: &str| -> i64 {
         let sql = format!("SELECT count(*) FROM {table}");
-        lock(&db)
-            .conn
-            .query_row(&sql, [], |row| row.get(0))
-            .unwrap()
+        db.conn.query_row(&sql, [], |row| row.get(0)).unwrap()
     };
-    assert_eq!((count("log_lines"), count("logs")), (1, 1));
+    assert_eq!((count(&db, "log_lines"), count(&db, "logs")), (0, 1));
     let sql = "SELECT length(packed) FROM logs";
-    let packed: i64 = lock(&db).conn.query_row(sql, [], |row| row.get(0)).unwrap();
+    let packed: i64 = db.conn.query_row(sql, [], |row| row.get(0)).unwrap();
     // Lines of numbers that do not repeat pack worst: a run of SQLite's tests packs to a
     // twenty-fifth of its rows.
     assert!(packed * 3 < text, "{packed} bytes packed of {text}");
-    assert_eq!(lock(&db).log(id).unwrap(), lines);
+    assert_eq!(db.log(id).unwrap(), lines);
 
     let stopped = line(LogStream::Bettertest, "stopped container".into());
-    lock(&db)
-        .append_log(id, std::slice::from_ref(&stopped))
-        .unwrap();
+    db.append_log(id, std::slice::from_ref(&stopped)).unwrap();
     lines.push(stopped);
-    assert_eq!(lock(&db).log(id).unwrap(), lines);
+    assert_eq!(db.log(id).unwrap(), lines);
 
-    lock(&db).rewind_task(id).unwrap();
+    db.rewind_task(id).unwrap();
     let again = line(LogStream::Stdout, "round1-0/4/0=>0... Ok".into());
-    lock(&db)
-        .append_log(id, std::slice::from_ref(&again))
-        .unwrap();
-    lock(&db)
-        .set_task_state(id, TaskState::Fail, START + 2)
-        .unwrap();
-    pack_log(&db, id).unwrap();
+    db.append_log(id, std::slice::from_ref(&again)).unwrap();
+    db.set_task_state(id, TaskState::Fail, START + 2).unwrap();
     lines.push(again);
-    assert_eq!((count("log_lines"), count("logs")), (1, 1));
-    assert_eq!(lock(&db).log(id).unwrap(), lines);
+    assert_eq!((count(&db, "log_lines"), count(&db, "logs")), (0, 1));
+    assert_eq!(db.log(id).unwrap(), lines);
 }
