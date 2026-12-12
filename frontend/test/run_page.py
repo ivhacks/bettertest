@@ -1,10 +1,12 @@
 """A pipeline shaped like bettertest's own (five stages of 4 to 10 tasks, a long branch name, three
 timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 
-- at a phone's width, whatever pointer the browser reports, in Chromium and WebKit, each stage's
-  cell takes a tap anywhere in the row's 44px and its column's 44px or more, and opens its task, and
-  the run's id opens its results;
-- tilted stage names rise from where their stage starts, half a line clear of each other across;
+- at a phone's width, whatever pointer the browser reports, in Chromium and WebKit, and with a
+  desktop's scrollbar lane, each stage's cell stands in a column 44px or wider, wrapping onto
+  another line where they do not all fit, takes a tap anywhere in the row's 44px and its column,
+  and opens its task, and the run's id opens its results;
+- tilted stage names rise from where their stage starts, half a line clear of each other across,
+  on every line a phone's stages wrap onto, none past the grid's edge or over the line above;
 - a run's path in the header (its id: the tab names the pipeline) keeps to one line at 320 and
   390px, beside the commit, with no state label and no New Run, running or not, the header as tall
   at both; a passed task's path (pipeline, run, stage, task: the commit is a fact) keeps to one
@@ -12,6 +14,7 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   labelled, at the head of its results, in the same place at every width, and its task page in
   the header;
 - no "/" between crumbs starts or ends a line on a task's page, at any width;
+- only a failure is a badge: a running run's "1 running" and its running task read like "passed";
 - a run's totals each stay on one line, whole, and its page never scrolls sideways, at 320 and 390
   with the scrollbars a desktop browser draws (Playwright hides them by default) and on a phone;
 - the grid's scrollbar keeps a lane of its own: the cells are as wide whether or not the grid
@@ -60,6 +63,7 @@ import runpy
 import sys
 from pathlib import Path
 
+import pipeline_page
 import shell
 
 RUN = "5e1f7e57-0000-4000-8000-000000000001"
@@ -296,46 +300,36 @@ def settle(page, url, ready):
 
 
 # Each row at a phone's width: for every cell shown (one a stage, its `most`), its column, whether
-# its link takes taps or gives them to the row's run, how many whole pixels down its middle and
-# across the row a tap lands on whichever takes them, and the pixels across the grid where a tap
-# lands on nothing of the row.
+# its own link takes the taps, and how many whole pixels down its middle and across its middle a
+# tap lands on that link. A row's cells may wrap onto more lines, each at its own height.
 ROW_TAPS = """() => [...document.querySelectorAll('.grid tbody th.run')].map(th => {
     const row = th.parentElement;
     const hit = (x, y) => document.elementFromPoint(x, y)?.closest('a');
     const cells = [...row.querySelectorAll('td.cell.most')];
-    const y = cells[0].getBoundingClientRect().top + cells[0].getBoundingClientRect().height / 2;
     const taps = cells.filter(cell => cell.querySelector('a')).map(cell => {
         const link = cell.querySelector('a');
-        const own = getComputedStyle(link).pointerEvents !== 'none';
-        const target = own ? link : th.querySelector('a');
         const box = cell.getBoundingClientRect();
-        const x = box.left + box.width / 2;
+        const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
         let down = 0, across = 0;
-        for (let v = Math.floor(box.top) - 30; v < box.bottom + 30; v++) down += hit(x, v) === target;
-        for (let h = Math.floor(box.left) - 30; h < box.right + 30; h++) across += hit(h, y) === target;
-        return {column: box.width, own, down, across, at: [x, y], href: link.getAttribute('href'),
+        for (let v = Math.floor(box.top) - 30; v < box.bottom + 30; v++) down += hit(x, v) === link;
+        for (let h = Math.floor(box.left) - 30; h < box.right + 30; h++) across += hit(h, y) === link;
+        return {column: box.width, own: down > 0, down, across, at: [x, y], href: link.getAttribute('href'),
                 fail: cell.matches('.fail')};
     });
-    const grid = document.querySelector('.grid').getBoundingClientRect();
-    const missed = [];
-    for (let x = Math.ceil(grid.left); x < grid.right; x++) {
-        if (!row.contains(hit(x, y))) missed.push(x);
-    }
     const id = th.getBoundingClientRect();
-    return {run: th.querySelector('a').textContent, shown: cells.length, taps, missed,
-            id: [id.left + id.width / 2, y]};
+    return {run: th.querySelector('a').textContent, shown: cells.length, taps,
+            id: [id.left + id.width / 2, id.top + 22]};
 })"""
 
 
 def cells_take_a_finger_at_a_phones_width(engines, base):
     """The 12/8 QA found a phone's cells 8 to 12px wide, too narrow to aim a finger at, so a row
-    took the taps and opened its run. Since one cell stands for each stage, five stages leave a
-    phone's columns 44px or more, and the 12/11 QA found those cells links only 32px tall: whatever
-    the pointer, in Chromium and WebKit, a cell in a column 44px or wider takes a tap anywhere in
-    the row's 44px height and its column's width, and opens its task. A narrower one (320px with a
-    desktop's scrollbar lane) gives its taps to the run, as does each of many stages' cells, but a
-    failed one. The run's id opens its results, where every task takes a finger; a tap anywhere
-    across the grid lands on the row."""
+    took the taps and opened its run; the 12/11 QA found the cells links only 32px tall, and the
+    12/12 QA cells 39px wide at 320px. Whatever the pointer, in Chromium and WebKit, at 320px with
+    a desktop's scrollbar lane too, every cell stands in a column 44px or wider, a stage's cells
+    wrapping onto another line where there is no room for them all, and takes a tap anywhere in the
+    row's 44px height and its column's width, and opens its task. The run's id opens its
+    results."""
     failures = []
     for name, engine in engines:
         for width in PHONES:
@@ -355,17 +349,14 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
                     if row["shown"] != len(STAGES):
                         failures.append(f"{where}: row {row['run']} shows {row['shown']} cells")
                     for tap in row["taps"]:
-                        whose = "its" if tap["own"] else "the run's"
-                        if tap["own"] != (tap["column"] >= FINGER or tap["fail"]):
+                        if tap["column"] < FINGER:
                             failures.append(
-                                f"{where}: row {row['run']}: {tap['href']} in a {tap['column']:.1f}px column takes {whose} taps"
+                                f"{where}: row {row['run']}: {tap['href']} is in a {tap['column']:.1f}px column"
                             )
                         if min(tap["down"], tap["across"]) < FINGER - 1:
                             failures.append(
-                                f"{where}: row {row['run']}: {tap['href']} takes {whose} taps {tap['across']}x{tap['down']}px"
+                                f"{where}: row {row['run']}: {tap['href']} takes taps {tap['across']}x{tap['down']}px"
                             )
-                    if row["missed"]:
-                        failures.append(f"{where}: row {row['run']}: taps at {row['missed'][:5]} miss it")
 
                 def press(x, y):
                     if touch:
@@ -381,10 +372,8 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
                 ):
                     press(*tap["at"])
                     page.wait_for_url(lambda url: url != grid)
-                    if tap["own"] and page.url != base + tap["href"]:
+                    if page.url != base + tap["href"]:
                         failures.append(f"{where}: {tap['href']} opened {page.url}")
-                    if not tap["own"] and "/pipeline/selftest?run=" not in page.url:
-                        failures.append(f"{where}: {tap['href']}'s row opened {page.url}")
                     page.go_back()
                     page.wait_for_selector(".grid tbody td.cell.most a")
                 press(*rows[-1]["id"])
@@ -397,27 +386,37 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
     assert not failures, "\n".join(failures)
 
 
-# Each tilted stage name: how far its own left edge is from its stage's, before the rotation, and
-# how far apart it and the next one are across their slope, against its line.
+# Each tilted stage name: how far its own left edge is from its stage's, before the rotation, how
+# far apart it and the next one on its line are across their slope, against its line, and how far
+# it reaches past the grid's right edge and above its own line of names.
 STAGE_NAMES = """() => [...document.querySelectorAll('.grid th.stage')].map((stage, i, all) => {
     const name = stage.querySelector('span');
     const angle = Math.asin(-new DOMMatrix(getComputedStyle(name).transform).b);
-    const next = all[i + 1];
-    const across = next && (next.getBoundingClientRect().left - stage.getBoundingClientRect().left) * Math.sin(angle);
-    return {name: name.textContent, offset: name.offsetLeft, angle: angle * 180 / Math.PI, across, line: name.offsetHeight};
+    const [box, shown] = [stage.getBoundingClientRect(), name.getBoundingClientRect()];
+    const next = all[i + 1]?.getBoundingClientRect();
+    const across = next && next.top === box.top ? (next.left - box.left) * Math.sin(angle) : null;
+    return {name: name.textContent, offset: name.offsetLeft, angle: angle * 180 / Math.PI, across, line: name.offsetHeight,
+            past: shown.right - document.querySelector('.grid').getBoundingClientRect().right, above: box.top - shown.top};
 })"""
 
 
 def stage_names_rise_from_their_stage(browser, base):
+    """At a phone's width bettertest's own stages' names lie flat or tilt; the 41 stages of
+    pipeline_page.py's pipeline tilt, on each of the lines they wrap onto, none past the grid's
+    edge or over the line above it."""
     failures = []
-    for width in PHONES:
+    for width, path in [(w, p) for w in PHONES for p in ["selftest", "many_stages"]]:
         page = browser.new_page(viewport={"width": width, "height": 800})
-        settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell a")
-        names = page.evaluate(STAGE_NAMES)
+        settle(page, f"{base}/pipeline/{path}", ".grid tbody td.cell a")
+        names = [n for n in page.evaluate(STAGE_NAMES) if n["angle"] > 0]
+        if path == "many_stages" and len(names) != pipeline_page.STAGES:
+            failures.append(f"{width}px: {len(names)} of many_stages' names tilt")
         for name in names:
             where = f"{width}px {name['name']}"
-            if not name["angle"] > 0:
-                failures.append(f"{where}: lies flat, so this checks nothing")
+            if name["past"] > 0.5 or name["above"] > 0.5:
+                failures.append(
+                    f"{where}: {name['past']:.1f}px past the grid's edge, {name['above']:.1f}px over the line above"
+                )
             if name["offset"] != 0:
                 failures.append(
                     f"{where}: rises {name['offset']}px from where its stage starts"
@@ -677,6 +676,39 @@ def totals_stay_whole(scrollbars, base):
                         f"{where}: {t['text']!r} is cut off, {t['past']:.0f}px past the edge"
                     )
             context.close()
+    assert not failures, "\n".join(failures)
+
+
+# How each state on the results page is drawn: its text, color and background.
+STATES = """() => [...document.querySelectorAll('.results .state, .totals .state')].map(e => {
+    const style = getComputedStyle(e);
+    return [e.textContent, style.color, style.backgroundColor];
+})"""
+
+
+def only_failures_are_badges(browser, base):
+    """The 12/12 QA found a run's "1 running" and its tasks' "running" orange badges among plain
+    "pending" and "passed": a task running is no more than one waiting or done. Whatever is still
+    running reads like those, its text's color on no ground of its own, as its moving cell on the
+    grid shows it under way; only a failure is a badge."""
+    page = browser.new_page(viewport={"width": 390, "height": 800})
+    settle(page, f"{base}/pipeline/selftest?run={UNDER_WAY}", ".results")
+    states = page.evaluate(STATES)
+    # The run that failed, for the badges.
+    settle(page, f"{base}/pipeline/selftest?run={RUN[:-1]}3", ".results")
+    states += page.evaluate(STATES)
+    page.close()
+    plain = {text: (color, ground) for text, color, ground in states if text == "passed"}
+    badges = [s for s in states if s[2] != "rgba(0, 0, 0, 0)"]
+    running = [s for s in states if "running" in s[0]]
+    failures = []
+    if len(running) != 2 or not plain:
+        failures.append(f"no running or passed states, so this checks nothing: {states}")
+    for text, color, ground in running:
+        if (color, ground) != plain.get("passed"):
+            failures.append(f"{text!r} is {color} on {ground}, passed {plain.get('passed')}")
+    if not badges or any(not s[0].endswith(("failed", "errored")) for s in badges):
+        failures.append(f"the badges are {badges}")
     assert not failures, "\n".join(failures)
 
 
@@ -1020,8 +1052,10 @@ FAILED_CELL = """() => {
     }
     const failed = cell.parentElement.querySelector('.failed');
     const named = failed && failed.checkVisibility();
+    // The row's cells may wrap onto more lines: the name goes under the last.
+    const bottom = Math.max(...shown.map(c => c.getBoundingClientRect().bottom));
     return {column: box.width, row: box.height, width: color.width, height: color.height, beside: beside.clientHeight, across,
-            named: named ? failed.textContent : null, below: named ? failed.getBoundingClientRect().top - box.bottom : null,
+            named: named ? failed.textContent : null, below: named ? failed.getBoundingClientRect().top - bottom : null,
             red: named && getComputedStyle(failed).color === getComputedStyle(a).backgroundColor};
 }"""
 
@@ -1502,6 +1536,7 @@ def main():
             "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
         )
     shell.PIPELINES["selftest"] = shell.snapshot(body())
+    shell.PIPELINES["many_stages"] = shell.snapshot(pipeline_page.body())
     shell.TASKS[WAITING] = shell.snapshot(waiting_task())
     shell.TASKS[FINISHED] = shell.snapshot(finished_task())
     shell.RUN = RUN
@@ -1524,12 +1559,16 @@ def main():
             webkit = playwright.webkit.launch()
             engines = [("chromium", browser), ("webkit", webkit)]
             tests = [
-                (cells_take_a_finger_at_a_phones_width, engines),
+                (
+                    cells_take_a_finger_at_a_phones_width,
+                    engines + [("chromium with scrollbars", scrollbars)],
+                ),
                 (stage_names_rise_from_their_stage, browser),
                 (paths_keep_to_a_line, browser),
                 (running_runs_offer_cancel, browser),
                 (separators_never_dangle, browser),
                 (totals_stay_whole, scrollbars),
+                (only_failures_are_badges, browser),
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
                 (charts_name_every_bar, browser),
                 (charts_say_each_time_once, browser),

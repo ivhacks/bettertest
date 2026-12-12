@@ -3,14 +3,15 @@ a finger, at least 44 by 44px of hit area, and nothing scrolls sideways.
 
 Hit area is what the browser hit-tests, not the element's box: how many whole pixels across and
 down, in one unbroken run through the target, a tap lands on it. So padding and pseudo-elements
-count, and a neighbour drawn over it does not. A grid cell's column can be a few pixels wide on a
-phone (there is no room for more tasks across it without scrolling sideways), so there a row takes
-the taps and opens its run, and of the narrow cells only a failed one is a target: 44px tall and
-44px across, over its neighbours. A cell in a column 44px or wider is a target of its own (the 12/11
-QA found them links only 32px tall), and every cell's link stands the row's full 44px.
+count, and a neighbour drawn over it does not. Every grid cell is a target of its own, however
+many stages the pipeline has: its link, the color and all, is 44px wide or more and stands the
+row's full 44px, the stages wrapping onto more lines where they do not fit across (the 12/8 QA
+found cells 8 to 12px wide, the 12/11 QA links only 32px tall, the 12/12 QA 39px wide at 320px).
 
-The boss is shell.py's stand-in, with pipeline_page.py's pipeline of 41 stages beside shell.py's
-one-task pipelines, a worker up and one down, and a user with a certificate and a passkey. Like shell.py, it runs in Playwright's image (see shell_nav.rs).
+The boss is shell.py's stand-in, with pipeline_page.py's pipeline of 41 stages and run_page.py's
+of five (bettertest's own, as the 12/12 QA met it on /) beside shell.py's one-task pipelines, a
+worker up and one down, and a user with a certificate and a passkey. Like shell.py, it runs in
+Playwright's image (see shell_nav.rs).
 """
 
 import json
@@ -32,8 +33,7 @@ USER = {
     "keys": [{"id": 8, "label": "YubiKey 5"}],
 }
 
-# For each visible target in `scope`: its hit area, and how wide its grid column is (null outside the
-# grid).
+# For each visible target in `scope`: its hit area.
 HIT_AREAS = """([finger, scope]) => {
     const found = [];
     const targets = document.querySelector(scope).querySelectorAll('a, button, input, select, textarea');
@@ -41,8 +41,6 @@ HIT_AREAS = """([finger, scope]) => {
         const shown = target.getBoundingClientRect();
         if (!shown.width || !shown.height || getComputedStyle(target).visibility === 'hidden') continue;
         const cell = target.closest('.grid td');
-        // The row takes the taps of a cell too narrow to aim at.
-        if (cell && getComputedStyle(target).pointerEvents === 'none') continue;
         let box = (cell || target).getBoundingClientRect();
         // main scrolls under the header and above the tabs.
         const view = target.closest('main')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight};
@@ -69,7 +67,6 @@ HIT_AREAS = """([finger, scope]) => {
             target: target.outerHTML.slice(0, 80),
             width,
             height,
-            column: cell ? box.width : null,
         });
     }
     return found;
@@ -92,13 +89,15 @@ SIDEWAYS = """() => {
 }"""
 
 
+GRIDS = ["/", "/pipeline/app", "/pipeline/selftest", "/pipeline/many_stages"]
+
+
 def pages():
     task = shell.TASK
     many = pipeline_page.run_id(3)
-    return [
-        ("/pipeline/app", ".grid tbody td"),
-        ("/pipeline/many_stages", ".grid tbody td"),
+    return [(path, ".grid tbody td") for path in GRIDS] + [
         (f"/pipeline/app?run={shell.RUN}", ".results"),
+        (f"/pipeline/selftest?run={run_page.UNDER_WAY}", ".results"),
         (f"/pipeline/many_stages?run={many}", ".results"),
         (f"/task/{task}", ".log"),
         ("/workers", "table.workers button"),
@@ -110,12 +109,7 @@ def pages():
 
 def too_small(area):
     # A hit area is whole pixels found one at a time; a box of 43.6px gives 43 of them.
-    least = FINGER - 1
-    across = least if area["column"] is None else min(least, int(area["column"]) - 1)
-    if across <= 0:
-        # A column under 2px has no pixel of its own: its neighbours' cells take its taps.
-        return False
-    return area["width"] < across or area["height"] < least
+    return min(area["width"], area["height"]) < FINGER - 1
 
 
 def tap_targets_take_a_finger(browsers, base):
@@ -134,13 +128,8 @@ def tap_targets_take_a_finger(browsers, base):
                 if not areas:
                     failures.append(f"{where}: no targets")
                 for area in filter(too_small, areas):
-                    column = (
-                        ""
-                        if area["column"] is None
-                        else f" in a {area['column']:.1f}px column"
-                    )
                     failures.append(
-                        f"{where}: {area['target']} takes {area['width']}x{area['height']}px{column}"
+                        f"{where}: {area['target']} takes {area['width']}x{area['height']}px"
                     )
             context.close()
     assert not failures, "\n".join(failures)
@@ -154,21 +143,22 @@ def grid_cells_stand_tall(browsers, base):
                 viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
             )
             page = context.new_page()
-            for path in ["/pipeline/app", "/pipeline/many_stages"]:
+            for path in GRIDS:
                 pipeline_page.settle(page, base + path, ".grid tbody td")
-                # The cells shown, one for each stage: how tall each link stands, and its color.
+                # The cells shown, one for each stage: how wide and tall each link stands, and its
+                # color.
                 cells = page.evaluate(
                     "() => [...document.querySelectorAll('.grid tbody .cell a')]"
                     ".filter(a => a.getClientRects().length)"
                     # clientHeight leaves out the borders, the page's color, above and below.
-                    ".map(a => [a.getBoundingClientRect().height, a.clientHeight])"
+                    ".map(a => [a.getBoundingClientRect().width, a.getBoundingClientRect().height, a.clientHeight])"
                 )
                 if not cells:
                     failures.append(f"{name} {width}px {path}: no cells")
-                for link, color in cells:
-                    if link < FINGER or color < 32:
+                for across, link, color in cells:
+                    if across < FINGER or link < FINGER or color < 32:
                         failures.append(
-                            f"{name} {width}px {path}: a cell's link is {link}px tall, its color {color}px"
+                            f"{name} {width}px {path}: a cell's link is {across:.1f}x{link}px, its color {color}px tall"
                         )
                         break
             context.close()
@@ -271,6 +261,7 @@ def main():
             "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
         )
     shell.PIPELINES["many_stages"] = shell.snapshot(pipeline_page.body())
+    shell.PIPELINES["selftest"] = shell.snapshot(run_page.body())
     # Rows, so their buttons are measured too: Forget on each worker, a user's on theirs.
     shell.WORKERS = shell.snapshot(run_page.WORKERS)
     shell.USERS = json.dumps([shell.LOGGED_OUT, USER]).encode()

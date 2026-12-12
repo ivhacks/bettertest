@@ -164,14 +164,15 @@ SIDEWAYS = """() => {
         const angle = Math.atan2(-b, a);
         const start = stage.getBoundingClientRect().left + line * Math.sin(angle);
         // Parallel neighbours are apart when they are a line apart across, or one ends before the next
-        // starts along them.
-        if (before) {
+        // starts along them. A phone's stages wrap: the first of a line has none before it.
+        const top = stage.parentElement.getBoundingClientRect().top;
+        if (before && before.top === top) {
             const apart = start - before.start;
             if (apart * Math.sin(angle) < line - 0.5 && apart * Math.cos(angle) < before.width - 0.5) {
                 problems.push(`stage ${stage.textContent} overlaps ${before.name}`);
             }
         }
-        before = {start, width, name: stage.textContent};
+        before = {start, width, top, name: stage.textContent};
     }
     return problems;
 }"""
