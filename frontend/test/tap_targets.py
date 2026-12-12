@@ -32,10 +32,11 @@ USER = {
     "keys": [{"id": 8, "label": "YubiKey 5"}],
 }
 
-# For each visible target: its hit area, and how wide its grid column is (null outside the grid).
-HIT_AREAS = """(finger) => {
+# For each visible target in `scope`: its hit area, and how wide its grid column is (null outside the
+# grid).
+HIT_AREAS = """([finger, scope]) => {
     const found = [];
-    const targets = document.querySelectorAll('a, button, input, select, textarea');
+    const targets = document.querySelector(scope).querySelectorAll('a, button, input, select, textarea');
     for (const target of targets) {
         const shown = target.getBoundingClientRect();
         if (!shown.width || !shown.height || getComputedStyle(target).visibility === 'hidden') continue;
@@ -129,7 +130,7 @@ def tap_targets_take_a_finger(browsers, base):
                 pipeline_page.settle(page, base + path, ready)
                 where = f"{name} {width}px {path}"
                 failures += [f"{where}: {p}" for p in page.evaluate(SIDEWAYS)]
-                areas = page.evaluate(HIT_AREAS, FINGER)
+                areas = page.evaluate(HIT_AREAS, [FINGER, "body"])
                 if not areas:
                     failures.append(f"{where}: no targets")
                 for area in filter(too_small, areas):
@@ -179,9 +180,18 @@ TOKEN = {"token": "t0k3n"}
 CERTIFICATE = {"label": "alice 2", "p12": "UDEy", "password": "pa55word"}
 
 
+def window_too_small(page, where):
+    """What in the window open on the page a finger cannot hit: every link, button and field."""
+    areas = page.evaluate(HIT_AREAS, [FINGER, ".window"])
+    return [
+        f"{where}: {a['target']} takes {a['width']}x{a['height']}px"
+        for a in filter(too_small, areas)
+    ] or ([] if areas else [f"{where}: no window"])
+
+
 def secrets_show_once(browsers, base):
     """New Token and New Certificate each open a window with the secret, shown this once, whose
-    targets take a finger too; Done closes it."""
+    every link and button takes a finger too; Done closes it."""
     failures = []
     for name, browser in browsers:
         for width in WIDTHS:
@@ -227,12 +237,30 @@ def secrets_show_once(browsers, base):
                     got = (link.get_attribute("href"), link.get_attribute("download"))
                     if got != ("data:application/x-pkcs12;base64,UDEy", "alice 2.p12"):
                         failures.append(f"{where}: the download is {got}")
-                for area in filter(too_small, page.evaluate(HIT_AREAS, FINGER)):
-                    if "Done" in area["target"]:
-                        failures.append(f"{where} {button}: Done takes {area['width']}x{area['height']}px")
+                failures += window_too_small(page, f"{where} {button}")
                 page.get_by_role("button", name="Done").click()
                 if page.locator(".window").count():
                     failures.append(f"{where} {button}: Done left the window open")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+def windows_take_a_finger(browsers, base):
+    """The other windows: a user's password, forgetting a worker."""
+    failures = []
+    for name, browser in browsers:
+        for width in WIDTHS:
+            context = browser.new_context(
+                viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
+            )
+            page = context.new_page()
+            where = f"{name} {width}px"
+            pipeline_page.settle(page, base + "/users", "table.users .cert button")
+            page.get_by_role("button", name="Set Password").first.click()
+            failures += window_too_small(page, f"{where} Set Password")
+            pipeline_page.settle(page, base + "/workers", "table.workers button")
+            page.get_by_role("button", name="Forget").first.click()
+            failures += window_too_small(page, f"{where} Forget")
             context.close()
     assert not failures, "\n".join(failures)
 
@@ -258,7 +286,13 @@ def main():
             browsers = [("chromium", chromium), ("webkit", webkit)]
             failed = False
             try:
-                for test in (tap_targets_take_a_finger, grid_cells_stand_tall, secrets_show_once):
+                tests = (
+                    tap_targets_take_a_finger,
+                    grid_cells_stand_tall,
+                    secrets_show_once,
+                    windows_take_a_finger,
+                )
+                for test in tests:
                     try:
                         test(browsers, base)
                         print(f"PASS {test.__name__}")

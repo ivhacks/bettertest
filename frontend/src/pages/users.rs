@@ -66,7 +66,6 @@ impl UsersPage {
         self.change(ctx, send(Request::post(url).json(&body)));
     }
 
-    /// The name of user `id`.
     fn name(&self, id: i64) -> &str {
         (self.users.iter().find(|u| u.id == id)).map_or("", |u| u.name.as_str())
     }
@@ -229,7 +228,7 @@ impl Component for UsersPage {
             false => html! {
                 <>
                     { add }
-                    <div key={self.loads.to_string()}>{ view::users(&self.users, &actions) }</div>
+                    <div key={self.loads}>{ view::users(&self.users, &actions) }</div>
                     <p class="hint">{ "To lock the boss down: add an admin with a password, then lower logged out." }</p>
                 </>
             },

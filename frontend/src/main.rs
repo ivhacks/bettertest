@@ -149,7 +149,7 @@ fn page(url: &str, shown: bool) -> Option<Html> {
             html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} /> }
         }
         ["task", id] => {
-            html! { <pages::task::TaskPage key={id.to_string()} id={id.to_string()} {shown} /> }
+            html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> }
         }
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },
         ["settings"] => html! { <pages::settings::SettingsPage {shown} /> },
@@ -311,7 +311,7 @@ impl Component for App {
                 let shown = *url == self.url && !document().hidden();
                 let page = page(url, shown)
                     .unwrap_or_else(|| html! { <pre class="notice">{ "Not found" }</pre> });
-                html! { <div class="page" key={kind(url).to_string()} hidden={!shown}>{ page }</div> }
+                html! { <div class="page" key={kind(url)} hidden={!shown}>{ page }</div> }
             })
             .collect();
         html! {

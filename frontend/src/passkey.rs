@@ -6,7 +6,6 @@ use gloo_net::http::Request;
 
 /// Asks the boss for options (POSTing `body`), has the browser's authenticator answer them, and
 /// POSTs that answer back with the ceremony's id: `create` makes a passkey, otherwise one logs in.
-/// Returns the boss's reply, or why it failed.
 pub async fn ceremony(create: bool, body: serde_json::Value) -> Result<String, String> {
     let (options_url, url) = match create {
         true => ("/api/new-passkey-options", "/api/new-passkey"),
