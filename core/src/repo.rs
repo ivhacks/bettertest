@@ -121,8 +121,9 @@ impl Repo {
             "+refs/heads/*:refs/heads/*",
         ])
         .await?;
-        self.git(&["symbolic-ref", "HEAD", &default]).await?;
-        Ok(())
+        self.git(&["symbolic-ref", "HEAD", &default])
+            .await
+            .map(drop)
     }
 
     /// The default branch's newest commit, as of the last fetch.
@@ -180,8 +181,9 @@ impl Repo {
         link: Option<&str>,
     ) -> Result<(), String> {
         let (url, request) = status_call(http, &self.url, sha, context, state, description, link)?;
-        client::check(url.as_str(), request.send().await).await?;
-        Ok(())
+        client::check(url.as_str(), request.send().await)
+            .await
+            .map(drop)
     }
 }
 

@@ -496,6 +496,36 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
     assert_eq!(db.log(id).unwrap(), [line]);
 }
 
+/// A db with today's schema opens again as it is, its packed logs and its lines since kept.
+#[test]
+fn a_db_opens_again_as_it_is() {
+    let mut db = db();
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Test".into(),
+            sandbox: None,
+            tasks: vec![task("select1")],
+        }],
+        sandboxes: Default::default(),
+    };
+    let run = db
+        .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let id = run.stages[0].tasks[0].id;
+    let line = |line: &str| LogLine {
+        stream: LogStream::Stdout,
+        line: line.into(),
+    };
+    db.append_log(id, &[line("packed")]).unwrap();
+    db.set_task_state(id, TaskState::Pass, START).unwrap();
+    db.append_log(id, &[line("after")]).unwrap();
+
+    let db = prepare(db.conn).unwrap();
+    let task = &db.run(run.id).unwrap().unwrap().stages[0].tasks[0];
+    assert_eq!((task.id, task.state), (id, TaskState::Pass));
+    assert_eq!(db.log(id).unwrap(), [line("packed"), line("after")]);
+}
+
 /// A run's tasks take consecutive ids, from a random one, across its stages and the tasks a
 /// restart carries over: the pipeline page's snapshot is its runs' task ids over and over, and
 /// random ones were half of it gzipped. Two runs share none.
@@ -534,7 +564,7 @@ fn a_run_s_tasks_take_consecutive_ids() {
 }
 
 /// A task that ends has its log packed into one row of logs, its lines gone from log_lines: a run
-/// of SQLite's tests logs a million lines, which one row each made 140 MB of db a run. Read back,
+/// of SQLite's tests logs a million lines, 142 MB as rows and 5 MB packed. Read back,
 /// the log is the same, and lines logged after the end (a sandbox stopping) come after it. Run
 /// again, a rewound task packs its new lines in with the old.
 #[test]
@@ -571,8 +601,8 @@ fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
     assert_eq!((count(&db, "log_lines"), count(&db, "logs")), (0, 1));
     let sql = "SELECT length(packed) FROM logs";
     let packed: i64 = db.conn.query_row(sql, [], |row| row.get(0)).unwrap();
-    // Lines of numbers that do not repeat pack worst: a run of SQLite's tests packs to a
-    // twenty-fifth of its rows.
+    // Lines of numbers that do not repeat pack worst, worse than a run of SQLite's tests, whose
+    // 142 MB as rows pack to 5 MB.
     assert!(packed * 3 < text, "{packed} bytes packed of {text}");
     assert_eq!(db.log(id).unwrap(), lines);
 

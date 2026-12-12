@@ -43,30 +43,22 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     let has = |sql| conn.prepare(sql).is_ok();
-    let upgrades = [
-        (
-            "SELECT tests FROM task_runs",
-            "ALTER TABLE task_runs ADD tests INTEGER;
-             ALTER TABLE task_runs ADD tests_failed INTEGER;",
-        ),
-        (
-            "SELECT 1 FROM logs",
-            "CREATE TABLE logs (
-                 task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
-                 packed      BLOB NOT NULL
-             );",
-        ),
-    ];
-    let sql: String = match has("SELECT 1 FROM task_runs") {
-        true => (upgrades.iter())
-            .filter(|(probe, _)| !has(probe))
-            .map(|(_, sql)| *sql)
-            .collect(),
-        false => SCHEMA.into(),
-    };
-    if !sql.is_empty() {
-        conn.execute_batch(&format!("BEGIN; {sql} COMMIT;"))?;
+    if !has("SELECT 1 FROM task_runs") {
+        conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
+    } else if !has("SELECT tests FROM task_runs") {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE task_runs ADD tests INTEGER;
+             ALTER TABLE task_runs ADD tests_failed INTEGER;
+             COMMIT;",
+        )?;
     }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS logs (
+             task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
+             packed      BLOB NOT NULL
+         );",
+    )?;
     Ok(Db { conn })
 }
 
@@ -104,52 +96,6 @@ fn user(row: &Row) -> rusqlite::Result<(i64, String, Role)> {
     Ok((row.get(0)?, row.get(1)?, text(row, 2, Role::parse)?))
 }
 
-/// The log of task `task`: what was packed of it, then the lines it logged since.
-fn log_of(conn: &Connection, task: &str) -> rusqlite::Result<Vec<LogLine>> {
-    let sql = "SELECT packed FROM logs WHERE task_run_id = ?1";
-    let packed: Option<Vec<u8>> = conn.query_row(sql, [task], |row| row.get(0)).optional()?;
-    let unpack = |packed: Vec<u8>| -> Result<Vec<LogLine>, Box<dyn Error + Send + Sync>> {
-        // Read whole, then parsed: serde_json reads a reader a byte at a time.
-        let mut json = vec![];
-        DeflateDecoder::new(&*packed).read_to_end(&mut json)?;
-        Ok(serde_json::from_slice(&json)?)
-    };
-    let mut lines = match packed.map(unpack).transpose() {
-        Ok(lines) => lines.unwrap_or_default(),
-        Err(e) => return Err(rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, e)),
-    };
-    let sql = "SELECT stream, line FROM log_lines WHERE task_run_id = ?1 ORDER BY rowid";
-    let mut rows = conn.prepare_cached(sql)?;
-    let rows = rows.query_map([task], |row| {
-        Ok(LogLine {
-            stream: text(row, 0, LogStream::parse)?,
-            line: row.get(1)?,
-        })
-    })?;
-    for line in rows {
-        lines.push(line?);
-    }
-    Ok(lines)
-}
-
-/// Packs the log of task `task`, which ended, into one row of logs: a twentieth of the room its
-/// lines took one row each, which, a million lines to a run of SQLite's tests, is most of the db.
-fn pack_log(tx: &Connection, task: &str) -> rusqlite::Result<()> {
-    let lines = log_of(tx, task)?;
-    if lines.is_empty() {
-        return Ok(());
-    }
-    // Compressed whole: through the encoder a token at a time, it took ten times as long.
-    let json = serde_json::to_vec(&lines).map_err(io::Error::from);
-    let mut packed = vec![];
-    json.and_then(|json| DeflateEncoder::new(&*json, Compression::fast()).read_to_end(&mut packed))
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
-    let sql = "INSERT OR REPLACE INTO logs (task_run_id, packed) VALUES (?1, ?2)";
-    tx.execute(sql, (task, packed))?;
-    tx.execute("DELETE FROM log_lines WHERE task_run_id = ?1", [task])?;
-    Ok(())
-}
-
 impl Db {
     /// The row `sql` finds, if any, as `read` reads it.
     fn one<T>(
@@ -175,6 +121,50 @@ impl Db {
             .prepare_cached(sql)?
             .query_map(params, read)?
             .collect()
+    }
+
+    /// The log of task `task`: what was packed of it, then the lines it logged since.
+    fn log_of(&self, task: &str) -> rusqlite::Result<Vec<LogLine>> {
+        let sql = "SELECT packed FROM logs WHERE task_run_id = ?1";
+        let packed: Option<Vec<u8>> = self.one(sql, [task], |row| row.get(0))?;
+        let unpack = |packed: Vec<u8>| -> io::Result<Vec<LogLine>> {
+            // Read whole, then parsed: serde_json reads a reader a byte at a time.
+            let mut json = vec![];
+            DeflateDecoder::new(&*packed).read_to_end(&mut json)?;
+            Ok(serde_json::from_slice(&json)?)
+        };
+        let mut lines = (packed.map(unpack).transpose())
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, e.into()))?
+            .unwrap_or_default();
+        let sql = "SELECT stream, line FROM log_lines WHERE task_run_id = ?1 ORDER BY rowid";
+        lines.extend(self.all(sql, [task], |row| {
+            Ok(LogLine {
+                stream: text(row, 0, LogStream::parse)?,
+                line: row.get(1)?,
+            })
+        })?);
+        Ok(lines)
+    }
+
+    /// Packs the log of task `task`, which ended, into one row of logs: a run of SQLite's tests
+    /// logs a million lines, 142 MB as rows and 5 MB packed, most of the db otherwise.
+    fn pack_log(&self, task: &str) -> rusqlite::Result<()> {
+        let lines = self.log_of(task)?;
+        if lines.is_empty() {
+            return Ok(());
+        }
+        // Compressed whole: through the encoder a token at a time, it took ten times as long.
+        let json = serde_json::to_vec(&lines).map_err(io::Error::from);
+        let mut packed = vec![];
+        json.and_then(|json| {
+            DeflateEncoder::new(&*json, Compression::fast()).read_to_end(&mut packed)
+        })
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+        let sql = "INSERT OR REPLACE INTO logs (task_run_id, packed) VALUES (?1, ?2)";
+        self.conn.execute(sql, (task, packed))?;
+        self.conn
+            .execute("DELETE FROM log_lines WHERE task_run_id = ?1", [task])?;
+        Ok(())
     }
 
     /// Records a new run of `pipeline` at `commit`, every task pending, except those `carried`
@@ -268,7 +258,7 @@ impl Db {
         let task = task.to_string();
         let changed = tx.execute(sql, (state.as_str(), ended, &task))?;
         if state.is_over() {
-            pack_log(&tx, &task)?;
+            self.pack_log(&task)?;
         }
         tx.commit()?;
         Ok(changed)
@@ -313,7 +303,7 @@ impl Db {
     pub fn log(&self, task: Uuid) -> rusqlite::Result<Vec<LogLine>> {
         let sql = "SELECT COALESCE(carried_from, id) FROM task_runs WHERE id = ?1";
         let ran: Option<String> = self.one(sql, [task.to_string()], |row| row.get(0))?;
-        ran.map_or(Ok(vec![]), |ran| log_of(&self.conn, &ran))
+        ran.map_or(Ok(vec![]), |ran| self.log_of(&ran))
     }
 
     pub fn task_state(&self, task: Uuid) -> rusqlite::Result<Option<TaskState>> {
@@ -491,13 +481,10 @@ impl Db {
     /// Deletes the logs of up to 100 tasks that ended before `cutoff` and marks them deleted at
     /// `now`. Returns how many tasks it dealt with.
     pub fn expire_logs(&mut self, cutoff: u64, now: u64) -> rusqlite::Result<usize> {
-        let tx = self.conn.transaction()?;
-        let ids: Vec<String> = tx
-            .prepare_cached(
-                "SELECT id FROM task_runs WHERE log_deleted_at IS NULL AND ended_at < ?1 LIMIT 100",
-            )?
-            .query_map([to_sql(cutoff)], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        let tx = self.conn.unchecked_transaction()?;
+        let sql =
+            "SELECT id FROM task_runs WHERE log_deleted_at IS NULL AND ended_at < ?1 LIMIT 100";
+        let ids: Vec<String> = self.all(sql, [to_sql(cutoff)], |row| row.get(0))?;
         for id in &ids {
             tx.execute("DELETE FROM log_lines WHERE task_run_id = ?1", [id])?;
             tx.execute("DELETE FROM logs WHERE task_run_id = ?1", [id])?;

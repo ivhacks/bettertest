@@ -601,10 +601,7 @@ fn load<C: Component, T: DeserializeOwned + 'static>(
 ) {
     let link = link.clone();
     spawn_local(async move {
-        match fetch(request).await {
-            Ok(reply) => link.send_message(then(reply)),
-            Err(e) => link.send_message(refused(e)),
-        }
+        link.send_message(fetch(request).await.map_or_else(refused, then));
     });
 }
 
