@@ -821,16 +821,12 @@ select {
         order: 1;
     }
 
-    /* One cell stands for a stage's tasks (`most` in view.rs). Stages share the width, 2px apart,
-       a finger each at least (a pixel spare, so all fit one line where they can, five at 320px);
-       the rest wrap onto more lines under the run's id, their names alike. */
+    /* One cell stands for a stage's tasks (`most` in view.rs), stages sharing the width 2px apart,
+       or for the run (`whole`) where they do not fit (see `grid`). */
     .grid {
-        grid-template-columns: 56px repeat(auto-fill, minmax(max(46px, (100% - 57px) / var(--stages)), 1fr)) !important;
+        grid-template-columns: 56px repeat(var(--stages), minmax(0, 1fr)) !important;
         font-size: 17px;
-    }
-
-    .grid .run {
-        grid-area: auto / 1 / span var(--stages);
+        container-type: inline-size;
     }
 
     .grid :is(thead tr + tr, .cell:not(.most)) {

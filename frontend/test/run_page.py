@@ -2,11 +2,12 @@
 timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 
 - at a phone's width, whatever pointer the browser reports, in Chromium and WebKit, and with a
-  desktop's scrollbar lane, each stage's cell stands in a column 44px or wider, wrapping onto
-  another line where they do not all fit, takes a tap anywhere in the row's 44px and its column,
-  and opens its task, and the run's id opens its results;
+  desktop's scrollbar lane, each stage's cell stands in a column 44px or wider, takes a tap
+  anywhere in the row's 44px and its column, and opens its task, or, where the five do not fit
+  across (320px with a desktop's scrollbar lane), one cell a run takes it and opens the run's
+  results; the run's id opens its results;
 - tilted stage names rise from where their stage starts, half a line clear of each other across,
-  on every line a phone's stages wrap onto, none past the grid's edge or over the line above;
+  none past the grid's edge or over the line above; pipeline_page.py's 41 stages show no names;
 - a run's path in the header (its id: the tab names the pipeline) keeps to one line at 320 and
   390px, beside the commit, with no state label and no New Run, running or not, the header as tall
   at both; a passed task's path (pipeline, run, stage, task: the commit is a fact) keeps to one
@@ -299,13 +300,13 @@ def settle(page, url, ready):
     page.wait_for_timeout(500)
 
 
-# Each row at a phone's width: for every cell shown (one a stage, its `most`), its column, whether
-# its own link takes the taps, and how many whole pixels down its middle and across its middle a
-# tap lands on that link. A row's cells may wrap onto more lines, each at its own height.
+# Each row at a phone's width: for every cell shown (one a stage, its `most`, or one for the run,
+# `whole`), its column, whether its own link takes the taps, and how many whole pixels down its
+# middle and across its middle a tap lands on that link; and how wide the grid is.
 ROW_TAPS = """() => [...document.querySelectorAll('.grid tbody th.run')].map(th => {
     const row = th.parentElement;
     const hit = (x, y) => document.elementFromPoint(x, y)?.closest('a');
-    const cells = [...row.querySelectorAll('td.cell.most')];
+    const cells = [...row.querySelectorAll('td.cell')].filter(cell => cell.getClientRects().length);
     const taps = cells.filter(cell => cell.querySelector('a')).map(cell => {
         const link = cell.querySelector('a');
         const box = cell.getBoundingClientRect();
@@ -317,19 +318,21 @@ ROW_TAPS = """() => [...document.querySelectorAll('.grid tbody th.run')].map(th 
                 fail: cell.matches('.fail')};
     });
     const id = th.getBoundingClientRect();
-    return {run: th.querySelector('a').textContent, shown: cells.length, taps,
-            id: [id.left + id.width / 2, id.top + 22]};
+    return {run: th.querySelector('a').textContent, href: th.querySelector('a').getAttribute('href'),
+            shown: cells.length, whole: cells.filter(cell => cell.matches('.whole')).length, taps,
+            id: [id.left + id.width / 2, id.top + 22], grid: document.querySelector('.grid').clientWidth};
 })"""
 
 
 def cells_take_a_finger_at_a_phones_width(engines, base):
     """The 12/8 QA found a phone's cells 8 to 12px wide, too narrow to aim a finger at, so a row
     took the taps and opened its run; the 12/11 QA found the cells links only 32px tall, and the
-    12/12 QA cells 39px wide at 320px. Whatever the pointer, in Chromium and WebKit, at 320px with
-    a desktop's scrollbar lane too, every cell stands in a column 44px or wider, a stage's cells
-    wrapping onto another line where there is no room for them all, and takes a tap anywhere in the
-    row's 44px height and its column's width, and opens its task. The run's id opens its
-    results."""
+    12/12 QA cells 39px wide at 320px, and the 12/12 verification of the fix for that, 41 stages
+    wrapping onto nine lines a run. Whatever the pointer, in Chromium and WebKit, every cell stands
+    in a column 44px or wider, takes a tap anywhere in the row's 44px height and its column's
+    width, and opens its task. Where the five stages do not fit across, a finger each past the
+    run's id (320px with a desktop's scrollbar lane), each run is one cell instead, which opens its
+    results; a phone, with no lane, fits them. The run's id opens its results."""
     failures = []
     for name, engine in engines:
         for width in PHONES:
@@ -345,9 +348,19 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
                 rows = page.evaluate(ROW_TAPS)
                 if len(rows) != 5:
                     failures.append(f"{where}: {len(rows)} rows")
+                fits = rows and rows[0]["grid"] >= 57 + 46 * len(STAGES)
+                if touch and name != "chromium with scrollbars" and not fits:
+                    failures.append(f"{where}: a phone's grid is {rows[0]['grid']}px wide")
                 for row in rows:
-                    if row["shown"] != len(STAGES):
-                        failures.append(f"{where}: row {row['run']} shows {row['shown']} cells")
+                    shown = (row["shown"], row["whole"])
+                    if shown != ((len(STAGES), 0) if fits else (1, 1)):
+                        failures.append(
+                            f"{where}: row {row['run']} shows {row['shown']} cells, {row['whole']} for the run"
+                        )
+                    if not fits and row["taps"][0]["href"] != row["href"]:
+                        failures.append(
+                            f"{where}: row {row['run']}'s cell opens {row['taps'][0]['href']}"
+                        )
                     for tap in row["taps"]:
                         if tap["column"] < FINGER:
                             failures.append(
@@ -375,7 +388,7 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
                     if page.url != base + tap["href"]:
                         failures.append(f"{where}: {tap['href']} opened {page.url}")
                     page.go_back()
-                    page.wait_for_selector(".grid tbody td.cell.most a")
+                    page.wait_for_selector(".grid tbody th.run a")
                 press(*rows[-1]["id"])
                 page.wait_for_url(lambda url: url != grid)
                 if "/pipeline/selftest?run=" not in page.url:
@@ -386,10 +399,10 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
     assert not failures, "\n".join(failures)
 
 
-# Each tilted stage name: how far its own left edge is from its stage's, before the rotation, how
-# far apart it and the next one on its line are across their slope, against its line, and how far
-# it reaches past the grid's right edge and above its own line of names.
-STAGE_NAMES = """() => [...document.querySelectorAll('.grid th.stage')].map((stage, i, all) => {
+# Each tilted stage name shown: how far its own left edge is from its stage's, before the rotation,
+# how far apart it and the next one are across their slope, against its line, and how far it
+# reaches past the grid's right edge and above its own line of names.
+STAGE_NAMES = """() => [...document.querySelectorAll('.grid th.stage')].filter(stage => stage.checkVisibility()).map((stage, i, all) => {
     const name = stage.querySelector('span');
     const angle = Math.asin(-new DOMMatrix(getComputedStyle(name).transform).b);
     const [box, shown] = [stage.getBoundingClientRect(), name.getBoundingClientRect()];
@@ -401,16 +414,23 @@ STAGE_NAMES = """() => [...document.querySelectorAll('.grid th.stage')].map((sta
 
 
 def stage_names_rise_from_their_stage(browser, base):
-    """At a phone's width bettertest's own stages' names lie flat or tilt; the 41 stages of
-    pipeline_page.py's pipeline tilt, on each of the lines they wrap onto, none past the grid's
-    edge or over the line above it."""
+    """On a phone bettertest's own five stages' names tilt, none past the grid's edge or over the
+    line above it. The 41 stages of pipeline_page.py's pipeline do not fit across, so their names
+    give way, with the stages' cells, to one cell a run: the 12/12 verification of #94 found 1,330px
+    of their names, tilted on nine lines, before the first run at 320px."""
     failures = []
     for width, path in [(w, p) for w in PHONES for p in ["selftest", "many_stages"]]:
-        page = browser.new_page(viewport={"width": width, "height": 800})
-        settle(page, f"{base}/pipeline/{path}", ".grid tbody td.cell a")
-        names = [n for n in page.evaluate(STAGE_NAMES) if n["angle"] > 0]
-        if path == "many_stages" and len(names) != pipeline_page.STAGES:
-            failures.append(f"{width}px: {len(names)} of many_stages' names tilt")
+        context = browser.new_context(
+            viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
+        )
+        page = context.new_page()
+        settle(page, f"{base}/pipeline/{path}", ".grid tbody th.run a")
+        names = page.evaluate(STAGE_NAMES)
+        if len(names) != {"selftest": len(STAGES), "many_stages": 0}[path]:
+            failures.append(f"{width}px: {len(names)} of {path}'s names show")
+        names = [n for n in names if n["angle"] > 0]
+        if width == 320 and path == "selftest" and not names:
+            failures.append("320px: selftest's names lie flat, so this checks nothing")
         for name in names:
             where = f"{width}px {name['name']}"
             if name["past"] > 0.5 or name["above"] > 0.5:
@@ -430,7 +450,7 @@ def stage_names_rise_from_their_stage(browser, base):
                 failures.append(
                     f"{where}: {name['across']:.1f}px from the next across, its line is {name['line']}px"
                 )
-        page.close()
+        context.close()
     assert not failures, "\n".join(failures)
 
 
@@ -737,7 +757,7 @@ def grid_scrollbar_keeps_its_own_lane(scrollbars, base):
     for width in PHONES + [1280]:
         for touch in (False, True):
             widths = {}
-            for height in (2000, 400):
+            for height in (2000, 300):
                 context = scrollbars.new_context(
                     viewport={"width": width, "height": height},
                     is_mobile=touch,
@@ -747,7 +767,7 @@ def grid_scrollbar_keeps_its_own_lane(scrollbars, base):
                 settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell a")
                 pane = page.evaluate(GRID_PANE)
                 where = f"{width}x{height}{' touch' if touch else ''}"
-                if pane["scrolls"] != (height == 400):
+                if pane["scrolls"] != (height == 300):
                     failures.append(
                         f"{where}: the grid {'scrolls' if pane['scrolls'] else 'does not scroll'}, so this checks nothing"
                     )
@@ -762,9 +782,9 @@ def grid_scrollbar_keeps_its_own_lane(scrollbars, base):
                         f"{where}: scrolled to the end, the last row is cut off by {pane['lastRow']:.0f}px"
                     )
                 context.close()
-            if abs(widths[2000] - widths[400]) > 0.5:
+            if abs(widths[2000] - widths[300]) > 0.5:
                 failures.append(
-                    f"{width}px{' touch' if touch else ''}: the grid is {widths[2000]:.0f}px wide, {widths[400]:.0f}px once it scrolls"
+                    f"{width}px{' touch' if touch else ''}: the grid is {widths[2000]:.0f}px wide, {widths[300]:.0f}px once it scrolls"
                 )
     assert not failures, "\n".join(failures)
 
@@ -1035,16 +1055,16 @@ def task_page_fits_a_phone(browser, base):
     assert not failures, "\n".join(failures)
 
 
-# The failed cell: its column, the color's box, how tall the color of the cell beside it stands,
+# The failed cell: its column, the color's box, how tall the color of the cells around it stands,
 # and how many whole pixels across the middle of the row a tap lands on it.
 FAILED_CELL = """() => {
-    // A phone shows one cell a stage.
-    const cell = document.querySelector('.grid tbody td.cell.most.fail');
+    // A phone shows one cell a stage, or one a run.
+    const shown = [...document.querySelectorAll('.grid tbody td.cell')].filter(c => c.getClientRects().length);
+    const cell = shown.find(c => c.matches('.fail'));
     const a = cell.querySelector('a');
     const box = cell.getBoundingClientRect();
     const color = a.getBoundingClientRect();
-    const shown = [...cell.parentElement.querySelectorAll('td.cell.most')];
-    const beside = shown[shown.indexOf(cell) - 1].querySelector('a');
+    const beside = Math.max(...shown.filter(c => c !== cell).map(c => c.querySelector('a')?.clientHeight ?? 0));
     const y = box.top + box.height / 2;
     let across = 0;
     for (let x = Math.floor(box.left) - 40; x < box.right + 40; x++) {
@@ -1052,10 +1072,8 @@ FAILED_CELL = """() => {
     }
     const failed = cell.parentElement.querySelector('.failed');
     const named = failed && failed.checkVisibility();
-    // The row's cells may wrap onto more lines: the name goes under the last.
-    const bottom = Math.max(...shown.map(c => c.getBoundingClientRect().bottom));
-    return {column: box.width, row: box.height, width: color.width, height: color.height, beside: beside.clientHeight, across,
-            named: named ? failed.textContent : null, below: named ? failed.getBoundingClientRect().top - bottom : null,
+    return {column: box.width, row: box.height, width: color.width, height: color.height, beside, across,
+            named: named ? failed.textContent : null, below: named ? failed.getBoundingClientRect().top - box.bottom : null,
             red: named && getComputedStyle(failed).color === getComputedStyle(a).backgroundColor};
 }"""
 
@@ -1502,7 +1520,7 @@ def users_form_only_for_admins(browser, base):
 
 
 # Every cell that has a page: its link's name, and where it goes.
-CELL_LINKS = """() => [...document.querySelectorAll('.grid tbody td.cell a')].map(a => ({
+CELL_LINKS = """() => [...document.querySelectorAll('.grid tbody td.cell:not(.whole) a')].map(a => ({
     name: a.title, href: a.getAttribute('href'), column: a.closest('td').getBoundingClientRect().width,
 }))"""
 
@@ -1521,7 +1539,7 @@ def hidden_task_names_are_a_tap_away(browser, base):
             name = link["name"].split(":")[0]
             if name not in tasks or not link["href"].startswith("/task/"):
                 failures.append(f"{width}px: {link}")
-        failed = page.locator(".grid tbody td.cell.fail a")
+        failed = page.locator(".grid tbody td.cell.fail:not(.whole) a")
         if not failed.get_attribute("title").startswith("intern: fail in "):
             failures.append(
                 f"{width}px: the failed cell is {failed.get_attribute('title')!r}"

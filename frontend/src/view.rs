@@ -89,12 +89,12 @@ pub struct Tilt {
     pub height: f64,
 }
 
-/// How names `labels` px long lie, each over a column `columns` px wide, with lines `line` px
-/// tall; a hidden name is 0 long. Flat when every name fits its column. Otherwise every name tilts
-/// by the one angle that keeps them as flat as possible while neighbours keep half a line clear
-/// between them across, so they never run together, and none reaches past the grid's right edge,
-/// `rooms` px to the right of where each rises.
-pub fn label_layout(columns: &[f64], rooms: &[f64], labels: &[f64], line: f64) -> Tilt {
+/// How names `labels` px long lie, each centered on a column `columns` px wide, with lines `line`
+/// px tall; a hidden name is 0 long. Flat when every name fits its column. Otherwise
+/// every name tilts by the one angle that keeps them as flat as possible while neighbours keep half
+/// a line clear between them across, so they never run together, and none reaches past the grid's
+/// right edge. A tilted name rises from `from` across its column: 0.5 its middle, 0 its start.
+pub fn label_layout(columns: &[f64], labels: &[f64], line: f64, from: f64) -> Tilt {
     // Room on either side of a name, so neighbours never touch.
     const MARGIN: f64 = 8.0;
     let shown = || (columns.iter().zip(labels)).filter(|(_, l)| **l > 0.0);
@@ -105,8 +105,12 @@ pub fn label_layout(columns: &[f64], rooms: &[f64], labels: &[f64], line: f64) -
     // Neighbouring names are parallel, one column apart: `narrowest * sin(angle)` apart across.
     let mut angle = (1.5 * line / narrowest).clamp(0.0, 1.0).asin();
     // A name rises to the right, `label * cos(angle)` across.
-    for (room, label) in rooms.iter().zip(labels).filter(|(_, l)| **l > 0.0) {
-        angle = angle.max(((room - MARGIN / 2.0) / label).clamp(0.0, 1.0).acos());
+    let mut room = -MARGIN / 2.0;
+    for (column, label) in columns.iter().zip(labels).rev() {
+        room += column;
+        if *label > 0.0 {
+            angle = angle.max(((room - column * from) / label).clamp(0.0, 1.0).acos());
+        }
     }
     let tallest = labels.iter().copied().fold(0.0, f64::max);
     let height = tallest * angle.sin() + line * angle.cos() + 4.0;
@@ -132,12 +136,13 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
         <table class="grid" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
-            <style>{ dense_rule(pipeline, layout) }</style>
+            // A phone's stages that do not fit a finger (46px) each give way to a cell a run.
+            <style>{ dense_rule(pipeline, layout) }{ format!("@container (width < {}px) {{ .grid :is(thead, .cell) {{ display: none }} .grid .cell.whole {{ display: block; grid-column: 2 / -1 }} }}", 57 + 46 * pipeline.stages.len()) }</style>
             <thead>
                 <tr class={stages.class()}>
-                    <th class="run"></th>
+                    <th class="run" style={stages.height()}></th>
                     { for pipeline.stages.iter().map(|stage| html! {
-                        <th class="stage" style={format!("--tasks: {}; {}", stage.tasks.len(), stages.height().unwrap_or_default())}>
+                        <th class="stage" style={format!("--tasks: {}", stage.tasks.len())}>
                             <span style={stages.rotate()}>{ &stage.name }</span>
                         </th>
                     }) }
@@ -194,9 +199,9 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         escape(&mut row, &commit.label());
         row.push('"');
     }
-    row.push_str(r#"><a href=""#);
-    escape(&mut row, &run_href(run));
-    let _ = write!(row, r#"">{}</a></th>"#, short_id(run.id));
+    let mut href = String::new();
+    escape(&mut href, &run_href(run));
+    let _ = write!(row, r#"><a href="{href}">{}</a></th>"#, short_id(run.id));
     let mut failed = vec![];
     use TaskState::*;
     for stage in &pipeline.stages {
@@ -246,6 +251,15 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
             row.push_str("</td>");
         }
     }
+    let worst = task_runs
+        .values()
+        .map(|t| t.state)
+        .min()
+        .map_or("", TaskState::as_str);
+    let _ = write!(
+        row,
+        r#"<td class="cell whole {worst}" hidden><a href="{href}" draggable="false"></a></td>"#
+    );
     // Under the cells, for where they cannot show their names (see style.css).
     if !failed.is_empty() {
         row.push_str(r#"<td class="failed">"#);

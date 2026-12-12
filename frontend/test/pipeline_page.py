@@ -4,6 +4,8 @@ and a dozen tabs:
 - at 320, 375, 390, 768, 1024 and 1440px, neither the page nor anything on it scrolls sideways or reaches
   past the screen, the grid and a run's results alike, and every stage name shows whole and clear
   of its neighbours', or is hidden because its stage is narrower than a line;
+- on a phone (320 to 390px), where the 41 stages do not fit across a finger each, the grid shows
+  no stage names and one cell a run, linking its results; from 768px it shows every stage;
 - a skipped task's cell is no link and does not answer the pointer;
 - every other run cell lights up when hovered, turns white when pressed and fades back once
   released, like a button (brand guide, "Hover, press, release");
@@ -164,15 +166,14 @@ SIDEWAYS = """() => {
         const angle = Math.atan2(-b, a);
         const start = stage.getBoundingClientRect().left + line * Math.sin(angle);
         // Parallel neighbours are apart when they are a line apart across, or one ends before the next
-        // starts along them. A phone's stages wrap: the first of a line has none before it.
-        const top = stage.parentElement.getBoundingClientRect().top;
-        if (before && before.top === top) {
+        // starts along them.
+        if (before) {
             const apart = start - before.start;
             if (apart * Math.sin(angle) < line - 0.5 && apart * Math.cos(angle) < before.width - 0.5) {
                 problems.push(`stage ${stage.textContent} overlaps ${before.name}`);
             }
         }
-        before = {start, width, top, name: stage.textContent};
+        before = {start, width, name: stage.textContent};
     }
     return problems;
 }"""
@@ -222,8 +223,9 @@ SWITCH = """(name) => new Promise(done => {
     [...document.querySelectorAll('.tab')].find(a => a.textContent === name).click();
     const drawn = () => {
         const rows = document.querySelectorAll('.grid tbody tr');
-        // A failed run's row ends in the name of what failed, after its cells.
-        const cells = document.querySelectorAll('.grid tbody td.cell');
+        // A row ends in its cell for a phone too narrow for its stages, then, if it failed, the name of
+        // what failed.
+        const cells = document.querySelectorAll('.grid tbody td.cell:not(.whole)');
         if (rows.length === %d && cells.length === %d) {
             requestAnimationFrame(() => done(performance.now() - start));
         } else if (performance.now() - start > 5000) {
@@ -411,6 +413,17 @@ def settle(page, url, ready):
     page.wait_for_timeout(300)
 
 
+# The stage names shown, the cells shown that each stand for a whole run and link its results, and
+# the runs.
+SHOWN = """() => {
+    const shown = e => e.getClientRects().length > 0;
+    const runs = [...document.querySelectorAll('.grid tbody th.run a')];
+    const wholes = [...document.querySelectorAll('.grid tbody td.cell.whole')].filter(shown)
+        .filter(c => c.querySelector('a').getAttribute('href') === c.parentElement.querySelector('th.run a').getAttribute('href'));
+    return [[...document.querySelectorAll('.grid th.stage')].filter(shown).length, wholes.length, runs.length];
+}"""
+
+
 def nothing_scrolls_sideways(browser, base):
     failures = []
     for width in WIDTHS:
@@ -420,16 +433,22 @@ def nothing_scrolls_sideways(browser, base):
         )
         page = context.new_page()
         for path, ready in [
-            ("/pipeline/many_stages", ".grid tbody td"),
+            ("/pipeline/many_stages", ".grid tbody th.run a"),
             (f"/pipeline/many_stages?run={run_id(2)}", ".results"),
         ]:
             settle(page, base + path, ready)
             failures += [f"{width}px {path}: {p}" for p in page.evaluate(SIDEWAYS)]
-            if ready == ".grid tbody td":
+            if ready == ".grid tbody th.run a":
                 stages = page.locator(".grid th.stage").count()
                 if stages != STAGES:
                     failures.append(
                         f"{width}px: {stages} stages in the grid, not {STAGES}"
+                    )
+                shown = page.evaluate(SHOWN)
+                want = (0, 3, 3) if phone else (STAGES, 0, 3)
+                if shown != list(want):
+                    failures.append(
+                        f"{width}px: {shown[0]} stage names, {shown[1]} cells for a run (of {shown[2]} runs), not {want}"
                     )
         context.close()
     assert not failures, "\n".join(failures)
@@ -601,7 +620,7 @@ WATCH = r"""(target) => {
             stages: grid ? [...grid.querySelectorAll("th.stage span")].map((e) => e.textContent) : [],
             tasks: grid ? [...grid.querySelectorAll("th.task span")].map((e) => e.textContent) : [],
             rows: grid ? grid.querySelectorAll("tbody tr").length : 0,
-            cells: grid ? grid.querySelectorAll("tbody td").length : 0,
+            cells: grid ? grid.querySelectorAll("tbody td:not(.whole)").length : 0,
             tabs: tabs.map((t) => t.textContent),
             current: current.length === 1 ? current[0] : current.join(","),
             header: rect(document.querySelector("header")),
