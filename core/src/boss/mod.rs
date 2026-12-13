@@ -54,7 +54,7 @@ use runs::*;
 use users::*;
 use workers::*;
 
-// frontend/dist, with the gzip copies build.rs made of it.
+// frontend/dist, with the brotli and gzip copies build.rs made of it.
 #[derive(Embed)]
 #[folder = "$OUT_DIR/web/"]
 struct EmbeddedWebAssets;
@@ -389,7 +389,7 @@ fn live<S: Serialize + Send + Sync + 'static>(
     if current.is_empty() {
         return Err((StatusCode::NOT_FOUND, "not found".into()));
     }
-    let gzip = accepts_gzip(headers);
+    let gzip = accepts(headers, "gzip");
     // One gzip stream for the whole connection, at the fastest level: a snapshot is mostly ids
     // and repeated names, which compress anyway.
     let mut wire = gzip.then(|| GzEncoder::new(vec![], Compression::fast()));
@@ -615,7 +615,7 @@ async fn home(headers: HeaderMap, State(boss): State<Shared>) -> Response {
 fn document(headers: &HeaderMap, html: String) -> Response {
     let plain = html.into_bytes();
     // None sends `plain`: the document still answers, and a Vec encode does not fail short of memory.
-    let gzip = accepts_gzip(headers).then(|| {
+    let gzip = accepts(headers, "gzip").then(|| {
         let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
         enc.write_all(&plain).ok()?;
         enc.finish().ok().filter(|gzip| gzip.len() < plain.len())
@@ -660,16 +660,15 @@ async fn get_embedded_asset(headers: HeaderMap, uri: Uri) -> Response {
     embedded::<EmbeddedWebAssets>(&headers, path)
 }
 
-/// A file of the web ui, as the gzip copy build.rs made of it if the browser takes gzip.
+/// A file of the web ui, as the smallest copy build.rs made of it that the browser takes.
 fn embedded<Files: rust_embed::RustEmbed>(headers: &HeaderMap, path: &str) -> Response {
     let Some(file) = Files::get(path) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
-    let gzip = Files::get(&format!("{path}.gz"));
-    let vary = gzip
-        .is_some()
-        .then_some([(header::VARY, "accept-encoding")]);
-    let gzip = gzip.filter(|_| accepts_gzip(headers));
+    let copy = [("br", "br"), ("gzip", "gz")]
+        .into_iter()
+        .filter(|(name, _)| accepts(headers, name))
+        .find_map(|(name, extension)| Some((name, Files::get(&format!("{path}.{extension}"))?)));
     // index.html names the hashed shell, so a browser has to recheck it, and so do wasm-bindgen's
     // snippets, whose names stay the same when their code changes. Everything else has a content
     // hash or, under assets/, a version in its name, and can be kept forever.
@@ -680,28 +679,27 @@ fn embedded<Files: rust_embed::RustEmbed>(headers: &HeaderMap, path: &str) -> Re
     let headers = [
         (header::CONTENT_TYPE, file.metadata.mimetype()),
         (header::CACHE_CONTROL, cache),
+        (header::VARY, "accept-encoding"),
     ];
-    let encoded = gzip
-        .is_some()
-        .then_some([(header::CONTENT_ENCODING, "gzip")]);
-    (headers, vary, encoded, gzip.map_or(file.data, |g| g.data)).into_response()
+    let encoded = (copy.as_ref()).map(|(name, _)| [(header::CONTENT_ENCODING, *name)]);
+    (headers, encoded, copy.map_or(file.data, |(_, c)| c.data)).into_response()
 }
 
-/// `gzip;q=0` refuses gzip. Names are matched case-insensitively, as the spec says.
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+/// Whether the browser takes `encoding`: `gzip;q=0` refuses gzip. Names are matched
+/// case-insensitively, as the spec says.
+fn accepts(headers: &HeaderMap, encoding: &str) -> bool {
     text_header(headers, header::ACCEPT_ENCODING)
         .split(',')
         .any(|part| {
             let mut params = part.split(';').map(str::trim);
-            let gzip = params
-                .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case("gzip"));
-            gzip && params.all(|param| match param.split_once('=') {
-                Some((name, q)) if name.trim().eq_ignore_ascii_case("q") => {
-                    q.trim().parse::<f64>().ok().is_none_or(|q| q > 0.0)
-                }
-                _ => true,
-            })
+            let named = (params.next()).is_some_and(|name| name.eq_ignore_ascii_case(encoding));
+            named
+                && params.all(|param| match param.split_once('=') {
+                    Some((name, q)) if name.trim().eq_ignore_ascii_case("q") => {
+                        q.trim().parse::<f64>().ok().is_none_or(|q| q > 0.0)
+                    }
+                    _ => true,
+                })
         })
 }
 

@@ -596,7 +596,7 @@ fn headers(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 #[tokio::test]
-async fn shell_files_are_gzipped_when_the_browser_takes_gzip() {
+async fn shell_files_are_brotli_or_gzip_as_the_browser_takes_them() {
     let forever = "public, max-age=31536000, immutable";
     let js = |encoding: Option<&str>| {
         let mut pairs = vec![
@@ -608,20 +608,23 @@ async fn shell_files_are_gzipped_when_the_browser_takes_gzip() {
         headers(&pairs)
     };
     let ok = StatusCode::OK;
+    let br = (ok, js(Some("br")), "app.js in brotli\n".to_string());
     let gzip = (ok, js(Some("gzip")), "app.js in gzip\n".to_string());
     let plain = (ok, js(None), "app.js as it is\n".to_string());
-    // Chrome over HTTPS, then over plain HTTP.
-    assert_eq!(serve("app.js", Some("gzip, deflate, br, zstd")).await, gzip);
+    // Chrome over HTTPS, then over plain HTTP: brotli where the browser takes it, the smaller.
+    assert_eq!(serve("app.js", Some("gzip, deflate, br, zstd")).await, br);
     assert_eq!(serve("app.js", Some("gzip, deflate")).await, gzip);
-    assert_eq!(serve("app.js", Some("br, GZip;q=0.5")).await, gzip);
-    assert_eq!(serve("app.js", Some("br, gzip; Q=0")).await, plain);
-    assert_eq!(serve("app.js", Some("br, identity")).await, plain);
+    assert_eq!(serve("app.js", Some("BR, GZip;q=0.5")).await, br);
+    assert_eq!(serve("app.js", Some("br;q=0, gzip")).await, gzip);
+    assert_eq!(serve("app.js", Some("br, gzip; Q=0")).await, br);
+    assert_eq!(serve("app.js", Some("br;q=0, identity")).await, plain);
     assert_eq!(serve("app.js", None).await, plain);
 
-    // No compressed copy to choose from: as it is, with nothing to vary on.
+    // No compressed copy to choose from: as it is.
     let svg = headers(&[
         ("content-type", "image/svg+xml"),
         ("cache-control", forever),
+        ("vary", "accept-encoding"),
     ]);
     let mark = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n".to_string();
     assert_eq!(serve("mark.svg", Some("gzip")).await, (ok, svg, mark));
@@ -643,6 +646,7 @@ async fn shell_files_are_gzipped_when_the_browser_takes_gzip() {
     let snippet = headers(&[
         ("content-type", "text/javascript"),
         ("cache-control", "no-cache"),
+        ("vary", "accept-encoding"),
     ]);
     let plot = "export function plot() {}\n".to_string();
     let inline = serve("snippets/app-0123/inline0.js", Some("gzip")).await;
