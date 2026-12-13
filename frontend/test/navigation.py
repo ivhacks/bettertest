@@ -4,16 +4,19 @@
 - The five icons (Pipelines, Workers, Settings, Users and the account) are one control: the same
   class, the hand cursor, the same cut-corner outline when hovered, white while pressed, and the
   `released` fade once let go.
-- Every page the header's icons open is up from the start. Going to the workers, users, settings
-  or pipeline page, the first time or again, paints its content before any request goes out, its
-  main is never empty or without that content, and no stream opens again: the tab's one stream
-  feeds the grid and the workers whichever shows.
+- Every page the header's icons open is up from the start, whichever page the tab opened on (a
+  grid, a run's results, a task, workers, settings or users), for an admin and for a browser
+  logged out that may only read. Going to the workers, users, settings or pipeline page, the
+  first time or again, in any order, paints its content without any request, its main is never
+  empty or without that content, and no stream opens again: the tab's one stream feeds the grid
+  and the workers whichever shows.
 - Someone logged in who opens the login page goes on to where they were going, or home, and
   going back after logging in does not land on the form.
 - An admin who logs in sees the users at once, on a boss where logged out may only read; until
-  then no page asks for them.
-- A task page asks for its task alone, and a workers page for no pipeline. Pointing at the
-  Pipelines icon loads the grid, which then shows at once.
+  then no page asks for them, and the users page says why not without asking. Logging out again
+  leaves them behind.
+- A page opened cold asks for its own data first, then for every other page's: a task page for
+  its task, then the tab's stream, the settings and, for an admin, the users.
 - A run's results opened cold, then the grid of its pipeline, shows the grid's rows.
 - Each of those pages fits a 320px phone without anything scrolling sideways, and its tables span
   a 1280px screen.
@@ -66,6 +69,9 @@ USER = {
 shell.USERS = json.dumps([USER]).encode()
 
 ICONS = ["Pipelines", "Workers", "Settings", "Users", "Account, iv"]
+
+# Logged out, on a boss where that may only read.
+READER = b'{"name":"logged out","role":"read","logged_in":false}'
 
 # Each page: the icon that opens it, where it lands, and what only it shows once it has its data.
 PAGES = {
@@ -180,8 +186,17 @@ ARM = (
 )
 
 
+def shows(name):
+    """What only page `name` shows once it has its data, for the browser logged in now: below admin,
+    the users page says why there are none, with the way to log in."""
+    if name == "users" and json.loads(shell.ME)["role"] != "admin":
+        return "main a[href='/login?next=/users']"
+    return PAGES[name][2]
+
+
 def visit(page, name):
-    label, path, selector = PAGES[name]
+    label, path, _ = PAGES[name]
+    selector = shows(name)
     icon(page, label).click()
     page.wait_for_function(
         f"() => location.pathname === {path!r} && ({SHOWN})({selector!r})"
@@ -189,51 +204,64 @@ def visit(page, name):
 
 
 def test_every_page_shows_before_any_request_the_first_time_too(browser, base, device):
+    failures = []
+    me = shell.ME
+    cold = [
+        "/pipeline/app",
+        f"/pipeline/app?run={shell.RUN}",
+        f"/task/{shell.TASK}",
+        "/workers",
+        "/settings",
+        "/users",
+    ]
+    try:
+        for shell.ME in [me, READER]:
+            for start in cold:
+                failures += walk(browser, base, device, start)
+    finally:
+        shell.ME = me
+    assert not failures, "\n".join(failures)
+
+
+def walk(browser, base, device, start):
+    """Opens `start` cold, then goes round every page twice, Users, Workers, Settings, Pipelines:
+    what went wrong."""
     context = browser.new_context(**device, color_scheme="dark")
     page = context.new_page()
+    asked = []
+    page.on("request", lambda r: asked.append(r.url.replace(base, "")))
+    who = json.loads(shell.ME)["name"]
+    failures = []
     try:
-        page.goto(base + "/pipeline/app")
-        page.wait_for_selector(PAGES["pipelines"][2])
+        page.goto(base + start)
+        page.wait_for_selector("pre.log" if "/task/" in start else "main > :not(p.loading)")
         # What the other pages show arrives meanwhile, while nothing else happens.
         page.wait_for_timeout(500)
-        failures = []
-        # First visits, then the pages again.
-        for name in [
-            "workers",
-            "users",
-            "settings",
-            "pipelines",
-            "users",
-            "workers",
-            "settings",
-        ]:
-            _, path, selector = PAGES[name]
-            page.evaluate(ARM, [path, selector])
+        asked.clear()
+        names = ["users", "workers", "settings", "pipelines"] * 2
+        # Each a move to another page: pressing the icon of the page shown fades it, rightly.
+        if urlparse(base + start).path == "/users":
+            names = names[1:] + names[:1]
+        for name in names:
+            page.evaluate(ARM, [PAGES[name][1], shows(name)])
             visit(page, name)
-            page.wait_for_timeout(300)
+            page.wait_for_timeout(200)
             seen = page.evaluate("window.__revisit")
+            where = f"{who}, from {start}, {name}"
             if seen["blank"] or not seen["ready"]:
-                failures.append(f"{name}: on screen without its content: {seen}")
-            early = [r["url"] for r in seen["requests"] if not r["ready"]]
-            if early:
-                failures.append(
-                    f"{name}: asked the boss before painting what it had: {early}"
-                )
-            streams = [r["url"] for r in seen["requests"] if "/events" in r["url"]]
-            if streams:
-                failures.append(f"{name}: opened a stream again: {streams}")
+                failures.append(f"{where}: on screen without its content: {seen}")
             # The icon pressed to leave this page last time stays in it, hidden. It must not fade
             # back from white again now that it shows.
             fading = page.evaluate(
                 "() => [...document.querySelectorAll('.released')].filter((e) => e.checkVisibility()).map((e) => e.outerHTML.slice(0, 60))"
             )
             if fading:
-                failures.append(
-                    f"{name}: fades a button released on an earlier visit: {fading}"
-                )
-        assert not failures, "\n".join(failures)
+                failures.append(f"{where}: fades a button released on an earlier visit: {fading}")
+        if asked:
+            failures.append(f"{who}, from {start}: asked the boss going round the pages: {asked}")
     finally:
         context.close()
+    return failures
 
 
 # Anything on the page that scrolls sideways: the page itself, or a region of it.
@@ -382,17 +410,19 @@ def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
     """Logged out may read; an admin logs in from the header's Log In. The users page lists the users
     once they are logged in: kept from before the login, it said "it needs admin access" until a
     reload (the 12/13 verification of #101). Before that, no page asks for the users, which only an
-    admin may read."""
+    admin may read: the users page says why not as the boss would. Logging out leaves them behind."""
     context = browser.new_context(**device)
     page = context.new_page()
     logged_in = shell.ME
     asked = []
     page.on("request", lambda r: urlparse(r.url).path == "/api/users" and asked.append(r.url))
     try:
-        shell.ME = b'{"name":"logged out","role":"read","logged_in":false}'
+        shell.ME = READER
         page.goto(base + "/workers")
         page.wait_for_selector(PAGES["workers"][2])
-        icon(page, "Users").hover()
+        visit(page, "users")
+        notice = page.locator("pre.notice").filter(visible=True).inner_text()
+        assert notice == "log in to do this: it needs admin access", notice
         page.wait_for_timeout(500)
         assert asked == [], f"asked for the users before logging in: {asked}"
         icon(page, "Log In").click()
@@ -406,44 +436,50 @@ def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
         page.wait_for_selector(PAGES["pipelines"][2])
         icon(page, "Users").click()
         page.wait_for_function(f"() => ({SHOWN})({PAGES['users'][2]!r})", timeout=10_000)
+        assert len(asked) == 1, asked
+
+        icon(page, "Account, iv").click()
+        shell.ME = READER
+        page.locator("#account button", has_text="Log Out").click()
+        page.wait_for_url("**/login")
+        icon(page, "Users").click()
+        page.wait_for_function(f"() => ({SHOWN})({shows('users')!r})", timeout=10_000)
+        assert page.locator("table.users").count() == 0
+        assert len(asked) == 1, f"asked for the users once logged out: {asked}"
     finally:
         shell.ME = logged_in
         context.close()
 
 
-def test_pages_load_only_what_they_show(browser, base, device):
-    """A task page asks the boss for its task alone, and a workers page for no pipeline: the stream
-    of every pipeline is by far the most a page loads (#101's verification found every page
-    pulling it). Pointed at, the Pipelines icon loads the grid before the click, which then shows
-    it without a request."""
-    context = browser.new_context(**device)
-    page = context.new_page()
-    asked = []
-    page.on("request", lambda r: "/api/" in r.url and asked.append(r.url.replace(base, "")))
+def test_a_cold_page_loads_every_page_s_data(browser, base, device):
+    """A page opened cold asks for its own data first, then for what every other page the header
+    opens shows, so going to one is instant: the tab's stream (the workers and every pipeline), the
+    settings and, for an admin, the users. Opened from a task page, the first switch fetched the
+    settings and opened the stream, and the grid loaded all its pipelines on the click."""
+    me = shell.ME
     try:
-        page.goto(base + f"/task/{shell.TASK}")
-        page.wait_for_selector("pre.log")
-        page.wait_for_timeout(500)
-        assert asked == [f"/api/task/{shell.TASK}/events"], asked
-        icon(page, "Pipelines").hover()
-        page.wait_for_timeout(500)
-        # The other pages' small reads come along.
-        assert sorted(asked[1:]) == ["/api/events?first=app", "/api/settings", "/api/users"], asked
-        page.evaluate(ARM, ["/pipeline/app", PAGES["pipelines"][2]])
-        visit(page, "pipelines")
-        page.wait_for_timeout(300)
-        seen = page.evaluate("window.__revisit")
-        assert not seen["blank"] and seen["requests"] == [], seen
-
-        # Away from every link, so nothing is pointed at.
-        page.mouse.move(page.viewport_size["width"] / 2, page.viewport_size["height"] - 5)
-        asked.clear()
-        page.goto(base + "/workers")
-        page.wait_for_selector(PAGES["workers"][2])
-        page.wait_for_timeout(500)
-        assert sorted(asked) == ["/api/events", "/api/settings", "/api/users"], asked
+        for shell.ME, users in [(me, ["/api/users"]), (READER, [])]:
+            for start, own in [
+                (f"/task/{shell.TASK}", [f"/api/task/{shell.TASK}/events"]),
+                ("/workers", []),
+            ]:
+                context = browser.new_context(**device)
+                page = context.new_page()
+                asked = []
+                page.on(
+                    "request",
+                    lambda r: "/api/" in r.url and asked.append(r.url.replace(base, "")),
+                )
+                try:
+                    page.goto(base + start)
+                    page.wait_for_timeout(1000)
+                    rest = sorted(["/api/events?first=app", "/api/settings", *users])
+                    ok = asked[: len(own)] == own and sorted(asked[len(own) :]) == rest
+                    assert ok, (shell.ME, start, asked)
+                finally:
+                    context.close()
     finally:
-        context.close()
+        shell.ME = me
 
 
 def test_a_run_s_results_then_its_grid(browser, base, device):
@@ -545,7 +581,7 @@ def main():
                     test_a_run_s_results_then_its_grid,
                     test_a_refusal_shows_until_a_change_goes_through,
                     test_an_admin_who_logs_in_sees_the_users,
-                    test_pages_load_only_what_they_show,
+                    test_a_cold_page_loads_every_page_s_data,
                 ]
                 for test in tests:
                     for engine, device in [("chromium", desktop), ("webkit", iphone)]:

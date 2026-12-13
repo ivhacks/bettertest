@@ -75,6 +75,7 @@ impl Component for TaskPage {
             }
             TaskMsg::Live(live) => match *live {
                 Live::Snapshot(snapshot) => {
+                    crate::warm();
                     self.clock = (snapshot.now, monotonic());
                     self.snapshot = Some(snapshot);
                     self.notice = None;

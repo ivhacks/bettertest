@@ -162,7 +162,8 @@ def newest_run(pipeline):
         if line.startswith(b"data: "):
             snapshot = json.loads(line[6:])["Snapshot"]
             if "Pipeline" in snapshot:
-                return snapshot["Pipeline"]["runs"][0]["id"]
+                # A run in the snapshot's short form: its id first.
+                return snapshot["Pipeline"]["runs"][0][0]
     raise SystemExit(f"no snapshot for {pipeline}")
 
 

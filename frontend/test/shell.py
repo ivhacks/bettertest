@@ -37,6 +37,7 @@ import tempfile
 import threading
 import time
 import traceback
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -184,8 +185,36 @@ def snapshot(body):
 
 
 def part(kind, body):
-    """A snapshot message of the tab's stream: the workers, or a pipeline."""
+    """A snapshot message of the tab's stream: the workers, or a pipeline, its runs as the boss
+    sends them."""
+    if kind == "Pipeline":
+        body = {**body, "runs": [wire(run) for run in body["runs"]]}
     return json.dumps({"Snapshot": {kind: body}}).encode()
+
+
+def wire(run):
+    """A run in a snapshot's short form (shared's compact): each task a list, its id the difference
+    from the one before it and each time the difference from the time before."""
+    last = at = 0
+
+    def time(t):
+        nonlocal at
+        if t is None:
+            return None
+        t, at = t - at, t
+        return t
+
+    stages = []
+    for stage in run["stages"]:
+        tasks = []
+        for t in stage["tasks"]:
+            n = uuid.UUID(t["id"]).int
+            step, last = (n - last) % (1 << 128), n
+            tests = t["tests"] and [t["tests"]["total"], t["tests"]["failed"]]
+            started, ended = time(t["started"]), time(t["ended"])
+            tasks.append([step, t["name"], t["state"], started, ended, t["carried_from"], tests])
+        stages.append([stage["name"], tasks])
+    return [run["id"], run["pipeline"], run["state"], run["commit"], stages]
 
 
 def log_table(x, name, lines):
@@ -328,9 +357,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/events":
             # The workers, the page's own pipeline, then every other, each a message, as the boss
-            # sends them. Without a first pipeline, the workers alone.
-            first = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("first")
-            pipelines = list(PIPELINES.values()) if first else []
+            # sends them.
+            first = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("first", [""])
+            pipelines = list(PIPELINES.values())
             pipelines.sort(key=lambda body: body != PIPELINES.get(first[0]))
             self._sse(WORKERS, *pipelines[:1], later=pipelines[1:])
             return
@@ -1247,8 +1276,8 @@ def test_a_tab_holds_one_stream_for_all_its_pages(browser, base):
     grid and the workers held two, so three such tabs left a fourth on "Loading…" for good. A tab
     holds one stream, for the workers and every pipeline. Four tabs that went from the grid to the
     workers and back, then a fifth opened on the workers, all load, with a connection to spare for
-    what the pages fetch. The fifth's stream carries the workers alone until the grid is pointed
-    at, then the pipelines too; going between the grid and the workers opens no stream again."""
+    what the pages fetch. The fifth's stream carries the workers and the pipelines from the start;
+    going between the grid and the workers opens no stream again."""
     context = browser.new_context()
     try:
         pages = [context.new_page() for _ in range(5)]
@@ -1278,7 +1307,7 @@ def test_a_tab_holds_one_stream_for_all_its_pages(browser, base):
             last.wait_for_selector(ready, timeout=10_000)
         last.wait_for_timeout(300)
         got = [url.replace(base, "") for url in streams]
-        assert got == ["/api/events", "/api/events?first=app"], f"the fifth tab followed {got}"
+        assert got == ["/api/events?first=app"], f"the fifth tab followed {got}"
     finally:
         context.close()
 

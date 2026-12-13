@@ -345,21 +345,11 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     }
 }
 
-/// The tab's stream, when the page is live: the workers, then, for the grid, every pipeline, the
-/// page's first.
+/// The tab's stream, when the page is live: the workers, then every pipeline, the page's first.
 fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
-    let (grid, id) = (ctx.props().live?, &ctx.props().id);
-    let url = if grid {
-        format!("/api/events?first={id}")
-    } else {
-        "/api/events".into()
-    };
-    Some(follow(
-        ctx.link(),
-        &url,
-        PipelineMsg::All,
-        PipelineMsg::Notice,
-    ))
+    let url = format!("/api/events?first={}", ctx.props().id);
+    let live = ctx.props().live;
+    live.then(|| follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice))
 }
 
 fn draw_views(ctx: &Context<PipelinePage>, run: Option<&str>) {

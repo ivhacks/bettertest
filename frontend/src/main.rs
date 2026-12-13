@@ -26,7 +26,7 @@ thread_local! {
     // Where the pipeline page's stream sends the workers.
     static WORKERS: RefCell<Option<Callback<Live<WorkersSnapshot>>>> = const { RefCell::new(None) };
     // Set once the app is up, so a page can move to another without a reload.
-    static GO: RefCell<Option<Callback<String>>> = const { RefCell::new(None) };
+    static APP: RefCell<Option<yew::html::Scope<App>>> = const { RefCell::new(None) };
 }
 
 fn main() {
@@ -64,15 +64,24 @@ fn to_workers(live: Live<WorkersSnapshot>) {
 
 /// Moves to `url` (a path, and a query if it has one) inside the running shell.
 pub fn navigate(url: &str) {
-    if let Some(go) = GO.with(|cell| cell.borrow().clone()) {
-        go.emit(url.to_string());
+    to_app(AppMsg::Go(url.to_string()));
+}
+
+/// Puts up every kept page behind a task page, once it shows its task: their data comes after.
+pub fn warm() {
+    to_app(AppMsg::Warm);
+}
+
+fn to_app(msg: AppMsg) {
+    if let Some(app) = APP.with(|cell| cell.borrow().clone()) {
+        app.send_message(msg);
     }
 }
 
 /// The page at `url`, on screen or kept behind it (see `App::pages`). One pipeline page covers
 /// every pipeline and its results, so switching tabs keeps the grid up until the snapshot it
 /// switched to can replace it. A task page is one task's: another task's is a new page.
-fn page(url: &str, shown: bool, live: Option<bool>) -> Option<Html> {
+fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let segments: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
     Some(match segments.as_slice() {
@@ -138,7 +147,7 @@ fn redirect(url: &str) -> Option<String> {
     }
     me().filter(|me| me.logged_in && !locked_out)?;
     let next = url.strip_prefix("/login?next=").unwrap_or_default();
-    let app = page(next, true, None).is_some() && kind(next) != "login";
+    let app = page(next, true, false).is_some() && kind(next) != "login";
     Some(if app { next } else { "/" }.to_string())
 }
 
@@ -147,26 +156,19 @@ fn redirect(url: &str) -> Option<String> {
 fn app_link(event: &Event) -> Option<String> {
     let mouse = event.dyn_ref::<MouseEvent>()?;
     let modified = mouse.meta_key() || mouse.ctrl_key() || mouse.shift_key() || mouse.alt_key();
-    if mouse.button() != 0 || modified {
-        return None;
-    }
-    let url = our_link(event)?;
-    mouse.prevent_default();
-    Some(url)
-}
-
-/// The page of ours the link `event` is on opens.
-fn our_link(event: &Event) -> Option<String> {
     let element = event.target()?.dyn_into::<Element>().ok()?;
     let anchor: HtmlAnchorElement = element.closest("a[href]").ok()??.dyn_into().ok()?;
-    if anchor.has_attribute("download")
+    if mouse.button() != 0
+        || modified
+        || anchor.has_attribute("download")
         || !matches!(anchor.target().as_str(), "" | "_self")
         || anchor.origin() != window().location().origin().ok()?
         // A page the shell draws itself. Anything else (an artifact, the API) is a real navigation.
-        || page(&anchor.pathname(), true, None).is_none()
+        || page(&anchor.pathname(), true, false).is_none()
     {
         return None;
     }
+    mouse.prevent_default();
     Some(anchor.pathname() + &anchor.search())
 }
 
@@ -174,30 +176,25 @@ struct App {
     // The page's path and query.
     url: String,
     // The url of every page in the document, one of each kind: the one on screen, and the kept
-    // ones, hidden, holding their data, so showing one paints at once.
+    // ones, hidden, holding their data, so showing one paints at once. They are all up from the
+    // first page shown, whichever it is, and the tab's stream with them.
     pages: Vec<String>,
-    // Whether the tab's stream carries the pipelines, by far its most: once the grid shows or is
-    // pointed at.
-    grid: bool,
-    // A link to a kept page was pointed at: from a task page, its data loads before the click.
-    intent: bool,
     _listeners: Vec<EventListener>,
 }
 
 enum AppMsg {
     Go(String),
     Pop,
-    Intent(String),
+    Warm,
 }
 
-/// The pages worth keeping (`/` is a pipeline's): those this browser may read.
+/// The pages worth keeping (`/` is a pipeline's), for a browser that may read.
 fn kept(url: &str) -> bool {
-    let role = me().map_or(Role::None, |me| me.role);
-    match kind(url) {
-        "" | "pipeline" | "workers" | "settings" => role > Role::None,
-        "users" => role == Role::Admin,
-        _ => false,
-    }
+    me().is_some_and(|me| me.role > Role::None)
+        && matches!(
+            kind(url),
+            "" | "pipeline" | "workers" | "settings" | "users"
+        )
 }
 
 impl Component for App {
@@ -206,7 +203,7 @@ impl Component for App {
 
     fn create(ctx: &Context<Self>) -> Self {
         let link = ctx.link();
-        GO.with(|cell| *cell.borrow_mut() = Some(link.callback(AppMsg::Go)));
+        APP.with(|cell| *cell.borrow_mut() = Some(link.clone()));
         // A tab out of sight shows no page, so it holds no stream (see follow).
         let pop = link.callback(|()| AppMsg::Pop);
         let visibility = pop.clone();
@@ -219,23 +216,16 @@ impl Component for App {
                 navigate(&url);
             }
         });
-        let mut listeners = vec![
+        let listeners = vec![
             click,
             EventListener::new(&window(), "popstate", move |_| pop.emit(())),
             EventListener::new(&document(), "visibilitychange", move |_| {
                 visibility.emit(())
             }),
         ];
-        for name in ["pointerover", "focusin"] {
-            let intent = link.batch_callback(|e: Event| our_link(&e).map(AppMsg::Intent));
-            let intent = move |e: &Event| intent.emit(e.clone());
-            listeners.push(EventListener::new(&document(), name, intent));
-        }
         let mut app = Self {
             url: here(),
             pages: vec![],
-            grid: false,
-            intent: false,
             _listeners: listeners,
         };
         // Without fetching the shell a second time: it is already running.
@@ -254,13 +244,9 @@ impl Component for App {
                 self.go(self.url.clone(), true);
                 true
             }
-            AppMsg::Intent(url) => {
-                let grid = matches!(kind(&url), "" | "pipeline");
-                let kept = kept(&url);
-                self.intent |= kept;
-                self.grid |= grid && kept;
+            AppMsg::Warm => {
                 self.keep_all();
-                kept
+                true
             }
         }
     }
@@ -268,7 +254,8 @@ impl Component for App {
     fn view(&self, _ctx: &Context<Self>) -> Html {
         // A list of its own: among unkeyed siblings, Yew would match pages by place, not by key,
         // and make each new again whenever one is added.
-        let live = (!document().hidden() && (kept(&self.url) || self.intent)).then_some(self.grid);
+        // Whatever page shows, so moving between them never opens it again.
+        let live = !document().hidden();
         let pages: Html = (self.pages.iter())
             .map(|url| {
                 let shown = *url == self.url && !document().hidden();
@@ -311,7 +298,8 @@ impl App {
             url = grid.unwrap_or(format!("/pipeline/{first}"));
         }
         self.show(url, replace);
-        // After the page shown: first in the document.
+        // After the page shown. A task page asks for them once it shows (`warm`): its own data
+        // first. Logging in loads the page anew.
         if kept(&self.url) {
             self.keep_all();
         }
@@ -335,8 +323,6 @@ impl App {
             self.url = url.clone();
         }
         self.pages.retain(|page| kept(page) || kind(page) == to);
-        self.grid |= to == "pipeline";
-        self.intent = false;
         match self.pages.iter_mut().find(|page| kind(page) == to) {
             Some(page) => *page = url,
             None => self.pages.push(url),
@@ -430,9 +416,9 @@ pub struct PageProps {
     #[prop_or_default]
     pub run: Option<String>,
     pub shown: bool,
-    // Whether to follow the tab's stream, and whether with the pipelines.
+    // Whether to follow the tab's stream: while the tab is in sight.
     #[prop_or_default]
-    pub live: Option<bool>,
+    pub live: bool,
 }
 
 /// How long the page may hear nothing from the boss before it says so. The boss pings every 15
