@@ -95,10 +95,12 @@ header {
     font-stretch: 70%;
 }
 
-/* The mark at its 24px minimum. */
-header .home img {
-    display: block;
+/* The mark at its 24px minimum, drawn here rather than fetched: one request fewer. */
+header .home {
+    flex: none;
+    width: 35.2px;
     height: 30px;
+    background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 114.356 97.423'><linearGradient id='g' gradientUnits='userSpaceOnUse' x1='114.356' x2='0' y2='97.423'><stop stop-color='red'/><stop offset='1' stop-color='%23ffb700'/></linearGradient><path fill='url(%23g)' fill-rule='evenodd' d='M24.356 0L114.356 0L50.034 36.985L105.109 36.985L0 97.423Z M33.71 10L73.894 10L26.963 36.985Z M23.173 52.146L31.6 47.3L28.502 59.694L50.605 46.985L64.648 46.985L17.717 73.97Z'/></svg>") center / contain no-repeat;
 }
 
 header :is(.context, .actions) {

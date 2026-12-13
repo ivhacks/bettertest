@@ -1024,7 +1024,7 @@ fn header_is_one_row_of_the_mark_the_page_and_icons() {
             html! { <button class="account">{ "me" }</button> },
         )),
         [
-            r#"<header><a href="/" class="home"><img src="/assets/mark.v1.svg" alt="bettertest"></img></a>"#,
+            r#"<header><a href="/" aria-label="bettertest" class="home"></a>"#,
             r#"<span class="context"><a href="/pipeline/app">app</a>"#,
             r#"<span class="actions"><button class="primary">New Run</button></span></span>"#,
             &icons,
@@ -1035,9 +1035,13 @@ fn header_is_one_row_of_the_mark_the_page_and_icons() {
     // A page with nothing of its own has an empty part, which takes no line on a phone (run_page.py
     // holds the header to one row there).
     assert_eq!(
-        to_html(&header(html! {}, html! {}, html! { <button class="account">{ "me" }</button> })),
+        to_html(&header(
+            html! {},
+            html! {},
+            html! { <button class="account">{ "me" }</button> }
+        )),
         [
-            r#"<header><a href="/" class="home"><img src="/assets/mark.v1.svg" alt="bettertest"></img></a>"#,
+            r#"<header><a href="/" aria-label="bettertest" class="home"></a>"#,
             r#"<span class="context"><span class="actions"></span></span>"#,
             &icons,
             "</header>",

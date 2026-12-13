@@ -10,7 +10,7 @@ use yew::prelude::*;
 pub fn header(crumbs: Html, actions: Html, account: Html) -> Html {
     html! {
         <header>
-            <a class="home" href="/"><img src="/assets/mark.v1.svg" alt="bettertest" /></a>
+            <a class="home" href="/" aria-label="bettertest"></a>
             <span class="context">{ crumbs }<span class="actions">{ actions }</span></span>
             <nav class="links">
                 { icon("Pipelines", Some("/"), html! {
