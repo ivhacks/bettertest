@@ -210,9 +210,9 @@ def wire(run):
         for t in stage["tasks"]:
             n = uuid.UUID(t["id"]).int
             step, last = (n - last) % (1 << 128), n
-            tests = t["tests"] and [t["tests"]["total"], t["tests"]["failed"]]
-            started, ended = time(t["started"]), time(t["ended"])
-            tasks.append([step, t["name"], t["state"], started, ended, t["carried_from"], tests])
+            tests = t.get("tests") and [t["tests"]["total"], t["tests"]["failed"]]
+            started, ended = time(t.get("started")), time(t.get("ended"))
+            tasks.append([step, t["name"], t["state"], started, ended, t.get("carried_from"), tests])
         stages.append([stage["name"], tasks])
     return [run["id"], run["pipeline"], run["state"], run["commit"], stages]
 
