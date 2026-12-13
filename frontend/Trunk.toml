@@ -3,3 +3,7 @@
 [[proxy]]
 rewrite = "/api/"
 backend = "http://127.0.0.1:7357/api/"
+
+[build]
+# Release builds minify the JS, CSS and HTML, so fewer bytes travel.
+minify = "on_release"

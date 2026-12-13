@@ -38,4 +38,5 @@ name = "unified"
 path = "test/unified.rs"
 
 [build-dependencies]
+brotli = "8"
 flate2 = "1"

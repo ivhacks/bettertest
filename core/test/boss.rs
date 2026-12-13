@@ -596,7 +596,7 @@ fn headers(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 #[tokio::test]
-async fn shell_files_are_gzipped_when_the_browser_takes_gzip() {
+async fn shell_files_are_brotli_or_gzip_as_the_browser_takes_them() {
     let forever = "public, max-age=31536000, immutable";
     let js = |encoding: Option<&str>| {
         let mut pairs = vec![
@@ -608,20 +608,23 @@ async fn shell_files_are_gzipped_when_the_browser_takes_gzip() {
         headers(&pairs)
     };
     let ok = StatusCode::OK;
+    let br = (ok, js(Some("br")), "app.js in brotli\n".to_string());
     let gzip = (ok, js(Some("gzip")), "app.js in gzip\n".to_string());
     let plain = (ok, js(None), "app.js as it is\n".to_string());
-    // Chrome over HTTPS, then over plain HTTP.
-    assert_eq!(serve("app.js", Some("gzip, deflate, br, zstd")).await, gzip);
+    // Chrome over HTTPS, then over plain HTTP: brotli where the browser takes it, the smaller.
+    assert_eq!(serve("app.js", Some("gzip, deflate, br, zstd")).await, br);
     assert_eq!(serve("app.js", Some("gzip, deflate")).await, gzip);
-    assert_eq!(serve("app.js", Some("br, GZip;q=0.5")).await, gzip);
-    assert_eq!(serve("app.js", Some("br, gzip; Q=0")).await, plain);
-    assert_eq!(serve("app.js", Some("br, identity")).await, plain);
+    assert_eq!(serve("app.js", Some("BR, GZip;q=0.5")).await, br);
+    assert_eq!(serve("app.js", Some("br;q=0, gzip")).await, gzip);
+    assert_eq!(serve("app.js", Some("br, gzip; Q=0")).await, br);
+    assert_eq!(serve("app.js", Some("br;q=0, identity")).await, plain);
     assert_eq!(serve("app.js", None).await, plain);
 
-    // No compressed copy to choose from: as it is, with nothing to vary on.
+    // No compressed copy to choose from: as it is.
     let svg = headers(&[
         ("content-type", "image/svg+xml"),
         ("cache-control", forever),
+        ("vary", "accept-encoding"),
     ]);
     let mark = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n".to_string();
     assert_eq!(serve("mark.svg", Some("gzip")).await, (ok, svg, mark));
@@ -638,15 +641,6 @@ async fn shell_files_are_gzipped_when_the_browser_takes_gzip() {
         serve("index.html", Some("gzip")).await,
         (ok, document, html)
     );
-
-    // wasm-bindgen names a snippet after its crate, not its code, so it is checked too.
-    let snippet = headers(&[
-        ("content-type", "text/javascript"),
-        ("cache-control", "no-cache"),
-    ]);
-    let plot = "export function plot() {}\n".to_string();
-    let inline = serve("snippets/app-0123/inline0.js", Some("gzip")).await;
-    assert_eq!(inline, (ok, snippet, plot));
 
     let text = headers(&[("content-type", "text/plain; charset=utf-8")]);
     let missing = serve("app.js.map", Some("gzip")).await;
@@ -749,45 +743,67 @@ async fn a_path_with_a_slash_after_it_never_redirects_off_the_boss() {
     }
 }
 
+/// What the app starts from goes before the frame's header, where the frame's script reads it
+/// too, and a name cannot end the script it is in.
 #[test]
-fn home_names_the_first_pipeline_as_canonical() {
-    let index = b"<html><head><title>bettertest</title></head><body>bettertest</body></html>";
+fn the_document_says_what_the_app_starts_from() {
+    let index = b"<!doctype html><title>bettertest</title><header>frame</header>";
+    let boot = Boot {
+        me: Me {
+            name: "</script><b>iv".into(),
+            role: Role::Admin,
+            logged_in: true,
+        },
+        first: Some("app".into()),
+        https: None,
+    };
     assert_eq!(
-        with_canonical(index, "app"),
-        "<html><head><title>bettertest</title>\
-         <link rel=\"canonical\" href=\"/pipeline/app\"></head><body>bettertest</body></html>"
+        with_boot(index, &boot),
+        "<!doctype html><title>bettertest</title><script id=\"boot\" type=\"application/json\">\
+         {\"me\":{\"name\":\"\\u003c/script>\\u003cb>iv\",\"role\":\"admin\",\"logged_in\":true},\
+         \"first\":\"app\",\"https\":null}</script><header>frame</header>"
     );
 }
 
+/// Every page is that document, gzipped when the browser takes gzip, checked again on every load
+/// and kept by no shared cache, and the same at `/`, whose pipeline is the first. Someone who may
+/// read nothing learns no pipeline from it, as /api/pipelines would tell them none.
 #[tokio::test]
-async fn the_home_document_is_gzipped_when_the_browser_takes_gzip() {
-    let html = with_canonical(
-        b"<html><head><title>bettertest</title></head><body>frame</body></html>",
-        "app",
-    );
-    let mut headers = HeaderMap::new();
-    headers.insert(header::ACCEPT_ENCODING, "gzip".parse().unwrap());
-    let response = document(&headers, html.clone());
-    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
-    assert_eq!(response.headers()[header::VARY], "accept-encoding");
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let mut decoded = flate2::write::GzDecoder::new(Vec::new());
-    std::io::Write::write_all(&mut decoded, &body).unwrap();
-    let text = String::from_utf8(decoded.finish().unwrap()).unwrap();
-    assert_eq!(text, html);
+async fn every_page_is_the_document_with_what_the_app_starts_from() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let boss = boss(BTreeMap::new());
+    lock(&boss.pipedefs).insert("docs".into(), Pipedef::File("docs.py".into()));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File("app.py".into()));
+    let service = router(boss.clone()).into_make_service_with_connect_info::<tls::Peer>();
+    spawn(async move { axum::serve(tls::PlainListener(listener), service).await });
+    let boot = r#"<script id="boot" type="application/json">{"me":{"name":"logged out","role":"admin","logged_in":false},"first":"app","https":null}</script><header"#;
+    // As it comes, so what it says of its encoding shows.
+    let client = reqwest::Client::builder().no_gzip().build().unwrap();
+    for page in ["/", "/pipeline/docs", "/workers", "/login"] {
+        let get = |accept| {
+            client
+                .get(format!("{url}{page}"))
+                .header("accept-encoding", accept)
+        };
+        let answer = get("gzip, deflate, br").send().await.unwrap();
+        let got = |name| answer.headers()[name].to_str().unwrap().to_string();
+        assert_eq!(got(header::CONTENT_ENCODING), "gzip", "{page}");
+        assert_eq!(got(header::CACHE_CONTROL), "private, no-cache", "{page}");
+        assert_eq!(got(header::VARY), "accept-encoding, cookie", "{page}");
+        let mut gunzip = flate2::write::GzDecoder::new(vec![]);
+        std::io::Write::write_all(&mut gunzip, &answer.bytes().await.unwrap()).unwrap();
+        let html = String::from_utf8(gunzip.finish().unwrap()).unwrap();
+        assert_eq!(html.matches(boot).count(), 1, "{page}: {html}");
+        let plain = get("identity").send().await.unwrap();
+        assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(plain.text().await.unwrap(), html, "{page}");
+    }
 
-    headers.insert(header::ACCEPT_ENCODING, "gzip;q=0".parse().unwrap());
-    let plain = document(&headers, html.clone());
-    assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
-    assert!(plain.headers().get(header::VARY).is_none());
-    assert_eq!(plain.headers()[header::CACHE_CONTROL], "no-cache");
-    let body = axum::body::to_bytes(plain.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(body, html);
+    boss.db().set_role(0, Role::None).unwrap();
+    let login = client.get(format!("{url}/login")).send().await.unwrap();
+    let boot = r#"<script id="boot" type="application/json">{"me":{"name":"logged out","role":"none","logged_in":false},"first":null,"https":null}</script><header"#;
+    assert_eq!(login.text().await.unwrap().matches(boot).count(), 1);
 }
 
 #[test]
@@ -1453,13 +1469,15 @@ async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, String, 
     let first = Query(runs::First {
         first: Some(name.to_string()),
     });
-    let response = runs::pipelines_events(State(boss.clone()), headers, first)
+    let response = runs::events(State(boss.clone()), headers, first)
         .await
         .expect("events");
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
     let mut body = response.into_body().into_data_stream();
     let (mut wire, mut gunzip) = (0, flate2::write::GzDecoder::new(vec![]));
-    while !gunzip.get_ref().ends_with(b"\n\n") {
+    // The workers first, then the pipeline.
+    let messages = |text: &[u8]| text.windows(2).filter(|end| end == b"\n\n").count();
+    while !gunzip.get_ref().ends_with(b"\n\n") || messages(gunzip.get_ref()) < 2 {
         let bytes = body.next().await.expect("a message").expect("bytes");
         wire += bytes.len();
         gunzip.write_all(&bytes).expect("gzip");
@@ -1467,10 +1485,11 @@ async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, String, 
     }
     let took = started.elapsed() - (waited_for_cpu() - waited);
     let text = String::from_utf8(gunzip.get_ref().clone()).expect("utf-8");
-    let data = text.trim().strip_prefix("data: ").expect("data");
+    let pipeline = text.split("\n\n").nth(1).expect("the pipeline's message");
+    let data = pipeline.strip_prefix("data: ").expect("data");
     match serde_json::from_str(data).expect("json") {
-        Live::Snapshot(snapshot) => (took, wire, data.to_string(), snapshot),
-        Live::Event(event) => panic!("expected a snapshot first, got {event:?}"),
+        Live::Snapshot(Part::Pipeline(snapshot)) => (took, wire, data.to_string(), snapshot),
+        other => panic!("expected the pipeline's snapshot after the workers', got {other:?}"),
     }
 }
 
@@ -1483,9 +1502,13 @@ async fn a_live_stream_is_gzipped_only_when_the_browser_takes_gzip() {
         if let Some(accept) = accept {
             headers.insert(header::ACCEPT_ENCODING, accept.parse().unwrap());
         }
-        let response = workers::workers_events(State(boss.clone()), headers)
-            .await
-            .expect("events");
+        let response = runs::events(
+            State(boss.clone()),
+            headers,
+            Query(runs::First { first: None }),
+        )
+        .await
+        .expect("events");
         let got = |name| response.headers().get(name).map(|v| v.to_str().unwrap());
         assert_eq!(got(header::CONTENT_TYPE), Some("text/event-stream"));
         assert_eq!(got(header::CACHE_CONTROL), Some("no-cache"));
@@ -1596,7 +1619,7 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         );
         // What the page shows of a task: its cell, its tooltip, and its row in the run's results.
         let json: serde_json::Value = serde_json::from_str(&json).expect("json");
-        let task = &json["Snapshot"]["runs"][0]["stages"][1]["tasks"][0];
+        let task = &json["Snapshot"]["Pipeline"]["runs"][0]["stages"][1]["tasks"][0];
         let fields: Vec<&String> = task.as_object().expect("a task").keys().collect();
         let shown = [
             "carried_from",
@@ -1621,11 +1644,12 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
     );
 }
 
-/// The pipeline page loads every pipeline in one stream (a browser opens at most six connections
-/// over HTTP/1.1): a snapshot of each, with its pipedef and runs, the page's own first, each its own
-/// message, so the page draws its grid before the others arrive; then the events of every one.
+/// A browser tab loads the workers and every pipeline in one stream (a browser opens at most six
+/// connections over HTTP/1.1): the workers, then a snapshot of each pipeline, with its pipedef and
+/// runs, the page's own first, each its own message, so the page draws its grid before the others
+/// arrive; then the events of every one, and of the workers.
 #[tokio::test]
-async fn every_pipeline_loads_in_one_stream_with_the_events_of_all() {
+async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_all() {
     use tokio_stream::StreamExt;
     let boss = boss(BTreeMap::new());
     let mut files = vec![];
@@ -1651,12 +1675,12 @@ async fn every_pipeline_loads_in_one_stream_with_the_events_of_all() {
     let first = Query(runs::First {
         first: Some("second".into()),
     });
-    let response = runs::pipelines_events(State(boss.clone()), HeaderMap::new(), first)
+    let response = runs::events(State(boss.clone()), HeaderMap::new(), first)
         .await
         .expect("events");
     let mut body = response.into_body().into_data_stream();
     let mut text = String::new();
-    let mut next = async || -> Live<PipelineSnapshot> {
+    let mut next = async || -> Live<Part> {
         while !text.contains("\n\n") {
             let bytes = body.next().await.expect("a message").expect("bytes");
             text.push_str(std::str::from_utf8(&bytes).expect("utf-8"));
@@ -1668,10 +1692,14 @@ async fn every_pipeline_loads_in_one_stream_with_the_events_of_all() {
         live
     };
 
+    let Live::Snapshot(Part::Workers(workers)) = next().await else {
+        panic!("expected the workers first");
+    };
+    assert_eq!(workers.workers, vec![]);
     let mut snapshots = vec![];
     for _ in 0..2 {
-        let Live::Snapshot(snapshot) = next().await else {
-            panic!("expected a snapshot of each pipeline first");
+        let Live::Snapshot(Part::Pipeline(snapshot)) = next().await else {
+            panic!("expected a snapshot of each pipeline next");
         };
         snapshots.push(snapshot);
     }
@@ -1687,12 +1715,41 @@ async fn every_pipeline_loads_in_one_stream_with_the_events_of_all() {
     );
     assert!(snapshots.iter().all(|s| s.pipelines == ["first", "second"]));
 
+    // Without a pipeline to put first, the workers alone: a page that shows no grid has no use for
+    // the pipelines, by far the most the stream would carry.
+    let alone = runs::events(
+        State(boss.clone()),
+        HeaderMap::new(),
+        Query(runs::First { first: None }),
+    )
+    .await
+    .expect("events");
+    let mut alone = alone.into_body().into_data_stream();
+    let mut said = String::new();
+    while !said.contains("\n\n") {
+        let bytes = alone.next().await.expect("a message").expect("bytes");
+        said.push_str(std::str::from_utf8(&bytes).expect("utf-8"));
+    }
+    let (message, rest) = said.split_once("\n\n").expect("a message");
+    let workers: Live<Part> =
+        serde_json::from_str(message.strip_prefix("data: ").expect("data")).expect("json");
+    assert!(
+        matches!(workers, Live::Snapshot(Part::Workers(_))),
+        "{workers:?}"
+    );
+    assert_eq!(rest, "");
+
     let new = start(&boss);
     match next().await {
         Live::Event(Event::RunStarted(run)) => {
             assert_eq!((run.pipeline.as_str(), run.id), ("second", new.id))
         }
         other => panic!("expected the second pipeline's new run, got {other:?}"),
+    }
+    boss.enroll("http://gpu-rig:7358");
+    match next().await {
+        Live::Event(Event::Worker(worker)) => assert_eq!(worker.url, "http://gpu-rig:7358"),
+        other => panic!("expected the worker added, got {other:?}"),
     }
     for file in files {
         std::fs::remove_file(file).expect("remove pipedef");
@@ -2083,11 +2140,15 @@ async fn a_certificate_s_days_left_count_down_while_the_boss_runs() {
     let boss = Arc::new(on);
     fs::remove_dir_all(&dir).unwrap();
 
-    let days_left = async || {
-        let Json(https) = get_https(State(boss.clone())).await;
-        https.unwrap().days_left
+    // What every page the boss serves tells the settings page.
+    let days_left = || {
+        boss.tls
+            .as_ref()
+            .and_then(tls::Tls::https)
+            .unwrap()
+            .days_left
     };
-    assert_eq!(days_left().await, 30);
+    assert_eq!(days_left(), 30);
     tokio::time::sleep(Duration::from_secs(6)).await;
-    assert_eq!(days_left().await, 29);
+    assert_eq!(days_left(), 29);
 }

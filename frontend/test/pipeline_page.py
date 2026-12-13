@@ -266,7 +266,7 @@ STREAM = """(() => {
     window.EventSource = class extends Original {
         constructor(url, options) {
             super(url, options);
-            if (new URL(url, location).pathname === '/api/pipelines/events') {
+            if (new URL(url, location).pathname === '/api/events') {
                 window.__btStream = this;
             }
         }
@@ -331,10 +331,10 @@ LOADED = """(() => {
     window.EventSource = class extends Original {
         constructor(url, options) {
             super(url, options);
-            if (new URL(url, location).pathname === '/api/pipelines/events') {
+            if (new URL(url, location).pathname === '/api/events') {
                 let snapshots = 0;
                 this.addEventListener('message', (e) => {
-                    const snapshot = JSON.parse(e.data).Snapshot;
+                    const snapshot = JSON.parse(e.data).Snapshot?.Pipeline;
                     if (snapshot && ++snapshots === snapshot.pipelines.length) {
                         setTimeout(() => { window.__btLoaded = true; });
                     }
@@ -542,9 +542,9 @@ TILT = """() => {
 
 
 def names_wait_for_runs_and_stay_inside(browser, webkit, base):
-    shell.PIPELINES["edge_names"] = shell.snapshot(edge_names())
+    shell.PIPELINES["edge_names"] = shell.part("Pipeline", edge_names())
     for n in WRAPPED:
-        shell.PIPELINES[f"wrapped_{n}"] = shell.snapshot(
+        shell.PIPELINES[f"wrapped_{n}"] = shell.part("Pipeline",
             edge_names(f"wrapped_{n}", [stage_name(s) for s in range(n)])
         )
     failures = []
@@ -903,8 +903,8 @@ def switch(page, how, name, before, after, shots, width):
 
 def switching_tabs_never_flickers(chromium, webkit, base):
     """Clicking a pipeline tab, and the browser's back and forward, paints no intermediate frame."""
-    shell.PIPELINES["red"] = shell.snapshot(flicker_pipeline("red", RED_STAGES, 3))
-    shell.PIPELINES["blue"] = shell.snapshot(flicker_pipeline("blue", BLUE_STAGES, 1))
+    shell.PIPELINES["red"] = shell.part("Pipeline", flicker_pipeline("red", RED_STAGES, 3))
+    shell.PIPELINES["blue"] = shell.part("Pipeline", flicker_pipeline("blue", BLUE_STAGES, 1))
     shots = os.environ.get("BT_SHOTS")
     try:
         for browser_name, browser in (("chromium", chromium), ("webkit", webkit)):
@@ -943,8 +943,8 @@ def main():
         raise SystemExit(
             "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
         )
-    shell.PIPELINES["many_stages"] = shell.snapshot(body())
-    shell.PIPELINES["big_ish"] = shell.snapshot(big_ish())
+    shell.PIPELINES["many_stages"] = shell.part("Pipeline", body())
+    shell.PIPELINES["big_ish"] = shell.part("Pipeline", big_ish())
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 

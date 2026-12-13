@@ -111,6 +111,8 @@ UNDER_WAY = "75d7a9c1-8b42-401d-bc3c-4db2dcbd6cfa"
 WAITING = "c2872d3b-6e5e-4bce-95c2-ad5370f2434f"
 PHONES = [320, 390]
 FINGER = 44
+# The page on screen: the kept ones, hidden, carry a header and main of their own.
+SHOWN = ".page:not([hidden])"
 # Whitespace between a worker's fields on a phone: far more than between the words of one (the
 # 12/7 7pm QA found 16px too little to tell them apart).
 GAP = 24
@@ -457,11 +459,11 @@ def stage_names_rise_from_their_stage(browser, base):
 # The header's path and buttons: each child's line (by its middle) and where the context starts
 # across.
 HEADER = """() => {
-    const context = document.querySelector('header .context');
+    const context = document.querySelector('.page:not([hidden]) header .context');
     const left = context.getBoundingClientRect().left;
     const children = [...context.children].flatMap(c => c.classList.contains('actions') ? [...c.children] : [c]);
     return {
-        height: document.querySelector('header').getBoundingClientRect().height,
+        height: document.querySelector('.page:not([hidden]) header').getBoundingClientRect().height,
         items: children.map(c => {
             const box = c.getBoundingClientRect();
             return {text: c.textContent, middle: box.top + box.height / 2, left: box.left - left};
@@ -479,7 +481,7 @@ def lines(middles):
 
 
 # The header's path, without its facts and buttons: each crumb's text, by the middles of its lines.
-PATH = """() => [...document.querySelector('header .context').children]
+PATH = """() => [...document.querySelector('.page:not([hidden]) header .context').children]
     .filter(crumb => !crumb.classList.contains('actions'))
     .map(crumb => {
         const text = document.createRange();
@@ -561,10 +563,10 @@ def running_runs_offer_cancel(browser, base):
         ]:
             settle(page, f"{base}{path}", ready)
             where = f"{width}px {path}"
-            got = page.locator("header button:not(.icon)").all_inner_texts()
+            got = page.locator(f"{SHOWN} header button:not(.icon)").all_inner_texts()
             if got != header:
                 failures.append(f"{where}: the header's buttons are {got}")
-            got = page.locator("main button").all_inner_texts()
+            got = page.locator(f"{SHOWN} main button").all_inner_texts()
             if got != main:
                 failures.append(f"{where}: main's buttons are {got}")
             if main:
@@ -585,7 +587,7 @@ def running_runs_offer_cancel(browser, base):
 # A separator is a crumb's ::before or ::after; one wholly outside the path's clipped box is not
 # shown. Crumbs on one line overlap down the page.
 SEPARATORS = """() => {
-    const context = document.querySelector('header .context');
+    const context = document.querySelector('.page:not([hidden]) header .context');
     const clips = getComputedStyle(context).overflowX !== 'visible';
     const edge = context.getBoundingClientRect();
     const items = [...context.children].map(e => ({e, box: e.getBoundingClientRect()}))
@@ -649,7 +651,7 @@ def separators_never_dangle(browser, base):
 
 # A run's totals: each one's lines and whether it is cut off, and how wide main scrolls.
 TOTALS = """() => {
-    const main = document.querySelector('main');
+    const main = document.querySelector('.page:not([hidden]) main');
     const edge = main.getBoundingClientRect().left + main.clientWidth - parseFloat(getComputedStyle(main).paddingRight);
     return {
         scroll: main.scrollWidth, room: main.clientWidth,
@@ -735,7 +737,7 @@ def only_failures_are_badges(browser, base):
 # The grid against its pane: how wide it is, how far its cells stay from the pane's edge and its
 # scrollbar, and where the last row ends once scrolled to the end.
 GRID_PANE = """() => {
-    const main = document.querySelector('main');
+    const main = document.querySelector('.page:not([hidden]) main');
     const pane = main.getBoundingClientRect();
     const cells = [...main.querySelectorAll('.grid td.cell')].map(c => c.getBoundingClientRect());
     const right = Math.max(...cells.map(c => c.right));
@@ -842,7 +844,7 @@ def unknown_runs_say_why(browser, base):
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     gone = "6dfde700-0000-4000-8000-000000000000"
     settle(page, f"{base}/pipeline/selftest?run={gone}", "pre.notice")
-    text = page.locator("main pre.notice").text_content()
+    text = page.locator(f"{SHOWN} main pre.notice").text_content()
     page.close()
     assert text == f"run {gone} is not one of the 50 newest", text
 
@@ -981,11 +983,11 @@ TASK_PAGE_MISFITS = """() => {
     if (document.documentElement.scrollWidth > width) {
         misfits.push(`the page is ${document.documentElement.scrollWidth}px wide in ${width}px`);
     }
-    const main = document.querySelector('main');
+    const main = document.querySelector('.page:not([hidden]) main');
     if (main.scrollWidth > main.clientWidth) {
         misfits.push(`main scrolls sideways: ${main.scrollWidth}px in ${main.clientWidth}px`);
     }
-    const context = document.querySelector('header .context').getBoundingClientRect();
+    const context = document.querySelector('.page:not([hidden]) header .context').getBoundingClientRect();
     const shown = 'header .context *, .artifacts a, .artifacts a *, .note, .note *, .log > div';
     for (const e of document.querySelectorAll(shown)) {
         const box = e.getBoundingClientRect();
@@ -1003,7 +1005,7 @@ TASK_PAGE_MISFITS = """() => {
 
 # The restart group's own text and each of its buttons' boxes.
 RESTART_GROUP = """() => {
-    const group = document.querySelector('header .restart');
+    const group = document.querySelector('.page:not([hidden]) header .restart');
     return {
         label: group.firstChild.textContent,
         buttons: [...group.querySelectorAll('button')].map(b => {
@@ -1026,7 +1028,7 @@ def task_page_fits_a_phone(browser, base):
             page = context.new_page()
             settle(page, f"{base}/task/{FINISHED}", ".artifacts")
             where = f"{width}px{' touch' if touch else ''}"
-            buttons = page.locator("header .restart button").all_inner_texts()
+            buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
             if buttons != ["Task", "Stage", "Run"]:
                 failures.append(f"{where}: restart buttons {buttons}")
             # One line under their label, each a finger tall on a phone (the 12/7 QA found them
@@ -1043,7 +1045,7 @@ def task_page_fits_a_phone(browser, base):
                     f"{where}: a restart button is under {FINGER}px tall: {group}"
                 )
             for shown in ["on ci-worker-03.lab.example.com:7358", "9m 10s"]:
-                if page.locator("header .actions", has_text=shown).count() != 1:
+                if page.locator(f"{SHOWN} header .actions", has_text=shown).count() != 1:
                     failures.append(f"{where}: no {shown!r} in the header")
             failures += [f"{where}: {m}" for m in page.evaluate(TASK_PAGE_MISFITS)]
             # A size is one figure: "912 B" broke into "91" and "2 B" at 320px.
@@ -1120,11 +1122,11 @@ HEADER_ROW = """() => {
         return r && r.width ? [r.left, r.top, r.width, r.height] : null;
     };
     return {
-        icons: [...document.querySelectorAll('header .links .icon')].map(box),
-        labels: [...document.querySelectorAll('header .links .icon')].map(e => e.getAttribute('aria-label')),
-        button: box(document.querySelector('header .actions button.primary')),
-        home: box(document.querySelector('header .home')),
-        header: box(document.querySelector('header')),
+        icons: [...document.querySelectorAll('.page:not([hidden]) header .links .icon')].map(box),
+        labels: [...document.querySelectorAll('.page:not([hidden]) header .links .icon')].map(e => e.getAttribute('aria-label')),
+        button: box(document.querySelector('.page:not([hidden]) header .actions button.primary')),
+        home: box(document.querySelector('.page:not([hidden]) header .home')),
+        header: box(document.querySelector('.page:not([hidden]) header')),
     };
 }"""
 
@@ -1190,7 +1192,7 @@ def buttons_sit_beside_the_icons_where_they_fit(browser, base):
 
 # The first button in main, against main: where it is, and whether it comes before the list.
 MAIN_BUTTON = """() => {
-    const main = document.querySelector('main');
+    const main = document.querySelector('.page:not([hidden]) main');
     const button = main.querySelector('button');
     if (!button) return null;
     const [m, b] = [main, button].map(e => e.getBoundingClientRect());
@@ -1286,7 +1288,7 @@ LOG_FITS = """() => {
     const misfits = [];
     const page = document.documentElement;
     if (page.scrollWidth > page.clientWidth) misfits.push(`the page is ${page.scrollWidth}px wide in ${page.clientWidth}px`);
-    const main = document.querySelector('main');
+    const main = document.querySelector('.page:not([hidden]) main');
     if (main.scrollWidth > main.clientWidth) misfits.push(`main scrolls sideways: ${main.scrollWidth}px in ${main.clientWidth}px`);
     const log = document.querySelector('.log');
     const edge = log.getBoundingClientRect().right;
@@ -1324,7 +1326,7 @@ def loading_says_so_until_the_runs_arrive(browser, base):
     for width in PHONES:
         page = browser.new_page(viewport={"width": width, "height": 800})
         held = []
-        page.route("**/api/pipelines/events?*", lambda route: held.append(route))
+        page.route("**/api/events?*", lambda route: held.append(route))
         page.goto(f"{base}/pipeline/selftest")
         page.wait_for_selector("body[data-started] main .empty")
         page.wait_for_timeout(300)
@@ -1351,8 +1353,8 @@ MISFITS = """() => {
     if (document.documentElement.scrollWidth > width) {
         misfits.push(`the page is ${document.documentElement.scrollWidth}px wide in ${width}px`);
     }
-    const context = document.querySelector('header .context')?.getBoundingClientRect();
-    for (const e of document.querySelectorAll('header *, main *, nav.tabs *')) {
+    const context = document.querySelector('.page:not([hidden]) header .context')?.getBoundingClientRect();
+    for (const e of document.querySelectorAll('.page:not([hidden]) header *, main *, nav.tabs *')) {
         if (!e.textContent.trim() || !e.checkVisibility() || e.closest('svg, .grid thead, .view')) continue;
         const box = e.getBoundingClientRect();
         if (box.width === 0) continue;
@@ -1496,13 +1498,13 @@ def users_form_only_for_admins(browser, base):
             notice = page.inner_text("pre.notice")
             if "admin" not in notice:
                 failures.append(f"{width}px: the notice says {notice!r}")
-            shown = page.locator("main :is(form, input, select, table)").count()
+            shown = page.locator(f"{SHOWN} main :is(form, input, select, table)").count()
             if shown:
                 failures.append(
                     f"{width}px: {shown} form controls or tables under the refusal"
                 )
             # The 12/11 QA found the refusal alone, with no way on.
-            login = page.locator("main > a")
+            login = page.locator(f"{SHOWN} main > a")
             box = login.bounding_box() if login.count() == 1 else None
             if not box or login.inner_text() != "Log In" or box["height"] < FINGER - 0.5:
                 failures.append(f"{width}px: no Log In a finger tall under the refusal: {box}")
@@ -1553,13 +1555,13 @@ def main():
         raise SystemExit(
             "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
         )
-    shell.PIPELINES["selftest"] = shell.snapshot(body())
-    shell.PIPELINES["many_stages"] = shell.snapshot(pipeline_page.body())
+    shell.PIPELINES["selftest"] = shell.part("Pipeline", body())
+    shell.PIPELINES["many_stages"] = shell.part("Pipeline", pipeline_page.body())
     shell.TASKS[WAITING] = shell.snapshot(waiting_task())
     shell.TASKS[FINISHED] = shell.snapshot(finished_task())
     shell.RUN = RUN
     shell.VIEWS = json.dumps(VIEWS).encode()
-    shell.WORKERS = shell.snapshot(WORKERS)
+    shell.WORKERS = shell.part("Workers", WORKERS)
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 

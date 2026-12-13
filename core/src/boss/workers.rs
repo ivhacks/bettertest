@@ -435,23 +435,6 @@ pub(super) async fn get_workers(State(boss): State<Shared>) -> Json<Vec<Worker>>
     Json(boss.worker_list())
 }
 
-pub(super) async fn workers_events(
-    State(boss): State<Shared>,
-    headers: HeaderMap,
-) -> Result<Response, Failure> {
-    let workers = boss.clone();
-    let snapshot = move |_: &Db| {
-        Ok(vec![WorkersSnapshot {
-            now: now(),
-            workers: workers.worker_list(),
-        }])
-    };
-    let wanted = |_: &WorkersSnapshot, event: &Event| {
-        matches!(event, Event::Worker(_) | Event::WorkerForgotten { .. })
-    };
-    live(boss, &headers, snapshot, wanted)
-}
-
 #[derive(Deserialize)]
 pub(super) struct WorkerUrl {
     pub(super) url: String,

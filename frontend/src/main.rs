@@ -20,101 +20,34 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, Event, HtmlAnchorElement, MouseEvent};
 use yew::prelude::*;
 
-// Who this browser is. The header reads it on every page.
 thread_local! {
-    static ME: RefCell<Option<Me>> = const { RefCell::new(None) };
+    // What the boss wrote into the document for the app to start from.
+    static BOOT: RefCell<Option<Boot>> = const { RefCell::new(None) };
+    // Where the pipeline page's stream sends the workers.
+    static WORKERS: RefCell<Option<Callback<Live<WorkersSnapshot>>>> = const { RefCell::new(None) };
     // Set once the app is up, so a page can move to another without a reload.
     static GO: RefCell<Option<Callback<String>>> = const { RefCell::new(None) };
 }
 
 fn main() {
     fade_released_buttons();
-    spawn_local(async {
-        // The boss serves `/` as the first pipeline's page, and names it.
-        let canonical = document().query_selector("link[rel=canonical]");
-        if let Some(page) = (canonical.ok().flatten()).and_then(|l| l.get_attribute("href")) {
-            write_history(&page, true);
-        }
-        load_me().await;
-        // Without fetching the shell a second time: it is already running.
-        if let Some(url) = redirect(&here()) {
-            write_history(&url, true);
-        }
-        // The document already painted this route's frame. Mark the app up, then drop the frame
-        // and draw in the same turn, so the header is not blank between the two. The watchdog
-        // stands down once data-started is set.
-        if let Some(body) = document().body() {
-            let _ = body.set_attribute("data-started", "");
-            body.set_text_content(None);
-            yew::Renderer::<App>::with_root(body.into()).render();
-        }
-    });
+    let boot = document()
+        .get_element_by_id("boot")
+        .and_then(|e| e.text_content());
+    let boot = boot.and_then(|json| serde_json::from_str(&json).ok());
+    BOOT.with(|cell| *cell.borrow_mut() = boot);
+    // The document already painted this route's frame. Mark the app up, then drop the frame and
+    // draw in the same turn, so the header is not blank between the two. The watchdog stands down
+    // once data-started is set.
+    if let Some(body) = document().body() {
+        let _ = body.set_attribute("data-started", "");
+        body.set_text_content(None);
+        yew::Renderer::<App>::with_root(body.into()).render();
+    }
 }
 
-// The JS the app calls, as one file: the browser fetches each inline_js block before the app
-// starts, and HTTP/1.1 gives it six connections to the boss. Plotly is big, so only a page with
-// a figure on it loads it, once, drawing in the page's own colors and type (CSS variables).
-#[wasm_bindgen(inline_js = r##"
-export async function passkey(options, create) {
-    if (!window.PublicKeyCredential) {
-        throw "this page cannot use passkeys: browsers allow them over HTTPS, or at localhost";
-    }
-    try {
-        const json = JSON.parse(options);
-        const credential = create
-            ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(json) })
-            : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(json) });
-        return JSON.stringify(credential.toJSON());
-    } catch (e) {
-        throw e && e.message ? e.message : String(e);
-    }
-}
-let plotly;
-export function plot(element, figure) {
-    plotly ??= new Promise((loaded, failed) => {
-        const script = document.createElement("script");
-        script.src = "/assets/plotly.v1.min.js";
-        script.onload = loaded;
-        script.onerror = () => failed("could not load /assets/plotly.v1.min.js");
-        document.head.append(script);
-    });
-    plotly.then(() => {
-        const css = getComputedStyle(element);
-        const color = (name) => css.getPropertyValue(name).trim();
-        const text = { family: css.fontFamily, color: color("--text"), size: 14 };
-        const mono = { family: color("--mono"), color: color("--text"), size: 11 };
-        const clear = "rgba(0,0,0,0)";
-        const axis = { gridcolor: color("--line"), linecolor: color("--line"), zerolinecolor: color("--line"), automargin: true };
-        const template = {
-            layout: {
-                font: text,
-                paper_bgcolor: clear,
-                plot_bgcolor: clear,
-                // Not green, red or orange: a series in one would read as a task's state.
-                colorway: [color("--text"), "#ffb700", color("--muted")],
-                margin: { l: 16, r: 16, t: 16, b: 16 },
-                // Every category labeled, flat or upright: slanted, long names run into each other.
-                xaxis: { ...axis, autotickangles: [0, 90] },
-                yaxis: axis,
-                hoverlabel: { bgcolor: color("--surface"), bordercolor: color("--line"), font: text },
-            },
-            data: {
-                pie: [{ marker: { line: { color: color("--background"), width: 2 } } }],
-                table: [{
-                    header: { fill: { color: color("--surface") }, line: { color: color("--line") }, font: { ...mono, color: color("--muted") }, align: "left" },
-                    cells: { fill: { color: clear }, line: { color: color("--line") }, font: mono, align: "left" },
-                }],
-            },
-        };
-        const { data, layout } = JSON.parse(figure);
-        const config = { responsive: true, displayModeBar: false };
-        Plotly.react(element, data, { ...layout, template }, config);
-    }, (problem) => { element.textContent = problem; });
-}
-export function purge(element) {
-    window.Plotly?.purge(element);
-}
-"##)]
+// The JS the app calls: functions the document defines (index.html), so they cost no request.
+#[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(catch)]
     async fn passkey(options: String, create: bool) -> Result<JsValue, JsValue>;
@@ -122,10 +55,11 @@ extern "C" {
     fn purge(element: &Element);
 }
 
-/// Asks the boss who this browser is and remembers the answer for the header.
-pub async fn load_me() {
-    let me = fetch::<Me>(Request::get("/api/me").build()).await.ok();
-    ME.with(|cell| *cell.borrow_mut() = me);
+/// Hands the workers page what the tab's stream says of the workers.
+fn to_workers(live: Live<WorkersSnapshot>) {
+    if let Some(workers) = WORKERS.with(|cell| cell.borrow().clone()) {
+        workers.emit(live);
+    }
 }
 
 /// Moves to `url` (a path, and a query if it has one) inside the running shell.
@@ -138,15 +72,15 @@ pub fn navigate(url: &str) {
 /// The page at `url`, on screen or kept behind it (see `App::pages`). One pipeline page covers
 /// every pipeline and its results, so switching tabs keeps the grid up until the snapshot it
 /// switched to can replace it. A task page is one task's: another task's is a new page.
-fn page(url: &str, shown: bool) -> Option<Html> {
+fn page(url: &str, shown: bool, live: Option<bool>) -> Option<Html> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let segments: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
     Some(match segments.as_slice() {
-        [""] => html! {},
+        [""] => view::notice(&Some("no pipelines".into())),
         ["pipeline", name] => {
             // `?run=<id>`: the results to show instead of the grid.
             let run = url.split_once("?run=").map(|(_, run)| run.to_string());
-            html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} /> }
+            html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} {live} /> }
         }
         ["task", id] => {
             html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> }
@@ -165,13 +99,10 @@ fn kind(url: &str) -> &str {
     path.split(['/', '?', '#']).next().unwrap_or_default()
 }
 
-fn pathname() -> String {
-    (window().location().pathname()).unwrap_or_else(|_| "/".to_string())
-}
-
 /// The path and query in the address bar.
 fn here() -> String {
-    pathname() + &window().location().search().unwrap_or_default()
+    let location = window().location();
+    location.pathname().unwrap_or_default() + &location.search().unwrap_or_default()
 }
 
 fn write_history(url: &str, replace: bool) {
@@ -184,9 +115,18 @@ fn write_history(url: &str, replace: bool) {
     };
 }
 
-/// Who this browser is, as the boss last said.
+fn boot() -> Option<Boot> {
+    BOOT.with(|cell| cell.borrow().clone())
+}
+
+/// Who this browser is.
 fn me() -> Option<Me> {
-    ME.with(|cell| cell.borrow().clone())
+    boot().map(|boot| boot.me)
+}
+
+/// The first pipeline, which `/` shows.
+fn first() -> Option<String> {
+    boot()?.first
 }
 
 /// Where the app sends a browser opening `url` instead: to log in first, if the boss lets nobody in
@@ -198,7 +138,7 @@ fn redirect(url: &str) -> Option<String> {
     }
     me().filter(|me| me.logged_in && !locked_out)?;
     let next = url.strip_prefix("/login?next=").unwrap_or_default();
-    let app = page(next, true).is_some() && kind(next) != "login";
+    let app = page(next, true, None).is_some() && kind(next) != "login";
     Some(if app { next } else { "/" }.to_string())
 }
 
@@ -210,41 +150,54 @@ fn app_link(event: &Event) -> Option<String> {
     if mouse.button() != 0 || modified {
         return None;
     }
+    let url = our_link(event)?;
+    mouse.prevent_default();
+    Some(url)
+}
+
+/// The page of ours the link `event` is on opens.
+fn our_link(event: &Event) -> Option<String> {
     let element = event.target()?.dyn_into::<Element>().ok()?;
     let anchor: HtmlAnchorElement = element.closest("a[href]").ok()??.dyn_into().ok()?;
     if anchor.has_attribute("download")
         || !matches!(anchor.target().as_str(), "" | "_self")
         || anchor.origin() != window().location().origin().ok()?
         // A page the shell draws itself. Anything else (an artifact, the API) is a real navigation.
-        || page(&anchor.pathname(), true).is_none()
+        || page(&anchor.pathname(), true, None).is_none()
     {
         return None;
     }
-    mouse.prevent_default();
     Some(anchor.pathname() + &anchor.search())
 }
 
 struct App {
     // The page's path and query.
     url: String,
-    // The url of every page in the document, one of each kind, in the order first visited: the
-    // one on screen, and the kept ones left, hidden, holding their data, so coming back to one
-    // paints at once.
+    // The url of every page in the document, one of each kind: the one on screen, and the kept
+    // ones, hidden, holding their data, so showing one paints at once.
     pages: Vec<String>,
-    notice: Option<String>,
-    // Bumped whenever a navigation starts, so a slow answer about `/` cannot land late.
-    home_gen: u32,
-    _pop: EventListener,
-    // A tab out of sight shows no page, so it holds no stream (see follow).
-    _visibility: EventListener,
-    _click: EventListener,
+    // Whether the tab's stream carries the pipelines, by far its most: once the grid shows or is
+    // pointed at.
+    grid: bool,
+    // A link to a kept page was pointed at: from a task page, its data loads before the click.
+    intent: bool,
+    _listeners: Vec<EventListener>,
 }
 
 enum AppMsg {
     Go(String),
-    Home(u32, Result<String, String>),
     Pop,
-    Visibility,
+    Intent(String),
+}
+
+/// The pages worth keeping (`/` is a pipeline's): those this browser may read.
+fn kept(url: &str) -> bool {
+    let role = me().map_or(Role::None, |me| me.role);
+    match kind(url) {
+        "" | "pipeline" | "workers" | "settings" => role > Role::None,
+        "users" => role == Role::Admin,
+        _ => false,
+    }
 }
 
 impl Component for App {
@@ -252,9 +205,11 @@ impl Component for App {
     type Properties = ();
 
     fn create(ctx: &Context<Self>) -> Self {
-        GO.with(|cell| *cell.borrow_mut() = Some(ctx.link().callback(AppMsg::Go)));
-        let pop = ctx.link().callback(|()| AppMsg::Pop);
-        let visibility = ctx.link().callback(|()| AppMsg::Visibility);
+        let link = ctx.link();
+        GO.with(|cell| *cell.borrow_mut() = Some(link.callback(AppMsg::Go)));
+        // A tab out of sight shows no page, so it holds no stream (see follow).
+        let pop = link.callback(|()| AppMsg::Pop);
+        let visibility = pop.clone();
         // The default listener is passive, and a passive listener cannot cancel the click, so the
         // browser would load the document anyway. Capture runs before anything else stops it.
         let mut options = EventListenerOptions::enable_prevent_default();
@@ -264,41 +219,48 @@ impl Component for App {
                 navigate(&url);
             }
         });
-        if pathname() == "/" {
-            ctx.link().send_message(AppMsg::Go("/".to_string()));
-        }
-        Self {
-            url: here(),
-            pages: vec![here()],
-            notice: None,
-            home_gen: 0,
-            _pop: EventListener::new(&window(), "popstate", move |_| pop.emit(())),
-            _click: click,
-            _visibility: EventListener::new(&document(), "visibilitychange", move |_| {
+        let mut listeners = vec![
+            click,
+            EventListener::new(&window(), "popstate", move |_| pop.emit(())),
+            EventListener::new(&document(), "visibilitychange", move |_| {
                 visibility.emit(())
             }),
+        ];
+        for name in ["pointerover", "focusin"] {
+            let intent = link.batch_callback(|e: Event| our_link(&e).map(AppMsg::Intent));
+            let intent = move |e: &Event| intent.emit(e.clone());
+            listeners.push(EventListener::new(&document(), name, intent));
         }
+        let mut app = Self {
+            url: here(),
+            pages: vec![],
+            grid: false,
+            intent: false,
+            _listeners: listeners,
+        };
+        // Without fetching the shell a second time: it is already running.
+        app.go(here(), true);
+        app
     }
 
-    fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
+    fn update(&mut self, _ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            AppMsg::Go(url) => self.go(ctx, url, false),
+            AppMsg::Go(url) => {
+                self.go(url, false);
+                true
+            }
             AppMsg::Pop => {
                 self.url = here();
-                self.go(ctx, self.url.clone(), true);
+                self.go(self.url.clone(), true);
                 true
             }
-            AppMsg::Visibility => true,
-            AppMsg::Home(ticket, _) if ticket != self.home_gen => false,
-            AppMsg::Home(_, Ok(name)) => {
-                // Replacing `/`, or the login page that sent the browser on.
-                let replace = matches!(kind(&self.url), "" | "login");
-                self.show(format!("/pipeline/{name}"), replace);
-                true
-            }
-            AppMsg::Home(_, Err(text)) => {
-                self.notice = Some(text);
-                true
+            AppMsg::Intent(url) => {
+                let grid = matches!(kind(&url), "" | "pipeline");
+                let kept = kept(&url);
+                self.intent |= kept;
+                self.grid |= grid && kept;
+                self.keep_all();
+                kept
             }
         }
     }
@@ -306,17 +268,17 @@ impl Component for App {
     fn view(&self, _ctx: &Context<Self>) -> Html {
         // A list of its own: among unkeyed siblings, Yew would match pages by place, not by key,
         // and make each new again whenever one is added.
+        let live = (!document().hidden() && (kept(&self.url) || self.intent)).then_some(self.grid);
         let pages: Html = (self.pages.iter())
             .map(|url| {
                 let shown = *url == self.url && !document().hidden();
-                let page =
-                    page(url, shown).unwrap_or_else(|| view::notice(&Some("Not found".into())));
+                let page = page(url, shown, live)
+                    .unwrap_or_else(|| view::notice(&Some("Not found".into())));
                 html! { <div class="page" key={kind(url)} hidden={!shown}>{ page }</div> }
             })
             .collect();
         html! {
             <>
-                { view::notice(&self.notice) }
                 { pages }
                 { menu() }
             </>
@@ -325,36 +287,34 @@ impl Component for App {
 }
 
 impl App {
-    /// Shows `url`, or the login page to a browser that has to log in first. `/` waits for the
-    /// boss to name the first pipeline, the same place it serves at `/`. Whether to render.
-    fn go(&mut self, ctx: &Context<Self>, url: String, replace: bool) -> bool {
-        self.home_gen = self.home_gen.wrapping_add(1);
-        self.notice = None;
-        // In the place of the page redirected from: going back would only redirect again.
-        let (url, replace) = redirect(&url).map_or((url, replace), |to| (to, true));
-        if kind(&url).is_empty() {
-            // Back to the grid of the pipeline shown last, which is still up, rather than asking
-            // the boss which is first.
-            let pipeline = self.pages.iter().find(|page| kind(page) == "pipeline");
-            if let Some(grid) = pipeline.and_then(|page| page.split('?').next()) {
-                self.show(grid.to_string(), replace);
-                return true;
+    /// Every kept page. The pipeline page, which holds the tab's stream, is there even with no
+    /// pipelines.
+    fn keep_all(&mut self) {
+        let grid = format!("/pipeline/{}", first().unwrap_or_default());
+        for url in [grid.as_str(), "/workers", "/settings", "/users"].map(String::from) {
+            if kept(&url) && !self.pages.iter().any(|page| kind(page) == kind(&url)) {
+                self.pages.push(url);
             }
-            let ticket = self.home_gen;
-            let first = move |names: Vec<String>| {
-                AppMsg::Home(
-                    ticket,
-                    names.into_iter().next().ok_or("no pipelines".into()),
-                )
-            };
-            let request = Request::get("/api/pipelines").build();
-            load(ctx.link(), request, first, move |e| {
-                AppMsg::Home(ticket, Err(e))
-            });
-            return false;
+        }
+    }
+
+    /// Shows `url`, or the login page to a browser that has to log in first. `/` is the grid of
+    /// the pipeline shown last, or of the first.
+    fn go(&mut self, url: String, replace: bool) {
+        // In the place of the page redirected from: going back would only redirect again.
+        let (mut url, replace) = redirect(&url).map_or((url, replace), |to| (to, true));
+        let grid = self.pages.iter().find(|page| kind(page) == "pipeline");
+        let grid = grid
+            .and_then(|page| page.split('?').next())
+            .map(String::from);
+        if let (Some(first), "") = (first(), kind(&url)) {
+            url = grid.unwrap_or(format!("/pipeline/{first}"));
         }
         self.show(url, replace);
-        true
+        // After the page shown: first in the document.
+        if kept(&self.url) {
+            self.keep_all();
+        }
     }
 
     /// Puts the page at `url` on screen, in the place of the page of its kind; pages that are not
@@ -374,9 +334,9 @@ impl App {
             write_history(&url, replace);
             self.url = url.clone();
         }
-        // The pages that hold data worth painting at once on the way back stay up once left.
-        let kept = |page: &str| matches!(kind(page), "pipeline" | "workers" | "settings" | "users");
         self.pages.retain(|page| kept(page) || kind(page) == to);
+        self.grid |= to == "pipeline";
+        self.intent = false;
         match self.pages.iter_mut().find(|page| kind(page) == to) {
             Some(page) => *page = url,
             None => self.pages.push(url),
@@ -415,10 +375,8 @@ fn menu() -> Html {
     let logout = Callback::from(|_: MouseEvent| {
         spawn_local(async {
             let _ = Request::post("/api/logout").send().await;
-            load_me().await;
-            // A page drawn new, its header saying who is logged in now. The page this was on
-            // keeps its header until it shows again.
-            navigate("/login");
+            // A new document: nothing the app holds was loaded for someone else.
+            let _ = window().location().set_href("/login");
         });
     });
     // A passkey for the user logged in, made by this browser's authenticator.
@@ -472,6 +430,9 @@ pub struct PageProps {
     #[prop_or_default]
     pub run: Option<String>,
     pub shown: bool,
+    // Whether to follow the tab's stream, and whether with the pipelines.
+    #[prop_or_default]
+    pub live: Option<bool>,
 }
 
 /// How long the page may hear nothing from the boss before it says so. The boss pings every 15

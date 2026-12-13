@@ -1,8 +1,8 @@
 // The pipeline page: the run grid, newest run on top, with New Run and the pipeline tabs. With
 // ?run=<id>, what the tasks of that run came to instead of the grid, under the pipedef's views.
-// One page stays mounted across pipelines and holds them all, live, from one stream: the one the
-// URL names comes first, then every other, so a tab paints from memory. A grid shows its header,
-// is measured, then gets its rows, before the browser paints (not_browser_env).
+// One page stays mounted across pipelines and holds them all, live, from the tab's one stream (the
+// URL's first), so a tab paints from memory. A grid shows its header, is measured, then gets its
+// rows, before the browser paints (not_browser_env).
 
 use crate::{act, cancel_run, follow, load, top, view};
 use bettertest_shared::*;
@@ -34,7 +34,7 @@ pub struct PipelinePage {
     run: Option<String>,
     _resize: EventListener,
     _fonts: EventListener,
-    // Every pipeline's stream.
+    // The tab's stream: the workers', and every pipeline's once the grid wants them.
     all: Option<crate::Followed>,
     // Set for a second after live events are drawn, while later ones wait (see Redraw).
     redraw: Option<Timeout>,
@@ -42,7 +42,7 @@ pub struct PipelinePage {
 }
 
 pub enum PipelineMsg {
-    All(Live<PipelineSnapshot>),
+    All(Live<Part>),
     Notice(String),
     // The run the views were drawn for, so a late reply cannot land on another.
     Views(String, Vec<view::View>),
@@ -85,10 +85,9 @@ impl Component for PipelinePage {
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old: &Self::Properties) -> bool {
-        // Hidden, nothing could be measured: the window may have changed size meanwhile. Nor does
-        // it hold a stream (see WorkersPage).
-        if ctx.props().shown != old.shown {
-            self.measure = true;
+        // Hidden, nothing could be measured: the window may have changed size meanwhile.
+        self.measure |= ctx.props().shown != old.shown;
+        if ctx.props().live != old.live {
             self.all = follow_all(ctx);
         }
         if ctx.props().id != old.id {
@@ -106,12 +105,17 @@ impl Component for PipelinePage {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            PipelineMsg::All(Live::Snapshot(snapshot)) => {
+            PipelineMsg::All(Live::Snapshot(Part::Pipeline(snapshot))) => {
                 self.keep(snapshot);
                 self.settle(ctx);
             }
+            PipelineMsg::All(Live::Snapshot(Part::Workers(workers))) => {
+                crate::to_workers(Live::Snapshot(workers));
+                return false;
+            }
             PipelineMsg::All(Live::Event(event)) => {
                 let Some((name, _)) = event.run() else {
+                    crate::to_workers(Live::Event(event));
                     return false;
                 };
                 let shown = self.shown.as_deref() == Some(name);
@@ -171,7 +175,7 @@ impl Component for PipelinePage {
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
         // Hidden, everything measures 0 wide. It measures once shown again.
-        if !ctx.props().shown || !std::mem::take(&mut self.measure) || self.run.is_some() {
+        if !ctx.props().shown || self.run.is_some() || !std::mem::take(&mut self.measure) {
             return;
         }
         let Some(name) = &self.shown else { return };
@@ -341,10 +345,21 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     }
 }
 
-/// Every pipeline's stream, the page's first, while the page shows.
+/// The tab's stream, when the page is live: the workers, then, for the grid, every pipeline, the
+/// page's first.
 fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
-    let url = format!("/api/pipelines/events?first={}", ctx.props().id);
-    (ctx.props().shown).then(|| follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice))
+    let (grid, id) = (ctx.props().live?, &ctx.props().id);
+    let url = if grid {
+        format!("/api/events?first={id}")
+    } else {
+        "/api/events".into()
+    };
+    Some(follow(
+        ctx.link(),
+        &url,
+        PipelineMsg::All,
+        PipelineMsg::Notice,
+    ))
 }
 
 fn draw_views(ctx: &Context<PipelinePage>, run: Option<&str>) {

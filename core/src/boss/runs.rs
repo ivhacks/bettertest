@@ -99,17 +99,15 @@ pub(super) async fn get_pipeline(
     pipeline.map(Json).map_err(unprocessable)
 }
 
-/// Every pipeline's snapshot, then the events of all their runs: what the pipeline page holds so a
-/// tab paints from memory. One stream for them all, because over HTTP/1.1 a browser opens at most
-/// six connections to the boss, and a stream per pipeline would take every one of them. Each
-/// snapshot is a message of its own, the one `first` names (the page's) before the others, so the
-/// page shows its grid without waiting for every other pipeline's.
-pub(super) async fn pipelines_events(
+/// A browser tab's one stream (a browser opens six connections to the boss, for all its tabs): the
+/// workers, then, given `first`, every pipeline's snapshot, `first`'s first, each a message, then
+/// their events. Without it, the workers alone: the pipelines are a page's only once it needs them.
+pub(super) async fn events(
     State(boss): State<Shared>,
     headers: HeaderMap,
     Query(first): Query<First>,
 ) -> Result<Response, Failure> {
-    let pipelines = boss.pipelines();
+    let pipelines = (first.first.as_ref()).map_or(vec![], |_| boss.pipelines());
     let mut parsed = vec![];
     for name in &pipelines {
         // One the boss cannot read shows why in place of its grid, as a broken pipedef does.
@@ -125,22 +123,30 @@ pub(super) async fn pipelines_events(
         parsed.push((name.clone(), pipeline.map(Arc::new)));
     }
     parsed.sort_by_key(|(name, _)| Some(name) != first.first.as_ref());
+    let workers = boss.clone();
     // What each pipeline's page starts from: its pipedef as shown, and its newest runs.
     let snapshot = move |db: &Db| {
-        (parsed.iter())
-            .map(|(name, pipeline)| {
-                Ok(PipelineSnapshot {
-                    name: name.clone(),
-                    pipelines: pipelines.clone(),
-                    pipeline: pipeline.clone(),
-                    runs: (db.runs(name, RECENT_RUNS as i64)?.into_iter())
-                        .map(Arc::new)
-                        .collect(),
-                })
-            })
-            .collect()
+        let workers = Part::Workers(WorkersSnapshot {
+            now: now(),
+            workers: workers.worker_list(),
+        });
+        let pipelines = parsed.iter().map(|(name, pipeline)| {
+            Ok(Part::Pipeline(PipelineSnapshot {
+                name: name.clone(),
+                pipelines: pipelines.clone(),
+                pipeline: pipeline.clone(),
+                runs: (db.runs(name, RECENT_RUNS as i64)?.into_iter())
+                    .map(Arc::new)
+                    .collect(),
+            }))
+        });
+        std::iter::once(Ok(workers)).chain(pipelines).collect()
     };
-    live(boss, &headers, snapshot, |_, event| event.run().is_some())
+    let wanted = |part: &Part, event: &Event| match part {
+        Part::Workers(_) => matches!(event, Event::Worker(_) | Event::WorkerForgotten { .. }),
+        Part::Pipeline(_) => event.run().is_some(),
+    };
+    live(boss, &headers, snapshot, wanted)
 }
 
 #[derive(Deserialize)]

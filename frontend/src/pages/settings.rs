@@ -8,8 +8,6 @@ use yew::prelude::*;
 #[derive(Default)]
 pub struct SettingsPage {
     settings: Option<Settings>,
-    // Outer None until it loads; inner None when the boss speaks plain HTTP.
-    https: Option<Option<Https>>,
     // What saving did, or what went wrong.
     saved: Option<String>,
     notice: Option<String>,
@@ -19,52 +17,27 @@ pub struct SettingsPage {
 
 pub enum SettingsMsg {
     Loaded(Settings),
-    Https(Option<Https>),
     Notice(String),
     Save,
     Saved(Settings, Swept),
-}
-
-impl SettingsPage {
-    // Settings change rarely and only here, so the page reads them when it opens, and again when it
-    // comes back on screen, instead of following them. What it read before stays up meanwhile.
-    fn read(ctx: &Context<Self>) {
-        load(
-            ctx.link(),
-            Request::get("/api/settings").build(),
-            SettingsMsg::Loaded,
-            |e| SettingsMsg::Notice(format!("could not load settings: {e}")),
-        );
-        load(
-            ctx.link(),
-            Request::get("/api/https").build(),
-            SettingsMsg::Https,
-            |e| SettingsMsg::Notice(format!("could not load HTTPS: {e}")),
-        );
-    }
 }
 
 impl Component for SettingsPage {
     type Message = SettingsMsg;
     type Properties = crate::PageProps;
 
+    // Settings change rarely and mostly here: read once, as the tab opens.
     fn create(ctx: &Context<Self>) -> Self {
-        Self::read(ctx);
+        let request = Request::get("/api/settings").build();
+        load(ctx.link(), request, SettingsMsg::Loaded, |e| {
+            SettingsMsg::Notice(format!("could not load settings: {e}"))
+        });
         Self::default()
-    }
-
-    fn changed(&mut self, ctx: &Context<Self>, _old: &Self::Properties) -> bool {
-        if ctx.props().shown {
-            Self::read(ctx);
-            self.saved = None;
-        }
-        true
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             SettingsMsg::Loaded(settings) => self.settings = Some(settings),
-            SettingsMsg::Https(https) => self.https = Some(https),
             SettingsMsg::Notice(text) => {
                 self.notice = Some(text);
                 self.saved = None;
@@ -102,7 +75,7 @@ impl Component for SettingsPage {
         html! {
             <>
                 { top(html! {}, html! {}, &self.notice) }
-                <main>{ form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ for self.https.as_ref().map(view::https) }</main>
+                <main>{ form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(&crate::boot().and_then(|boot| boot.https)) }</main>
             </>
         }
     }

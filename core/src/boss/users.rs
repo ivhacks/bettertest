@@ -148,12 +148,16 @@ pub(super) async fn get_me(
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
     let (me, user) = who(&boss, &headers, &peer)?;
-    // Every page load asks: the browser keeps a session in use as long as the boss does.
-    let cookie = match auth::session_token(text_header(&headers, header::COOKIE)) {
+    Ok((kept_session(&headers, user), Json(me)).into_response())
+}
+
+/// The session cookie again, for 30 more days, when the request came with one of `user`'s.
+pub(super) fn kept_session(headers: &HeaderMap, user: Option<i64>) -> HeaderMap {
+    let cookie = match auth::session_token(text_header(headers, header::COOKIE)) {
         Some(token) if user.is_some() => session_cookie(token, auth::SESSION_MS / 1000),
         _ => Response::default(),
     };
-    Ok((cookie.into_parts().0.headers, Json(me)).into_response())
+    cookie.into_parts().0.headers
 }
 
 #[derive(Deserialize)]

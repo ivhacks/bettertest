@@ -157,11 +157,12 @@ def a_task():
 
 
 def newest_run(pipeline):
-    events = urllib.request.urlopen(f"{BOSS}/api/pipelines/events?first={pipeline}")
+    events = urllib.request.urlopen(f"{BOSS}/api/events?first={pipeline}")
     for line in events:
         if line.startswith(b"data: "):
             snapshot = json.loads(line[6:])["Snapshot"]
-            return snapshot["runs"][0]["id"]
+            if "Pipeline" in snapshot:
+                return snapshot["Pipeline"]["runs"][0]["id"]
     raise SystemExit(f"no snapshot for {pipeline}")
 
 

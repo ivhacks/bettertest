@@ -355,10 +355,10 @@ def main():
         raise SystemExit(
             "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
         )
-    shell.PIPELINES["many_stages"] = shell.snapshot(pipeline_page.body())
-    shell.PIPELINES["selftest"] = shell.snapshot(run_page.body())
+    shell.PIPELINES["many_stages"] = shell.part("Pipeline", pipeline_page.body())
+    shell.PIPELINES["selftest"] = shell.part("Pipeline", run_page.body())
     # Rows, so their buttons are measured too: Forget on each worker, a user's on theirs.
-    shell.WORKERS = shell.snapshot(run_page.WORKERS)
+    shell.WORKERS = shell.part("Workers", run_page.WORKERS)
     shell.USERS = json.dumps([shell.LOGGED_OUT, USER]).encode()
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright

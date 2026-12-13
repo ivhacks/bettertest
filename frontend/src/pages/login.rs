@@ -26,11 +26,8 @@ fn log_in(
     let link = link.clone();
     spawn_local(async move {
         match how.await {
-            Ok(_) => {
-                // Logged in, the login page sends the browser on (see `redirect`).
-                crate::load_me().await;
-                crate::navigate(&crate::here());
-            }
+            // Logged in, the login page loaded again sends the browser on (see `redirect`).
+            Ok(_) => _ = gloo::utils::window().location().reload(),
             Err(e) => link.send_message(LoginMsg::Refused(e)),
         }
     });

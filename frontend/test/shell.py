@@ -183,6 +183,11 @@ def snapshot(body):
     return json.dumps({"Snapshot": body}).encode()
 
 
+def part(kind, body):
+    """A snapshot message of the tab's stream: the workers, or a pipeline."""
+    return json.dumps({"Snapshot": {kind: body}}).encode()
+
+
 def log_table(x, name, lines):
     return {
         "type": "table",
@@ -233,8 +238,8 @@ document.body.innerHTML = '<h1 id="drawn">report drawn by its script in origin '
 </script></body></html>"""
 
 PIPELINES = {
-    "app": snapshot(pipeline_body("app", "unit", TASK)),
-    "docs": snapshot(pipeline_body("docs", "spell", OTHER)),
+    "app": part("Pipeline", pipeline_body("app", "unit", TASK)),
+    "docs": part("Pipeline", pipeline_body("docs", "spell", OTHER)),
 }
 
 # Cleared while a test holds back every pipeline but the page's own, which the page loads the other
@@ -248,8 +253,11 @@ TASKS = {
     TASK: snapshot(task_body(TASK, "unit", "app")),
     OTHER: snapshot(task_body(OTHER, "spell", "docs")),
 }
-WORKERS = snapshot({"now": 10_000, "workers": []})
-# Who /api/me says the browser is, and what /api/users lists. Other tests change them.
+WORKERS = part("Workers", {"now": 10_000, "workers": []})
+# The first pipeline, which `/` shows, as the document names it. None: the boss has none.
+FIRST = "app"
+# Who the document and /api/me say the browser is, and what /api/users lists. Other tests change
+# them.
 ME = b'{"name":"logged out","role":"admin","logged_in":false}'
 # As the boss lists them: logged out is always there.
 LOGGED_OUT = {
@@ -306,11 +314,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             self._json(b'{"artifact_days":null,"log_days":null}')
             return
-        if path == "/api/https":
-            self._json(b"null")
-            return
         if path == "/api/users":
-            if USERS is None:
+            if USERS is None or json.loads(ME)["role"] != "admin":
                 # What the boss answers someone below admin.
                 refusal = b"log in to do this: it needs admin access"
                 self.send_response(401)
@@ -321,10 +326,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(USERS)
             return
-        if path == "/api/pipelines/events":
-            # The page's own pipeline first, then every other, each a message, as the boss sends.
-            first = parse_qs(urlparse(self.path).query).get("first", [""])[0]
-            self._sse(*sorted(PIPELINES.values(), key=lambda body: body != PIPELINES.get(first)))
+        if path == "/api/events":
+            # The workers, the page's own pipeline, then every other, each a message, as the boss
+            # sends them. Without a first pipeline, the workers alone.
+            first = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("first")
+            pipelines = list(PIPELINES.values()) if first else []
+            pipelines.sort(key=lambda body: body != PIPELINES.get(first[0]))
+            self._sse(WORKERS, *pipelines[:1], later=pipelines[1:])
             return
         if path.startswith("/api/task/") and path.endswith("/events"):
             task = path.split("/")[3]
@@ -333,9 +341,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             self._sse(body)
-            return
-        if path == "/api/workers/events":
-            self._sse(WORKERS)
             return
         if path == f"/api/run/{RUN}/views":
             self._json(VIEWS)
@@ -359,7 +364,12 @@ class Handler(BaseHTTPRequestHandler):
             self._raw(SYEVE_BODY, "application/octet-stream", "public, max-age=31536000, immutable")
             return
         if self._app_page(path):
-            self._file("index.html")
+            # What the app starts from, as the boss writes it into every page.
+            me = json.loads(ME)
+            first = FIRST if me["role"] != "none" else None
+            boot = json.dumps({"me": me, "first": first, "https": None}).encode()
+            script = b'<script id="boot" type="application/json">' + boot + b"</script><header"
+            self._file("index.html", lambda html: html.replace(b"<header", script, 1))
             return
         rel = path.lstrip("/")
         if not rel or ".." in rel.split("/"):
@@ -392,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _sse(self, body, *more):
+    def _sse(self, *now, later=()):
         # A snapshot, then silence the client can hold. A closed stream would reconnect.
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -405,13 +415,14 @@ class Handler(BaseHTTPRequestHandler):
             threading.Event().wait(120)
             return
         try:
-            self.wfile.write(b"event: message\ndata: " + body + b"\n\n")
+            for body in now:
+                self.wfile.write(b"event: message\ndata: " + body + b"\n\n")
             self.wfile.flush()
             # The rest have not arrived yet: the page must keep showing what it had, which a test
             # can only see if this wait is long enough to paint.
-            if more:
+            if later:
                 RELEASED.wait()
-            for body in more:
+            for body in later:
                 self.wfile.write(b"event: message\ndata: " + body + b"\n\n")
                 self.wfile.flush()
             while True:
@@ -421,8 +432,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
-    def _file(self, rel):
-        data = (DIST / rel).read_bytes()
+    def _file(self, rel, change=lambda data: data):
+        data = change((DIST / rel).read_bytes())
         if rel.endswith(".wasm") and BREAK_WASM.is_set():
             data = b"not wasm" + data
         accept = self.headers.get("Accept-Encoding", "")
@@ -642,15 +653,8 @@ def test_repeat_visit_uses_the_cache_for_the_shell(browser, base):
     page = Page(browser, base)
     try:
         page.goto_app()
-        # The mark is an SVG image, and the fonts load once text uses them. Let them finish so the
-        # reload is a cache check, not a race with the first fetch.
-        page.page.wait_for_function(
-            """() => {
-                const images = [...document.images];
-                return images.length > 0 && images.every(img => img.complete)
-                    && document.fonts.status === "loaded";
-            }"""
-        )
+        # Let the fonts finish so the reload is a cache check, not a race with the first fetch.
+        page.page.wait_for_function('() => document.fonts.status === "loaded"')
         page.page.reload(wait_until="domcontentloaded")
         page.page.wait_for_selector(f"a[href='/task/{TASK}']")
         nav = page.navigation()
@@ -910,10 +914,8 @@ def wait_frame(page):
     page.wait_for_function(
         """() => {
             const header = document.querySelector("header");
-            const img = document.querySelector("header .home img");
             return header && getComputedStyle(header).display === "flex"
                 && !document.body.hasAttribute("data-started")
-                && img && img.complete
                 && document.fonts.status === "loaded";
         }""",
         timeout=15_000,
@@ -1217,7 +1219,7 @@ def test_six_tabs_load_at_once(browser, base):
             page = context.new_page()
             page.on(
                 "response",
-                lambda r, n=n: urlparse(r.url).path == "/api/pipelines/events" and streamed.add(n),
+                lambda r, n=n: urlparse(r.url).path == "/api/events" and streamed.add(n),
             )
             pages.append(page)
         for page in pages:
@@ -1239,13 +1241,14 @@ def test_six_tabs_load_at_once(browser, base):
 NO_WORKERS = "main .empty:has-text('No workers yet')"
 
 
-def test_pages_left_let_go_of_their_streams(browser, base):
+def test_a_tab_holds_one_stream_for_all_its_pages(browser, base):
     """The 12/8 QA found /workers on "Loading…" until a reload. A browser opens six connections to
     the boss for all its tabs, and pages left behind, hidden, held theirs: a tab that had shown the
-    grid and the workers held two, so three such tabs left a fourth on "Loading…" for good. Four
-    tabs that went from the grid to the workers and back, then a fifth opened on the workers, all
-    load, with a connection to spare for what the pages fetch; and a page shown again follows its
-    stream again."""
+    grid and the workers held two, so three such tabs left a fourth on "Loading…" for good. A tab
+    holds one stream, for the workers and every pipeline. Four tabs that went from the grid to the
+    workers and back, then a fifth opened on the workers, all load, with a connection to spare for
+    what the pages fetch. The fifth's stream carries the workers alone until the grid is pointed
+    at, then the pipelines too; going between the grid and the workers opens no stream again."""
     context = browser.new_context()
     try:
         pages = [context.new_page() for _ in range(5)]
@@ -1269,16 +1272,32 @@ def test_pages_left_let_go_of_their_streams(browser, base):
             last.wait_for_selector(NO_WORKERS, timeout=10_000)
         except Exception:
             raise AssertionError("a fifth tab, on the workers, stayed on Loading…") from None
-        # Back on the grid, then the workers again: each time the page shown follows its stream.
+        # Back on the grid, then the workers again: the one stream feeds them both.
         for icon, ready in [("Pipelines", f"a[href='/task/{TASK}']"), ("Workers", NO_WORKERS)]:
             last.locator(f'header .links > [aria-label="{icon}"]:visible').click()
             last.wait_for_selector(ready, timeout=10_000)
         last.wait_for_timeout(300)
-        wanted = ["/api/workers/events", "/api/pipelines/events", "/api/workers/events"]
-        got = [urlparse(url).path for url in streams]
-        assert got == wanted, f"the fifth tab followed {got}, not {wanted}"
+        got = [url.replace(base, "") for url in streams]
+        assert got == ["/api/events", "/api/events?first=app"], f"the fifth tab followed {got}"
     finally:
         context.close()
+
+
+def test_a_boss_without_pipelines_still_shows_its_workers(browser, base):
+    """A boss just set up has no pipelines yet. The tab's stream still brings the workers, and `/`
+    says there are no pipelines."""
+    global FIRST, PIPELINES
+    kept = FIRST, PIPELINES
+    FIRST, PIPELINES = None, {}
+    page = browser.new_page()
+    try:
+        page.goto(base + "/workers")
+        page.wait_for_selector(NO_WORKERS, timeout=10_000)
+        page.goto(base + "/")
+        page.wait_for_selector("pre.notice:has-text('no pipelines')", timeout=10_000)
+    finally:
+        FIRST, PIPELINES = kept
+        page.close()
 
 
 def hide_tab(page, hidden):
@@ -1311,7 +1330,7 @@ def test_tabs_out_of_sight_let_go_of_their_streams(browser, base):
         except Exception:
             raise AssertionError("with six tabs in the background, a seventh stayed on Loading…") from None
         streams = []
-        pages[0].on("request", lambda r: r.url.endswith("/api/workers/events") and streams.append(r.url))
+        pages[0].on("request", lambda r: "/api/events" in r.url and streams.append(r.url))
         hide_tab(pages[0], False)
         pages[0].wait_for_timeout(500)
         assert len(streams) == 1, f"a tab shown again opened its stream {len(streams)} times"
@@ -1323,10 +1342,10 @@ def test_a_stream_that_says_nothing_is_opened_again(browser, base):
     """A stream that opens and then says nothing, not even the boss's ping every 15s, is dead: left
     half open by a network change, or never answered. The page used to wait on it forever, on
     "Loading…". After a minute of silence it opens the stream again, and shows what that says."""
-    SILENT.add("/api/workers/events")
+    SILENT.add("/api/events")
     page = browser.new_page()
     streams = []
-    page.on("request", lambda r: r.url.endswith("/api/workers/events") and streams.append(time.monotonic()))
+    page.on("request", lambda r: "/api/events" in r.url and streams.append(time.monotonic()))
     try:
         page.goto(base + "/workers")
         page.wait_for_selector(NO_WORKERS, timeout=80_000)
@@ -1334,7 +1353,7 @@ def test_a_stream_that_says_nothing_is_opened_again(browser, base):
         waited = streams[1] - streams[0]
         assert 59 < waited < 70, f"the page opened the stream again after {waited:.1f}s"
     finally:
-        SILENT.discard("/api/workers/events")
+        SILENT.discard("/api/events")
         page.close()
 
 
@@ -1342,7 +1361,8 @@ TESTS = [
     test_the_frame_tells_pages_from_unknown_paths,
     test_tabs_out_of_sight_let_go_of_their_streams,
     test_a_stream_that_says_nothing_is_opened_again,
-    test_pages_left_let_go_of_their_streams,
+    test_a_tab_holds_one_stream_for_all_its_pages,
+    test_a_boss_without_pipelines_still_shows_its_workers,
     test_six_tabs_load_at_once,
     test_views_draw_and_only_they_load_plotly,
     test_in_app_navigation_does_not_redownload_the_shell,

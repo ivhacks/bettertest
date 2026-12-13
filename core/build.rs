@@ -1,8 +1,7 @@
 // Copies the web UI that trunk built (frontend/dist) into OUT_DIR/web, where the boss embeds it,
-// with a gzip (.gz) copy of each file beside it, compressed once here at its smallest rather than
-// on every request. A copy that saves little (woff2 and png are compressed already) is left out, so
-// the original is what gets sent. So is an SVG's: Chrome fetches a compressed SVG image again on
-// the next load, and the marks are a few hundred bytes anyway.
+// with brotli (.br) and gzip (.gz) copies beside it, compressed once here at their smallest. A copy
+// that saves little (woff2 and png are compressed already) is left out. So is an SVG's: Chrome
+// fetches a compressed SVG image again on the next load.
 //
 // Builds the vm tools the binary carries too (tools.sh), so every build of it has them; tools.sh
 // does nothing while target/tools/<arch>/ is from this version of it.
@@ -58,11 +57,15 @@ fn copy(from: &Path, to: &Path) -> Result<(), Box<dyn Error>> {
         }
         let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::best());
         gzip.write_all(&data)?;
-        let gzip = gzip.finish()?;
-        if gzip.len() * 10 < data.len() * 9 {
-            let mut name = target.into_os_string();
-            name.push(".gz");
-            fs::write(name, gzip)?;
+        let mut br = vec![];
+        let best = brotli::enc::BrotliEncoderParams::default();
+        brotli::BrotliCompress(&mut data.as_slice(), &mut br, &best)?;
+        for (extension, copy) in [("gz", gzip.finish()?), ("br", br)] {
+            if copy.len() * 10 < data.len() * 9 {
+                let mut name = target.clone().into_os_string();
+                name.push(format!(".{extension}"));
+                fs::write(name, copy)?;
+            }
         }
     }
     Ok(())
