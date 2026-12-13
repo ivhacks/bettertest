@@ -494,9 +494,7 @@ async fn passkeys_are_added_by_their_user_or_an_admin_and_a_ceremony_works_once(
 #[test]
 fn passkey_ceremonies_are_bounded_and_expire() {
     let boss = boss(BTreeMap::new());
-    let mut headers = HeaderMap::new();
-    headers.insert(header::HOST, "localhost:7357".parse().unwrap());
-    let webauthn = passkey::webauthn(&headers, false).unwrap();
+    let webauthn = passkey::webauthn("http://localhost:7357").unwrap();
     let login = || {
         let (_, state) = webauthn.start_discoverable_authentication().unwrap();
         Ceremony::Login(state)

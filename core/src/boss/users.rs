@@ -25,7 +25,9 @@ impl Boss {
     }
 
     fn webauthn(&self, headers: &HeaderMap) -> Result<Webauthn, Failure> {
-        passkey::webauthn(headers, self.tls.is_some()).map_err(bad_request)
+        let origin = public_origin(self.tls.is_some(), text_header(headers, header::HOST));
+        let origin = origin.ok_or_else(|| bad_request("no usable Host header"))?;
+        passkey::webauthn(&origin).map_err(bad_request)
     }
 
     /// Ends a ceremony, which works once, handing back its state.

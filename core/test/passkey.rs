@@ -12,8 +12,6 @@ fn user_ids_round_trip_through_handles() {
 
 #[test]
 fn webauthn_is_for_the_host_the_browser_reached() {
-    let mut headers = HeaderMap::new();
-    headers.insert(header::HOST, "localhost:7357".parse().unwrap());
-    assert!(webauthn(&headers, false).is_ok());
-    assert!(webauthn(&HeaderMap::new(), true).is_err());
+    assert!(webauthn("http://localhost:7357").is_ok());
+    assert!(webauthn("https://").is_err());
 }

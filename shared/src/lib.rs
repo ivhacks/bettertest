@@ -358,7 +358,6 @@ pub const MOST_PASSKEYS: usize = 5;
 /// The certificate the boss presents over HTTPS, for the settings page. None: plain HTTP.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Https {
-    // The names it covers.
     pub names: Vec<String>,
     pub expires: String,
     pub days_left: i32,
