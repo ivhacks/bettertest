@@ -409,7 +409,7 @@ def check_web_ui_visible() -> None:
 import re, urllib.request
 page = urllib.request.urlopen("http://localhost:7357/").read().decode()
 assert "<title>bettertest</title>" in page, page
-wasm = re.search(r'href="(/[^"]+_bg\\.wasm)"', page).group(1)
+wasm = re.search(r'href="?(/[^"\s>]+_bg\\.wasm)', page).group(1)
 size = len(urllib.request.urlopen("http://localhost:7357" + wasm).read())
 print(f"index.html and {wasm} ({size} bytes) served")
 """)
