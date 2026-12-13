@@ -418,21 +418,16 @@ def reboot() -> None:
     if sandbox["kind"] != "vm":
         raise RuntimeError("reboot() needs the task to run in a vm")
     print("$ reboot", flush=True)
-    import urllib.error  # see _fetch
-    import urllib.request
+    import http.client  # see _fetch
 
-    request = urllib.request.Request(sandbox["reboot"], method="POST")
-    try:
-        with urllib.request.urlopen(request) as response:
-            response.read()
-    except urllib.error.HTTPError as error:
-        # str(HTTPError) is only "HTTP Error 500: Internal Server Error". The worker's reason,
-        # including the console tail, is the body.
-        body = error.read().decode(errors="replace").strip()
-        detail = f": {body}" if body else ""
-        raise RuntimeError(
-            f"{sandbox['reboot']} said {error.code} {error.reason}{detail}"
-        ) from None
+    url = urllib.parse.urlsplit(sandbox["reboot"])
+    connection = http.client.HTTPConnection(url.netloc)
+    connection.request("POST", url.path)
+    response = connection.getresponse()
+    if response.status != 200:
+        # The worker's reason, including the console tail, is the body.
+        body = response.read().decode(errors="replace").strip()
+        raise RuntimeError(f"{sandbox['reboot']} said {response.status}: {body}")
 
 
 def artifact(path: str | Path, *, name: str) -> None:

@@ -2,11 +2,13 @@
 # pipedef, on stdin (nothing is importable from disk), to parse the pipedef, start its tasks, or
 # draw its views. A pipedef's `from bettertest import ...` works because the library is planted
 # first.
+import atexit
 import json
 import os
 import signal
 import socket
 import sys
+import threading
 import types
 
 library = types.ModuleType("bettertest")
@@ -75,7 +77,10 @@ library._run = payload.get("run")
 if command == "start":
     stage, task = payload["task"]
     getattr(getattr(pipedef, stage), task)()
-    # sys.exit frees each object, copying shared pages: most of a task.
+    # sys.exit frees each object, copying shared pages: most of a task. Its threads and atexit
+    # still run.
+    threading._shutdown()
+    atexit._run_exitfuncs()
     os._exit(0)
 else:
     answer = library.dump_json if command == "parse" else library.views_json
