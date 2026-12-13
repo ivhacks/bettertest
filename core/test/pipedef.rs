@@ -1,10 +1,9 @@
 // Tests of pipedef.rs, a child module of it (see the #[path] at its end).
 
-use super::{LIBRARY, ask, glue, line, parse};
+use super::{LIBRARY, ask, parse};
 use bettertest_shared::*;
 use serde_json::Value;
 use std::future::Future;
-use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -298,25 +297,6 @@ def logs(run):
     }))
     .expect_err("no log");
     assert_eq!(err, "the db is gone");
-}
-
-#[test]
-fn glue_refuses_a_command_it_does_not_know() {
-    let output = run(async {
-        let mut child = glue("prase").unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let lines = [line(LIBRARY), line("print('ran')"), line(Value::Null)];
-        stdin.write_all(&lines.concat()).await.unwrap();
-        drop(stdin);
-        child.wait_with_output().await.unwrap()
-    });
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "unknown command 'prase'\n"
-    );
-    // It fails before the pipedef runs.
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
 }
 
 /// A debugging print at the top of a pipedef goes to stderr: stdout carries the parse, and the

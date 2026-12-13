@@ -14,8 +14,6 @@ exec(json.loads(sys.stdin.readline()), library.__dict__)
 sys.modules["bettertest"] = library
 
 command = sys.argv[1]
-if command not in ("parse", "start", "views"):
-    sys.exit(f"unknown command {command!r}")
 if command != "start":
     # Stdout carries the answer, after a view's questions for the boss, so the pipedef's prints go
     # to stderr. Set before the pipedef runs: its top level may print too.
@@ -77,6 +75,8 @@ library._run = payload.get("run")
 if command == "start":
     stage, task = payload["task"]
     getattr(getattr(pipedef, stage), task)()
+    # sys.exit frees each object, copying shared pages: most of a task.
+    os._exit(0)
 else:
     answer = library.dump_json if command == "parse" else library.views_json
     print(answer(pipedef.__dict__), file=sys.__stdout__)
