@@ -2,7 +2,7 @@
 // reach what it keeps private.
 
 use super::*;
-use bettertest_shared::{Artifact, LogStream, Run, Task, Tests};
+use bettertest_shared::{Artifact, Run, Task, Tests};
 use std::{
     io::{Read, Write},
     path::PathBuf,
@@ -48,8 +48,8 @@ struct Memo {
 }
 
 impl TaskIo for Memo {
-    fn log(&mut self, _stream: LogStream, line: String) {
-        self.lines.push(line);
+    fn log_lines(&mut self, lines: Vec<LogLine>) {
+        self.lines.extend(lines.into_iter().map(|l| l.line));
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {
@@ -407,13 +407,12 @@ class Install(Stage):
 }
 
 /// What a task printed just before its timeout ran out is in its log: it says where the task was
-/// when it was killed. The boss holds lines for LINES_WAIT to write them together, longer than the
-/// time this task has, so a line that arrived is still held when the timeout hits.
+/// when it was killed. The worker sends lines that came together as one event, a `data:` field
+/// each, and each is a line of the log.
 #[tokio::test]
 async fn the_last_lines_before_a_timeout_stay_in_the_log() {
     let mut task = task();
     task.timeout = Some(0.015);
-    assert!(Duration::from_secs_f64(0.015) < LINES_WAIT);
     // A loaded machine may take longer than the timeout to deliver the line; then try again.
     for _ in 0..10 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -422,7 +421,7 @@ async fn the_last_lines_before_a_timeout_stay_in_the_log() {
             let (mut sock, _) = listener.accept().unwrap();
             let _ = sock.read(&mut [0u8; 65536]);
             let reply = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n\
-                         event: stdout\ndata: stuck in fts5aa-1.2\n\n";
+                         event: stdout\ndata: fts5aa-1.1... Ok\ndata: stuck in fts5aa-1.2\n\n";
             let _ = sock.write_all(reply.as_bytes());
             // Then nothing, as a task that hangs.
             std::thread::sleep(Duration::from_secs(5));
@@ -444,7 +443,12 @@ async fn the_last_lines_before_a_timeout_stay_in_the_log() {
             Some("timed out after 0.0s")
         );
         if io.lines.len() > 1 {
-            assert_eq!(io.lines, ["stuck in fts5aa-1.2", "timed out after 0.0s"]);
+            let said = [
+                "fts5aa-1.1... Ok",
+                "stuck in fts5aa-1.2",
+                "timed out after 0.0s",
+            ];
+            assert_eq!(io.lines, said);
             return;
         }
     }

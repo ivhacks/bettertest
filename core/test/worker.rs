@@ -325,11 +325,157 @@ async fn run_task(
     log
 }
 
+/// The lines of every `event` in the SSE stream `log`: an event holds several when they came
+/// together, a `data:` field each.
 fn events(log: &str, event: &str) -> Vec<String> {
-    let prefix = format!("event: {event}\ndata: ");
+    let prefix = format!("event: {event}\n");
+    let data = |e: &str| {
+        e.lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(str::to_string)
+            .collect()
+    };
     (log.split("\n\n"))
-        .filter_map(|e| e.strip_prefix(&prefix).map(str::to_string))
-        .collect()
+        .filter_map(|e| e.strip_prefix(&prefix).map(data))
+        .collect::<Vec<Vec<String>>>()
+        .concat()
+}
+
+/// Lines a task prints within LINES_WAIT of each other cross to the boss as one event, not an
+/// event a line, which took most of the worker's and the boss's time on SQLite's tests. A line
+/// after a pause comes in an event of its own, so the log still shows it while the task runs.
+#[tokio::test]
+async fn lines_printed_together_are_sent_together() {
+    let url = worker(1).await;
+    let pipedef = "\
+import time
+from bettertest import Stage, task
+
+
+class T(Stage):
+    @task()
+    def talk():
+        for i in range(100):
+            print(f'line {i}')
+        time.sleep(0.5)
+        print('after a pause')
+";
+    let request = reqwest::Client::new().post(format!("{url}/start-task"));
+    let mut response = request
+        .multipart(form(pipedef, "talk"))
+        .send()
+        .await
+        .unwrap();
+    let log = until_event(&mut response, "exit").await;
+    let stdout: Vec<&str> = (log.split("\n\n"))
+        .filter(|e| e.starts_with("event: stdout\n"))
+        .collect();
+    let mut lines: Vec<String> = (0..100).map(|i| format!("line {i}")).collect();
+    lines.push("after a pause".into());
+    assert_eq!(events(&log, "stdout"), lines, "{log}");
+    // A loaded machine may split the hundred lines, but not into anything like a hundred events.
+    assert!((2..=5).contains(&stdout.len()), "{log}");
+    assert_eq!(
+        stdout.last(),
+        Some(&"event: stdout\ndata: after a pause"),
+        "{log}"
+    );
+}
+
+/// Lines held for one stream go before a line of the other, so the log shows stdout and stderr in
+/// the order the task printed them, not each stream's lines bunched together.
+#[tokio::test]
+async fn stdout_and_stderr_keep_their_order() {
+    let url = worker(1).await;
+    let pipedef = "\
+import sys
+import time
+from bettertest import Stage, task
+
+
+class T(Stage):
+    @task()
+    def talk():
+        for i in range(10):
+            print(f'out {i}')
+            time.sleep(0.003)
+            print(f'err {i}', file=sys.stderr)
+            time.sleep(0.003)
+";
+    let request = reqwest::Client::new().post(format!("{url}/start-task"));
+    let mut response = request
+        .multipart(form(pipedef, "talk"))
+        .send()
+        .await
+        .unwrap();
+    let log = until_event(&mut response, "exit").await;
+    let printed: Vec<String> = (log.split("\n\n"))
+        .filter_map(|e| {
+            e.strip_prefix("event: stdout\n")
+                .or(e.strip_prefix("event: stderr\n"))
+        })
+        .flat_map(|e| e.lines().filter_map(|l| l.strip_prefix("data: ")))
+        .map(str::to_string)
+        .collect();
+    let expected: Vec<String> = (0..10)
+        .flat_map(|i| [format!("out {i}"), format!("err {i}")])
+        .collect();
+    assert_eq!(printed, expected, "{log}");
+}
+
+/// What `pump` sends for what a task writes to its stdout and stderr, until both end.
+async fn pumped(write: impl AsyncFnOnce(UnixStream, UnixStream)) -> Vec<(&'static str, String)> {
+    let (stdout, task_stdout) = UnixStream::pair().unwrap();
+    let (stderr, task_stderr) = UnixStream::pair().unwrap();
+    let (tx, mut rx) = mpsc::channel(100);
+    let written = write(task_stdout, task_stderr);
+    let (pumped, ()) = tokio::join!(pump(stdout, stderr, &tx), written);
+    pumped.unwrap();
+    drop(tx);
+    let mut sent = vec![];
+    while let Some(event) = rx.recv().await {
+        sent.push(event);
+    }
+    sent
+}
+
+/// A line of the other stream, while lines of one are held, ends their event, so neither stream's
+/// lines overtake the other's. What is held when the task exits is sent.
+#[tokio::test]
+async fn pump_keeps_the_streams_in_order_and_sends_all_at_the_end() {
+    let pause = || tokio::time::sleep(Duration::from_millis(5));
+    let sent = pumped(async |mut stdout, mut stderr| {
+        stdout.write_all(b"out 1\nout 2\n").await.unwrap();
+        pause().await;
+        stderr.write_all(b"err 1\n").await.unwrap();
+        pause().await;
+        stdout.write_all(b"out 3\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stdout.write_all(b"last").await.unwrap();
+    })
+    .await;
+    assert_eq!(
+        sent,
+        [
+            ("stdout", "out 1\nout 2".into()),
+            ("stderr", "err 1".into()),
+            ("stdout", "out 3".into()),
+            ("stdout", "last".into()),
+        ]
+    );
+}
+
+/// A last line with no newline, longer than any buffer between the task and the boss, arrives
+/// whole once the task ends.
+#[tokio::test]
+async fn pump_sends_a_long_last_line_whole() {
+    let line = "x".repeat(10_000_000);
+    let printed = line.clone();
+    let sent = pumped(async move |mut stdout, _stderr| {
+        stdout.write_all(printed.as_bytes()).await.unwrap();
+    })
+    .await;
+    assert_eq!(sent, [("stdout", line)]);
 }
 
 #[tokio::test]
@@ -983,8 +1129,8 @@ async fn a_task_that_leaves_a_process_running_still_ends() {
 struct Lines(Vec<String>);
 
 impl client::TaskIo for Lines {
-    fn log(&mut self, _stream: bettertest_shared::LogStream, line: String) {
-        self.0.push(line);
+    fn log_lines(&mut self, lines: Vec<bettertest_shared::LogLine>) {
+        self.0.extend(lines.into_iter().map(|l| l.line));
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {

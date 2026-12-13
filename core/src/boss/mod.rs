@@ -523,7 +523,7 @@ fn public_origin(https: bool, host: &str) -> Option<String> {
         && host.chars().any(|c| c.is_ascii_alphanumeric())
         && host
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
     ok.then(|| format!("{}://{host}", if https { "https" } else { "http" }))
 }
 

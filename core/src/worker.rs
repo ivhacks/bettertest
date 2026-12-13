@@ -28,12 +28,13 @@ use std::{
     fs, io,
     net::SocketAddr,
     path::PathBuf,
+    pin::Pin,
     process::Stdio,
     sync::{Arc, Mutex},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
-    net::{TcpListener, UnixListener},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, UnixListener, UnixStream},
     process::{ChildStdin, Command},
     signal::unix::{SignalKind, signal},
     spawn,
@@ -41,8 +42,8 @@ use tokio::{
     time::{Duration, timeout},
 };
 use tokio_stream::{
-    StreamExt,
-    wrappers::{ReceiverStream, WatchStream},
+    Stream, StreamExt,
+    wrappers::{ReceiverStream, SplitStream, WatchStream},
 };
 use uuid::Uuid;
 
@@ -610,16 +611,12 @@ async fn start_task(
     let mut quit = shared.quit;
     spawn(async move {
         let finished = async {
-            tokio::try_join!(
-                pump(stdout, &tx, "stdout"),
-                pump(stderr, &tx, "stderr"),
-                async {
-                    let code = code.next_line().await;
-                    // What python left running would hold its pipes open.
-                    drop(group);
-                    Ok(code)
-                },
-            )
+            tokio::try_join!(pump(stdout, stderr, &tx), async {
+                let code = code.next_line().await;
+                // What python left running would hold its pipes open.
+                drop(group);
+                Ok(code)
+            })
         };
         // Returning early drops `group`, which kills the task, and `slot`.
         let status = tokio::select! {
@@ -714,24 +711,45 @@ async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response
     Ok(body.into_response())
 }
 
-/// Sends each line of `reader` as an SSE event named `event`. Err means the receiver hung up.
+/// Sends `stdout` and `stderr` as SSE events named after them, a stream's lines that came within
+/// LINES_WAIT in one: an event a line took most of the worker's and the boss's time. A line of the
+/// other stream ends the event within LINES_WAIT. Err means the receiver hung up.
 async fn pump(
-    reader: impl AsyncRead + Unpin,
+    stdout: UnixStream,
+    stderr: UnixStream,
     tx: &mpsc::Sender<(&'static str, String)>,
-    event: &'static str,
 ) -> Result<(), ()> {
     // Split raw bytes, not text: a task can print anything, including invalid UTF-8.
-    let mut lines = BufReader::new(reader).split(b'\n');
-    while let Ok(Some(bytes)) = lines.next_segment().await {
-        let text = String::from_utf8_lossy(&bytes);
-        // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so treat
-        // each redraw as its own line.
-        for line in text.trim_matches('\r').split('\r') {
-            tx.send((event, line.to_string())).await.map_err(|_| ())?;
+    let lines = |reader, event| {
+        SplitStream::new(BufReader::new(reader).split(b'\n'))
+            .map_while(Result::ok)
+            .map(move |bytes| {
+                // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so
+                // treat each redraw as its own line.
+                let text = String::from_utf8_lossy(&bytes);
+                (event, text.trim_matches('\r').replace('\r', "\n"))
+            })
+    };
+    let lines = lines(stdout, "stdout").merge(lines(stderr, "stderr"));
+    // Boxed, or rustc cannot see that the task is Send.
+    let mut chunks: Pin<Box<dyn Stream<Item = _> + Send>> =
+        Box::pin(lines.chunks_timeout(1000, LINES_WAIT));
+    while let Some(chunk) = chunks.next().await {
+        let mut events: Vec<(_, String)> = vec![];
+        for (event, line) in chunk {
+            match events.last_mut() {
+                Some(last) if last.0 == event => last.1 += &format!("\n{line}"),
+                _ => events.push((event, line)),
+            }
+        }
+        for event in events {
+            tx.send(event).await.map_err(|_| ())?;
         }
     }
     Ok(())
 }
+
+const LINES_WAIT: Duration = Duration::from_millis(20);
 
 #[cfg(test)]
 #[path = "../test/worker.rs"]

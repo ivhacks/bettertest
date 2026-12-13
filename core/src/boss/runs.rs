@@ -1023,10 +1023,6 @@ impl Drop for BossTask<'_> {
 }
 
 impl client::TaskIo for BossTask<'_> {
-    fn log(&mut self, stream: LogStream, line: String) {
-        self.r.boss.log(self.id, stream, line);
-    }
-
     fn log_lines(&mut self, lines: Vec<LogLine>) {
         self.r.boss.log_lines(self.id, lines);
     }

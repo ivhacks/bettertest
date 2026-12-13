@@ -1,5 +1,5 @@
 use crate::{client, pipedef};
-use bettertest_shared::LogStream;
+use bettertest_shared::{LogLine, LogStream};
 use std::{
     error::Error,
     path::{Path, PathBuf},
@@ -53,11 +53,13 @@ pub async fn parse(path: &Path) -> Result<(), Box<dyn Error>> {
 struct Terminal;
 
 impl client::TaskIo for Terminal {
-    fn log(&mut self, stream: LogStream, line: String) {
-        match stream {
-            LogStream::Stdout => println!("{line}"),
-            LogStream::Stderr => eprintln!("{line}"),
-            LogStream::Bettertest => eprintln!("[bettertest] {line}"),
+    fn log_lines(&mut self, lines: Vec<LogLine>) {
+        for LogLine { stream, line } in lines {
+            match stream {
+                LogStream::Stdout => println!("{line}"),
+                LogStream::Stderr => eprintln!("{line}"),
+                LogStream::Bettertest => eprintln!("[bettertest] {line}"),
+            }
         }
     }
 

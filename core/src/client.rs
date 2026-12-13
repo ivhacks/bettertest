@@ -31,13 +31,11 @@ pub struct Sandboxed {
 
 /// What a task hands back to whoever started it, and what it asks them for.
 pub trait TaskIo {
-    fn log(&mut self, stream: LogStream, line: String);
-
     /// Lines that arrived together, which the boss writes in one go.
-    fn log_lines(&mut self, lines: Vec<LogLine>) {
-        for line in lines {
-            self.log(line.stream, line.line);
-        }
+    fn log_lines(&mut self, lines: Vec<LogLine>);
+
+    fn log(&mut self, stream: LogStream, line: String) {
+        self.log_lines(vec![LogLine { stream, line }]);
     }
 
     fn tests(&mut self, _tests: Tests) {}
@@ -189,8 +187,6 @@ pub async fn run_task(
     let limit = (task.timeout)
         .and_then(|t| Duration::try_from_secs_f64(t).ok())
         .unwrap_or(Duration::MAX);
-    // Output waits up to LINES_WAIT to be logged with what comes next, or with how the task ends.
-    let mut lines = vec![];
     // start_task adds the boss's fields.
     let form = || {
         let form = Form::new()
@@ -205,7 +201,7 @@ pub async fn run_task(
     let started = async {
         let mut said = false;
         loop {
-            match start_task(http, worker, form(), io, &mut lines).await {
+            match start_task(http, worker, form(), io).await {
                 Ok(code) => return Ok(code),
                 Err(StartError::Failed(e)) => return Err(e),
                 // The boss's own count said this worker had a slot. The worker disagreed: a task
@@ -230,7 +226,6 @@ pub async fn run_task(
         let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
         format!("timed out after {}", duration(ms))
     });
-    io.log_lines(lines);
     let (said, passed) = match ended.flatten() {
         Ok(code) => (format!("exit code {code}"), code == 0),
         Err(e) => (e, false),
@@ -246,7 +241,6 @@ async fn start_task(
     worker: &str,
     mut form: Form,
     io: &mut impl TaskIo,
-    lines: &mut Vec<LogLine>,
 ) -> Result<i32, StartError> {
     if let Some(boss) = io.boss() {
         form = form
@@ -274,23 +268,11 @@ async fn start_task(
 
     let mut events = SseDecoder::default();
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
-    let mut log_at = None;
     'stream: loop {
-        let log_time = async {
-            match log_at {
-                Some(at) => tokio::time::sleep_until(at).await,
-                None => std::future::pending().await,
-            }
-        };
         // Hanging up makes the worker kill the task. The caller still stops its sandbox.
         let chunk = tokio::select! {
             chunk = tokio::time::timeout(QUIET, response.chunk()) => chunk,
             reason = cancellation(&mut cancelled) => break Err(reason.into()),
-            () = log_time => {
-                io.log_lines(std::mem::take(lines));
-                log_at = None;
-                continue;
-            }
         };
         let chunk = match chunk {
             Ok(Ok(Some(chunk))) => chunk,
@@ -309,10 +291,10 @@ async fn start_task(
             match event.as_str() {
                 "stdout" | "stderr" => {
                     let stream = LogStream::parse(&event).unwrap_or(LogStream::Stdout);
-                    lines.push(LogLine { stream, line: data });
+                    let lines = data.split('\n').map(String::from);
+                    io.log_lines(lines.map(|line| LogLine { stream, line }).collect());
                 }
                 "artifact" => {
-                    io.log_lines(std::mem::take(lines));
                     let outputs = io.outputs()?;
                     let artifact = save_artifact(http, worker, &data, &outputs).await?;
                     let kept = format!("kept artifact {} ({} bytes)", artifact.name, artifact.size);
@@ -320,7 +302,6 @@ async fn start_task(
                     io.saved(artifact);
                 }
                 "tests" => {
-                    io.log_lines(std::mem::take(lines));
                     let tests: Tests = serde_json::from_str(&data)
                         .map_err(|e| format!("bad tests {data:?}: {e}"))?;
                     let said = format!("{} tests, {} failed", tests.total, tests.failed);
@@ -335,14 +316,8 @@ async fn start_task(
                 _ => {}
             }
         }
-        if !lines.is_empty() && log_at.is_none() {
-            log_at = Some(tokio::time::Instant::now() + LINES_WAIT);
-        }
     }
 }
-
-/// One write per line would take most of the boss's time.
-const LINES_WAIT: Duration = Duration::from_millis(20);
 
 /// A running task's stream from its worker carries a keep-alive every 15 seconds. Silence for
 /// longer means the worker is gone, even when the connection never said so.
