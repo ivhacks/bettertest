@@ -127,7 +127,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     for stage in &pipeline.stages {
         let each = (stage.tasks.len() as f64).sqrt() / stage.tasks.len() as f64;
         // minmax(0, …): the weights alone size the columns, never the names in them.
-        columns.push_str(&format!(" minmax(0, {each:.4}fr)").repeat(stage.tasks.len()));
+        columns.push_str(&format!(" minmax(0, {}fr)", decimal(each, 4)).repeat(stage.tasks.len()));
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
@@ -172,11 +172,11 @@ impl Tilt {
     }
 
     fn height(&self) -> Option<String> {
-        (self.height > 0.0).then(|| format!("height: {}px", self.height))
+        (self.height > 0.0).then(|| format!("height: {}px", self.height as u64))
     }
 
     fn rotate(&self) -> Option<String> {
-        (self.angle > 0.0).then(|| format!("transform: rotate(-{:.2}deg)", self.angle))
+        (self.angle > 0.0).then(|| format!("transform: rotate(-{}deg)", decimal(self.angle, 2)))
     }
 }
 
@@ -776,6 +776,14 @@ fn worker_row(worker: &Worker, now: u64, forget: &Callback<String>) -> Html {
     }
 }
 
+/// `x`, 0 or more, to `places` decimals: integers only, which keep the float formatting machinery
+/// (11 KB) out of the wasm.
+fn decimal(x: f64, places: u32) -> String {
+    let scale = 10u64.pow(places);
+    let n = (x * scale as f64).round() as u64;
+    format!("{}.{:02$}", n / scale, n % scale, places as usize)
+}
+
 fn size(bytes: u64) -> String {
     let mut shown = format!("{bytes} B");
     let mut value = bytes as f64;
@@ -785,7 +793,7 @@ fn size(bytes: u64) -> String {
             break;
         }
         value /= 1000.0;
-        shown = format!("{value:.1} {unit}");
+        shown = format!("{} {unit}", decimal(value, 1));
     }
     shown
 }
