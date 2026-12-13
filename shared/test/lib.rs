@@ -399,3 +399,61 @@ fn a_task_is_found_by_its_stage_and_name() {
     assert!(run.task("Test", "lint").is_none());
     assert!(run.task("Deploy", "unit").is_none());
 }
+
+#[test]
+fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
+    let task = |id: u128, started: Option<u64>, ended: Option<u64>| TaskRun {
+        id: Uuid::from_u128(id),
+        name: format!("task_{id}"),
+        state: TaskState::Pass,
+        started,
+        ended,
+        carried_from: None,
+        tests: None,
+    };
+    // Ids counting up from one random id, as the boss makes them, and ids that do not; times
+    // going back (tasks of a stage run at once), none at all, and the ends of the clock.
+    let base = u128::MAX - 2;
+    let mut odd = task(7, Some(u64::MAX), Some(0));
+    odd.carried_from = Some(Uuid::from_u128(base));
+    odd.tests = Some(Tests {
+        total: 1520,
+        failed: 3,
+    });
+    let many = (0..30).map(|i| {
+        task(
+            base.wrapping_add(i),
+            Some(1_797_183_309_857 + 3 * i as u64),
+            Some(1_797_183_309_860 + 3 * i as u64),
+        )
+    });
+    let mut runs = vec![Arc::new(run(1)), Arc::new(run(2))];
+    let first = Arc::make_mut(&mut runs[0]);
+    first.commit = Some(Commit {
+        sha: "3fe66e3".into(),
+        branch: "main".into(),
+    });
+    first.stages.push(StageRun {
+        name: "Build".into(),
+        tasks: many
+            .chain([odd, task(5, Some(9), None), task(6, None, None)])
+            .collect(),
+    });
+    let snapshot = PipelineSnapshot {
+        name: "app".into(),
+        pipelines: vec!["app".into()],
+        pipeline: Err("broken".into()),
+        runs,
+    };
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    let back: PipelineSnapshot = serde_json::from_str(&wire).unwrap();
+    assert_eq!(back, snapshot);
+    let plain = serde_json::to_string(&snapshot.runs).unwrap();
+    let compact = serde_json::to_string(&Part::Pipeline(snapshot)).unwrap();
+    assert!(
+        compact.len() * 4 < plain.len() * 3,
+        "{} of {}",
+        compact.len(),
+        plain.len()
+    );
+}

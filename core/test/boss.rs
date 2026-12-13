@@ -1571,7 +1571,8 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
 /// The sqlite pipeline's page, 50 runs of its 1521 tasks, each passed and counting its tests, loads
 /// from a snapshot of what the page shows: no task says its worker, which only the task's own page
 /// shows, and a run's task ids follow one another, so they gzip. That took it from 17.2 MB, 3.6 MB
-/// gzipped, to 13.8 MB, 1.9 MB gzipped. Sorting the rows, which sqlite no longer has to, and
+/// gzipped, to 13.8 MB, 1.9 MB gzipped; its runs in short form (shared's compact), and gzip at its
+/// default level rather than its fastest, to 3.8 MB, 0.94 MB gzipped. Sorting the rows, which sqlite no longer has to, and
 /// reading each row's ids took it from 213 ms to 127 ms; loaded, it takes up to twice as long.
 #[tokio::test]
 async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
@@ -1609,28 +1610,21 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         eprintln!("{} bytes, {wire} on the wire, in {took:?}", json.len());
         quickest = quickest.min(took);
         assert!(
-            json.len() < 14_000_000,
+            json.len() < 4_000_000,
             "the snapshot is {} bytes",
             json.len()
         );
         assert!(
-            wire < 2_000_000,
+            wire < 1_000_000,
             "the snapshot took {wire} bytes on the wire"
         );
-        // What the page shows of a task: its cell, its tooltip, and its row in the run's results.
+        // What the page shows of a task: its cell, its tooltip, and its row in the run's results:
+        // its id, name, state, started, ended, carried_from and tests, in the snapshot's short
+        // form, the id and times as differences (see shared's compact).
         let json: serde_json::Value = serde_json::from_str(&json).expect("json");
-        let task = &json["Snapshot"]["Pipeline"]["runs"][0]["stages"][1]["tasks"][0];
-        let fields: Vec<&String> = task.as_object().expect("a task").keys().collect();
-        let shown = [
-            "carried_from",
-            "ended",
-            "id",
-            "name",
-            "started",
-            "state",
-            "tests",
-        ];
-        assert_eq!(fields, shown);
+        let task = &json["Snapshot"]["Pipeline"]["runs"][0][4][1][1][1];
+        let fields = serde_json::json!([1, "sort4", "pass", -1198, 1236, null, [1002, 0]]);
+        assert_eq!(*task, fields);
         assert_eq!(snapshot.runs.len(), RECENT_RUNS);
         let task = &snapshot.runs[0].stages[1].tasks[1519];
         assert_eq!(task.runtime(0), Some(1234 + 1520));

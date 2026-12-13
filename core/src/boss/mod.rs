@@ -369,8 +369,8 @@ async fn put_settings(
 /// An SSE stream that starts with a snapshot, then sends every event `wanted` keeps of any part of
 /// it. A client too slow to keep up gets a fresh snapshot rather than a gap. `snapshot` is in parts,
 /// each a message of its own, so a page can show the first before the rest arrive; none means there
-/// is no such thing to watch. Gzipped when the browser takes gzip (`headers`), which shrinks a big
-/// snapshot about tenfold: each message is flushed through on its own, so none waits for the next.
+/// is no such thing to watch. Gzipped when the browser takes gzip (`headers`), which shrinks a
+/// snapshot about fourfold: each message is flushed through on its own, so none waits for the next.
 fn live<S: Serialize + Send + Sync + 'static>(
     boss: Shared,
     headers: &HeaderMap,
@@ -382,9 +382,9 @@ fn live<S: Serialize + Send + Sync + 'static>(
         return Err((StatusCode::NOT_FOUND, "not found".into()));
     }
     let gzip = accepts(headers, "gzip");
-    // One gzip stream for the whole connection, at the fastest level: a snapshot is mostly ids
-    // and repeated names, which compress anyway.
-    let mut wire = gzip.then(|| GzEncoder::new(vec![], Compression::fast()));
+    // One gzip stream for the whole connection, at the default level: the fastest left a snapshot
+    // a fifth bigger.
+    let mut wire = gzip.then(|| GzEncoder::new(vec![], Compression::default()));
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     spawn(async move {
