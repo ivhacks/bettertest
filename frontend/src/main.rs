@@ -411,7 +411,6 @@ fn submit<C: Component>(
     })
 }
 
-/// The menu the account icon opens.
 fn menu() -> Html {
     let logout = Callback::from(|_: MouseEvent| {
         spawn_local(async {
@@ -574,7 +573,6 @@ async fn send(request: Result<Request, gloo_net::Error>) -> Result<String, Strin
     if response.ok() { Ok(body) } else { Err(body) }
 }
 
-/// The boss's json reply to `request`, as `T`.
 async fn fetch<T: DeserializeOwned>(
     request: Result<Request, gloo_net::Error>,
 ) -> Result<T, String> {
@@ -605,7 +603,6 @@ fn load<C: Component, T: DeserializeOwned + 'static>(
     });
 }
 
-/// What is typed in `input`.
 fn value(input: &NodeRef) -> String {
     (input.cast::<web_sys::HtmlInputElement>()).map_or_else(String::new, |i| i.value())
 }

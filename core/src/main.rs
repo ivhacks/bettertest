@@ -31,13 +31,7 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about, long_about = None, arg_required_else_help = true)]
-struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
+#[command(version, about, long_about = None)]
 enum Command {
     /// Serve the web ui and the API, and run pipelines.
     ///
@@ -141,7 +135,7 @@ impl Https {
 }
 
 fn main() -> ExitCode {
-    let ended = block_on(run(Args::parse().command)).map_err(Box::from);
+    let ended = block_on(run(Command::parse())).map_err(Box::from);
     ended.flatten().unwrap_or_else(|e| {
         eprintln!("error: {e}");
         ExitCode::FAILURE
@@ -195,7 +189,7 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
             task,
             worker,
         } => return dispatch::entry(&pipedef, &stage, &task, worker).await,
-        Command::Parse { pipedef } => return dispatch::parse(&pipedef).await,
+        Command::Parse { pipedef } => dispatch::parse(&pipedef).await?,
         Command::Unified {
             sources,
             boss_port,

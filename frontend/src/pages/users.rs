@@ -61,7 +61,6 @@ impl UsersPage {
         });
     }
 
-    /// Posts `body` to `url`, as a change.
     fn post(&mut self, ctx: &Context<Self>, url: &str, body: serde_json::Value) {
         self.change(ctx, send(Request::post(url).json(&body)));
     }

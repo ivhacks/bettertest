@@ -354,7 +354,7 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         os.chmod(here, 0o777)
         (here / "command").write_text(command)
         # The container's user is likely another one, and umask would lock it out.
-        for fifo in ("out", "err", "exit"):
+        for fifo in ("out", "err", "exit", "alive"):
             os.mkfifo(here / fifo)
             os.chmod(here / fifo, 0o666)
         try:
@@ -364,6 +364,8 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
             raise RuntimeError(f"the container is not running: {e}") from e
         os.write(fifo, f"{name}\n".encode())
         os.close(fifo)
+        # Held open while the command runs: if this task dies, so does the command (see worker.rs).
+        alive = os.open(here / "alive", os.O_WRONLY)
         # In the order the shell opens them, or both sides wait forever.
         out = os.open(here / "out", os.O_RDONLY)
         err = os.open(here / "err", os.O_RDONLY)
@@ -373,7 +375,10 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         errors.join()
         os.close(out)
         os.close(err)
-        return int((here / "exit").read_text()), output
+        code = int((here / "exit").read_text())
+        os.write(alive, b"\n")
+        os.close(alive)
+        return code, output
     finally:
         shutil.rmtree(here)
 

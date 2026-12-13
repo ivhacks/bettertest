@@ -40,7 +40,6 @@ pub trait TaskIo {
         }
     }
 
-    /// What the task said of its tests with tests().
     fn tests(&mut self, _tests: Tests) {}
 
     /// Where the artifacts the task publishes are saved.

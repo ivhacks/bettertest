@@ -187,7 +187,6 @@ fn start_session(boss: &Boss, user: i64) -> Result<Response, Failure> {
     Ok(session_cookie(&token, auth::SESSION_MS / 1000))
 }
 
-/// Sets the session cookie to `token`, for `max_age` seconds.
 fn session_cookie(token: &str, max_age: u64) -> Response {
     let cookie = format!(
         "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}",
@@ -378,7 +377,6 @@ pub(super) async fn new_certificate(
     }))
 }
 
-/// Revokes a client certificate or a passkey.
 pub(super) async fn revoke_credential(
     State(boss): State<Shared>,
     Json(Id { id }): Json<Id>,

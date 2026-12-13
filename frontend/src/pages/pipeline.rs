@@ -347,7 +347,6 @@ fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
     (ctx.props().shown).then(|| follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice))
 }
 
-/// Has the boss draw the views of `run` for its results.
 fn draw_views(ctx: &Context<PipelinePage>, run: Option<&str>) {
     let Some(run) = run else { return };
     let request = Request::get(&format!("/api/run/{run}/views")).build();
