@@ -25,7 +25,7 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     error::Error,
-    fs, io,
+    fs, io, mem,
     net::SocketAddr,
     path::PathBuf,
     process::Stdio,
@@ -38,7 +38,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     spawn,
     sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
-    time::{Duration, timeout},
+    time::{Duration, Instant, timeout, timeout_at},
 };
 use tokio_stream::{
     StreamExt,
@@ -714,7 +714,9 @@ async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response
     Ok(body.into_response())
 }
 
-/// Sends each line of `reader` as an SSE event named `event`. Err means the receiver hung up.
+/// Sends the lines of `reader` as SSE events named `event`, each holding those that came within
+/// LINES_WAIT of its first: an event a line took most of the worker's and the boss's time. Err
+/// means the receiver hung up.
 async fn pump(
     reader: impl AsyncRead + Unpin,
     tx: &mpsc::Sender<(&'static str, String)>,
@@ -722,16 +724,36 @@ async fn pump(
 ) -> Result<(), ()> {
     // Split raw bytes, not text: a task can print anything, including invalid UTF-8.
     let mut lines = BufReader::new(reader).split(b'\n');
-    while let Ok(Some(bytes)) = lines.next_segment().await {
-        let text = String::from_utf8_lossy(&bytes);
+    let (mut held, mut due) = (String::new(), None);
+    loop {
+        let read = match due {
+            Some(due) => timeout_at(due, lines.next_segment()).await,
+            None => Ok(lines.next_segment().await),
+        };
+        let Ok(Ok(Some(bytes))) = read else {
+            if due.take().is_some() {
+                tx.send((event, mem::take(&mut held)))
+                    .await
+                    .map_err(|_| ())?;
+            }
+            // The end, not LINES_WAIT up.
+            if read.is_ok() {
+                return Ok(());
+            }
+            continue;
+        };
+        if due.is_some() {
+            held.push('\n');
+        }
         // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so treat
         // each redraw as its own line.
-        for line in text.trim_matches('\r').split('\r') {
-            tx.send((event, line.to_string())).await.map_err(|_| ())?;
-        }
+        let text = String::from_utf8_lossy(&bytes);
+        held.push_str(&text.trim_matches('\r').replace('\r', "\n"));
+        due.get_or_insert(Instant::now() + LINES_WAIT);
     }
-    Ok(())
 }
+
+const LINES_WAIT: Duration = Duration::from_millis(20);
 
 #[cfg(test)]
 #[path = "../test/worker.rs"]

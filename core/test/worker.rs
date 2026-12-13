@@ -325,11 +325,60 @@ async fn run_task(
     log
 }
 
+/// The lines of every `event` in the SSE stream `log`: an event holds several when they came
+/// together, a `data:` field each.
 fn events(log: &str, event: &str) -> Vec<String> {
-    let prefix = format!("event: {event}\ndata: ");
+    let prefix = format!("event: {event}\n");
+    let data = |e: &str| {
+        e.lines()
+            .map(|l| l.trim_start_matches("data: ").to_string())
+            .collect()
+    };
     (log.split("\n\n"))
-        .filter_map(|e| e.strip_prefix(&prefix).map(str::to_string))
-        .collect()
+        .filter_map(|e| e.strip_prefix(&prefix).map(data))
+        .collect::<Vec<Vec<String>>>()
+        .concat()
+}
+
+/// Lines a task prints within LINES_WAIT of each other cross to the boss as one event, not an
+/// event a line, which took most of the worker's and the boss's time on SQLite's tests. A line
+/// after a pause comes in an event of its own, so the log still shows it while the task runs.
+#[tokio::test]
+async fn lines_printed_together_are_sent_together() {
+    let url = worker(1).await;
+    let pipedef = "\
+import time
+from bettertest import Stage, task
+
+
+class T(Stage):
+    @task()
+    def talk():
+        for i in range(100):
+            print(f'line {i}')
+        time.sleep(0.5)
+        print('after a pause')
+";
+    let request = reqwest::Client::new().post(format!("{url}/start-task"));
+    let mut response = request
+        .multipart(form(pipedef, "talk"))
+        .send()
+        .await
+        .unwrap();
+    let log = until_event(&mut response, "exit").await;
+    let stdout: Vec<&str> = (log.split("\n\n"))
+        .filter(|e| e.starts_with("event: stdout\n"))
+        .collect();
+    let mut lines: Vec<String> = (0..100).map(|i| format!("line {i}")).collect();
+    lines.push("after a pause".into());
+    assert_eq!(events(&log, "stdout"), lines, "{log}");
+    // A loaded machine may split the hundred lines, but not into anything like a hundred events.
+    assert!((2..=5).contains(&stdout.len()), "{log}");
+    assert_eq!(
+        stdout.last(),
+        Some(&"event: stdout\ndata: after a pause"),
+        "{log}"
+    );
 }
 
 #[tokio::test]
@@ -983,8 +1032,8 @@ async fn a_task_that_leaves_a_process_running_still_ends() {
 struct Lines(Vec<String>);
 
 impl client::TaskIo for Lines {
-    fn log(&mut self, _stream: bettertest_shared::LogStream, line: String) {
-        self.0.push(line);
+    fn log_lines(&mut self, lines: Vec<bettertest_shared::LogLine>) {
+        self.0.extend(lines.into_iter().map(|l| l.line));
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {

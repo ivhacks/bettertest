@@ -1757,6 +1757,11 @@ fn the_install_host_is_only_a_host() {
         public_origin(false, "[::1]:7357").as_deref(),
         Some("http://[::1]:7357")
     );
+    // An underscore is common in internal host names, and plain text in the script's quotes.
+    let underscored = public_origin(true, "my_host.corp:7357").unwrap();
+    assert_eq!(underscored, "https://my_host.corp:7357");
+    assert!(crate::passkey::webauthn(&underscored).is_ok());
+    assert!(install_script(&underscored, "x86_64").contains("\"https://my_host.corp:7357/dl/"));
     assert!(public_origin(false, "evil.com;rm -rf /").is_none());
     assert!(public_origin(false, "").is_none());
     assert!(public_origin(false, "$(id)").is_none());
