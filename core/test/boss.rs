@@ -749,6 +749,7 @@ async fn a_path_with_a_slash_after_it_never_redirects_off_the_boss() {
 fn the_document_says_what_the_app_starts_from() {
     let index = b"<!doctype html><title>bettertest</title><header>frame</header>";
     let boot = Boot {
+        build: "0123456789abcdef".into(),
         me: Me {
             name: "</script><b>iv".into(),
             role: Role::Admin,
@@ -760,7 +761,7 @@ fn the_document_says_what_the_app_starts_from() {
     assert_eq!(
         with_boot(index, &boot),
         "<!doctype html><title>bettertest</title><script id=\"boot\" type=\"application/json\">\
-         {\"me\":{\"name\":\"\\u003c/script>\\u003cb>iv\",\"role\":\"admin\",\"logged_in\":true},\
+         {\"build\":\"0123456789abcdef\",\"me\":{\"name\":\"\\u003c/script>\\u003cb>iv\",\"role\":\"admin\",\"logged_in\":true},\
          \"first\":\"app\",\"https\":null}</script><header>frame</header>"
     );
 }
@@ -777,7 +778,12 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File("app.py".into()));
     let service = router(boss.clone()).into_make_service_with_connect_info::<tls::Peer>();
     spawn(async move { axum::serve(tls::PlainListener(listener), service).await });
-    let boot = r#"<script id="boot" type="application/json">{"me":{"name":"logged out","role":"admin","logged_in":false},"first":"app","https":null}</script><header"#;
+    // The build: what index.html names, hashed. A page running another loads anew.
+    let build = build();
+    assert_eq!(build.len(), 16);
+    let boot = format!(
+        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"admin","logged_in":false}},"first":"app","https":null}}</script><header"#
+    );
     // As it comes, so what it says of its encoding shows.
     let client = reqwest::Client::builder().no_gzip().build().unwrap();
     for page in ["/", "/pipeline/docs", "/workers", "/login"] {
@@ -794,7 +800,7 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
         let mut gunzip = flate2::write::GzDecoder::new(vec![]);
         std::io::Write::write_all(&mut gunzip, &answer.bytes().await.unwrap()).unwrap();
         let html = String::from_utf8(gunzip.finish().unwrap()).unwrap();
-        assert_eq!(html.matches(boot).count(), 1, "{page}: {html}");
+        assert_eq!(html.matches(&boot).count(), 1, "{page}: {html}");
         let plain = get("identity").send().await.unwrap();
         assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
         assert_eq!(plain.text().await.unwrap(), html, "{page}");
@@ -802,8 +808,10 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
 
     boss.db().set_role(0, Role::None).unwrap();
     let login = client.get(format!("{url}/login")).send().await.unwrap();
-    let boot = r#"<script id="boot" type="application/json">{"me":{"name":"logged out","role":"none","logged_in":false},"first":null,"https":null}</script><header"#;
-    assert_eq!(login.text().await.unwrap().matches(boot).count(), 1);
+    let boot = format!(
+        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"none","logged_in":false}},"first":null,"https":null}}</script><header"#
+    );
+    assert_eq!(login.text().await.unwrap().matches(&boot).count(), 1);
 }
 
 #[test]
@@ -1486,7 +1494,9 @@ async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, String, 
     let took = started.elapsed() - (waited_for_cpu() - waited);
     let text = String::from_utf8(gunzip.get_ref().clone()).expect("utf-8");
     let pipeline = text.split("\n\n").nth(1).expect("the pipeline's message");
-    let data = pipeline.strip_prefix("data: ").expect("data");
+    let data = pipeline
+        .strip_prefix(&format!("id: {}\ndata: ", build()))
+        .expect("data");
     match serde_json::from_str(data).expect("json") {
         Live::Snapshot(Part::Pipeline(snapshot)) => (took, wire, data.to_string(), snapshot),
         other => panic!("expected the pipeline's snapshot after the workers', got {other:?}"),
@@ -1680,7 +1690,11 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
             text.push_str(std::str::from_utf8(&bytes).expect("utf-8"));
         }
         let (message, rest) = text.split_once("\n\n").expect("a message");
-        let data = message.strip_prefix("data: ").expect("data");
+        // Each snapshot names the boss's build: a page running another loads anew.
+        let data = message.strip_prefix(&format!("id: {}\ndata: ", build()));
+        let data = data
+            .or_else(|| message.strip_prefix("data: "))
+            .expect("data");
         let live = serde_json::from_str(data).expect("json");
         text = rest.to_string();
         live

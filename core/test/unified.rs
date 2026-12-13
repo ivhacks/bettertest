@@ -221,7 +221,9 @@ async fn task_worker(container: &Container, id: uuid::Uuid) -> Option<String> {
         text.push_str(std::str::from_utf8(&chunk).unwrap());
     }
     let data = text.split("\n\n").next().unwrap();
-    match serde_json::from_str(data.strip_prefix("data: ").unwrap()).unwrap() {
+    // After the boss's build, which every snapshot names.
+    let data = data.split_once("\ndata: ").unwrap().1;
+    match serde_json::from_str(data).unwrap() {
         Live::Snapshot(TaskSnapshot { worker, .. }) => worker,
         Live::Event(event) => panic!("expected a snapshot first, got {event:?}"),
     }

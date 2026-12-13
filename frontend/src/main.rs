@@ -466,6 +466,12 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
                         select(messages.next(), TimeoutFuture::new(SILENCE_MS)).await
                     {
                         heard = monotonic();
+                        // A boss deployed anew under the page: this app may not read it right.
+                        let build = message.last_event_id();
+                        if boot().is_some_and(|boot| !build.is_empty() && build != boot.build) {
+                            let _ = window().location().reload();
+                            return;
+                        }
                         if event == "ping" {
                             continue;
                         }

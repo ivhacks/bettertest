@@ -59,6 +59,14 @@ use workers::*;
 #[folder = "$OUT_DIR/web/"]
 struct EmbeddedWebAssets;
 
+/// This build of the web ui: its index.html names every file of the shell (hashed) and every asset
+/// (versioned). Every live stream says it, and a page running another loads anew, so a tab left
+/// open across a deploy never runs its old app against this boss.
+fn build() -> String {
+    let index = EmbeddedWebAssets::get("index.html").map(|file| file.data);
+    auth::hex(&openssl::sha::sha256(&index.unwrap_or_default())[..8])
+}
+
 pub const LISTEN_PORT: u16 = 7357;
 
 struct Boss {
@@ -387,13 +395,15 @@ fn live<S: Serialize + Send + Sync + 'static>(
     let mut wire = gzip.then(|| GzEncoder::new(vec![], Compression::default()));
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
+    let build = format!("id: {}\n", build());
     spawn(async move {
         // Events the page does not want say nothing to it, so they do not put off the ping.
         let ping = sleep(PING);
         tokio::pin!(ping);
         loop {
             for part in &current {
-                if !send(&tx, &mut wire, &sse_message(&Live::Snapshot(part))).await {
+                let message = [build.as_bytes(), &sse_message(&Live::Snapshot(part))].concat();
+                if !send(&tx, &mut wire, &message).await {
                     return;
                 }
             }
@@ -602,6 +612,7 @@ async fn page(
     // As the API tells them, only to those who may read.
     let read = me.role >= Role::Read;
     let boot = Boot {
+        build: build(),
         first: boss.pipelines().into_iter().next().filter(|_| read),
         https: boss.tls.as_ref().and_then(tls::Tls::https).filter(|_| read),
         me,

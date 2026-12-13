@@ -532,6 +532,8 @@ pub enum Part {
 /// What the boss writes into every page, so the app starts without asking.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Boot {
+    // The web ui's build, which every live stream names too: a page running another loads anew.
+    pub build: String,
     pub me: Me,
     pub first: Option<String>,
     pub https: Option<Https>,
