@@ -32,8 +32,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
-    net::{TcpListener, UnixListener},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, UnixListener, UnixStream},
     process::{ChildStdin, Command},
     signal::unix::{SignalKind, signal},
     spawn,
@@ -42,7 +42,7 @@ use tokio::{
 };
 use tokio_stream::{
     StreamExt,
-    wrappers::{ReceiverStream, WatchStream},
+    wrappers::{ReceiverStream, SplitStream, WatchStream},
 };
 use uuid::Uuid;
 
@@ -610,16 +610,12 @@ async fn start_task(
     let mut quit = shared.quit;
     spawn(async move {
         let finished = async {
-            tokio::try_join!(
-                pump(stdout, &tx, "stdout"),
-                pump(stderr, &tx, "stderr"),
-                async {
-                    let code = code.next_line().await;
-                    // What python left running would hold its pipes open.
-                    drop(group);
-                    Ok(code)
-                },
-            )
+            tokio::try_join!(pump(stdout, stderr, &tx), async {
+                let code = code.next_line().await;
+                // What python left running would hold its pipes open.
+                drop(group);
+                Ok(code)
+            })
         };
         // Returning early drops `group`, which kills the task, and `slot`.
         let status = tokio::select! {
@@ -714,41 +710,50 @@ async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response
     Ok(body.into_response())
 }
 
-/// Sends the lines of `reader` as SSE events named `event`, each holding those that came within
-/// LINES_WAIT of its first: an event a line took most of the worker's and the boss's time. Err
-/// means the receiver hung up.
+/// Sends the lines of `stdout` and `stderr` as SSE events named after them, each holding those of
+/// one stream that came within LINES_WAIT of its first: an event a line took most of the worker's
+/// and the boss's time. A line of the other stream ends the event, so the log keeps their order.
+/// Err means the receiver hung up.
 async fn pump(
-    reader: impl AsyncRead + Unpin,
+    stdout: UnixStream,
+    stderr: UnixStream,
     tx: &mpsc::Sender<(&'static str, String)>,
-    event: &'static str,
 ) -> Result<(), ()> {
     // Split raw bytes, not text: a task can print anything, including invalid UTF-8.
-    let mut lines = BufReader::new(reader).split(b'\n');
-    let (mut held, mut due) = (String::new(), None);
+    let lines = |reader, event| {
+        SplitStream::new(BufReader::new(reader).split(b'\n'))
+            .map_while(Result::ok)
+            .map(move |line| (event, line))
+    };
+    let mut lines = lines(stdout, "stdout").merge(lines(stderr, "stderr"));
+    let (mut held, mut due) = (("", String::new()), None);
     loop {
         let read = match due {
-            Some(due) => timeout_at(due, lines.next_segment()).await,
-            None => Ok(lines.next_segment().await),
+            Some(due) => timeout_at(due, lines.next()).await,
+            None => Ok(lines.next().await),
         };
-        let Ok(Ok(Some(bytes))) = read else {
-            if due.take().is_some() {
-                tx.send((event, mem::take(&mut held)))
-                    .await
-                    .map_err(|_| ())?;
-            }
-            // The end, not LINES_WAIT up.
-            if read.is_ok() {
-                return Ok(());
-            }
-            continue;
+        let next = match &read {
+            Ok(Some((event, _))) => Some(*event),
+            _ => None,
+        };
+        if due.is_some() && next != Some(held.0) {
+            due = None;
+            tx.send(mem::take(&mut held)).await.map_err(|_| ())?;
+        }
+        let (event, bytes) = match read {
+            Ok(Some(line)) => line,
+            Ok(None) => return Ok(()),
+            Err(_) => continue, // LINES_WAIT is up.
         };
         if due.is_some() {
-            held.push('\n');
+            held.1.push('\n');
         }
+        held.0 = event;
         // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so treat
         // each redraw as its own line.
         let text = String::from_utf8_lossy(&bytes);
-        held.push_str(&text.trim_matches('\r').replace('\r', "\n"));
+        held.1
+            .push_str(&text.trim_matches('\r').replace('\r', "\n"));
         due.get_or_insert(Instant::now() + LINES_WAIT);
     }
 }

@@ -331,7 +331,8 @@ fn events(log: &str, event: &str) -> Vec<String> {
     let prefix = format!("event: {event}\n");
     let data = |e: &str| {
         e.lines()
-            .map(|l| l.trim_start_matches("data: ").to_string())
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(str::to_string)
             .collect()
     };
     (log.split("\n\n"))
@@ -379,6 +380,47 @@ class T(Stage):
         Some(&"event: stdout\ndata: after a pause"),
         "{log}"
     );
+}
+
+/// Lines held for one stream go before a line of the other, so the log shows stdout and stderr in
+/// the order the task printed them, not each stream's lines bunched together.
+#[tokio::test]
+async fn stdout_and_stderr_keep_their_order() {
+    let url = worker(1).await;
+    let pipedef = "\
+import sys
+import time
+from bettertest import Stage, task
+
+
+class T(Stage):
+    @task()
+    def talk():
+        for i in range(10):
+            print(f'out {i}')
+            time.sleep(0.003)
+            print(f'err {i}', file=sys.stderr)
+            time.sleep(0.003)
+";
+    let request = reqwest::Client::new().post(format!("{url}/start-task"));
+    let mut response = request
+        .multipart(form(pipedef, "talk"))
+        .send()
+        .await
+        .unwrap();
+    let log = until_event(&mut response, "exit").await;
+    let printed: Vec<String> = (log.split("\n\n"))
+        .filter_map(|e| {
+            e.strip_prefix("event: stdout\n")
+                .or(e.strip_prefix("event: stderr\n"))
+        })
+        .flat_map(|e| e.lines().filter_map(|l| l.strip_prefix("data: ")))
+        .map(str::to_string)
+        .collect();
+    let expected: Vec<String> = (0..10)
+        .flat_map(|i| [format!("out {i}"), format!("err {i}")])
+        .collect();
+    assert_eq!(printed, expected, "{log}");
 }
 
 #[tokio::test]
