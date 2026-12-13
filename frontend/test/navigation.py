@@ -10,6 +10,10 @@
   feeds the grid and the workers whichever shows.
 - Someone logged in who opens the login page goes on to where they were going, or home, and
   going back after logging in does not land on the form.
+- An admin who logs in sees the users at once, on a boss where logged out may only read; until
+  then no page asks for them.
+- A task page asks for its task alone, and a workers page for no pipeline. Pointing at the
+  Pipelines icon loads the grid, which then shows at once.
 - Each of those pages fits a 320px phone without anything scrolling sideways, and its tables span
   a 1280px screen.
 
@@ -21,6 +25,7 @@ image (see shell_nav.rs).
 import json
 import sys
 import traceback
+from urllib.parse import urlparse
 
 import shell
 
@@ -372,6 +377,74 @@ def test_logging_in_comes_back_to_the_run_it_was_sent(browser, base, device):
         context.close()
 
 
+def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
+    """Logged out may read; an admin logs in from the header's Log In. The users page lists the users
+    once they are logged in: kept from before the login, it said "it needs admin access" until a
+    reload (the 12/13 verification of #101). Before that, no page asks for the users, which only an
+    admin may read."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    logged_in = shell.ME
+    asked = []
+    page.on("request", lambda r: urlparse(r.url).path == "/api/users" and asked.append(r.url))
+    try:
+        shell.ME = b'{"name":"logged out","role":"read","logged_in":false}'
+        page.goto(base + "/workers")
+        page.wait_for_selector(PAGES["workers"][2])
+        icon(page, "Users").hover()
+        page.wait_for_timeout(500)
+        assert asked == [], f"asked for the users before logging in: {asked}"
+        icon(page, "Log In").click()
+        page.wait_for_url(base + "/login", timeout=10_000)
+        page.wait_for_selector("body[data-started] form.login")
+        page.fill("input[autocomplete=username]", "iv")
+        page.fill("input[autocomplete=current-password]", "correct horse")
+        shell.ME = logged_in
+        page.click("form.login button.primary")
+        page.wait_for_url(base + "/pipeline/app", timeout=10_000)
+        page.wait_for_selector(PAGES["pipelines"][2])
+        icon(page, "Users").click()
+        page.wait_for_function(f"() => ({SHOWN})({PAGES['users'][2]!r})", timeout=10_000)
+    finally:
+        shell.ME = logged_in
+        context.close()
+
+
+def test_pages_load_only_what_they_show(browser, base, device):
+    """A task page asks the boss for its task alone, and a workers page for no pipeline: the stream
+    of every pipeline is by far the most a page loads (#101's verification found every page
+    pulling it). Pointed at, the Pipelines icon loads the grid before the click, which then shows
+    it without a request."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    asked = []
+    page.on("request", lambda r: "/api/" in r.url and asked.append(r.url.replace(base, "")))
+    try:
+        page.goto(base + f"/task/{shell.TASK}")
+        page.wait_for_selector("pre.log")
+        page.wait_for_timeout(500)
+        assert asked == [f"/api/task/{shell.TASK}/events"], asked
+        icon(page, "Pipelines").hover()
+        page.wait_for_timeout(500)
+        # The other pages' small reads come along.
+        assert sorted(asked[1:]) == ["/api/events?first=app", "/api/settings", "/api/users"], asked
+        page.evaluate(ARM, ["/pipeline/app", PAGES["pipelines"][2]])
+        visit(page, "pipelines")
+        page.wait_for_timeout(300)
+        seen = page.evaluate("window.__revisit")
+        assert not seen["blank"] and seen["requests"] == [], seen
+
+        # Away from every link, so nothing is pointed at.
+        page.mouse.move(page.viewport_size["width"] / 2, page.viewport_size["height"] - 5)
+        asked.clear()
+        page.goto(base + "/workers")
+        page.wait_for_selector(PAGES["workers"][2])
+        page.wait_for_timeout(500)
+        assert sorted(asked) == ["/api/events", "/api/settings", "/api/users"], asked
+    finally:
+        context.close()
+
+
 def test_a_refusal_shows_until_a_change_goes_through(browser, base, device):
     """The users page says why the boss refused a change until a later change goes through, whatever
     the change: a refusal left up would read as the later change failing too."""
@@ -437,6 +510,8 @@ def main():
                     test_the_login_page_sends_someone_logged_in_on,
                     test_logging_in_comes_back_to_the_run_it_was_sent,
                     test_a_refusal_shows_until_a_change_goes_through,
+                    test_an_admin_who_logs_in_sees_the_users,
+                    test_pages_load_only_what_they_show,
                 ]
                 for test in tests:
                     for engine, device in [("chromium", desktop), ("webkit", iphone)]:

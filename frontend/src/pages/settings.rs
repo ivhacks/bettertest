@@ -75,7 +75,7 @@ impl Component for SettingsPage {
         html! {
             <>
                 { top(html! {}, html! {}, &self.notice) }
-                <main>{ form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(&crate::HTTPS.with(|cell| cell.borrow().clone())) }</main>
+                <main>{ form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(&crate::boot().and_then(|boot| boot.https)) }</main>
             </>
         }
     }

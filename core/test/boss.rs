@@ -1715,6 +1715,30 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
     );
     assert!(snapshots.iter().all(|s| s.pipelines == ["first", "second"]));
 
+    // Without a pipeline to put first, the workers alone: a page that shows no grid has no use for
+    // the pipelines, by far the most the stream would carry.
+    let alone = runs::events(
+        State(boss.clone()),
+        HeaderMap::new(),
+        Query(runs::First { first: None }),
+    )
+    .await
+    .expect("events");
+    let mut alone = alone.into_body().into_data_stream();
+    let mut said = String::new();
+    while !said.contains("\n\n") {
+        let bytes = alone.next().await.expect("a message").expect("bytes");
+        said.push_str(std::str::from_utf8(&bytes).expect("utf-8"));
+    }
+    let (message, rest) = said.split_once("\n\n").expect("a message");
+    let workers: Live<Part> =
+        serde_json::from_str(message.strip_prefix("data: ").expect("data")).expect("json");
+    assert!(
+        matches!(workers, Live::Snapshot(Part::Workers(_))),
+        "{workers:?}"
+    );
+    assert_eq!(rest, "");
+
     let new = start(&boss);
     match next().await {
         Live::Event(Event::RunStarted(run)) => {

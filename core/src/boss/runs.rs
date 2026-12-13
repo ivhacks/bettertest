@@ -100,13 +100,14 @@ pub(super) async fn get_pipeline(
 }
 
 /// A browser tab's one stream (a browser opens six connections to the boss, for all its tabs): the
-/// workers, then every pipeline's snapshot, `first`'s first, each a message, then their events.
+/// workers, then, given `first`, every pipeline's snapshot, `first`'s first, each a message, then
+/// their events. Without it, the workers alone: the pipelines are a page's only once it needs them.
 pub(super) async fn events(
     State(boss): State<Shared>,
     headers: HeaderMap,
     Query(first): Query<First>,
 ) -> Result<Response, Failure> {
-    let pipelines = boss.pipelines();
+    let pipelines = (first.first.as_ref()).map_or(vec![], |_| boss.pipelines());
     let mut parsed = vec![];
     for name in &pipelines {
         // One the boss cannot read shows why in place of its grid, as a broken pipedef does.

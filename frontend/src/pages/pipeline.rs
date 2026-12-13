@@ -34,7 +34,7 @@ pub struct PipelinePage {
     run: Option<String>,
     _resize: EventListener,
     _fonts: EventListener,
-    // The tab's stream: every pipeline's, and the workers'.
+    // The tab's stream: the workers', and every pipeline's once the grid wants them.
     all: Option<crate::Followed>,
     // Set for a second after live events are drawn, while later ones wait (see Redraw).
     redraw: Option<Timeout>,
@@ -78,8 +78,7 @@ impl Component for PipelinePage {
             run: ctx.props().run.clone(),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
-            // Even on a task page, for the first snapshots (see update).
-            all: Some(follow_all(ctx)),
+            all: follow_all(ctx),
             redraw: None,
             stale: false,
         }
@@ -89,7 +88,7 @@ impl Component for PipelinePage {
         // Hidden, nothing could be measured: the window may have changed size meanwhile.
         self.measure |= ctx.props().shown != old.shown;
         if ctx.props().live != old.live {
-            self.all = ctx.props().live.then(|| follow_all(ctx));
+            self.all = follow_all(ctx);
         }
         if ctx.props().id != old.id {
             self.settle(ctx);
@@ -107,13 +106,8 @@ impl Component for PipelinePage {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             PipelineMsg::All(Live::Snapshot(Part::Pipeline(snapshot))) => {
-                let all = snapshot.pipelines.len();
                 self.keep(snapshot);
                 self.settle(ctx);
-                // Off the pages it feeds, let go: a browser opens six connections to the boss.
-                if !ctx.props().live && self.pipelines.len() >= all {
-                    self.all = None;
-                }
             }
             PipelineMsg::All(Live::Snapshot(Part::Workers(workers))) => {
                 crate::to_workers(Live::Snapshot(workers));
@@ -351,10 +345,21 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     }
 }
 
-/// The tab's stream, the page's pipeline first.
-fn follow_all(ctx: &Context<PipelinePage>) -> crate::Followed {
-    let url = format!("/api/events?first={}", ctx.props().id);
-    follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice)
+/// The tab's stream, when the page is live: the workers, then, for the grid, every pipeline, the
+/// page's first.
+fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
+    let (grid, id) = (ctx.props().live?, &ctx.props().id);
+    let url = if grid {
+        format!("/api/events?first={id}")
+    } else {
+        "/api/events".into()
+    };
+    Some(follow(
+        ctx.link(),
+        &url,
+        PipelineMsg::All,
+        PipelineMsg::Notice,
+    ))
 }
 
 fn draw_views(ctx: &Context<PipelinePage>, run: Option<&str>) {

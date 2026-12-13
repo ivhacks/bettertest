@@ -315,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(b'{"artifact_days":null,"log_days":null}')
             return
         if path == "/api/users":
-            if USERS is None:
+            if USERS is None or json.loads(ME)["role"] != "admin":
                 # What the boss answers someone below admin.
                 refusal = b"log in to do this: it needs admin access"
                 self.send_response(401)
@@ -328,9 +328,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/events":
             # The workers, the page's own pipeline, then every other, each a message, as the boss
-            # sends them.
-            first = parse_qs(urlparse(self.path).query).get("first", [""])[0]
-            pipelines = sorted(PIPELINES.values(), key=lambda body: body != PIPELINES.get(first))
+            # sends them. Without a first pipeline, the workers alone.
+            first = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("first")
+            pipelines = list(PIPELINES.values()) if first else []
+            pipelines.sort(key=lambda body: body != PIPELINES.get(first[0]))
             self._sse(WORKERS, *pipelines[:1], later=pipelines[1:])
             return
         if path.startswith("/api/task/") and path.endswith("/events"):
@@ -364,7 +365,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self._app_page(path):
             # What the app starts from, as the boss writes it into every page.
-            boot = json.dumps({"me": json.loads(ME), "first": FIRST, "https": None}).encode()
+            me = json.loads(ME)
+            first = FIRST if me["role"] != "none" else None
+            boot = json.dumps({"me": me, "first": first, "https": None}).encode()
             script = b'<script id="boot" type="application/json">' + boot + b"</script><header"
             self._file("index.html", lambda html: html.replace(b"<header", script, 1))
             return
@@ -1244,7 +1247,8 @@ def test_a_tab_holds_one_stream_for_all_its_pages(browser, base):
     grid and the workers held two, so three such tabs left a fourth on "Loading…" for good. A tab
     holds one stream, for the workers and every pipeline. Four tabs that went from the grid to the
     workers and back, then a fifth opened on the workers, all load, with a connection to spare for
-    what the pages fetch; and going between the grid and the workers opens no stream again."""
+    what the pages fetch. The fifth's stream carries the workers alone until the grid is pointed
+    at, then the pipelines too; going between the grid and the workers opens no stream again."""
     context = browser.new_context()
     try:
         pages = [context.new_page() for _ in range(5)]
@@ -1273,8 +1277,8 @@ def test_a_tab_holds_one_stream_for_all_its_pages(browser, base):
             last.locator(f'header .links > [aria-label="{icon}"]:visible').click()
             last.wait_for_selector(ready, timeout=10_000)
         last.wait_for_timeout(300)
-        got = [urlparse(url).path for url in streams]
-        assert got == ["/api/events"], f"the fifth tab followed {got}, not one stream"
+        got = [url.replace(base, "") for url in streams]
+        assert got == ["/api/events", "/api/events?first=app"], f"the fifth tab followed {got}"
     finally:
         context.close()
 
