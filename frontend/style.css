@@ -4,16 +4,16 @@
 
 @font-face {
     font-family: "Archivo";
-    src: url("/assets/archivo.v1.woff2") format("woff2");
+    src: url("/assets/archivo.v2.woff2") format("woff2");
     font-weight: 400 700;
-    font-stretch: 62% 100%;
+    font-stretch: 62% 80%;
     font-display: swap;
 }
 
 @font-face {
     font-family: "Martian Mono";
-    src: url("/assets/martian-mono.v1.woff2") format("woff2");
-    font-weight: 400 700;
+    src: url("/assets/martian-mono.v2.woff2") format("woff2");
+    font-weight: 400 500;
     font-stretch: 75%;
     font-display: swap;
 }

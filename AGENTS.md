@@ -139,9 +139,11 @@ frontend/               bettertest-frontend: Yew/wasm, built by trunk, embedded 
                         the CI's Check stage runs it and charts each time against its limit
   style.css             the brand guide's tokens, type and cut corners
   assets/               fonts (with their OFL licenses), the mark, favicons, plotly; copied as they are
+  fonts.py              the fonts in assets/: brand/variable/'s, with only the part of each axis the
+                        UI draws in
   plotly/               build.sh: the plotly.js bundle in assets/ (bar, pie, indicator, table only)
 brand/                  the brand guide: style_guide.typ (Typst source), style_guide.pdf built from it by
-                        build.sh, and the logo files it describes
+                        build.sh, and the logo files it describes; variable/, the fonts whole
 pylib/src/bettertest/   the python library pipedefs import (Stage, task, run, copy, reboot, view)
 pipedefs/               sample pipelines: helloworld (shipped in the .deb), random_time, weather,
                         artifact, vm, views
@@ -321,7 +323,7 @@ Yew struct components, one per page (`PipelinePage`, `TaskPage`, …, in `pages/
 - Workers page: one row per worker, up, or down (red edge, with why), how many tasks it runs of how many it takes, for how long, and the tasks running on it. New Worker, above them, asks for a url. Every page header links to it.
 - Dark by default, light under `prefers-color-scheme: light`.
 - Archivo is narrower than the system font it replaced, so UI text is sized for the old width rather than the guide's point sizes (copy 18px, grid labels 20px at width 62). Stage names keep their case. Buttons and links are in Title Case ("New Run").
-- Looks follow `brand/style_guide.pdf`. Black ground, white type. Neutrals and one accent, red: primary buttons and the current tab. Links are the text's color, underlined, so a red one never reads as a failure. Pass green, fail red and running orange are the product's own colors, for state only. No gradients but the mark, no eyebrows, no monospace outside code, logs, ids, hosts, urls and figures. Fonts are Archivo (variable, moved along its width axis: 62 for labels and the grid, 80 for copy) and Martian Mono for code and logs, both self-hosted from `frontend/assets/` because the UI must work airgapped. Buttons and pop-up windows cut their top-left and bottom-right corners at 45° (10px, 6px small, 16px windows). The grid and logs stay square. Assets in `frontend/assets/` are served as immutable without a content hash, so a changed one needs a new `.vN` name.
+- Looks follow `brand/style_guide.pdf`. Black ground, white type. Neutrals and one accent, red: primary buttons and the current tab. Links are the text's color, underlined, so a red one never reads as a failure. Pass green, fail red and running orange are the product's own colors, for state only. No gradients but the mark, no eyebrows, no monospace outside code, logs, ids, hosts, urls and figures. Fonts are Archivo (variable, moved along its width axis: 62 for labels and the grid, 80 for copy) and Martian Mono for code and logs, both self-hosted from `frontend/assets/` because the UI must work airgapped, cut to the widths (62% to 80%) and weights (Martian Mono 400 to 500) the UI draws in (`frontend/fonts.py`): 66 KB from 71 KB. Buttons and pop-up windows cut their top-left and bottom-right corners at 45° (10px, 6px small, 16px windows). The grid and logs stay square. Assets in `frontend/assets/` are served as immutable without a content hash, so a changed one needs a new `.vN` name.
 - One override of the guide, by Iv: the gradient mark goes on white at any size, not only from 48px up.
 
 ### First load
