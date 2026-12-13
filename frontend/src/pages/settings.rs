@@ -99,11 +99,10 @@ impl Component for SettingsPage {
             None if self.notice.is_none() => view::loading(),
             None => html! {},
         };
-        let saved = (self.saved.iter()).map(|text| html! { <p class="saved">{ text }</p> });
         html! {
             <>
                 { top(html! {}, html! {}, &self.notice) }
-                <main>{ form }{ for saved }{ for self.https.as_ref().map(view::https) }</main>
+                <main>{ form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ for self.https.as_ref().map(view::https) }</main>
             </>
         }
     }

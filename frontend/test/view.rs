@@ -110,7 +110,7 @@ fn grid_matches_tasks_by_name() {
         concat!(
             r#"<table style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid"><style>"#,
             // Two stages a finger each past a run's id, or a cell a run.
-            r#"@container (width < 149px) { .grid:has(.whole) :is(thead, .cell) { display: none } .grid .cell.whole { display: block; grid-column: 2 / -1 } }</style><thead>"#,
+            r#"@container (width<149px){.grid:has(.whole) :is(thead,.cell){display:none}.grid .cell.whole{display:block;grid-column:2/-1}}</style><thead>"#,
             r#"<tr><th class="run"></th><th style="--tasks: 1; " class="stage"><span>Build</span></th>"#,
             r#"<th style="--tasks: 2; " class="stage"><span>Test</span></th></tr>"#,
             r#"<tr><th></th><th class="task first"><span>compile</span></th><th class="task first"><span>unit</span></th>"#,
@@ -148,8 +148,8 @@ fn tilted_names_and_dense_stages() {
         to_html(&grid(&pipeline(), &layout, html! {})),
         concat!(
             r#"<table style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid">"#,
-            r#"<style>.grid tbody td:nth-child(n+4):nth-child(-n+4) { padding-left: 0 }"#,
-            r#"@container (width < 149px) { .grid:has(.whole) :is(thead, .cell) { display: none } .grid .cell.whole { display: block; grid-column: 2 / -1 } }</style><thead>"#,
+            r#"<style>.grid tbody td:nth-child(n+4):nth-child(-n+4){padding-left:0}"#,
+            r#"@container (width<149px){.grid:has(.whole) :is(thead,.cell){display:none}.grid .cell.whole{display:block;grid-column:2/-1}}</style><thead>"#,
             // Each stage's name as tall as it needs, the line under it included.
             r#"<tr class="tilted"><th class="run"></th>"#,
             r#"<th style="--tasks: 1; height: 50px" class="stage"><span style="transform: rotate(-90.00deg)">Build</span></th>"#,

@@ -98,10 +98,12 @@ impl Component for TaskPage {
         let now = boss_now(self.clock);
         let (crumbs, right, carried, artifacts, lines) = match &self.snapshot {
             Some(snapshot) => {
-                let cancel = cancel_run(ctx.link().callback(TaskMsg::Notice));
                 // Only a run that is over can be restarted.
                 let button = match snapshot.run.state {
-                    RunState::Running => view::cancel_button(&snapshot.run, &cancel),
+                    RunState::Running => view::cancel_button(
+                        &snapshot.run,
+                        &cancel_run(ctx.link().callback(TaskMsg::Notice)),
+                    ),
                     _ => view::restart_buttons(
                         &snapshot.run,
                         &snapshot.stage,

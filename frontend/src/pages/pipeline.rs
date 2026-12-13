@@ -78,7 +78,7 @@ impl Component for PipelinePage {
             run: ctx.props().run.clone(),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
-            all: ctx.props().shown.then(|| follow_all(ctx)),
+            all: follow_all(ctx),
             redraw: None,
             stale: false,
         }
@@ -89,7 +89,7 @@ impl Component for PipelinePage {
         // it hold a stream (see WorkersPage).
         if ctx.props().shown != old.shown {
             self.measure = true;
-            self.all = ctx.props().shown.then(|| follow_all(ctx));
+            self.all = follow_all(ctx);
         }
         if ctx.props().id != old.id {
             self.settle(ctx);
@@ -234,8 +234,11 @@ impl Component for PipelinePage {
                             <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} />
                         }
                     });
-                    let layout = layout.cloned().unwrap_or_default();
-                    view::grid(pipeline, &layout, html! { { for rows } })
+                    view::grid(
+                        pipeline,
+                        layout.unwrap_or(&view::GridLayout::default()),
+                        html! { { for rows } },
+                    )
                 }
                 Err(e) => view::notice(&Some(format!("the pipedef does not parse:\n{e}"))),
             },
@@ -338,10 +341,10 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     }
 }
 
-/// Every pipeline's stream, the page's first.
-fn follow_all(ctx: &Context<PipelinePage>) -> crate::Followed {
+/// Every pipeline's stream, the page's first, while the page shows.
+fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
     let url = format!("/api/pipelines/events?first={}", ctx.props().id);
-    follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice)
+    (ctx.props().shown).then(|| follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice))
 }
 
 /// Has the boss draw the views of `run` for its results.
