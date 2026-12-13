@@ -765,8 +765,9 @@ fn the_document_says_what_the_app_starts_from() {
     );
 }
 
-/// Every page is that document, gzipped when the browser takes gzip, checked again on every load,
-/// and the same at `/`, whose pipeline is the first.
+/// Every page is that document, gzipped when the browser takes gzip, checked again on every load
+/// and kept by no shared cache, and the same at `/`, whose pipeline is the first. Someone who may
+/// read nothing learns no pipeline from it, as /api/pipelines would tell them none.
 #[tokio::test]
 async fn every_page_is_the_document_with_what_the_app_starts_from() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -774,7 +775,7 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
     let boss = boss(BTreeMap::new());
     lock(&boss.pipedefs).insert("docs".into(), Pipedef::File("docs.py".into()));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File("app.py".into()));
-    let service = router(boss).into_make_service_with_connect_info::<tls::Peer>();
+    let service = router(boss.clone()).into_make_service_with_connect_info::<tls::Peer>();
     spawn(async move { axum::serve(tls::PlainListener(listener), service).await });
     let boot = r#"<script id="boot" type="application/json">{"me":{"name":"logged out","role":"admin","logged_in":false},"first":"app","https":null}</script><header"#;
     // As it comes, so what it says of its encoding shows.
@@ -788,7 +789,7 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
         let answer = get("gzip, deflate, br").send().await.unwrap();
         let got = |name| answer.headers()[name].to_str().unwrap().to_string();
         assert_eq!(got(header::CONTENT_ENCODING), "gzip", "{page}");
-        assert_eq!(got(header::CACHE_CONTROL), "no-cache", "{page}");
+        assert_eq!(got(header::CACHE_CONTROL), "private, no-cache", "{page}");
         assert_eq!(got(header::VARY), "accept-encoding, cookie", "{page}");
         let mut gunzip = flate2::write::GzDecoder::new(vec![]);
         std::io::Write::write_all(&mut gunzip, &answer.bytes().await.unwrap()).unwrap();
@@ -798,6 +799,11 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
         assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
         assert_eq!(plain.text().await.unwrap(), html, "{page}");
     }
+
+    boss.db().set_role(0, Role::None).unwrap();
+    let login = client.get(format!("{url}/login")).send().await.unwrap();
+    let boot = r#"<script id="boot" type="application/json">{"me":{"name":"logged out","role":"none","logged_in":false},"first":null,"https":null}</script><header"#;
+    assert_eq!(login.text().await.unwrap().matches(boot).count(), 1);
 }
 
 #[test]

@@ -599,10 +599,12 @@ async fn page(
 ) -> Result<Response, Failure> {
     let index = EmbeddedWebAssets::get("index.html").ok_or_else(|| not_found("the web ui"))?;
     let (me, user) = who(&boss, &headers, &peer)?;
+    // As the API tells them, only to those who may read.
+    let read = me.role >= Role::Read;
     let boot = Boot {
+        first: boss.pipelines().into_iter().next().filter(|_| read),
+        https: boss.tls.as_ref().and_then(tls::Tls::https).filter(|_| read),
         me,
-        first: boss.pipelines().into_iter().next(),
-        https: boss.tls.as_ref().and_then(tls::Tls::https),
     };
     let html = with_boot(&index.data, &boot).into_bytes();
     let gzip = accepts(&headers, "gzip").then(|| {
@@ -613,7 +615,8 @@ async fn page(
     let gzip = gzip.flatten();
     let common = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-        (header::CACHE_CONTROL, "no-cache"),
+        // It names who the browser is: no shared cache may keep it.
+        (header::CACHE_CONTROL, "private, no-cache"),
         (header::VARY, "accept-encoding, cookie"),
     ];
     let encoded = gzip
