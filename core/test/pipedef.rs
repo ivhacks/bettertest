@@ -542,7 +542,7 @@ fn the_sqlite_pipedef_has_a_task_per_script_in_testrunner_s_order() {
     assert!(
         test.tasks
             .iter()
-            .all(|t| t.timeout.is_none() && t.image.is_none())
+            .all(|t| t.timeout == Some(1200.0) && t.image.is_none())
     );
 }
 

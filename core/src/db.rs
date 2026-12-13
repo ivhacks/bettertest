@@ -15,7 +15,6 @@ use std::{
 };
 use uuid::Uuid;
 
-/// The schema of a new db.
 const SCHEMA: &str = include_str!("../schema.sql");
 
 pub struct Db {
@@ -97,7 +96,6 @@ fn user(row: &Row) -> rusqlite::Result<(i64, String, Role)> {
 }
 
 impl Db {
-    /// The row `sql` finds, if any, as `read` reads it.
     fn one<T>(
         &self,
         sql: &str,
@@ -110,7 +108,6 @@ impl Db {
             .optional()
     }
 
-    /// Every row `sql` finds, as `read` reads it.
     fn all<T>(
         &self,
         sql: &str,
@@ -264,7 +261,6 @@ impl Db {
         Ok(changed)
     }
 
-    /// Marks a task as running on `worker` since `at`.
     pub fn start_task(&self, task: Uuid, worker: &str, at: u64) -> rusqlite::Result<usize> {
         let sql =
             "UPDATE task_runs SET state = 'running', worker = ?1, started_at = ?2 WHERE id = ?3";
@@ -712,7 +708,6 @@ impl Db {
         self.conn.execute(sql, (token_hash, to_sql(now)))
     }
 
-    /// The workers the boss keeps a connection to.
     pub fn workers(&self) -> rusqlite::Result<Vec<String>> {
         self.all("SELECT url FROM workers ORDER BY rowid", [], |row| {
             row.get(0)
@@ -733,14 +728,12 @@ impl Db {
         Ok(())
     }
 
-    /// Records that worker `who` was alive at `at`.
     pub fn heartbeat(&self, who: &str, at: u64) -> rusqlite::Result<usize> {
         let sql = "INSERT INTO heartbeats (who, at) VALUES (?1, ?2)
              ON CONFLICT (who) DO UPDATE SET at = excluded.at";
         self.conn.execute(sql, (who, to_sql(at)))
     }
 
-    /// When `who` was last known to be alive.
     pub fn last_heartbeat(&self, who: &str) -> rusqlite::Result<Option<u64>> {
         let sql = "SELECT at FROM heartbeats WHERE who = ?1";
         self.one(sql, [who], |row| Ok(from_sql(row.get(0)?)))

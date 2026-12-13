@@ -22,7 +22,7 @@ pub fn require_docker() {
 }
 
 fn parse(args: &[&str]) -> Command {
-    Args::try_parse_from(args).unwrap().command
+    Command::try_parse_from(args).unwrap()
 }
 
 #[test]
@@ -99,8 +99,8 @@ fn unified_takes_both_ports() {
 
 #[test]
 fn port_zero_is_refused() {
-    assert!(Args::try_parse_from(["bettertest", "boss", "--boss-port", "0", "app.py"]).is_err());
-    assert!(Args::try_parse_from(["bettertest", "worker", "--worker-port", "0"]).is_err());
+    assert!(Command::try_parse_from(["bettertest", "boss", "--boss-port", "0", "app.py"]).is_err());
+    assert!(Command::try_parse_from(["bettertest", "worker", "--worker-port", "0"]).is_err());
 }
 
 unsafe extern "C" {

@@ -73,17 +73,13 @@ impl Vms {
     pub async fn start(&self, image_url: &str, arch: Option<Arch>) -> Result<String, String> {
         let arch = arch.unwrap_or(NATIVE);
         // qemu for a vm of `arch`, with the machine it needs. Its firmware is among the tools.
-        let mut qemu = match arch {
-            Arch::X86_64 => Command::new(tools::path("qemu-system-x86_64")?),
-            Arch::Aarch64 => {
-                let mut qemu = Command::new(tools::path("qemu-system-aarch64")?);
-                // virt is qemu's machine made for vms; arm boots a disk image through UEFI. With
-                // highmem=off everything sits below 4 GiB, which an M1's kvm can map.
-                qemu.args(["-M", "virt,gic-version=max,highmem=off", "-bios"])
-                    .arg(tools::path("edk2-aarch64-code.fd")?);
-                qemu
-            }
-        };
+        let mut qemu = Command::new(tools::path(&format!("qemu-system-{}", arch.as_str()))?);
+        if arch == Arch::Aarch64 {
+            // virt is qemu's machine made for vms; arm boots a disk image through UEFI. With
+            // highmem=off everything sits below 4 GiB, which an M1's kvm can map.
+            qemu.args(["-M", "virt,gic-version=max,highmem=off", "-bios"])
+                .arg(tools::path("edk2-aarch64-code.fd")?);
+        }
         qemu.arg("-L").arg(tools::path("")?);
         let base = cached_image(image_url).await?;
         let timeout = if arch == NATIVE {
@@ -229,7 +225,6 @@ impl Vms {
         }
     }
 
-    /// Resolves when the vm next says it has finished booting.
     fn wait_for_boot(&self, id: &str) -> oneshot::Receiver<()> {
         let (ready, booted) = oneshot::channel();
         lock(&self.waiting).insert(id.to_string(), ready);

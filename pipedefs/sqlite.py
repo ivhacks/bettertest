@@ -1608,7 +1608,12 @@ def script(path: str):
     return test
 
 
+# A script that hangs (thread002 once deadlocked, every thread waiting on a futex) would hold up the
+# run for good. The slowest, backup_ioerr, takes under 5 minutes with 8 at once on an 8-core
+# machine: 20 leaves room for a slower or busier one.
+TIMEOUT = 20 * 60
+
 # One task per script, named after it: fts5aa for ext/fts5/test/fts5aa.test.
 for path in SCRIPTS.split():
     name = path.rsplit("/", 1)[-1].removesuffix(".test")
-    setattr(Test, name, task()(script(path)))
+    setattr(Test, name, task(timeout=TIMEOUT)(script(path)))

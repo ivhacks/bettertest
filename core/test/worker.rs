@@ -434,6 +434,45 @@ class C(Stage):
         .unwrap();
 }
 
+/// A task hung in a container (a deadlocked SQLite script) dies with what it started there once
+/// its caller hangs up, as on a timeout, while the container goes on running its other tasks: in a
+/// parallel stage, the hung processes would otherwise hold a CPU until the stage ends.
+#[tokio::test]
+async fn a_hung_task_in_a_container_dies_with_its_children_and_the_others_go_on() {
+    let url = worker(2).await;
+    let client = reqwest::Client::new();
+    let id = start_container(&client, &url, "debian:trixie").await;
+    let target = format!("container:{id}");
+    let pipedef = |command: &str| {
+        let task = format!("    @task()\n    def commands():\n        run({command:?})\n");
+        format!("from bettertest import Stage, run, task\n\n\nclass C(Stage):\n{task}")
+    };
+    let hangs = pipedef("sleep 600 & echo /proc/$$ /proc/$! > /tmp/hung; wait");
+    let hangs = tokio::time::timeout(
+        Duration::from_secs(3),
+        run_task(&client, &url, Some(&target), &hangs),
+    );
+    let waits = pipedef(
+        "until [ -s /tmp/hung ]; do sleep 0.1; done; for i in $(seq 100); do \
+         [ -z \"$(ls -d $(cat /tmp/hung) 2>/dev/null)\" ] && exit 0; sleep 0.1; done; exit 1",
+    );
+    let (hung, log) = tokio::join!(hangs, run_task(&client, &url, Some(&target), &waits));
+    assert!(hung.is_err(), "{hung:?}");
+    assert_eq!(
+        events(&log, "exit"),
+        ["0"],
+        "the hung processes still run: {log}"
+    );
+    // The container still runs what comes next.
+    let next = run_in_container(&client, &url, &id, &pipedef("echo next")).await;
+    assert_eq!(events(&next, "stdout"), ["$ echo next", "next"]);
+    client
+        .delete(format!("{url}/container/{id}"))
+        .send()
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn deleting_a_container_deletes_the_volumes_its_image_declares() {
     crate::tests::require_docker();

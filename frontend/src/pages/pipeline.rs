@@ -218,7 +218,8 @@ impl Component for PipelinePage {
                         let figure = |figure: &serde_json::Value| {
                             html! { <Figure figure={figure.to_string()} /> }
                         };
-                        view::results(run, &self.cancel, view::views(&self.views, figure))
+                        let views = view::views(&self.views, figure);
+                        view::results(run, snapshot.pipeline.as_deref().ok(), &self.cancel, views)
                     }
                     None => view::notice(&Some(format!(
                         "run {id} is not one of the {RECENT_RUNS} newest"
@@ -347,7 +348,6 @@ fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
     (ctx.props().shown).then(|| follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice))
 }
 
-/// Has the boss draw the views of `run` for its results.
 fn draw_views(ctx: &Context<PipelinePage>, run: Option<&str>) {
     let Some(run) = run else { return };
     let request = Request::get(&format!("/api/run/{run}/views")).build();

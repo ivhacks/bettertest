@@ -13,9 +13,6 @@ pub(super) struct Going {
     pub(super) spanning: Spanning,
 }
 
-/// Says why, once a run is cancelled.
-pub(super) type Cancelled = watch::Receiver<Option<String>>;
-
 /// Reads the pipedef fresh every time, so edits show up without restarting the boss, and parses it
 /// unless the page shows it already. A pipedef in a repo is read at `commit`, or else from the
 /// default branch as of the last fetch. A pipedef file has no history: it is read as it is now.
@@ -661,7 +658,7 @@ pub(super) struct Running {
     pub(super) boss: Shared,
     pub(super) run: Arc<Run>,
     pub(super) source: Arc<str>,
-    pub(super) cancelled: Cancelled,
+    pub(super) cancelled: watch::Receiver<Option<String>>,
     pub(super) spanning: Spanning,
 }
 

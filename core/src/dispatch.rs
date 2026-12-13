@@ -37,16 +37,15 @@ pub async fn entry(
 
     let http = client::http()?;
     let passed = client::execute_task(&http, &worker, &source, &stage, task, &mut Terminal).await;
-    // 0 for a pass, 1 for a fail.
     Ok(ExitCode::from(u8::from(!passed)))
 }
 
 /// Prints the pipedef's stages and tasks as JSON. Does not touch a worker.
-pub async fn parse(path: &Path) -> Result<ExitCode, Box<dyn Error>> {
+pub async fn parse(path: &Path) -> Result<(), Box<dyn Error>> {
     let source = std::fs::read_to_string(path)?;
     let pipeline = pipedef::parse(&source).await?;
     println!("{}", serde_json::to_string_pretty(&pipeline)?);
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 /// Dispatch runs one task outside any run. Its log goes to the terminal, and the artifacts it

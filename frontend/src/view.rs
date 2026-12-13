@@ -2,7 +2,7 @@
 // everything here can be tested by comparing exact html.
 
 use bettertest_shared::*;
-use std::collections::HashMap;
+use std::{cmp::Reverse, collections::HashMap};
 use yew::prelude::*;
 
 /// The top of every page, one row: the mark, what this page is about and can do, then an icon for
@@ -349,33 +349,45 @@ fn run_href(run: &Run) -> String {
 
 /// What the tasks of a run came to: how many of them passed, failed and so on, and how many tests
 /// they ran, then every task, failures first and the slowest next. A task that failed without
-/// failing a test errored: it crashed, timed out, or never said what its tests did.
+/// failing a test timed out, if it took its `timeout`, or else errored: it crashed, or never said
+/// what its tests did.
 /// Cancel Run heads a running run's: the header has no room for it at 320px.
-pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
-    let outcome = |task: &TaskRun| match (task.state, task.tests) {
+pub fn results(
+    run: &Run,
+    pipeline: Option<&Pipeline>,
+    cancel: &Callback<String>,
+    views: Html,
+) -> Html {
+    let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
+    let timed_out = |stage: &str, task: &TaskRun| {
+        let stage = pipeline.and_then(|p| p.stages.iter().find(|s| s.name == stage));
+        let limit = stage.and_then(|s| s.tasks.iter().find(|t| t.name == task.name)?.timeout);
+        limit.is_some_and(|limit| took(task) >= Some((limit * 1000.0) as u64))
+    };
+    let outcome = |&(stage, task): &(&str, &TaskRun)| match (task.state, task.tests) {
         (TaskState::Fail, Some(tests)) if tests.failed > 0 => "failed",
+        (TaskState::Fail, _) if timed_out(stage, task) => "timed out",
         (TaskState::Fail, _) => "errored",
         (TaskState::Pass, _) => "passed",
         (state, _) => state.as_str(),
     };
-    let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
     let mut tasks: Vec<(&str, &TaskRun)> = (run.stages.iter())
         .flat_map(|stage| stage.tasks.iter().map(|task| (stage.name.as_str(), task)))
         .collect();
-    // Fails first, those that failed a test before those that errored, then the slowest first.
-    tasks.sort_by_key(|(_, t)| (t.state, outcome(t) == "errored", std::cmp::Reverse(took(t))));
-    let of = |o: &str| tasks.iter().filter(|(_, task)| outcome(task) == o).count();
+    // Fails first, those that failed a test before the rest, then the slowest first.
+    tasks.sort_by_key(|t| (t.1.state, outcome(t) != "failed", Reverse(took(t.1))));
+    let of = |o: &str| tasks.iter().filter(|t| outcome(t) == o).count();
     // Passed tasks lead, as how far the run got; the rest say what needs a look.
-    let others = ["failed", "errored", "running", "pending", "skipped"].map(|o| {
+    let others = ["failed", "timed out", "errored", "running", "pending", "skipped"].map(|o| {
         html! { if of(o) > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", of(o)) }</span> } }
     });
     let tests = tasks.iter().filter_map(|(_, task)| task.tests);
     let (total, failed) = tests.fold((0, 0), |(t, f), tests| (t + tests.total, f + tests.failed));
-    let rows = tasks.iter().map(|(stage, task)| {
+    let rows = tasks.iter().map(|t @ &(stage, task)| {
         html! {
             <tr>
-                <td><span class={classes!("state", outcome(task))}>{ outcome(task) }</span></td>
-                <td>{ *stage }</td>
+                <td><span class={classes!("state", outcome(t))}>{ outcome(t) }</span></td>
+                <td>{ stage }</td>
                 <td><a href={format!("/task/{}", task.id)}>{ &task.name }</a></td>
                 <td class="number" data-label="took">{ for took(task).map(duration) }</td>
                 <td class="number" data-label="tests">{ for task.tests.map(|t| count(t.total)) }</td>
