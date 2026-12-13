@@ -14,6 +14,7 @@
   then no page asks for them.
 - A task page asks for its task alone, and a workers page for no pipeline. Pointing at the
   Pipelines icon loads the grid, which then shows at once.
+- A run's results opened cold, then the grid of its pipeline, shows the grid's rows.
 - Each of those pages fits a 320px phone without anything scrolling sideways, and its tables span
   a 1280px screen.
 
@@ -445,6 +446,38 @@ def test_pages_load_only_what_they_show(browser, base, device):
         context.close()
 
 
+def test_a_run_s_results_then_its_grid(browser, base, device):
+    """A run's results opened cold (a shared link), then the grid of its pipeline, by the Pipelines
+    icon or the pipeline's tab: the grid has its rows. It measured nothing while the results
+    showed, and once shown had used up its turn to (the 12/13 verification of #101: a header over
+    no rows, every time)."""
+    from playwright.sync_api import TimeoutError as Timeout
+
+    failures = []
+    for way in ["icon", "tab"]:
+        context = browser.new_context(**device)
+        page = context.new_page()
+        try:
+            page.goto(base + f"/pipeline/app?run={shell.RUN}")
+            page.wait_for_selector(".results")
+            # Every pipeline has arrived before the click, so no late snapshot measures the grid.
+            page.wait_for_timeout(500)
+            if way == "icon":
+                icon(page, "Pipelines").click()
+            else:
+                page.locator("nav.tabs a:visible", has_text="app").click()
+            try:
+                page.wait_for_function(
+                    f"() => location.search === '' && ({SHOWN})({PAGES['pipelines'][2]!r})",
+                    timeout=3_000,
+                )
+            except Timeout:
+                failures.append(f"{way}: the grid shows no rows")
+        finally:
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
 def test_a_refusal_shows_until_a_change_goes_through(browser, base, device):
     """The users page says why the boss refused a change until a later change goes through, whatever
     the change: a refusal left up would read as the later change failing too."""
@@ -509,6 +542,7 @@ def main():
                     test_logging_out_shows_it,
                     test_the_login_page_sends_someone_logged_in_on,
                     test_logging_in_comes_back_to_the_run_it_was_sent,
+                    test_a_run_s_results_then_its_grid,
                     test_a_refusal_shows_until_a_change_goes_through,
                     test_an_admin_who_logs_in_sees_the_users,
                     test_pages_load_only_what_they_show,

@@ -175,7 +175,7 @@ impl Component for PipelinePage {
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
         // Hidden, everything measures 0 wide. It measures once shown again.
-        if !ctx.props().shown || !std::mem::take(&mut self.measure) || self.run.is_some() {
+        if !ctx.props().shown || self.run.is_some() || !std::mem::take(&mut self.measure) {
             return;
         }
         let Some(name) = &self.shown else { return };
