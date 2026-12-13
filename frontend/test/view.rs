@@ -1138,7 +1138,6 @@ fn results_put_failures_first_then_the_slowest() {
                     task(4, "crash", TaskState::Fail, 5, None),
                     task(5, "fts", TaskState::Fail, 1, Some((1234, 2))),
                     task(6, "busy", TaskState::Fail, 7, Some((10, 0))),
-                    task(8, "hangs", TaskState::Fail, 1200, None),
                 ],
             },
             StageRun {
@@ -1154,32 +1153,18 @@ fn results_put_failures_first_then_the_slowest() {
             id(n)
         )
     };
-    // Took as long as its timeout: the boss gave up on it.
-    let hangs = Task {
-        timeout: Some(1200.0),
-        ..super::tests::task("hangs")
-    };
-    let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            sandbox: None,
-            tasks: vec![super::tests::task("busy"), hangs],
-        }],
-        sandboxes: Default::default(),
-    };
     // Failed without a failed test (none reported, or none failed) is an error, not a failure.
     // The totals name what they count, tasks or tests (the 12/11 QA found "31 pass" beside
     // "19 tests, 0 failed"), passed tasks first, as how far the run got.
     let expected = [
         concat!(
-            r#"<p class="totals"><span>2 of 7 tasks passed</span><span class="state failed">1 failed</span>"#,
-            r#"<span class="state timed out">1 timed out</span><span class="state errored">2 errored</span><span class="state skipped">1 skipped</span>"#,
+            r#"<p class="totals"><span>2 of 6 tasks passed</span><span class="state failed">1 failed</span>"#,
+            r#"<span class="state errored">2 errored</span><span class="state skipped">1 skipped</span>"#,
             r#"<span>2 of 1,032,528 tests failed</span></p><table class="results">"#,
             r#"<thead><tr><th></th><th>Stage</th><th>Task</th><th>Took</th><th>Tests</th><th>Failed</th></tr></thead><tbody>"#,
         )
         .to_string(),
         row("failed", "Test", 5, "fts", "1.0s", "1,234", "2"),
-        row("timed out", "Test", 8, "hangs", "20m 00s", "", ""),
         row("errored", "Test", 6, "busy", "7.0s", "10", "0"),
         row("errored", "Test", 4, "crash", "5.0s", "", ""),
         row("skipped", "Report", 7, "summary", "", "", ""),
@@ -1188,7 +1173,7 @@ fn results_put_failures_first_then_the_slowest() {
         "</tbody></table>".to_string(),
     ];
     assert_eq!(
-        to_html(&results(&run, Some(&pipeline), &Callback::noop(), html! {})),
+        to_html(&results(&run, &Callback::noop(), html! {})),
         expected.concat()
     );
 }
@@ -1291,7 +1276,7 @@ fn results_of_one_task_and_one_test() {
         }],
         commit: None,
     };
-    let html = to_html(&results(&run, None, &Callback::noop(), html! {}));
+    let html = to_html(&results(&run, &Callback::noop(), html! {}));
     let totals = html.split("<table").next();
     assert_eq!(
         totals,
@@ -1354,7 +1339,7 @@ fn a_running_run_can_be_cancelled() {
         r#"<th>Tests</th><th>Failed</th></tr></thead><tbody></tbody></table>"#,
     );
     assert_eq!(
-        to_html(&results(&run, None, &cancel, html! {})),
+        to_html(&results(&run, &cancel, html! {})),
         format!(r#"<div class="add"><button>Cancel Run</button></div>{totals}{table}"#)
     );
     assert_eq!(
@@ -1367,7 +1352,7 @@ fn a_running_run_can_be_cancelled() {
     );
     run.state = RunState::Fail;
     assert_eq!(
-        to_html(&results(&run, None, &cancel, html! {})),
+        to_html(&results(&run, &cancel, html! {})),
         format!("{totals}{table}")
     );
     assert!(cancelled.borrow().is_empty());

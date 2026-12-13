@@ -461,7 +461,6 @@ header :is(.commit, .worker, .runtime) {
 
 .state.fail,
 .state.failed,
-.state.timed,
 .state.errored {
     background: var(--fail);
     color: #ffffff;

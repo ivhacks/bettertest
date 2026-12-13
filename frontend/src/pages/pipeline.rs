@@ -218,8 +218,7 @@ impl Component for PipelinePage {
                         let figure = |figure: &serde_json::Value| {
                             html! { <Figure figure={figure.to_string()} /> }
                         };
-                        let views = view::views(&self.views, figure);
-                        view::results(run, snapshot.pipeline.as_deref().ok(), &self.cancel, views)
+                        view::results(run, &self.cancel, view::views(&self.views, figure))
                     }
                     None => view::notice(&Some(format!(
                         "run {id} is not one of the {RECENT_RUNS} newest"
