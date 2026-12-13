@@ -823,10 +823,12 @@ select {
 
     /* One cell stands for a stage's tasks (`most` in view.rs). Stages share the width, 2px apart,
        a finger each at least (a pixel spare, so all fit one line where they can, five at 320px);
-       the rest wrap onto more lines under the run's id, their names alike. */
+       the rest wrap onto more lines under the run's id, their names alike, or a run is one cell
+       (see `grid`). */
     .grid {
         grid-template-columns: 56px repeat(auto-fill, minmax(max(46px, (100% - 57px) / var(--stages)), 1fr)) !important;
         font-size: 17px;
+        container-type: inline-size;
     }
 
     .grid .run {
@@ -916,7 +918,6 @@ select {
        neighbours: its column may be a few pixels. */
     .cell.fail a {
         border-color: transparent;
-        pointer-events: auto;
         position: relative;
         z-index: 1;
         margin-inline: min(0px, 50% - 5px);

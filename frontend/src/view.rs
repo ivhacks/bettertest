@@ -130,9 +130,16 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
         columns.push_str(&format!(" minmax(0, {each:.4}fr)").repeat(stage.tasks.len()));
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
+    // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px and a pixel
+    // spare), a run is one cell. A pipeline yet to run keeps its stage names.
+    let narrow = format!(
+        "@container (width < {}px) {{ .grid:has(.whole) :is(thead, .cell) {{ display: none }} \
+         .grid .cell.whole {{ display: block; grid-column: 2 / -1 }} }}",
+        57 + 46 * pipeline.stages.len()
+    );
     html! {
         <table class="grid" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
-            <style>{ dense_rule(pipeline, layout) }</style>
+            <style>{ dense_rule(pipeline, layout) }{ narrow }</style>
             <thead>
                 <tr class={stages.class()}>
                     <th class="run"></th>
@@ -194,9 +201,9 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         escape(&mut row, &commit.label());
         row.push('"');
     }
-    row.push_str(r#"><a href=""#);
-    escape(&mut row, &run_href(run));
-    let _ = write!(row, r#"">{}</a></th>"#, short_id(run.id));
+    let mut href = String::new();
+    escape(&mut href, &run_href(run));
+    let _ = write!(row, r#"><a href="{href}">{}</a></th>"#, short_id(run.id));
     let mut failed = vec![];
     use TaskState::*;
     for stage in &pipeline.stages {
@@ -246,6 +253,15 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
             row.push_str("</td>");
         }
     }
+    let worst = task_runs
+        .values()
+        .map(|t| t.state)
+        .min()
+        .map_or("", TaskState::as_str);
+    let _ = write!(
+        row,
+        r#"<td class="cell whole {worst}" hidden><a href="{href}" draggable="false"></a></td>"#
+    );
     // Under the cells, for where they cannot show their names (see style.css).
     if !failed.is_empty() {
         row.push_str(r#"<td class="failed">"#);

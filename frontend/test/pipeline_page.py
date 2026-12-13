@@ -4,10 +4,15 @@ and a dozen tabs:
 - at 320, 375, 390, 768, 1024 and 1440px, neither the page nor anything on it scrolls sideways or reaches
   past the screen, the grid and a run's results alike, and every stage name shows whole and clear
   of its neighbours', or is hidden because its stage is narrower than a line;
+- on a phone (320 to 390px), where the 41 stages do not fit across a finger each, the grid shows
+  no stage names and one cell a run, linking its results; from 768px it shows every stage;
 - a skipped task's cell is no link and does not answer the pointer;
 - every other run cell lights up when hovered, turns white when pressed and fades back once
   released, like a button (brand guide, "Hover, press, release");
 - run ids are muted text, not link-colored;
+- a pipeline of six stages with no runs yet shows its stage names at 320px, where runs would be one
+  cell each; at 1280px a long stage name tilts by the angle that keeps it inside the grid's right
+  edge, counted past the gaps between the stages after it;
 - switching to a big-ish pipeline (5 stages of 10 tasks, 50 runs: 2 500 cells) draws all its runs
   within SWITCH_MS of the tab's click.
 - a live change shows within LIVE_MS, and one that comes in the second after it shows at that
@@ -164,9 +169,9 @@ SIDEWAYS = """() => {
         const angle = Math.atan2(-b, a);
         const start = stage.getBoundingClientRect().left + line * Math.sin(angle);
         // Parallel neighbours are apart when they are a line apart across, or one ends before the next
-        // starts along them. A phone's stages wrap: the first of a line has none before it.
+        // starts along them. A phone's names wrapped onto another line have no neighbour before them.
         const top = stage.parentElement.getBoundingClientRect().top;
-        if (before && before.top === top) {
+        if (before && Math.abs(top - before.top) < 1) {
             const apart = start - before.start;
             if (apart * Math.sin(angle) < line - 0.5 && apart * Math.cos(angle) < before.width - 0.5) {
                 problems.push(`stage ${stage.textContent} overlaps ${before.name}`);
@@ -222,8 +227,9 @@ SWITCH = """(name) => new Promise(done => {
     [...document.querySelectorAll('.tab')].find(a => a.textContent === name).click();
     const drawn = () => {
         const rows = document.querySelectorAll('.grid tbody tr');
-        // A failed run's row ends in the name of what failed, after its cells.
-        const cells = document.querySelectorAll('.grid tbody td.cell');
+        // A row ends in its cell for a phone too narrow for its stages, then, if it failed, the name of
+        // what failed.
+        const cells = document.querySelectorAll('.grid tbody td.cell:not(.whole)');
         if (rows.length === %d && cells.length === %d) {
             requestAnimationFrame(() => done(performance.now() - start));
         } else if (performance.now() - start > 5000) {
@@ -403,12 +409,23 @@ def loaded_tabs_switch_from_memory(browser, base):
         context.close()
 
 
-def settle(page, url, ready):
+def settle(page, url, ready, state="visible"):
     page.goto(url)
-    page.wait_for_selector(ready)
+    page.wait_for_selector(ready, state=state)
     page.evaluate("document.fonts.ready")
     # The grid measures its names after rendering, then renders again.
     page.wait_for_timeout(300)
+
+
+# The stage names shown, the cells shown that each stand for a whole run and link its results, and
+# the runs.
+SHOWN = """() => {
+    const shown = e => e.getClientRects().length > 0;
+    const runs = [...document.querySelectorAll('.grid tbody th.run a')];
+    const wholes = [...document.querySelectorAll('.grid tbody td.cell.whole')].filter(shown)
+        .filter(c => c.querySelector('a').getAttribute('href') === c.parentElement.querySelector('th.run a').getAttribute('href'));
+    return [[...document.querySelectorAll('.grid th.stage')].filter(shown).length, wholes.length, runs.length];
+}"""
 
 
 def nothing_scrolls_sideways(browser, base):
@@ -420,18 +437,157 @@ def nothing_scrolls_sideways(browser, base):
         )
         page = context.new_page()
         for path, ready in [
-            ("/pipeline/many_stages", ".grid tbody td"),
+            ("/pipeline/many_stages", ".grid tbody th.run a"),
             (f"/pipeline/many_stages?run={run_id(2)}", ".results"),
         ]:
             settle(page, base + path, ready)
             failures += [f"{width}px {path}: {p}" for p in page.evaluate(SIDEWAYS)]
-            if ready == ".grid tbody td":
+            if ready == ".grid tbody th.run a":
                 stages = page.locator(".grid th.stage").count()
                 if stages != STAGES:
                     failures.append(
                         f"{width}px: {stages} stages in the grid, not {STAGES}"
                     )
+                shown = page.evaluate(SHOWN)
+                want = (0, 3, 3) if phone else (STAGES, 0, 3)
+                if shown != list(want):
+                    failures.append(
+                        f"{width}px: {shown[0]} stage names, {shown[1]} cells for a run (of {shown[2]} runs), not {want}"
+                    )
         context.close()
+    assert not failures, "\n".join(failures)
+
+
+# Six stages, too many for 320px, and no runs yet. The fifth stage's name is the longest by far, so
+# the grid's right edge decides the angle at 1280px, and its room runs past one gap between stages.
+EDGE_STAGES = ["Build", "Test", "Lint", "Pack", "Publish_" + "every_package_" * 5, "Ship"]
+
+
+def edge_names(name="edge_names", stages=EDGE_STAGES):
+    task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+            "timeout": None, "sandbox": None}
+    return {
+        "name": name,
+        "pipelines": ["many_stages", "big_ish", name],
+        "pipeline": {"Ok": {"stages": [{"name": n, "sandbox": None, "tasks": [{"name": "t", **task}]}
+                                       for n in stages], "sandboxes": {}}},
+        "runs": [],
+    }
+
+
+# Pipelines yet to run with more stages than a phone fits on one line (11 at 320px, 14 at 390px,
+# where one line of them left each a column too narrow to name), so their names wrap.
+WRAPPED = [11, 14, STAGES]
+
+# Each stage name's outline as drawn, tilted: the corners of its box before the transform, moved
+# by it about its origin. Every name shown, inside the page, and no two crossing (by more than a
+# hair: separating axes).
+NAMES_CLEAR = """() => {
+    const problems = [];
+    const quads = [...document.querySelectorAll('.grid th.stage span')].map(s => {
+        const style = getComputedStyle(s);
+        if (s.getClientRects().length === 0 || style.visibility !== 'visible') problems.push(`${s.textContent} hidden`);
+        const m = new DOMMatrix(style.transform === 'none' ? undefined : style.transform);
+        const [ox, oy] = style.transformOrigin.split(' ').map(parseFloat);
+        const saved = s.style.transform;
+        s.style.transform = 'none';
+        const r = s.getBoundingClientRect();
+        s.style.transform = saved;
+        const at = (x, y) => {
+            const p = m.transformPoint(new DOMPoint(x - r.left - ox, y - r.top - oy));
+            return [p.x + r.left + ox, p.y + r.top + oy];
+        };
+        const quad = [at(r.left, r.top), at(r.right, r.top), at(r.right, r.bottom), at(r.left, r.bottom)];
+        if (quad.some(([x]) => x < -0.5 || x > innerWidth + 0.5)) problems.push(`${s.textContent} past the page`);
+        return [s.textContent, quad];
+    });
+    const crosses = (a, b) => [a, b].every(q => q.every((p, i) => {
+        const n = q[(i + 1) % 4];
+        const axis = [p[1] - n[1], n[0] - p[0]];
+        const span = quad => quad.map(([x, y]) => x * axis[0] + y * axis[1]);
+        const [sa, sb] = [span(a), span(b)];
+        const len = Math.hypot(...axis);
+        return Math.min(Math.max(...sa), Math.max(...sb)) - Math.max(Math.min(...sa), Math.min(...sb)) > 0.5 * len;
+    }));
+    quads.forEach(([na, a], i) => quads.slice(i + 1).forEach(([nb, b]) => {
+        if (crosses(a, b)) problems.push(`${na} crosses ${nb}`);
+    }));
+    return problems;
+}"""
+
+
+# The angle the stage names lie at, and the one label_layout gives them: the steepest of the
+# narrowest stage's (neighbours half a line clear) and each name's, to end 4px inside the grid's
+# right edge, from where its stage starts; and that last again leaving out the gaps between
+# stages, as summing their widths would.
+TILT = """() => {
+    const grid = document.querySelector('.grid').getBoundingClientRect();
+    const spans = [...document.querySelectorAll('.grid th.stage span')];
+    const line = Math.max(...[...document.querySelectorAll('.grid th span')].map(s => s.offsetHeight));
+    const stages = spans.map(s => s.parentElement.getBoundingClientRect());
+    const narrowest = Math.min(...stages.map(r => r.width));
+    const deg = r => r * 180 / Math.PI;
+    const acos = x => Math.acos(Math.min(1, Math.max(0, x)));
+    let edge = 0, gapless = 0;
+    spans.forEach((s, i) => {
+        const after = stages.slice(i).reduce((sum, r) => sum + r.width, 0);
+        edge = Math.max(edge, acos((grid.right - stages[i].left - 4) / s.offsetWidth));
+        gapless = Math.max(gapless, acos((after - 4) / s.offsetWidth));
+    });
+    const spacing = Math.asin(Math.min(1, 1.5 * line / narrowest));
+    const [a, b] = new DOMMatrix(getComputedStyle(spans[0]).transform).toFloat64Array();
+    return {shown: deg(Math.atan2(-b, a)), edge: deg(Math.max(spacing, edge)),
+            gapless: deg(Math.max(spacing, gapless)), spacing: deg(spacing)};
+}"""
+
+
+def names_wait_for_runs_and_stay_inside(browser, webkit, base):
+    shell.PIPELINES["edge_names"] = shell.snapshot(edge_names())
+    for n in WRAPPED:
+        shell.PIPELINES[f"wrapped_{n}"] = shell.snapshot(
+            edge_names(f"wrapped_{n}", [stage_name(s) for s in range(n)])
+        )
+    failures = []
+    try:
+        context = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = context.new_page()
+        settle(page, base + "/pipeline/edge_names", ".grid th.stage")
+        tilt = page.evaluate(TILT)
+        if tilt["edge"] - tilt["spacing"] < 1 or abs(tilt["edge"] - tilt["gapless"]) < 0.5:
+            failures.append(f"1280px: the right edge does not decide the angle past a gap: {tilt}")
+        if abs(tilt["shown"] - tilt["edge"]) > 0.01:
+            failures.append(f"1280px: the names lie at {tilt['shown']:.2f}deg, not {tilt['edge']:.2f}: {tilt}")
+        context.close()
+        context = browser.new_context(
+            viewport={"width": 320, "height": 800}, is_mobile=True, has_touch=True
+        )
+        page = context.new_page()
+        # Rendered, shown or not: a blank grid is the failure to report.
+        settle(page, base + "/pipeline/edge_names", ".grid th.stage", "attached")
+        shown = page.evaluate(SHOWN)
+        if shown != [len(EDGE_STAGES), 0, 0]:
+            failures.append(f"320px: {shown[0]} of {len(EDGE_STAGES)} stage names show with no runs")
+        failures += [f"320px: {p}" for p in page.evaluate(SIDEWAYS)]
+        context.close()
+        for engine, b in (("chromium", browser), ("webkit", webkit)):
+            for width in (320, 390):
+                context = b.new_context(
+                    viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
+                )
+                page = context.new_page()
+                for n in WRAPPED:
+                    where = f"{engine} {width}px, {n} stages"
+                    settle(page, f"{base}/pipeline/wrapped_{n}", ".grid th.stage", "attached")
+                    shown = page.evaluate(SHOWN)
+                    if shown != [n, 0, 0]:
+                        failures.append(f"{where}: {shown[0]} of {n} stage names show with no runs")
+                    failures += [f"{where}: {p}" for p in page.evaluate(NAMES_CLEAR)]
+                    failures += [f"{where}: {p}" for p in page.evaluate(SIDEWAYS)]
+                context.close()
+    finally:
+        del shell.PIPELINES["edge_names"]
+        for n in WRAPPED:
+            del shell.PIPELINES[f"wrapped_{n}"]
     assert not failures, "\n".join(failures)
 
 
@@ -601,7 +757,7 @@ WATCH = r"""(target) => {
             stages: grid ? [...grid.querySelectorAll("th.stage span")].map((e) => e.textContent) : [],
             tasks: grid ? [...grid.querySelectorAll("th.task span")].map((e) => e.textContent) : [],
             rows: grid ? grid.querySelectorAll("tbody tr").length : 0,
-            cells: grid ? grid.querySelectorAll("tbody td").length : 0,
+            cells: grid ? grid.querySelectorAll("tbody td:not(.whole)").length : 0,
             tabs: tabs.map((t) => t.textContent),
             current: current.length === 1 ? current[0] : current.join(","),
             header: rect(document.querySelector("header")),
@@ -803,8 +959,12 @@ def main():
             def tabs_never_flicker(browser, base):
                 switching_tabs_never_flickers(browser, webkit, base)
 
+            def names_wait_for_runs_and_stay_inside_both(browser, base):
+                names_wait_for_runs_and_stay_inside(browser, webkit, base)
+
             tests = [
                 nothing_scrolls_sideways,
+                names_wait_for_runs_and_stay_inside_both,
                 cells_answer_like_buttons,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,

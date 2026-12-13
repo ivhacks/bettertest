@@ -5,8 +5,10 @@ Hit area is what the browser hit-tests, not the element's box: how many whole pi
 down, in one unbroken run through the target, a tap lands on it. So padding and pseudo-elements
 count, and a neighbour drawn over it does not. Every grid cell is a target of its own, however
 many stages the pipeline has: its link, the color and all, is 44px wide or more and stands the
-row's full 44px, the stages wrapping onto more lines where they do not fit across (the 12/8 QA
-found cells 8 to 12px wide, the 12/11 QA links only 32px tall, the 12/12 QA 39px wide at 320px).
+row's full 44px (the 12/8 QA found cells 8 to 12px wide, the 12/11 QA links only 32px tall, the
+12/12 QA 39px wide at 320px). Where the stages do not fit across, a finger each, the grid drops
+their names and shows one cell a run, the run's worst task's color, which opens its results: the
+12/12 verification of #94 found 41 stages wrapping onto nine lines a run, under 1,330px of names.
 
 The boss is shell.py's stand-in, with pipeline_page.py's pipeline of 41 stages and run_page.py's
 of five (bettertest's own, as the 12/12 QA met it on /) beside shell.py's one-task pipelines, a
@@ -95,7 +97,7 @@ GRIDS = ["/", "/pipeline/app", "/pipeline/selftest", "/pipeline/many_stages"]
 def pages():
     task = shell.TASK
     many = pipeline_page.run_id(3)
-    return [(path, ".grid tbody td") for path in GRIDS] + [
+    return [(path, ".grid tbody th.run a") for path in GRIDS] + [
         (f"/pipeline/app?run={shell.RUN}", ".results"),
         (f"/pipeline/selftest?run={run_page.UNDER_WAY}", ".results"),
         (f"/pipeline/many_stages?run={many}", ".results"),
@@ -144,9 +146,9 @@ def grid_cells_stand_tall(browsers, base):
             )
             page = context.new_page()
             for path in GRIDS:
-                pipeline_page.settle(page, base + path, ".grid tbody td")
-                # The cells shown, one for each stage: how wide and tall each link stands, and its
-                # color.
+                pipeline_page.settle(page, base + path, ".grid tbody th.run a")
+                # The cells shown, one for each stage or for the run: how wide and tall each link
+                # stands, and its color.
                 cells = page.evaluate(
                     "() => [...document.querySelectorAll('.grid tbody .cell a')]"
                     ".filter(a => a.getClientRects().length)"
@@ -161,6 +163,99 @@ def grid_cells_stand_tall(browsers, base):
                             f"{name} {width}px {path}: a cell's link is {across:.1f}x{link}px, its color {color}px tall"
                         )
                         break
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
+# The grid as shown: whether any stage names show, and each row's run id and the cells shown, with
+# what they link, their states, the boxes of their links (each row's failed tasks' names too), and
+# the state of the run's worst task, failed first. Then anything in the grid cut off or ellipsized.
+LAYOUT = """() => {
+    const shown = e => e.getClientRects().length > 0;
+    const box = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+    const order = ['fail', 'running', 'pending', 'skipped', 'pass'];
+    const grid = document.querySelector('.grid');
+    const rows = [...grid.querySelectorAll('tbody tr')].map(tr => {
+        const id = tr.querySelector('th.run a');
+        const states = [...tr.querySelectorAll('td.cell:not(.whole)')]
+            .map(c => order.findIndex(s => c.classList.contains(s))).filter(i => i >= 0);
+        const cells = [...tr.querySelectorAll('td.cell')].filter(shown).map(c => ({
+            whole: c.matches('.whole'),
+            href: c.querySelector('a')?.getAttribute('href'),
+            state: order.find(s => c.classList.contains(s)) ?? null,
+            box: box(c.querySelector('a') ?? c),
+        }));
+        const failed = [...tr.querySelectorAll('td.failed')].filter(shown).map(box);
+        return {run: id.textContent, href: id.getAttribute('href'), id: box(id), cells, failed,
+                worst: states.length ? order[Math.min(...states)] : null};
+    });
+    const cut = [...grid.querySelectorAll('*')].filter(e => shown(e) && (
+        getComputedStyle(e).textOverflow === 'ellipsis' || e.textContent.includes('\u2026') ||
+        (getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1)))
+        .map(e => e.outerHTML.slice(0, 80));
+    return {names: [...grid.querySelectorAll('thead th')].filter(shown).length,
+            right: grid.getBoundingClientRect().right, rows, cut};
+}"""
+
+
+def apart(a, b):
+    """Whether two boxes, [left, top, right, bottom], do not overlap (touching is apart)."""
+    return a[2] <= b[0] + 0.5 or b[2] <= a[0] + 0.5 or a[3] <= b[1] + 0.5 or b[3] <= a[1] + 0.5
+
+
+def stages_fit_or_give_way(browsers, base):
+    """At 320 and 390px, in Chromium and WebKit: the 41 stages do not fit across, so the grid shows
+    no stage names and each run is one cell, the row's width past its id, 44px tall or more, in the
+    color of the run's worst task, linking its results. bettertest's own five stages fit: a cell
+    each, 44px square or more, under their names. Nothing overlaps, nothing is cut off."""
+    failures = []
+    for name, browser in browsers:
+        for width in WIDTHS:
+            context = browser.new_context(
+                viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
+            )
+            page = context.new_page()
+            for path, stages in [("/pipeline/many_stages", 41), ("/pipeline/selftest", 5)]:
+                pipeline_page.settle(page, base + path, ".grid tbody th.run a")
+                where = f"{name} {width}px {path}"
+                grid = page.evaluate(LAYOUT)
+                whole = stages == 41
+                failures += [f"{where}: {p}" for p in page.evaluate(SIDEWAYS)]
+                failures += [f"{where}: {e} is cut off" for e in grid["cut"]]
+                if not grid["rows"]:
+                    failures.append(f"{where}: no rows")
+                if (grid["names"] == 0) != whole:
+                    failures.append(f"{where}: {grid['names']} stage names show")
+                boxes = []
+                for row in grid["rows"]:
+                    run = f"{where} run {row['run']}"
+                    cells = row["cells"]
+                    boxes += [row["id"], *row["failed"], *(c["box"] for c in cells)]
+                    if [c["whole"] for c in cells] != ([True] if whole else [False] * stages):
+                        failures.append(
+                            f"{run}: shows {len(cells)} cells, {sum(c['whole'] for c in cells)} for the run"
+                        )
+                        continue
+                    for cell in cells:
+                        left, top, right, bottom = cell["box"]
+                        if min(right - left, bottom - top) < FINGER:
+                            failures.append(f"{run}: a cell is {right - left:.1f}x{bottom - top:.1f}px")
+                    if whole:
+                        (cell,) = cells
+                        if cell["href"] != row["href"]:
+                            failures.append(f"{run}: its cell opens {cell['href']}")
+                        if cell["state"] != row["worst"]:
+                            failures.append(f"{run}: its cell is {cell['state']}, its worst task {row['worst']}")
+                        # From just past the run's id to the grid's right edge.
+                        if cell["box"][0] - row["id"][2] > 12 or grid["right"] - cell["box"][2] > 0.5:
+                            failures.append(f"{run}: its cell spans {cell['box']}, the id ends at {row['id'][2]}")
+                if whole and {r["worst"] for r in grid["rows"]} != {"fail", "running", "pass"}:
+                    failures.append(f"{where}: the runs are {[r['worst'] for r in grid['rows']]}, so this checks little")
+                overlaps = [
+                    (a, b) for i, a in enumerate(boxes) for b in boxes[i + 1 :] if not apart(a, b)
+                ]
+                if overlaps:
+                    failures.append(f"{where}: {overlaps[0][0]} overlaps {overlaps[0][1]}")
             context.close()
     assert not failures, "\n".join(failures)
 
@@ -280,6 +375,7 @@ def main():
                 tests = (
                     tap_targets_take_a_finger,
                     grid_cells_stand_tall,
+                    stages_fit_or_give_way,
                     secrets_show_once,
                     windows_take_a_finger,
                 )
