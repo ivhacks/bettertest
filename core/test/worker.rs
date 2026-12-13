@@ -423,6 +423,61 @@ class T(Stage):
     assert_eq!(printed, expected, "{log}");
 }
 
+/// What `pump` sends for what a task writes to its stdout and stderr, until both end.
+async fn pumped(write: impl AsyncFnOnce(UnixStream, UnixStream)) -> Vec<(&'static str, String)> {
+    let (stdout, task_stdout) = UnixStream::pair().unwrap();
+    let (stderr, task_stderr) = UnixStream::pair().unwrap();
+    let (tx, mut rx) = mpsc::channel(100);
+    let written = write(task_stdout, task_stderr);
+    let (pumped, ()) = tokio::join!(pump(stdout, stderr, &tx), written);
+    pumped.unwrap();
+    drop(tx);
+    let mut sent = vec![];
+    while let Some(event) = rx.recv().await {
+        sent.push(event);
+    }
+    sent
+}
+
+/// A line of the other stream, while lines of one are held, ends their event, so neither stream's
+/// lines overtake the other's. What is held when the task exits is sent.
+#[tokio::test]
+async fn pump_keeps_the_streams_in_order_and_sends_all_at_the_end() {
+    let pause = || tokio::time::sleep(Duration::from_millis(5));
+    let sent = pumped(async |mut stdout, mut stderr| {
+        stdout.write_all(b"out 1\nout 2\n").await.unwrap();
+        pause().await;
+        stderr.write_all(b"err 1\n").await.unwrap();
+        pause().await;
+        stdout.write_all(b"out 3\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stdout.write_all(b"last").await.unwrap();
+    })
+    .await;
+    assert_eq!(
+        sent,
+        [
+            ("stdout", "out 1\nout 2".into()),
+            ("stderr", "err 1".into()),
+            ("stdout", "out 3".into()),
+            ("stdout", "last".into()),
+        ]
+    );
+}
+
+/// A last line with no newline, longer than any buffer between the task and the boss, arrives
+/// whole once the task ends.
+#[tokio::test]
+async fn pump_sends_a_long_last_line_whole() {
+    let line = "x".repeat(10_000_000);
+    let printed = line.clone();
+    let sent = pumped(async move |mut stdout, _stderr| {
+        stdout.write_all(printed.as_bytes()).await.unwrap();
+    })
+    .await;
+    assert_eq!(sent, [("stdout", line)]);
+}
+
 #[tokio::test]
 async fn run_sends_commands_into_the_container_and_back() {
     let url = worker(1).await;

@@ -291,11 +291,8 @@ async fn start_task(
             match event.as_str() {
                 "stdout" | "stderr" => {
                     let stream = LogStream::parse(&event).unwrap_or(LogStream::Stdout);
-                    let lines = data.split('\n').map(|line| LogLine {
-                        stream,
-                        line: line.into(),
-                    });
-                    io.log_lines(lines.collect());
+                    let lines = data.split('\n').map(String::from);
+                    io.log_lines(lines.map(|line| LogLine { stream, line }).collect());
                 }
                 "artifact" => {
                     let outputs = io.outputs()?;

@@ -25,9 +25,10 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     error::Error,
-    fs, io, mem,
+    fs, io,
     net::SocketAddr,
     path::PathBuf,
+    pin::Pin,
     process::Stdio,
     sync::{Arc, Mutex},
 };
@@ -38,10 +39,10 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     spawn,
     sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
-    time::{Duration, Instant, timeout, timeout_at},
+    time::{Duration, timeout},
 };
 use tokio_stream::{
-    StreamExt,
+    Stream, StreamExt,
     wrappers::{ReceiverStream, SplitStream, WatchStream},
 };
 use uuid::Uuid;
@@ -710,10 +711,9 @@ async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response
     Ok(body.into_response())
 }
 
-/// Sends the lines of `stdout` and `stderr` as SSE events named after them, each holding those of
-/// one stream that came within LINES_WAIT of its first: an event a line took most of the worker's
-/// and the boss's time. A line of the other stream ends the event, so the log keeps their order.
-/// Err means the receiver hung up.
+/// Sends `stdout` and `stderr` as SSE events named after them, a stream's lines that came within
+/// LINES_WAIT in one: an event a line took most of the worker's and the boss's time. A line of the
+/// other stream ends the event within LINES_WAIT. Err means the receiver hung up.
 async fn pump(
     stdout: UnixStream,
     stderr: UnixStream,
@@ -723,39 +723,30 @@ async fn pump(
     let lines = |reader, event| {
         SplitStream::new(BufReader::new(reader).split(b'\n'))
             .map_while(Result::ok)
-            .map(move |line| (event, line))
+            .map(move |bytes| {
+                // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so
+                // treat each redraw as its own line.
+                let text = String::from_utf8_lossy(&bytes);
+                (event, text.trim_matches('\r').replace('\r', "\n"))
+            })
     };
-    let mut lines = lines(stdout, "stdout").merge(lines(stderr, "stderr"));
-    let (mut held, mut due) = (("", String::new()), None);
-    loop {
-        let read = match due {
-            Some(due) => timeout_at(due, lines.next()).await,
-            None => Ok(lines.next().await),
-        };
-        let next = match &read {
-            Ok(Some((event, _))) => Some(*event),
-            _ => None,
-        };
-        if due.is_some() && next != Some(held.0) {
-            due = None;
-            tx.send(mem::take(&mut held)).await.map_err(|_| ())?;
+    let lines = lines(stdout, "stdout").merge(lines(stderr, "stderr"));
+    // Boxed, or rustc cannot see that the task is Send.
+    let mut chunks: Pin<Box<dyn Stream<Item = _> + Send>> =
+        Box::pin(lines.chunks_timeout(1000, LINES_WAIT));
+    while let Some(chunk) = chunks.next().await {
+        let mut events: Vec<(_, String)> = vec![];
+        for (event, line) in chunk {
+            match events.last_mut() {
+                Some(last) if last.0 == event => last.1 += &format!("\n{line}"),
+                _ => events.push((event, line)),
+            }
         }
-        let (event, bytes) = match read {
-            Ok(Some(line)) => line,
-            Ok(None) => return Ok(()),
-            Err(_) => continue, // LINES_WAIT is up.
-        };
-        if due.is_some() {
-            held.1.push('\n');
+        for event in events {
+            tx.send(event).await.map_err(|_| ())?;
         }
-        held.0 = event;
-        // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so treat
-        // each redraw as its own line.
-        let text = String::from_utf8_lossy(&bytes);
-        held.1
-            .push_str(&text.trim_matches('\r').replace('\r', "\n"));
-        due.get_or_insert(Instant::now() + LINES_WAIT);
     }
+    Ok(())
 }
 
 const LINES_WAIT: Duration = Duration::from_millis(20);
