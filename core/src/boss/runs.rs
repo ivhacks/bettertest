@@ -1002,7 +1002,7 @@ struct BossTask<'a> {
 
 impl<'a> BossTask<'a> {
     fn new(r: &'a Running, id: Uuid) -> Self {
-        // Without a token (no randomness to be had) the task acts as logged out, as it used to.
+        // Without a token (no randomness to be had) the task acts as logged out.
         let token = auth::new_token().ok().map(|(token, hash)| {
             lock(&r.boss.task_tokens).insert(hash, id);
             token

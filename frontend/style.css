@@ -69,7 +69,7 @@ a {
     text-underline-offset: 3px;
 }
 
-:is(.home, .icon, .tab, .grid a) {
+:is(.icon, .tab, .grid a) {
     text-decoration: none;
 }
 

@@ -258,7 +258,7 @@ impl Component for App {
         let live = !document().hidden();
         let pages: Html = (self.pages.iter())
             .map(|url| {
-                let shown = *url == self.url && !document().hidden();
+                let shown = *url == self.url && live;
                 let page = page(url, shown, live)
                     .unwrap_or_else(|| view::notice(&Some("Not found".into())));
                 html! { <div class="page" key={kind(url)} hidden={!shown}>{ page }</div> }

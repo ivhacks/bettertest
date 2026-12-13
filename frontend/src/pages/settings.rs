@@ -66,7 +66,6 @@ impl Component for SettingsPage {
         let onsubmit = submit(ctx.link(), || SettingsMsg::Save);
         let form = match &self.settings {
             Some(settings) => view::settings(settings, &self.artifacts, &self.logs, onsubmit),
-            None if self.notice.is_none() => view::loading(),
             None => html! {},
         };
         html! {

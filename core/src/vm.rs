@@ -443,8 +443,6 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     if !final_text.contains(EMULATED_KERNEL_ARGS) {
         return Err("grub.cfg is missing the emulated boot timeout".to_string());
     }
-    // It has to pass a read-only check: a directory entry aimed at a deleted inode still reads
-    // back the old bytes, so reading grub.cfg is not enough.
     tool("e2fsck", &["-fn", &spec])
         .map_err(|e| format!("rewritten vm image is not a consistent filesystem: {e}"))?;
     convert("raw", "qcow2", &raw.0, &rewritten.0)?;

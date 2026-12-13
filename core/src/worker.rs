@@ -523,8 +523,6 @@ async fn start_task(
         }
         Some(_) => return Err(bad_request("bad target")),
     };
-    // A task of a run talks to the boss, which is whoever just called: IP from this connection,
-    // listen port from the form (TCP's source port is ephemeral).
     let address = SocketAddr::new(
         caller.ip().to_canonical(),
         req.boss_port.unwrap_or(boss::LISTEN_PORT),
