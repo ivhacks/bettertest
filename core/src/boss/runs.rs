@@ -41,8 +41,7 @@ pub(super) async fn shown_pipeline(
     boss: &Boss,
     name: &str,
 ) -> Result<Result<Pipeline, String>, Failure> {
-    let pipedef = boss.pipedef(name)?;
-    let stamp = match &pipedef {
+    let stamp = match boss.pipedef(name)? {
         Pipedef::File(path) => {
             (tokio::fs::metadata(path).await.ok()).and_then(|m| Some((m.modified().ok()?, m.len())))
         }
@@ -78,13 +77,12 @@ async fn load_source(
     name: &str,
     commit: Option<&Commit>,
 ) -> Result<Result<String, String>, Failure> {
-    let pipedef = boss.pipedef(name)?;
-    match &pipedef {
-        Pipedef::File(path) => (tokio::fs::read_to_string(path).await.map(Ok))
+    match boss.pipedef(name)? {
+        Pipedef::File(path) => (tokio::fs::read_to_string(&path).await.map(Ok))
             .map_err(|e| internal(format!("could not read {}: {e}", path.display()))),
         Pipedef::Repo { repo, path } => {
             let at = commit.map_or("HEAD", |commit| commit.sha.as_str());
-            Ok(boss.repo(*repo)?.show(at, path).await)
+            Ok(boss.repo(repo)?.show(at, &path).await)
         }
     }
 }
@@ -179,9 +177,8 @@ pub(super) async fn start_run(
 
 /// Where people see pipeline `name`, as the one who called us reached us.
 pub(super) fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<String> {
-    let host = headers.get(header::HOST)?.to_str().ok()?;
-    let scheme = if boss.tls.is_some() { "https" } else { "http" };
-    Some(format!("{scheme}://{host}/pipeline/{name}"))
+    let origin = public_origin(boss.tls.is_some(), text_header(headers, header::HOST))?;
+    Some(format!("{origin}/pipeline/{name}"))
 }
 
 /// Starts a run of pipeline `name`, parsed from `source`, at `commit`, carrying over the `carried`

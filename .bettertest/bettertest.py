@@ -274,41 +274,55 @@ class Install(Stage):
         cases = [
             (
                 lambda: ask(pipeline="nope"),
-                "Can't get artifact made.txt of nope Prepare.made_on_worker: there is no"
-                " pipeline named 'nope'.",
+                (
+                    "Can't get artifact made.txt of nope Prepare.made_on_worker: there is no"
+                    " pipeline named 'nope'."
+                ),
             ),
             (
                 lambda: ask(run="xyz"),
-                "Can't get artifact made.txt of bettertest Prepare.made_on_worker: 'xyz' is not"
-                " a run id. Use LATEST, or a run's id like 6dfde7.",
+                (
+                    "Can't get artifact made.txt of bettertest Prepare.made_on_worker: 'xyz' is not"
+                    " a run id. Use LATEST, or a run's id like 6dfde7."
+                ),
             ),
             (
                 lambda: ask(run="0" * 32),
-                "Can't get artifact made.txt of bettertest Prepare.made_on_worker: bettertest"
-                f" has no run {'0' * 32}.",
+                (
+                    "Can't get artifact made.txt of bettertest Prepare.made_on_worker: bettertest"
+                    f" has no run {'0' * 32}."
+                ),
             ),
             (
                 lambda: ask(task="nope"),
-                "Can't get artifact made.txt of bettertest Prepare.nope: no run of bettertest"
-                " has Prepare.nope passing with an artifact named 'made.txt'.",
+                (
+                    "Can't get artifact made.txt of bettertest Prepare.nope: no run of bettertest"
+                    " has Prepare.nope passing with an artifact named 'made.txt'."
+                ),
             ),
             (
                 lambda: ask(
                     stage="Reboot", task="made_later", name="note.txt", run=this_run()
                 ),
-                "Can't get artifact note.txt of Reboot.made_later because Reboot.made_later"
-                f" hasn't run yet in run {this_run()[:6]} of bettertest.",
+                (
+                    "Can't get artifact note.txt of Reboot.made_later because Reboot.made_later"
+                    f" hasn't run yet in run {this_run()[:6]} of bettertest."
+                ),
             ),
             (
                 lambda: get_artifact_this_run(Reboot.made_later, name="note.txt"),
-                "Can't get artifact note.txt of Reboot.made_later because Reboot.made_later"
-                " hasn't run yet. Move Reboot.made_later to a stage that runs before this one"
-                " for the artifact to be available.",
+                (
+                    "Can't get artifact note.txt of Reboot.made_later because Reboot.made_later"
+                    " hasn't run yet. Move Reboot.made_later to a stage that runs before this one"
+                    " for the artifact to be available."
+                ),
             ),
             (
                 lambda: get_artifact_this_run(Prepare.made_on_worker, name="mdae.txt"),
-                "Prepare.made_on_worker published no artifact named 'mdae.txt'. It published:"
-                " made.txt.",
+                (
+                    "Prepare.made_on_worker published no artifact named 'mdae.txt'. It published:"
+                    " made.txt."
+                ),
             ),
         ]
         for fetch, expected in cases:

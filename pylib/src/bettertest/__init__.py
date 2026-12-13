@@ -196,7 +196,7 @@ def _label_values(owner: str, labels: Sequence[Labels]) -> list[str]:
     values = []
     for label in labels:
         if not isinstance(label, Labels):
-            raise ValueError(
+            raise TypeError(
                 f"{owner}: labels are members of the pipedef's Labels class, like Label.arm,"
                 f" not {label!r}"
             )
@@ -330,11 +330,17 @@ def run(command: str) -> str:
     which goes to the task's log as well. A non-zero exit fails the task."""
     sandbox = _sandbox()
     print(f"$ {command}", flush=True)
+    # Its process group is killed if its stdin ends first: only this task holds that (ssh, or the
+    # `alive` fifo), and a hung command would outlive it. A background list's stdin is /dev/null,
+    # hence fd 3.
+    watch = "exec 3<&0; { read -r _ <&3; kill -KILL 0; } &"
+    command = f"{watch} ({command}\n) </dev/null 3<&-; c=$?; kill $!; exit $c"
     if sandbox["kind"] == "container":
         code, output = _in_container(sandbox["commands"], command)
     else:
         ssh = [sandbox["ssh"], *sandbox["options"].split(), "bt@127.0.0.1", command]
-        with subprocess.Popen(ssh, stdout=subprocess.PIPE) as process:
+        pipe = subprocess.PIPE
+        with subprocess.Popen(ssh, stdin=pipe, stdout=pipe) as process:
             output = _pump(process.stdout.fileno(), 1) if process.stdout else b""
             code = process.wait()
     if code != 0:
@@ -364,7 +370,7 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
             raise RuntimeError(f"the container is not running: {e}") from e
         os.write(fifo, f"{name}\n".encode())
         os.close(fifo)
-        # Held open while the command runs: if this task dies, so does the command (see worker.rs).
+        # Held open while the command runs: if this task dies, so does the command (see run()).
         alive = os.open(here / "alive", os.O_WRONLY)
         # In the order the shell opens them, or both sides wait forever.
         out = os.open(here / "out", os.O_RDONLY)
@@ -376,7 +382,6 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         os.close(out)
         os.close(err)
         code = int((here / "exit").read_text())
-        os.write(alive, b"\n")
         os.close(alive)
         return code, output
     finally:
@@ -399,7 +404,9 @@ def tests(*, total: int, failed: int) -> None:
     over every task."""
     if _files is None:
         raise RuntimeError("tests() only works inside a task")
-    Path(_files["dir"], "tests").write_text(json.dumps({"total": total, "failed": failed}))
+    Path(_files["dir"], "tests").write_text(
+        json.dumps({"total": total, "failed": failed})
+    )
 
 
 def copy(local: str | Path, remote: str) -> None:

@@ -43,7 +43,6 @@ pub struct Tls {
     acceptor: SslAcceptor,
     // The one workers check it against: its first name, or one its first wildcard covers.
     pub name: String,
-    // Every name it covers.
     names: Vec<String>,
 }
 

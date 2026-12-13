@@ -10,7 +10,10 @@ use crate::lock;
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant, SystemTime},
@@ -502,12 +505,9 @@ fn two_workers_rewrite_one_image_at_once() {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// A guest's shutdown can end the ssh session before sshd sends the exit status of `systemctl
-/// reboot`: ssh exits 255, "closed by remote host", though the reboot is under way. A container's
-/// sshd stands in for the vm, with a `sudo` that ends the session that way, then calls back as the
-/// next boot's bettertest-ready would.
-#[tokio::test]
-async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
+/// A container's sshd standing in for a vm, its key in `dir`: (the container, `docker run`, sshd's
+/// port). Its `sudo` kills bt's sessions, as a reboot does, then calls back on `callback_port`.
+fn sshd(dir: &Path, callback_port: u16) -> (Container, std::process::Child, u16) {
     crate::tests::require_docker();
     let image = "bettertest-test-sshd";
     let mut build = Command::new("docker")
@@ -525,7 +525,6 @@ async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
     build.stdin.take().unwrap().write_all(dockerfile).unwrap();
     assert!(build.wait().unwrap().success(), "could not build {image}");
 
-    let dir = &crate::workdir::dir("vm-reboot-test").unwrap();
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).unwrap();
     let keygen = Command::new(tool("ssh-keygen"))
@@ -535,8 +534,6 @@ async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
         .unwrap();
     assert!(keygen.success());
     let public_key = fs::read_to_string(dir.join("key.pub")).unwrap();
-    let callback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let callback_port = callback.local_addr().unwrap().port();
     let ssh_port = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .unwrap()
@@ -562,6 +559,11 @@ async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
     assert!(listening, "sshd did not start");
     std::thread::spawn(move || log.for_each(drop));
 
+    (container, sshd, ssh_port)
+}
+
+/// Vms holding one vm, "vm", that is `sshd`'s container; its qemu only a sleep.
+fn sshd_vm(dir: &Path, ssh_port: u16) -> Vms {
     let vms = Vms::new(0);
     let qemu = tokio::process::Command::new("sleep")
         .arg("600")
@@ -576,6 +578,82 @@ async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
         boot_timeout,
     };
     lock(&vms.running).insert("vm".to_string(), vm);
+    vms
+}
+
+/// A command run() started in a vm dies with its task, as in a container: a task that times out
+/// (its process group killed, ssh with it) would otherwise leave it holding the vm's CPU. What a
+/// command started in the background on purpose and finished stays for the next run().
+#[tokio::test]
+async fn a_hung_command_in_a_vm_dies_with_its_task() {
+    let dir = &crate::workdir::dir("vm-hang-test").unwrap();
+    let (container, mut sshd, ssh_port) = sshd(dir, 0);
+    let vms = sshd_vm(dir, ssh_port);
+    let target = serde_json::json!({
+        "kind": "vm", "ssh": tool("ssh"), "scp": tool("scp"), "options": vms.ssh("vm").unwrap(),
+    });
+    let task = |commands: &[&str]| {
+        Command::new("python3")
+            .arg("-c")
+            .arg(
+                "import json, sys, types\n\
+                 bettertest = types.ModuleType('bettertest')\n\
+                 exec(sys.argv[1], bettertest.__dict__)\n\
+                 bettertest._target = json.loads(sys.argv[2])\n\
+                 for command in sys.argv[3:]:\n    bettertest.run(command)\n",
+            )
+            .arg(crate::pipedef::LIBRARY)
+            .arg(target.to_string())
+            .args(commands)
+            .process_group(0)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut hangs = task(&[
+        "sleep 600 > /dev/null 2>&1 & echo $! > /tmp/server",
+        "sleep 700 & echo $! > /tmp/hung; wait",
+    ]);
+    let ssh = |command: &str| {
+        let options = vms.ssh("vm").unwrap();
+        let output = Command::new(tool("ssh"))
+            .args(options.split_whitespace())
+            .args(["bt@127.0.0.1", command])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let hung = ssh("until [ -s /tmp/hung ]; do sleep 0.1; done; cat /tmp/server /tmp/hung");
+    let [server, hung] = hung.split_whitespace().collect::<Vec<_>>()[..] else {
+        panic!("{hung:?}")
+    };
+    // As a worker ends a task: SIGKILL to its process group.
+    let kill = format!("kill -KILL -{}", hangs.id());
+    let killed = Command::new("sh").args(["-c", &kill]).status().unwrap();
+    assert!(killed.success());
+    hangs.wait().unwrap();
+    let left = ssh(&format!(
+        "for i in $(seq 100); do [ -d /proc/{hung} ] || break; sleep 0.1; done; \
+         ls -d /proc/{server} /proc/{hung} 2>/dev/null"
+    ));
+    assert_eq!(left, format!("/proc/{server}\n"));
+    vms.delete("vm").await.unwrap();
+    drop(container);
+    sshd.wait().unwrap();
+}
+
+/// A guest's shutdown can end the ssh session before sshd sends the exit status of `systemctl
+/// reboot`: ssh exits 255, "closed by remote host", though the reboot is under way. A container's
+/// sshd stands in for the vm, with a `sudo` that ends the session that way, then calls back as the
+/// next boot's bettertest-ready would.
+#[tokio::test]
+async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
+    let dir = &crate::workdir::dir("vm-reboot-test").unwrap();
+    let callback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let callback_port = callback.local_addr().unwrap().port();
+    let (container, mut sshd, ssh_port) = sshd(dir, callback_port);
+
+    let vms = sshd_vm(dir, ssh_port);
 
     // Nothing calls back: ssh's failure says why. Killed, sshd closes the session or resets the
     // connection, as the race goes; either way ssh's words are in the error.

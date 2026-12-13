@@ -2,7 +2,6 @@
 // ceremonies with the OpenSSL compiled in). This file only fits it to the boss: which origin a
 // request came to, and how a user id becomes WebAuthn's user handle.
 
-use axum::http::{HeaderMap, header};
 use uuid::Uuid;
 use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 
@@ -10,14 +9,10 @@ use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 /// sending back what the authenticator made or signed.
 pub const CEREMONY_MS: u64 = 5 * 60 * 1000;
 
-/// WebAuthn for the origin the browser reached the boss at: its Host header, over HTTPS when the
-/// boss speaks it. Passkeys are bound to that host name, so a passkey made at one name does not log
-/// in at another.
-pub fn webauthn(headers: &HeaderMap, https: bool) -> Result<Webauthn, String> {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
-    let host = host.ok_or("no Host header")?;
-    let scheme = if https { "https" } else { "http" };
-    let origin = Url::parse(&format!("{scheme}://{host}")).map_err(|e| e.to_string())?;
+/// WebAuthn for `origin`, where the browser reached the boss. Passkeys are bound to its host name,
+/// so a passkey made at one name does not log in at another.
+pub fn webauthn(origin: &str) -> Result<Webauthn, String> {
+    let origin = Url::parse(origin).map_err(|e| e.to_string())?;
     let rp_id = origin.host_str().ok_or("no host name in the Host header")?;
     WebauthnBuilder::new(rp_id, &origin)
         .and_then(|builder| builder.rp_name("bettertest").build())

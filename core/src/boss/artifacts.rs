@@ -223,7 +223,7 @@ pub(super) async fn put_artifact(
     }
     // Upload beside the final name (a leading '.' keeps it out of the artifact namespace), then
     // hard link into place: that fails rather than overwrites if someone else got there first.
-    let partial = path.with_file_name(format!(".{name}.{}", Uuid::new_v4().simple()));
+    let partial = workdir::sibling(&path, &Uuid::new_v4().simple().to_string());
     let file = workdir::new_shared_file(&partial).map_err(internal)?;
     let mut file = tokio::fs::File::from_std(file);
     let mut stream = body.into_data_stream();

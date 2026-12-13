@@ -313,11 +313,10 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
 /// `commands` in the background, so a parallel stage's tasks run at once, with no docker exec each
 /// (60 ms). The outer subshell exits at once, so tini reaps the command. Open for writing too, the
 /// FIFO never reads as ended: reopening it would lose a name written in between. A second tini gives
-/// the command a process group, killed if `alive` ends without run()'s line: its task died, and
-/// nothing else would stop a hung command.
+/// the command a process group, killed once its task dies (see run()).
 const SERVE_COMMANDS: &str = r#"while read -r name; do
-    ( /sbin/docker-init -s -- sh -c '{ sh $0/command < /dev/null > $0/out 2> $0/err; echo $? > $0/exit; } &
-        read -r _ < $0/alive || kill -KILL 0' /.bettertest/$name & )
+    ( /sbin/docker-init -s -- sh -c 'sh $0/command < $0/alive > $0/out 2> $0/err
+        echo $? > $0/exit' /.bettertest/$name & )
 done 0<> /.bettertest/commands"#;
 
 /// The directory on the worker a container shares with the tasks that run commands in it.

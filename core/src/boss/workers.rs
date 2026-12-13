@@ -489,7 +489,6 @@ pub(super) async fn forget_worker(
         };
         Ok((Some(event), true))
     });
-    let forgot = forgot.map_err(internal)?;
-    let gone = forgot.then_some(StatusCode::NO_CONTENT);
+    let gone = forgot.map_err(internal)?.then_some(StatusCode::NO_CONTENT);
     gone.ok_or_else(|| not_found(format!("worker {url}")))
 }
