@@ -20,10 +20,71 @@
   <link rel="icon" href="/assets/favicon.v1.svg" type="image/svg+xml" />
   <link rel="icon" href="/assets/favicon-32.v1.png" type="image/png" sizes="32x32" />
   <link rel="preload" href="/assets/archivo.v1.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="preload" href="/api/me" as="fetch" crossorigin />
+  <link rel="preload" href="/assets/martian-mono.v1.woff2" as="font" type="font/woff2" crossorigin />
   <link data-trunk rel="css" href="style.css" />
+  <link data-trunk rel="rust" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-multivalue --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types --enable-sign-ext" />
   <!-- If the app never starts, say why on the page and to the boss, instead of leaving the frame. -->
+  <!-- The JS the app calls, here rather than a request. Plotly loads once a figure needs it. -->
   <script>
+    async function passkey(options, create) {
+      if (!window.PublicKeyCredential) {
+        throw "this page cannot use passkeys: browsers allow them over HTTPS, or at localhost";
+      }
+      try {
+        const json = JSON.parse(options);
+        const credential = create
+          ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(json) })
+          : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(json) });
+        return JSON.stringify(credential.toJSON());
+      } catch (e) {
+        throw e && e.message ? e.message : String(e);
+      }
+    }
+    let plotly;
+    function plot(element, figure) {
+      plotly ??= new Promise((loaded, failed) => {
+        const script = document.createElement("script");
+        script.src = "/assets/plotly.v1.min.js";
+        script.onload = loaded;
+        script.onerror = () => failed("could not load /assets/plotly.v1.min.js");
+        document.head.append(script);
+      });
+      plotly.then(() => {
+        const css = getComputedStyle(element);
+        const color = (name) => css.getPropertyValue(name).trim();
+        const text = { family: css.fontFamily, color: color("--text"), size: 14 };
+        const mono = { family: color("--mono"), color: color("--text"), size: 11 };
+        const clear = "rgba(0,0,0,0)";
+        const axis = { gridcolor: color("--line"), linecolor: color("--line"), zerolinecolor: color("--line"), automargin: true };
+        const template = {
+          layout: {
+            font: text,
+            paper_bgcolor: clear,
+            plot_bgcolor: clear,
+            // Not green, red or orange: a series in one would read as a task's state.
+            colorway: [color("--text"), "#ffb700", color("--muted")],
+            margin: { l: 16, r: 16, t: 16, b: 16 },
+            // Every category labeled, flat or upright: slanted, long names run into each other.
+            xaxis: { ...axis, autotickangles: [0, 90] },
+            yaxis: axis,
+            hoverlabel: { bgcolor: color("--surface"), bordercolor: color("--line"), font: text },
+          },
+          data: {
+            pie: [{ marker: { line: { color: color("--background"), width: 2 } } }],
+            table: [{
+              header: { fill: { color: color("--surface") }, line: { color: color("--line") }, font: { ...mono, color: color("--muted") }, align: "left" },
+              cells: { fill: { color: clear }, line: { color: color("--line") }, font: mono, align: "left" },
+            }],
+          },
+        };
+        const { data, layout } = JSON.parse(figure);
+        const config = { responsive: true, displayModeBar: false };
+        Plotly.react(element, data, { ...layout, template }, config);
+      }, (problem) => { element.textContent = problem; });
+    }
+    function purge(element) {
+      window.Plotly?.purge(element);
+    }
     addEventListener("error", (e) => failed(`${e.message} at ${e.filename}:${e.lineno}`));
     addEventListener("unhandledrejection", (e) => failed(String(e.reason?.stack || e.reason)));
     setTimeout(() => {
@@ -52,10 +113,7 @@
       var parts = location.pathname.split("/").filter(Boolean);
       var path = parts.join("/"), name = null;
       if (!parts.length) {
-        var link = document.querySelector('link[rel="canonical"]');
-        var href = link?.getAttribute("href") || "";
-        var match = href.match(/\/pipeline\/([^/?#]+)/);
-        name = match ? decode(match[1]) : "";
+        name = JSON.parse(document.getElementById("boot")?.textContent || "{}").first || "";
       } else if (parts[0] === "pipeline" && parts.length === 2) name = decode(parts[1]);
       var context = document.getElementById("frame-context");
       var main = document.getElementById("frame-main");

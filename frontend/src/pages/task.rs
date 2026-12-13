@@ -42,7 +42,8 @@ impl Component for TaskPage {
         }
     }
 
-    // As WorkersPage.
+    // Out of sight, it lets go of its stream: a browser opens six connections to the boss, for all
+    // its tabs.
     fn changed(&mut self, ctx: &Context<Self>, _old: &Self::Properties) -> bool {
         self._stream = follow_task(ctx);
         true

@@ -74,18 +74,10 @@ impl Component for UsersPage {
     type Message = UsersMsg;
     type Properties = crate::PageProps;
 
-    // Users change rarely and mostly here, so the page reads them when it opens, when it changes
-    // them and when it comes back on screen, not live. What it read before stays up meanwhile.
+    // Users change rarely and mostly here: read as the tab opens and after each change.
     fn create(ctx: &Context<Self>) -> Self {
         ctx.link().send_message(UsersMsg::Load);
         Self::default()
-    }
-
-    fn changed(&mut self, ctx: &Context<Self>, _old: &Self::Properties) -> bool {
-        if ctx.props().shown {
-            ctx.link().send_message(UsersMsg::Load);
-        }
-        true
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {

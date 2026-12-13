@@ -4,8 +4,10 @@
 - The five icons (Pipelines, Workers, Settings, Users and the account) are one control: the same
   class, the hand cursor, the same cut-corner outline when hovered, white while pressed, and the
   `released` fade once let go.
-- A page left stays up. Going back to the workers, users, settings or pipeline page paints what it
-  showed before any request goes out, and its main is never empty or without that content.
+- Every page the header's icons open is up from the start. Going to the workers, users, settings
+  or pipeline page, the first time or again, paints its content before any request goes out, its
+  main is never empty or without that content, and no stream opens again: the tab's one stream
+  feeds the grid and the workers whichever shows.
 - Someone logged in who opens the login page goes on to where they were going, or home, and
   going back after logging in does not land on the form.
 - Each of those pages fits a 320px phone without anything scrolling sideways, and its tables span
@@ -23,7 +25,8 @@ import traceback
 import shell
 
 shell.ME = b'{"name":"iv","role":"admin","logged_in":true}'
-shell.WORKERS = shell.snapshot(
+shell.WORKERS = shell.part(
+    "Workers",
     {
         "now": 10_000,
         "workers": [
@@ -41,7 +44,7 @@ shell.WORKERS = shell.snapshot(
                 "tasks": [],
             }
         ],
-    }
+    },
 )
 USER = {
     "id": 1,
@@ -179,18 +182,25 @@ def visit(page, name):
     )
 
 
-def test_a_page_comes_back_before_any_request(browser, base, device):
+def test_every_page_shows_before_any_request_the_first_time_too(browser, base, device):
     context = browser.new_context(**device, color_scheme="dark")
     page = context.new_page()
     try:
         page.goto(base + "/pipeline/app")
         page.wait_for_selector(PAGES["pipelines"][2])
-        # First visits, each loaded in full before the next.
-        for name in ["workers", "users", "settings"]:
-            visit(page, name)
-            page.wait_for_timeout(300)
+        # What the other pages show arrives meanwhile, while nothing else happens.
+        page.wait_for_timeout(500)
         failures = []
-        for name in ["workers", "pipelines", "users", "workers", "settings"]:
+        # First visits, then the pages again.
+        for name in [
+            "workers",
+            "users",
+            "settings",
+            "pipelines",
+            "users",
+            "workers",
+            "settings",
+        ]:
             _, path, selector = PAGES[name]
             page.evaluate(ARM, [path, selector])
             visit(page, name)
@@ -203,6 +213,9 @@ def test_a_page_comes_back_before_any_request(browser, base, device):
                 failures.append(
                     f"{name}: asked the boss before painting what it had: {early}"
                 )
+            streams = [r["url"] for r in seen["requests"] if "/events" in r["url"]]
+            if streams:
+                failures.append(f"{name}: opened a stream again: {streams}")
             # The icon pressed to leave this page last time stays in it, hidden. It must not fade
             # back from white again now that it shows.
             fading = page.evaluate(
@@ -418,7 +431,7 @@ def main():
             try:
                 tests = [
                     test_header_icons_are_one_control,
-                    test_a_page_comes_back_before_any_request,
+                    test_every_page_shows_before_any_request_the_first_time_too,
                     test_pages_fit_and_fill_the_width,
                     test_logging_out_shows_it,
                     test_the_login_page_sends_someone_logged_in_on,

@@ -423,6 +423,21 @@ pub struct WorkersSnapshot {
     pub workers: Vec<Worker>,
 }
 
+/// A browser tab's one stream: the workers, then every pipeline, each a message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Part {
+    Workers(WorkersSnapshot),
+    Pipeline(PipelineSnapshot),
+}
+
+/// What the boss writes into every page, so the app starts without asking.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Boot {
+    pub me: Me,
+    pub first: Option<String>,
+    pub https: Option<Https>,
+}
+
 /// What a live SSE stream carries: first a snapshot of `S`, then events. The boss takes the
 /// snapshot and subscribes to events under the same lock writers hold while they write and
 /// broadcast, so an event is either already in the snapshot or arrives afterwards. Never both,

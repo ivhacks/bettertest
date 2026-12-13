@@ -250,7 +250,7 @@ pub async fn entry(
 fn router(boss: Shared) -> Router {
     Router::new()
         .route("/api/pipelines", get(get_pipelines))
-        .route("/api/pipelines/events", get(pipelines_events))
+        .route("/api/events", get(events))
         .route("/api/pipeline/{name}", get(get_pipeline))
         .route("/api/start-run/{name}", post(start_run))
         .route("/api/push-hook", post(push_hook))
@@ -266,7 +266,6 @@ fn router(boss: Shared) -> Router {
         .route("/api/set-role", post(set_role))
         .route("/api/set-password", post(set_password))
         .route("/api/remove-user", post(remove_user))
-        .route("/api/https", get(get_https))
         .route("/api/new-token", post(new_token))
         .route("/api/revoke-tokens", post(revoke_tokens))
         .route("/api/new-certificate", post(new_certificate))
@@ -276,7 +275,6 @@ fn router(boss: Shared) -> Router {
         .route("/api/passkey-login-options", post(passkey_login_options))
         .route("/api/passkey-login", post(passkey_login))
         .route("/api/workers", get(get_workers))
-        .route("/api/workers/events", get(workers_events))
         .route("/api/add-worker", post(add_worker))
         .route("/api/forget-worker", post(forget_worker))
         .route("/api/run/{id}", get(get_run))
@@ -300,13 +298,13 @@ fn router(boss: Shared) -> Router {
         .route("/install.sh", get(install_sh))
         .route("/dl/{name}", get(download_binary))
         // Pages of the web ui. The frontend reads the path and decides what to show.
-        .route("/", get(home))
-        .route("/pipeline/{name}", get(index))
-        .route("/task/{id}", get(index))
-        .route("/workers", get(index))
-        .route("/settings", get(index))
-        .route("/users", get(index))
-        .route("/login", get(index))
+        .route("/", get(page))
+        .route("/pipeline/{name}", get(page))
+        .route("/task/{id}", get(page))
+        .route("/workers", get(page))
+        .route("/settings", get(page))
+        .route("/users", get(page))
+        .route("/login", get(page))
         .route("/{*path}", get(get_embedded_asset))
         .layer(middleware::from_fn_with_state(boss.clone(), guard))
         .with_state(boss)
@@ -346,12 +344,6 @@ fn unauthorized(why: impl ToString) -> Failure {
 
 fn parse_id(id: &str) -> Result<Uuid, Failure> {
     Uuid::parse_str(id).map_err(|_| bad_request(format!("{id:?} is not a uuid")))
-}
-
-/// Whether the boss speaks HTTPS, and with which certificate. It is set by `--cert` and `--key` at
-/// start, so this only reads.
-async fn get_https(State(boss): State<Shared>) -> Json<Option<Https>> {
-    Json(boss.tls.as_ref().and_then(tls::Tls::https))
 }
 
 async fn get_settings(State(boss): State<Shared>) -> Result<Json<Settings>, Failure> {
@@ -597,39 +589,47 @@ pub(crate) async fn file_body(path: &Path) -> std::io::Result<impl IntoResponse>
     ))
 }
 
-/// There is no landing page: `/` is the first pipeline's page. It is served here rather than
-/// redirected to, which would cost a round trip, and names that pipeline as canonical for the app.
-async fn home(headers: HeaderMap, State(boss): State<Shared>) -> Response {
-    let (Some(first), Some(index)) = (
-        boss.pipelines().into_iter().next(),
-        EmbeddedWebAssets::get("index.html"),
-    ) else {
-        return (StatusCode::NOT_FOUND, "no pipelines").into_response();
+/// Every page: the document, with what the app starts from (`Boot`) written into it. `/` is the
+/// first pipeline's, served here rather than redirected to, a round trip. A session in use is sent
+/// again, as `/api/me` does.
+async fn page(
+    State(boss): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<tls::Peer>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let index = EmbeddedWebAssets::get("index.html").ok_or_else(|| not_found("the web ui"))?;
+    let (me, user) = who(&boss, &headers, &peer)?;
+    let boot = Boot {
+        me,
+        first: boss.pipelines().into_iter().next(),
+        https: boss.tls.as_ref().and_then(tls::Tls::https),
     };
-    // The canonical link is spliced in, so this cannot use index.html's precompressed copy.
-    // Gzip it the same way: the document has to stay inside the first burst.
-    document(&headers, with_canonical(&index.data, &first))
-}
-
-/// The HTML document. Gzipped when the browser asks and that is smaller.
-fn document(headers: &HeaderMap, html: String) -> Response {
-    let plain = html.into_bytes();
-    // None sends `plain`: the document still answers, and a Vec encode does not fail short of memory.
-    let gzip = accepts(headers, "gzip").then(|| {
-        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
-        enc.write_all(&plain).ok()?;
-        enc.finish().ok().filter(|gzip| gzip.len() < plain.len())
+    let html = with_boot(&index.data, &boot).into_bytes();
+    let gzip = accepts(&headers, "gzip").then(|| {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&html).ok()?;
+        enc.finish().ok()
     });
     let gzip = gzip.flatten();
     let common = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
         (header::CACHE_CONTROL, "no-cache"),
+        (header::VARY, "accept-encoding, cookie"),
     ];
-    let encoded = gzip.is_some().then_some([
-        (header::VARY, "accept-encoding"),
-        (header::CONTENT_ENCODING, "gzip"),
-    ]);
-    (common, encoded, gzip.unwrap_or(plain)).into_response()
+    let encoded = gzip
+        .is_some()
+        .then_some([(header::CONTENT_ENCODING, "gzip")]);
+    let body = (common, encoded, gzip.unwrap_or(html));
+    Ok((kept_session(&headers, user), body).into_response())
+}
+
+/// `index` with `boot` before its `<header>` (minified, it has no `</head>`).
+fn with_boot(index: &[u8], boot: &Boot) -> String {
+    // A name holding "</script>" would end the script: in JSON, `<` occurs only in strings.
+    let json = serde_json::to_string(boot).unwrap_or_default();
+    let json = json.replace('<', "\\u003c");
+    let script = format!(r#"<script id="boot" type="application/json">{json}</script><header"#);
+    String::from_utf8_lossy(index).replacen("<header", &script, 1)
 }
 
 /// Header `name` as text, or "" without one.
@@ -638,15 +638,6 @@ fn text_header(headers: &HeaderMap, name: header::HeaderName) -> &str {
         .get(name)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
-}
-
-fn with_canonical(index: &[u8], pipeline: &str) -> String {
-    let link = format!(r#"<link rel="canonical" href="/pipeline/{pipeline}"></head>"#);
-    String::from_utf8_lossy(index).replacen("</head>", &link, 1)
-}
-
-async fn index(headers: HeaderMap) -> Response {
-    embedded::<EmbeddedWebAssets>(&headers, "index.html")
 }
 
 /// A file of the web ui. A path with a slash after it is no route, so ends up here: `/login/` is
@@ -669,10 +660,9 @@ fn embedded<Files: rust_embed::RustEmbed>(headers: &HeaderMap, path: &str) -> Re
         .into_iter()
         .filter(|(name, _)| accepts(headers, name))
         .find_map(|(name, extension)| Some((name, Files::get(&format!("{path}.{extension}"))?)));
-    // index.html names the hashed shell, so a browser has to recheck it, and so do wasm-bindgen's
-    // snippets, whose names stay the same when their code changes. Everything else has a content
-    // hash or, under assets/, a version in its name, and can be kept forever.
-    let cache = match path == "index.html" || path.starts_with("snippets/") {
+    // Everything has a content hash or, under assets/, a version in its name. index.html names the
+    // hashed shell: the pages serve it, but it may be asked for.
+    let cache = match path == "index.html" {
         true => "no-cache",
         false => "public, max-age=31536000, immutable",
     };

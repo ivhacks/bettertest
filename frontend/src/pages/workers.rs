@@ -1,6 +1,6 @@
 // The workers page: every worker the boss knows, up or down, and what runs on it.
 
-use crate::{act, boss_now, follow, monotonic, top, view};
+use crate::{act, boss_now, monotonic, top, view};
 use bettertest_shared::*;
 use gloo::timers::callback::Interval;
 use gloo_net::http::Request;
@@ -15,7 +15,6 @@ pub struct WorkersPage {
     // The worker the forget window asks about, while it is open.
     forgetting: Option<String>,
     _tick: Interval,
-    _stream: Option<crate::Followed>,
 }
 
 pub enum WorkersMsg {
@@ -28,27 +27,22 @@ pub enum WorkersMsg {
     Forget,
 }
 
-// Kept up once left, so coming back paints the workers at once.
+// Fed by the pipeline page's stream, the tab's one, from the start.
 impl Component for WorkersPage {
     type Message = WorkersMsg;
     type Properties = crate::PageProps;
 
     fn create(ctx: &Context<Self>) -> Self {
         let tick = ctx.link().callback(|()| WorkersMsg::Tick);
+        let live = ctx.link().callback(WorkersMsg::Live);
+        crate::WORKERS.with(|cell| *cell.borrow_mut() = Some(live));
         Self {
             snapshot: None,
             clock: (0, 0.0),
             notice: None,
             forgetting: None,
             _tick: Interval::new(1_000, move || tick.emit(())),
-            _stream: follow_workers(ctx),
         }
-    }
-
-    // Hidden, it lets go of its stream: a browser opens six connections to the boss, for all tabs.
-    fn changed(&mut self, ctx: &Context<Self>, _old: &Self::Properties) -> bool {
-        self._stream = follow_workers(ctx);
-        true
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
@@ -117,11 +111,4 @@ impl Component for WorkersPage {
             </>
         }
     }
-}
-
-fn follow_workers(ctx: &Context<WorkersPage>) -> Option<crate::Followed> {
-    let url = "/api/workers/events";
-    ctx.props()
-        .shown
-        .then(|| follow(ctx.link(), url, WorkersMsg::Live, WorkersMsg::Notice))
 }

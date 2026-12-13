@@ -389,11 +389,9 @@ async fn user_changes_that_make_no_sense_are_refused() {
             "{path}"
         );
     }
-    let https = anyone.get("/api/https").await;
-    assert_eq!(
-        (https.status, https.body.as_str()),
-        (StatusCode::OK, "null")
-    );
+    // Over plain HTTP, every page tells the settings page so.
+    let page = anyone.get("/settings").await;
+    assert!(page.body.contains(r#","https":null}"#), "{}", page.body);
 }
 
 /// What navigator.credentials.get() hands back, in its JSON form, from an authenticator that
