@@ -320,9 +320,9 @@ def _sandbox() -> dict:
 
 
 def _call(argv: list[str | Path]) -> None:
-    result = subprocess.run(argv, check=False)
-    if result.returncode != 0:
-        raise SystemExit(result.returncode)
+    code = subprocess.call(argv)
+    if code != 0:
+        raise SystemExit(code)
 
 
 def run(command: str) -> str:
@@ -482,14 +482,10 @@ def get_artifact(*, pipeline: str, stage: str, task: str, name: str, run: str) -
     id, like "6dfde7". Any pipeline, this one included. Earlier runs may have had other tasks, so
     everything is named by strings; for this run, get_artifact_this_run() can check the task.
     """
-    files = _task_files(f"Can't get artifact {name} of {pipeline} {stage}.{task}")
-    url = f"{files['boss']}/api/pipeline/{urllib.parse.quote(pipeline)}/run/{run}/artifact"
-    return _fetch(
-        files,
-        url,
-        [pipeline, run, stage, task, name],
-        f"{name} of {pipeline} {stage}.{task}",
-    )
+    what = f"{name} of {pipeline} {stage}.{task}"
+    files = _task_files(f"Can't get artifact {what}")
+    url = f"{files['boss']}/api/pipeline/{pipeline}/run/{run}/artifact"
+    return _fetch(files, url, [pipeline, run, stage, task, name], what)
 
 
 def _task_files(cant: str) -> dict:

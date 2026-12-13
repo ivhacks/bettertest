@@ -309,8 +309,8 @@ impl Component for App {
         let pages: Html = (self.pages.iter())
             .map(|url| {
                 let shown = *url == self.url && !document().hidden();
-                let page = page(url, shown)
-                    .unwrap_or_else(|| html! { <pre class="notice">{ "Not found" }</pre> });
+                let page =
+                    page(url, shown).unwrap_or_else(|| view::notice(&Some("Not found".into())));
                 html! { <div class="page" key={kind(url)} hidden={!shown}>{ page }</div> }
             })
             .collect();

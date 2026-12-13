@@ -71,7 +71,7 @@ pub fn tabs(names: &[String], current: &str) -> Html {
 
 /// How the grid lays out the stage and task names and cells, measured in the browser (see
 /// `label_layout`).
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct GridLayout {
     pub stages: Tilt,
     pub tasks: Tilt,
@@ -130,16 +130,14 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
         columns.push_str(&format!(" minmax(0, {each:.4}fr)").repeat(stage.tasks.len()));
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
-    // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px and a pixel
-    // spare), a run is one cell. A pipeline yet to run keeps its stage names.
-    let narrow = format!(
-        "@container (width < {}px) {{ .grid:has(.whole) :is(thead, .cell) {{ display: none }} \
-         .grid .cell.whole {{ display: block; grid-column: 2 / -1 }} }}",
-        57 + 46 * pipeline.stages.len()
-    );
     html! {
         <table class="grid" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
-            <style>{ dense_rule(pipeline, layout) }{ narrow }</style>
+            <style>
+                { dense_rule(pipeline, layout) }
+                // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px
+                // and a pixel spare), a run is one cell. A pipeline yet to run keeps its stage names.
+                { format!("@container (width<{}px){{.grid:has(.whole) :is(thead,.cell){{display:none}}.grid .cell.whole{{display:block;grid-column:2/-1}}}}", 57 + 46 * pipeline.stages.len()) }
+            </style>
             <thead>
                 <tr class={stages.class()}>
                     <th class="run"></th>
@@ -305,7 +303,7 @@ fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
     }
     match selectors.is_empty() {
         true => String::new(),
-        false => format!("{} {{ padding-left: 0 }}", selectors.join(", ")),
+        false => format!("{}{{padding-left:0}}", selectors.join(",")),
     }
 }
 
