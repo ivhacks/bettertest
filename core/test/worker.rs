@@ -794,6 +794,72 @@ class T(Stage):
     }
 }
 
+/// A task that returns ends without python's exit, which freed every object the pipedef made,
+/// copying each page its fork shares with the python it came from: with 8 tasks at once that
+/// took most of a task's cost to the worker (19 ms of CPU a task, 6 without, measured on 200
+/// tasks of `run("true")`). So nothing of the pipedef is torn down in a task, and what the task
+/// printed last, with no line break after it, still reaches the caller.
+#[tokio::test]
+async fn a_task_that_returns_ends_without_tearing_python_down() {
+    let url = worker(1).await;
+    let pipedef = r#"
+import os
+from bettertest import Stage, task
+
+class TornDown:
+    def __del__(self, write=os.write):
+        write(1, b"torn down\n")
+
+KEPT = TornDown()
+
+class T(Stage):
+    @task()
+    def done():
+        print("done", end="")
+"#;
+    for _ in 0..2 {
+        let log = said(&url, pipedef, "done").await;
+        assert_eq!(events(&log, "exit"), ["0"], "{log}");
+        assert_eq!(events(&log, "stdout"), ["done"], "{log}");
+    }
+}
+
+/// What python's exit does that a task can see still happens without it: a thread the task left
+/// running finishes, and atexit handlers run, before the task ends.
+#[tokio::test]
+async fn a_task_that_returns_waits_for_its_threads() {
+    let url = worker(1).await;
+    let pipedef = r#"
+import threading, time
+from bettertest import Stage, task
+
+class T(Stage):
+    @task()
+    def threaded():
+        threading.Thread(target=lambda: (time.sleep(0.3), print("thread done"))).start()
+"#;
+    let log = said(&url, pipedef, "threaded").await;
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    assert_eq!(events(&log, "stdout"), ["thread done"], "{log}");
+}
+
+#[tokio::test]
+async fn a_task_that_returns_runs_its_atexit_handlers() {
+    let url = worker(1).await;
+    let pipedef = r#"
+import atexit
+from bettertest import Stage, task
+
+class T(Stage):
+    @task()
+    def registered():
+        atexit.register(print, "atexit ran")
+"#;
+    let log = said(&url, pipedef, "registered").await;
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    assert_eq!(events(&log, "stdout"), ["atexit ran"], "{log}");
+}
+
 /// Reads `response` until it has said `event`, within 10 s. What it said so far.
 async fn until_event(response: &mut reqwest::Response, event: &str) -> String {
     let mut said = String::new();
