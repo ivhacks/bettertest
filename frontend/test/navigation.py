@@ -16,7 +16,8 @@
   then no page asks for them, and the users page says why not without asking. Logging out again
   leaves them behind.
 - A page opened cold asks for its own data first, then for every other page's: a task page for
-  its task, then the tab's stream, the settings and, for an admin, the users.
+  its task, then the tab's stream and, for an admin, the users. The settings come in the
+  document.
 - A run's results opened cold, then the grid of its pipeline, shows the grid's rows.
 - Each of those pages fits a 320px phone without anything scrolling sideways, and its tables span
   a 1280px screen.
@@ -453,8 +454,8 @@ def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
 
 def test_a_cold_page_loads_every_page_s_data(browser, base, device):
     """A page opened cold asks for its own data first, then for what every other page the header
-    opens shows, so going to one is instant: the tab's stream (the workers and every pipeline), the
-    settings and, for an admin, the users. Opened from a task page, the first switch fetched the
+    opens shows, so going to one is instant: the tab's stream (the workers and every pipeline) and,
+    for an admin, the users. The settings come in the document. Opened from a task page, the first switch fetched the
     settings and opened the stream, and the grid loaded all its pipelines on the click."""
     me = shell.ME
     try:
@@ -473,7 +474,7 @@ def test_a_cold_page_loads_every_page_s_data(browser, base, device):
                 try:
                     page.goto(base + start)
                     page.wait_for_timeout(1000)
-                    rest = sorted(["/api/events?first=app", "/api/settings", *users])
+                    rest = sorted(["/api/events?first=app", *users])
                     ok = asked[: len(own)] == own and sorted(asked[len(own) :]) == rest
                     assert ok, (shell.ME, start, asked)
                 finally:

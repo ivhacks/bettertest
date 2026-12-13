@@ -398,7 +398,9 @@ class Handler(BaseHTTPRequestHandler):
             # What the app starts from, as the boss writes it into every page.
             me = json.loads(ME)
             first = FIRST if me["role"] != "none" else None
-            boot = json.dumps({"build": BUILD, "me": me, "first": first, "https": None}).encode()
+            settings = {"artifact_days": None, "log_days": None} if me["role"] != "none" else None
+            boot = {"build": BUILD, "me": me, "first": first, "https": None, "settings": settings}
+            boot = json.dumps(boot).encode()
             script = b'<script id="boot" type="application/json">' + boot + b"</script><header"
             self._file("index.html", lambda html: html.replace(b"<header", script, 1))
             return

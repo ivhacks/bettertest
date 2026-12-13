@@ -537,6 +537,7 @@ pub struct Boot {
     pub me: Me,
     pub first: Option<String>,
     pub https: Option<Https>,
+    pub settings: Option<Settings>,
 }
 
 /// What a live SSE stream carries: first a snapshot of `S`, then events. The boss takes the

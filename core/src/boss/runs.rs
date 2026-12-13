@@ -91,14 +91,6 @@ pub(super) async fn get_pipelines(State(boss): State<Shared>) -> Json<Vec<String
     Json(boss.pipelines())
 }
 
-pub(super) async fn get_pipeline(
-    State(boss): State<Shared>,
-    AxumPath(name): AxumPath<String>,
-) -> Result<Json<Pipeline>, Failure> {
-    let pipeline = shown_pipeline(&boss, &name).await?;
-    pipeline.map(Json).map_err(unprocessable)
-}
-
 /// A browser tab's one stream (a browser opens six connections to the boss, for all its tabs): the
 /// workers, then every pipeline's snapshot, `first`'s first, each a message, then their events.
 pub(super) async fn events(

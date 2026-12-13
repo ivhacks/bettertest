@@ -757,12 +757,13 @@ fn the_document_says_what_the_app_starts_from() {
         },
         first: Some("app".into()),
         https: None,
+        settings: None,
     };
     assert_eq!(
         with_boot(index, &boot),
         "<!doctype html><title>bettertest</title><script id=\"boot\" type=\"application/json\">\
          {\"build\":\"0123456789abcdef\",\"me\":{\"name\":\"\\u003c/script>\\u003cb>iv\",\"role\":\"admin\",\"logged_in\":true},\
-         \"first\":\"app\",\"https\":null}</script><header>frame</header>"
+         \"first\":\"app\",\"https\":null,\"settings\":null}</script><header>frame</header>"
     );
 }
 
@@ -782,7 +783,7 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
     let build = build();
     assert_eq!(build.len(), 16);
     let boot = format!(
-        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"admin","logged_in":false}},"first":"app","https":null}}</script><header"#
+        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"admin","logged_in":false}},"first":"app","https":null,"settings":{{"artifact_days":null,"log_days":null}}}}</script><header"#
     );
     // As it comes, so what it says of its encoding shows.
     let client = reqwest::Client::builder().no_gzip().build().unwrap();
@@ -809,7 +810,7 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
     boss.db().set_role(0, Role::None).unwrap();
     let login = client.get(format!("{url}/login")).send().await.unwrap();
     let boot = format!(
-        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"none","logged_in":false}},"first":null,"https":null}}</script><header"#
+        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"none","logged_in":false}},"first":null,"https":null,"settings":null}}</script><header"#
     );
     assert_eq!(login.text().await.unwrap().matches(&boot).count(), 1);
 }

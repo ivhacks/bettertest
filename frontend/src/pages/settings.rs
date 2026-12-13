@@ -1,6 +1,6 @@
 // The settings page: retention, and whether the boss speaks HTTPS.
 
-use crate::{load, submit, top, value, view};
+use crate::{boot, load, submit, top, value, view};
 use bettertest_shared::*;
 use gloo_net::http::Request;
 use yew::prelude::*;
@@ -16,7 +16,6 @@ pub struct SettingsPage {
 }
 
 pub enum SettingsMsg {
-    Loaded(Settings),
     Notice(String),
     Save,
     Saved(Settings, Swept),
@@ -26,18 +25,16 @@ impl Component for SettingsPage {
     type Message = SettingsMsg;
     type Properties = crate::PageProps;
 
-    // Settings change rarely and mostly here: read once, as the tab opens.
-    fn create(ctx: &Context<Self>) -> Self {
-        let request = Request::get("/api/settings").build();
-        load(ctx.link(), request, SettingsMsg::Loaded, |e| {
-            SettingsMsg::Notice(format!("could not load settings: {e}"))
-        });
-        Self::default()
+    // Settings change rarely and mostly here: as the document says them.
+    fn create(_ctx: &Context<Self>) -> Self {
+        Self {
+            settings: boot().and_then(|boot| boot.settings),
+            ..Self::default()
+        }
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            SettingsMsg::Loaded(settings) => self.settings = Some(settings),
             SettingsMsg::Notice(text) => {
                 self.notice = Some(text);
                 self.saved = None;
@@ -75,7 +72,7 @@ impl Component for SettingsPage {
         html! {
             <>
                 { top(html! {}, html! {}, &self.notice) }
-                <main>{ form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(&crate::boot().and_then(|boot| boot.https)) }</main>
+                <main>{ form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(&boot().and_then(|boot| boot.https)) }</main>
             </>
         }
     }

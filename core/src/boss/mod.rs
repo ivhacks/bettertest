@@ -259,7 +259,6 @@ fn router(boss: Shared) -> Router {
     Router::new()
         .route("/api/pipelines", get(get_pipelines))
         .route("/api/events", get(events))
-        .route("/api/pipeline/{name}", get(get_pipeline))
         .route("/api/start-run/{name}", post(start_run))
         .route("/api/push-hook", post(push_hook))
         .route("/api/cancel-run/{run}", post(cancel_run))
@@ -615,6 +614,7 @@ async fn page(
         build: build(),
         first: boss.pipelines().into_iter().next().filter(|_| read),
         https: boss.tls.as_ref().and_then(tls::Tls::https).filter(|_| read),
+        settings: boss.db().settings().ok().filter(|_| read),
         me,
     };
     let html = with_boot(&index.data, &boot).into_bytes();
