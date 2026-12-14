@@ -83,8 +83,9 @@ pub struct GridLayout {
 /// How one row of names lies.
 #[derive(Clone, Copy, Default)]
 pub struct Tilt {
-    // The names tilt up by this many degrees, all the same. 0 is flat.
-    pub angle: f64,
+    // The sine of the angle the names tilt up by, all the same. 0 is flat. A sine, not an angle:
+    // the browser takes its arcsine, so the wasm carries no trigonometry.
+    pub sine: f64,
     // The height of the row, in px. 0 leaves it to the browser.
     pub height: f64,
 }
@@ -103,15 +104,16 @@ pub fn label_layout(columns: &[f64], rooms: &[f64], labels: &[f64], line: f64) -
     }
     let narrowest = shown().map(|(c, _)| *c).fold(f64::INFINITY, f64::min);
     // Neighbouring names are parallel, one column apart: `narrowest * sin(angle)` apart across.
-    let mut angle = (1.5 * line / narrowest).clamp(0.0, 1.0).asin();
+    let mut sine = (1.5 * line / narrowest).clamp(0.0, 1.0);
     // A name rises to the right, `label * cos(angle)` across.
     for (room, label) in rooms.iter().zip(labels).filter(|(_, l)| **l > 0.0) {
-        angle = angle.max(((room - MARGIN / 2.0) / label).clamp(0.0, 1.0).acos());
+        let cosine = ((room - MARGIN / 2.0) / label).clamp(0.0, 1.0);
+        sine = sine.max((1.0 - cosine * cosine).sqrt());
     }
     let tallest = labels.iter().copied().fold(0.0, f64::max);
-    let height = tallest * angle.sin() + line * angle.cos() + 4.0;
+    let height = tallest * sine + line * (1.0 - sine * sine).sqrt() + 4.0;
     Tilt {
-        angle: angle.to_degrees(),
+        sine,
         height: height.ceil(),
     }
 }
@@ -168,7 +170,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
 
 impl Tilt {
     fn class(&self) -> Option<&'static str> {
-        (self.angle > 0.0).then_some("tilted")
+        (self.sine > 0.0).then_some("tilted")
     }
 
     fn height(&self) -> Option<String> {
@@ -176,7 +178,7 @@ impl Tilt {
     }
 
     fn rotate(&self) -> Option<String> {
-        (self.angle > 0.0).then(|| format!("transform: rotate(-{}deg)", decimal(self.angle, 2)))
+        (self.sine > 0.0).then(|| format!("transform: rotate(asin(-{}))", decimal(self.sine, 5)))
     }
 }
 

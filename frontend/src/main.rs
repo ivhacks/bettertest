@@ -106,13 +106,11 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
     })
 }
 
-/// What kind of page `url` is: the first part of its path.
 fn kind(url: &str) -> &str {
     let path = url.trim_start_matches('/');
     path.split(['/', '?', '#']).next().unwrap_or_default()
 }
 
-/// The path and query in the address bar.
 fn here() -> String {
     let location = window().location();
     location.pathname().unwrap_or_default() + &location.search().unwrap_or_default()
@@ -132,12 +130,10 @@ fn boot() -> Option<Boot> {
     BOOT.with(|cell| cell.borrow().clone())
 }
 
-/// Who this browser is.
 fn me() -> Option<Me> {
     boot().map(|boot| boot.me)
 }
 
-/// The first pipeline, which `/` shows.
 fn first() -> Option<String> {
     boot()?.first
 }
@@ -257,7 +253,6 @@ impl Component for App {
     fn view(&self, _ctx: &Context<Self>) -> Html {
         // A list of its own: among unkeyed siblings, Yew would match pages by place, not by key,
         // and make each new again whenever one is added.
-        // Whatever page shows, so moving between them never opens it again.
         let live = !document().hidden();
         let pages: Html = (self.pages.iter())
             .map(|url| {
@@ -450,8 +445,23 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
     live: impl Fn(Live<S>) -> C::Message + 'static,
     notice: fn(String) -> C::Message,
 ) -> Followed {
-    let (on_live, on_notice) = (link.callback(live), link.callback(notice));
-    let url = url.to_string();
+    let on_live = link.callback(live);
+    // The one part that depends on what the stream carries: the rest is built once for all.
+    let read = Callback::from(move |data: String| {
+        let live: Live<S> = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+        let snapshot = matches!(live, Live::Snapshot(_));
+        on_live.emit(live);
+        Ok(snapshot)
+    });
+    follow_data(url.to_string(), read, link.callback(notice))
+}
+
+/// `follow` for any stream: `on_data` reads each message, and says whether it was a snapshot.
+fn follow_data(
+    url: String,
+    on_data: Callback<String, Result<bool, String>>,
+    on_notice: Callback<String>,
+) -> Followed {
     let read = async move {
         let mut heard = monotonic();
         loop {
@@ -477,15 +487,13 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
                         if event == "ping" {
                             continue;
                         }
-                        let data = message.data().as_string().unwrap_or_default();
-                        match serde_json::from_str(&data) {
+                        match on_data.emit(message.data().as_string().unwrap_or_default()) {
                             // Painted before the next part, and the pages kept behind it.
-                            Ok(live @ Live::Snapshot(_)) => {
-                                on_live.emit(live);
+                            Ok(true) => {
                                 painted().await;
                                 to_app(AppMsg::Warm);
                             }
-                            Ok(live) => on_live.emit(live),
+                            Ok(false) => {}
                             Err(e) => on_notice
                                 .emit(format!("could not read a message from the boss: {e}")),
                         }
@@ -510,7 +518,6 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
     Followed(stop)
 }
 
-/// Milliseconds on the browser's monotonic clock.
 fn monotonic() -> f64 {
     window().performance().map_or(0.0, |p| p.now())
 }

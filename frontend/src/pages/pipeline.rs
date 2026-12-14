@@ -187,7 +187,7 @@ impl Component for PipelinePage {
         let layout = measure_grid(&main, pipeline);
         // Only a real change renders again, so this settles after one round.
         let moved = |a: view::Tilt, b: view::Tilt| {
-            (a.angle - b.angle).abs() > 0.5 || (a.height - b.height).abs() > 1.0
+            (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
         };
         let moved = self.layouts.get(name).is_none_or(|old| {
             moved(layout.stages, old.stages)
