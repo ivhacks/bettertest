@@ -88,7 +88,8 @@ a {
     flex-direction: column;
 }
 
-.page[hidden] {
+.page[hidden],
+.grid[hidden] {
     display: none;
 }
 
@@ -309,10 +310,13 @@ main {
 /* Run grid: one row per run, one column per task, grouped under its stage. A CSS grid whose tracks
    the view sizes by stage; the rows, and the cells a screen reader finds each link in, step aside
    so every link is a grid item: showing the grid styles and lays out every element in it again.
-   Square corners, labels narrowed to width 62 rather than shrunk. */
+   A run's row is as tall as its cells, set rather than measured from each. Square corners, labels
+   narrowed to width 62 rather than shrunk. */
 
 .grid {
     display: grid;
+    grid-template-rows: auto auto;
+    grid-auto-rows: 22px;
     row-gap: 3px;
     color: var(--muted);
     font: 500 20px/1.2 var(--font);
@@ -407,7 +411,6 @@ span[role="cell"] {
    cell stays still. */
 .cell {
     --fill: var(--surface);
-    height: 22px;
     background: var(--fill) content-box;
 }
 
@@ -905,6 +908,7 @@ select {
        anywhere in it, gap too. A column narrower than a finger can give no more: wider would land
        taps on the neighbour, and the grid never scrolls sideways. */
     .grid {
+        grid-auto-rows: auto;
         row-gap: 0;
     }
 

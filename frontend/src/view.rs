@@ -122,7 +122,7 @@ pub fn label_layout(columns: &[f64], rooms: &[f64], labels: &[f64], line: f64) -
 /// stage as wide as the square root of its tasks: more tasks make a stage wider, but each of them
 /// narrower, so each of a stage of 2 gets 71% of a single task's width, not 50%. Stages sit
 /// further apart than tasks. `rows` are rows whose cells `run_row` makes.
-pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
+pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html, hidden: bool) -> Html {
     // The run ids' own width: a running run is cancelled from its results or a task's page.
     let mut columns = String::from("max-content");
     for stage in &pipeline.stages {
@@ -132,7 +132,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
-        <div class="grid" role="table" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
+        <div class="grid" role="table" {hidden} style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
             <style>
                 { dense_rule(pipeline, layout) }
                 // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px

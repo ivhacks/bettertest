@@ -84,8 +84,6 @@ impl Component for PipelinePage {
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old: &Self::Properties) -> bool {
-        // Hidden, nothing could be measured: the window may have changed size meanwhile.
-        self.measure |= ctx.props().shown != old.shown;
         if ctx.props().live != old.live {
             self.all = follow_all(ctx);
         }
@@ -99,7 +97,8 @@ impl Component for PipelinePage {
             draw_views(ctx, self.run.as_deref());
             return true;
         }
-        ctx.props().shown != old.shown
+        // Drawn while hidden, the page only renders again for a measuring it put off meanwhile.
+        ctx.props().shown != old.shown && self.measure
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
@@ -174,25 +173,32 @@ impl Component for PipelinePage {
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
         let Some(name) = &self.shown else { return };
         // Hidden, everything measures 0 wide. A grid never measured is shown for the measuring
-        // alone, in a turn the browser paints none of, so its rows go in while it is hidden and
-        // its first switch costs what the next does; one measured waits to be shown.
-        let hidden = !ctx.props().shown;
-        if self.run.is_some()
-            || hidden && self.layouts.contains_key(name)
-            || !std::mem::take(&mut self.measure)
-        {
+        // alone, in a turn the browser paints none of, so its rows go in while it is hidden, on a
+        // page left or behind a run's results, and its first switch costs what the next does; one
+        // measured waits to be shown.
+        let hidden = !ctx.props().shown || self.run.is_some();
+        if hidden && self.layouts.contains_key(name) || !std::mem::take(&mut self.measure) {
             return;
         }
-        let (Some(main), Some(Ok(pipeline))) = (
-            self.main.cast::<Element>(),
+        let grid = self.main.cast::<Element>();
+        let (Some(grid), Some(Ok(pipeline))) = (
+            grid.and_then(|main| main.query_selector(".grid").ok()?),
             self.pipelines.get(name).map(|shown| &shown.pipeline),
         ) else {
             return;
         };
-        let page = main.parent_element().filter(|_| hidden);
-        let toggle = || page.as_ref().map(|page| page.toggle_attribute("hidden"));
+        let hiding: Vec<_> = [grid.closest(".page").ok().flatten(), Some(grid.clone())]
+            .into_iter()
+            .flatten()
+            .filter(|e| e.has_attribute("hidden"))
+            .collect();
+        let toggle = || {
+            for e in &hiding {
+                let _ = e.toggle_attribute("hidden");
+            }
+        };
         toggle();
-        let layout = measure_grid(&main, pipeline);
+        let layout = measure_grid(&grid, pipeline);
         toggle();
         // Only a real change renders again, so this settles after one round.
         let moved = |a: view::Tilt, b: view::Tilt| {
@@ -219,45 +225,48 @@ impl Component for PipelinePage {
         let shown = self.shown.as_ref().and_then(|n| self.pipelines.get(n));
         let tabs = shown.map(|snapshot| view::tabs(&snapshot.pipelines, &snapshot.name));
         let mut crumbs = html! {};
-        let body = match (shown, &self.run) {
-            (None, _) => view::loading(),
-            (Some(snapshot), Some(id)) => {
-                match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
-                    Some(run) => {
-                        crumbs = view::run_crumb(run);
-                        actions = view::commit(run);
-                        let figure = |figure: &serde_json::Value| {
-                            html! { <Figure figure={figure.to_string()} /> }
-                        };
-                        view::results(run, &self.cancel, view::views(&self.views, figure))
-                    }
-                    None => view::notice(&Some(format!(
-                        "run {id} is not one of the {RECENT_RUNS} newest"
-                    ))),
+        // The grid stays behind a run's results, drawn, so going back to it only shows it.
+        let results = shown.zip(self.run.as_ref()).map(|(snapshot, id)| {
+            match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
+                Some(run) => {
+                    crumbs = view::run_crumb(run);
+                    actions = view::commit(run);
+                    let figure = |figure: &serde_json::Value| {
+                        html! { <Figure figure={figure.to_string()} /> }
+                    };
+                    view::results(run, &self.cancel, view::views(&self.views, figure))
                 }
+                None => view::notice(&Some(format!(
+                    "run {id} is not one of the {RECENT_RUNS} newest"
+                ))),
             }
-            (Some(snapshot), None) => match &snapshot.pipeline {
-                Ok(pipeline) => {
-                    let layout = self.layouts.get(&snapshot.name);
-                    let measured = layout.map(|_| &snapshot.runs);
-                    let rows = measured.into_iter().flatten().map(|run| {
-                        html! {
-                            <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} />
-                        }
-                    });
-                    view::grid(
-                        pipeline,
-                        layout.unwrap_or(&view::GridLayout::default()),
-                        html! { { for rows } },
-                    )
-                }
-                Err(e) => view::notice(&Some(format!("the pipedef does not parse:\n{e}"))),
-            },
+        });
+        let body = match shown.map(|snapshot| (snapshot, &snapshot.pipeline)) {
+            None => view::loading(),
+            Some((snapshot, Ok(pipeline))) => {
+                let layout = self.layouts.get(&snapshot.name);
+                let measured = layout.map(|_| &snapshot.runs);
+                let rows = measured.into_iter().flatten().map(|run| {
+                    html! {
+                        <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} />
+                    }
+                });
+                view::grid(
+                    pipeline,
+                    layout.unwrap_or(&view::GridLayout::default()),
+                    html! { { for rows } },
+                    results.is_some(),
+                )
+            }
+            Some((_, Err(e))) if results.is_none() => {
+                view::notice(&Some(format!("the pipedef does not parse:\n{e}")))
+            }
+            Some(_) => html! {},
         };
         html! {
             <>
                 { top(crumbs, actions, &self.notice) }
-                <main ref={self.main.clone()}>{ body }</main>
+                <main ref={self.main.clone()}>{ body }{ results.unwrap_or_default() }</main>
                 { for tabs }
             </>
         }
@@ -299,7 +308,7 @@ impl PipelinePage {
 /// How long live events wait to be drawn, together: a second's worth is one layout of the grid.
 const REDRAW_MS: u32 = 1000;
 
-/// How the grid in `root` lays its names out. Rotation leaves offset sizes alone, so these are the
+/// How the grid `root` lays its names out. Rotation leaves offset sizes alone, so these are the
 /// flat sizes whatever the angle.
 fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     let sizes = |selector: &str, size: &dyn Fn(&HtmlElement) -> f64| -> Vec<f64> {
@@ -312,8 +321,7 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
             .collect()
     };
     // From `from` across each column to the grid's right edge, where a phone's lines of stages end.
-    let edge = (root.query_selector(".grid").ok().flatten())
-        .map_or(0.0, |g| g.get_bounding_client_rect().right());
+    let edge = root.get_bounding_client_rect().right();
     let rooms = |selector, from: f64| {
         sizes(selector, &|e| {
             let r = e.get_bounding_client_rect();
