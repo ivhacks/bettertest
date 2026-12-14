@@ -34,7 +34,7 @@ pub struct PipelinePage {
     run: Option<String>,
     _resize: EventListener,
     _fonts: EventListener,
-    // The tab's stream: the workers', and every pipeline's once the grid wants them.
+    // The tab's stream: the workers, and every pipeline.
     all: Option<crate::Followed>,
     // Set for a second after live events are drawn, while later ones wait (see Redraw).
     redraw: Option<Timeout>,
