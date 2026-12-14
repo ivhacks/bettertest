@@ -172,18 +172,32 @@ impl Component for PipelinePage {
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
-        // Hidden, everything measures 0 wide. It measures once shown again.
-        if !ctx.props().shown || self.run.is_some() || !std::mem::take(&mut self.measure) {
+        let Some(name) = &self.shown else { return };
+        // Hidden, everything measures 0 wide, so a grid measured before waits to be shown. One
+        // never measured is shown for the measuring alone, in a turn the browser paints none of:
+        // its rows then go in while it is hidden, and the first switch to it costs no more than
+        // the next (the 12/14 measurements: 26 ms against 14, ~60 from a task page).
+        let hidden = !ctx.props().shown;
+        if self.run.is_some()
+            || hidden && self.layouts.contains_key(name)
+            || !std::mem::take(&mut self.measure)
+        {
             return;
         }
-        let Some(name) = &self.shown else { return };
         let (Some(main), Some(Ok(pipeline))) = (
             self.main.cast::<Element>(),
             self.pipelines.get(name).map(|shown| &shown.pipeline),
         ) else {
             return;
         };
+        let page = main.parent_element().filter(|_| hidden);
+        let hide = |hide| {
+            page.as_ref()
+                .map(|page| page.toggle_attribute_with_force("hidden", hide))
+        };
+        hide(false);
         let layout = measure_grid(&main, pipeline);
+        hide(true);
         // Only a real change renders again, so this settles after one round.
         let moved = |a: view::Tilt, b: view::Tilt| {
             (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
