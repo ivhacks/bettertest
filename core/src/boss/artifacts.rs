@@ -196,9 +196,10 @@ pub(super) async fn file_response(
         ErrorKind::NotFound => not_found(format!("artifact {name}")),
         _ => internal(e),
     })?;
-    let kind = match name.ends_with(".html") {
-        true => "text/html; charset=utf-8",
-        false => "application/octet-stream",
+    let kind = if name.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else {
+        "application/octet-stream"
     };
     let headers = [
         (header::CONTENT_TYPE, kind),

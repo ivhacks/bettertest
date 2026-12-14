@@ -33,8 +33,7 @@ fn main() {
     fade_released_buttons();
     let boot = document()
         .get_element_by_id("boot")
-        .and_then(|e| e.text_content());
-    let boot = boot.and_then(|json| serde_json::from_str(&json).ok());
+        .and_then(|e| serde_json::from_str(&e.text_content()?).ok());
     BOOT.with(|cell| *cell.borrow_mut() = boot);
     // The document already painted this route's frame. Once a press on it is over (`pressed`),
     // mark the app up, then drop the frame and draw in the same turn, so the header is not blank

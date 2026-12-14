@@ -529,31 +529,37 @@ def test_a_run_s_results_then_its_grid(browser, base, device):
 
 
 # Elements the grid's page gains or loses from now on (`window.__grid`).
+# Elements of the grid added or taken away from now on: a node that is the grid or a cell, or
+# holds one.
 GRID_CHANGES = """() => {
     const seen = (window.__grid = { changed: 0 });
+    const grid = (n) => n.nodeType === 1 && (n.matches(".grid, .cell") || n.querySelector(".cell"));
     new MutationObserver((records) => {
         for (const r of records) {
-            seen.changed += [...r.addedNodes, ...r.removedNodes].filter((n) => n.nodeType === 1).length;
+            seen.changed += [...r.addedNodes, ...r.removedNodes].filter(grid).length;
         }
     }).observe(document.querySelector(".grid").closest(".page"), { childList: true, subtree: true });
 }"""
 
 
 def test_the_grid_is_drawn_before_it_first_shows(browser, base, device):
-    """Opened cold on another page, the tab draws the grid behind it, rows and all, while it is
-    hidden, so the first switch to it only shows it, as every later one does. Drawn at the switch,
-    the rows made the first switch twice as slow as the next (26 ms against 14 on the 12/14
-    measurements, ~60 under a trace from a task page)."""
+    """Opened cold on another page, or on a run's results, the tab draws the grid behind it, rows
+    and all, while it is hidden, so the first switch to it only shows it, as every later one does.
+    Drawn at the switch, the rows made the first switch twice as slow as the next (26 ms against
+    14 on the 12/14 measurements, ~60 under a trace from a task page; 23 against 10 from a run's
+    results)."""
     from playwright.sync_api import TimeoutError as Timeout
 
     failures = []
-    for start in [f"/task/{shell.TASK}", "/workers", "/settings", "/users"]:
+    starts = [f"/task/{shell.TASK}", "/workers", "/settings", "/users", f"/pipeline/app?run={shell.RUN}"]
+    for start in starts:
         context = browser.new_context(**device)
         page = context.new_page()
         try:
             page.goto(base + start)
             try:
-                page.wait_for_selector(".page[hidden] .grid a.cell", state="attached", timeout=10_000)
+                hidden = ":is(.page[hidden], .grid[hidden]) a.cell"
+                page.wait_for_selector(hidden, state="attached", timeout=10_000)
             except Timeout:
                 failures.append(f"from {start}: the grid behind it has no rows")
                 continue

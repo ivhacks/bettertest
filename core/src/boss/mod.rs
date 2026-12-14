@@ -609,7 +609,7 @@ async fn page(
     };
     let html = with_boot(&index.data, &boot).into_bytes();
     let gzip = accepts(&headers, "gzip").then(|| {
-        let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+        let mut enc = GzEncoder::new(vec![], Compression::best());
         enc.write_all(&html).ok()?;
         enc.finish().ok()
     });
@@ -664,9 +664,10 @@ fn embedded<Files: rust_embed::RustEmbed>(headers: &HeaderMap, path: &str) -> Re
         .find_map(|(name, extension)| Some((name, Files::get(&format!("{path}.{extension}"))?)));
     // Everything has a content hash or, under assets/, a version in its name. index.html names the
     // hashed shell: the pages serve it, but it may be asked for.
-    let cache = match path == "index.html" {
-        true => "no-cache",
-        false => "public, max-age=31536000, immutable",
+    let cache = if path == "index.html" {
+        "no-cache"
+    } else {
+        "public, max-age=31536000, immutable"
     };
     let headers = [
         (header::CONTENT_TYPE, file.metadata.mimetype()),

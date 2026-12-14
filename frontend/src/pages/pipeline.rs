@@ -25,9 +25,9 @@ pub struct PipelinePage {
     notice: Option<String>,
     // The views of the run whose results show, once the boss has drawn them.
     views: Vec<view::View>,
-    // A live event moves no column, so only a render after anything else measures again.
+    // A new size, font, pipeline or pipedef may move a column; nothing else does.
     measure: bool,
-    main: NodeRef,
+    grid: NodeRef,
     // Made once: a new callback would differ from the old one, and render every row again.
     cancel: Callback<String>,
     // The run whose results show instead of the grid.
@@ -72,7 +72,7 @@ impl Component for PipelinePage {
             notice: None,
             views: vec![],
             measure: true,
-            main: NodeRef::default(),
+            grid: NodeRef::default(),
             cancel: cancel_run(link.callback(PipelineMsg::Notice)),
             run: ctx.props().run.clone(),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
@@ -84,8 +84,6 @@ impl Component for PipelinePage {
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old: &Self::Properties) -> bool {
-        // Hidden, nothing could be measured: the window may have changed size meanwhile.
-        self.measure |= ctx.props().shown != old.shown;
         if ctx.props().live != old.live {
             self.all = follow_all(ctx);
         }
@@ -99,7 +97,8 @@ impl Component for PipelinePage {
             draw_views(ctx, self.run.as_deref());
             return true;
         }
-        ctx.props().shown != old.shown
+        // Drawn and measured while hidden, the page shows as it is.
+        false
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
@@ -159,6 +158,7 @@ impl Component for PipelinePage {
                 // The others were measured at the old size: each is measured again before it shows.
                 self.layouts
                     .retain(|name, _| Some(name) == self.shown.as_ref());
+                self.measure = true;
             }
             PipelineMsg::StartRun => {
                 let request = Request::post(&format!("/api/start-run/{}", ctx.props().id)).build();
@@ -167,33 +167,32 @@ impl Component for PipelinePage {
                 return false;
             }
         }
-        self.measure = true;
         true
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
         let Some(name) = &self.shown else { return };
-        // Hidden, everything measures 0 wide. A grid never measured is shown for the measuring
-        // alone, in a turn the browser paints none of, so its rows go in while it is hidden and
-        // its first switch costs what the next does; one measured waits to be shown.
-        let hidden = !ctx.props().shown;
-        if self.run.is_some()
-            || hidden && self.layouts.contains_key(name)
-            || !std::mem::take(&mut self.measure)
-        {
+        if !std::mem::take(&mut self.measure) {
             return;
         }
-        let (Some(main), Some(Ok(pipeline))) = (
-            self.main.cast::<Element>(),
+        let (Some(grid), Some(Ok(pipeline))) = (
+            self.grid.cast::<Element>(),
             self.pipelines.get(name).map(|shown| &shown.pipeline),
         ) else {
             return;
         };
-        let page = main.parent_element().filter(|_| hidden);
-        let toggle = || page.as_ref().map(|page| page.toggle_attribute("hidden"));
-        toggle();
-        let layout = measure_grid(&main, pipeline);
-        toggle();
+        // Hidden, everything measures 0 wide. A grid on a page left, or behind a run's results, is
+        // shown for the measuring alone, in a turn the browser paints none of, so its rows go in
+        // while it is hidden, and showing it costs only what showing it again would.
+        let hidden = || grid.closest("[hidden]").ok().flatten();
+        let mut unhidden = vec![];
+        while let Some(e) = hidden().filter(|e| e.toggle_attribute("hidden").is_ok()) {
+            unhidden.push(e);
+        }
+        let layout = measure_grid(&grid, pipeline);
+        for e in unhidden {
+            let _ = e.toggle_attribute("hidden");
+        }
         // Only a real change renders again, so this settles after one round.
         let moved = |a: view::Tilt, b: view::Tilt| {
             (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
@@ -219,24 +218,25 @@ impl Component for PipelinePage {
         let shown = self.shown.as_ref().and_then(|n| self.pipelines.get(n));
         let tabs = shown.map(|snapshot| view::tabs(&snapshot.pipelines, &snapshot.name));
         let mut crumbs = html! {};
-        let body = match (shown, &self.run) {
-            (None, _) => view::loading(),
-            (Some(snapshot), Some(id)) => {
-                match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
-                    Some(run) => {
-                        crumbs = view::run_crumb(run);
-                        actions = view::commit(run);
-                        let figure = |figure: &serde_json::Value| {
-                            html! { <Figure figure={figure.to_string()} /> }
-                        };
-                        view::results(run, &self.cancel, view::views(&self.views, figure))
-                    }
-                    None => view::notice(&Some(format!(
-                        "run {id} is not one of the {RECENT_RUNS} newest"
-                    ))),
+        // The grid stays behind a run's results, drawn, so going back to it only shows it.
+        let results = shown.zip(self.run.as_ref()).map(|(snapshot, id)| {
+            match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
+                Some(run) => {
+                    crumbs = view::run_crumb(run);
+                    actions = view::commit(run);
+                    let figure = |figure: &serde_json::Value| {
+                        html! { <Figure figure={figure.to_string()} /> }
+                    };
+                    view::results(run, &self.cancel, view::views(&self.views, figure))
                 }
+                None => view::notice(&Some(format!(
+                    "run {id} is not one of the {RECENT_RUNS} newest"
+                ))),
             }
-            (Some(snapshot), None) => match &snapshot.pipeline {
+        });
+        let body = match shown {
+            None => view::loading(),
+            Some(snapshot) => match &snapshot.pipeline {
                 Ok(pipeline) => {
                     let layout = self.layouts.get(&snapshot.name);
                     let measured = layout.map(|_| &snapshot.runs);
@@ -249,6 +249,8 @@ impl Component for PipelinePage {
                         pipeline,
                         layout.unwrap_or(&view::GridLayout::default()),
                         html! { { for rows } },
+                        results.is_some(),
+                        &self.grid,
                     )
                 }
                 Err(e) => view::notice(&Some(format!("the pipedef does not parse:\n{e}"))),
@@ -257,7 +259,7 @@ impl Component for PipelinePage {
         html! {
             <>
                 { top(crumbs, actions, &self.notice) }
-                <main ref={self.main.clone()}>{ body }</main>
+                <main>{ body }{ results.unwrap_or_default() }</main>
                 { for tabs }
             </>
         }
@@ -270,9 +272,9 @@ impl PipelinePage {
         let name = snapshot.name.clone();
         let old = self.pipelines.get(&name);
         // Another pipedef lays out another way. The one on screen is measured again as it renders.
-        if old.is_some_and(|old| old.pipeline != snapshot.pipeline)
-            && self.shown.as_ref() != Some(&name)
-        {
+        let other = old.is_some_and(|old| old.pipeline != snapshot.pipeline);
+        self.measure |= other;
+        if other && self.shown.as_ref() != Some(&name) {
             self.layouts.remove(&name);
         }
         // Unchanged, the rows on screen stay as they are rather than render again.
@@ -299,7 +301,7 @@ impl PipelinePage {
 /// How long live events wait to be drawn, together: a second's worth is one layout of the grid.
 const REDRAW_MS: u32 = 1000;
 
-/// How the grid in `root` lays its names out. Rotation leaves offset sizes alone, so these are the
+/// How the grid `root` lays its names out. Rotation leaves offset sizes alone, so these are the
 /// flat sizes whatever the angle.
 fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     let sizes = |selector: &str, size: &dyn Fn(&HtmlElement) -> f64| -> Vec<f64> {
@@ -312,8 +314,7 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
             .collect()
     };
     // From `from` across each column to the grid's right edge, where a phone's lines of stages end.
-    let edge = (root.query_selector(".grid").ok().flatten())
-        .map_or(0.0, |g| g.get_bounding_client_rect().right());
+    let edge = root.get_bounding_client_rect().right();
     let rooms = |selector, from: f64| {
         sizes(selector, &|e| {
             let r = e.get_bounding_client_rect();

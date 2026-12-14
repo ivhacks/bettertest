@@ -323,21 +323,27 @@ def live_changes_show_at_once_then_wait_a_second(browser, base):
         page.close()
 
 
-# Sets window.__btLoaded once the stream of every pipeline has handed the page each one's snapshot.
-# The app's own listener runs in the same dispatch, and its work in microtasks after it: this
-# timeout comes later still.
+# Sets window.__btLoaded once the stream of every pipeline has handed the page each one's snapshot,
+# and the app has read them all. The app reads a snapshot part only once the one before it painted
+# (a frame, then a turn: `painted` in main.rs), so that is a frame and a turn for each part that came
+# so far, and one more. A timeout after the last part's message alone came before the app read it,
+# now and then, and the switch to it found it not loaded.
 LOADED = """(() => {
     const Original = window.EventSource;
     window.EventSource = class extends Original {
         constructor(url, options) {
             super(url, options);
             if (new URL(url, location).pathname === '/api/events') {
+                let parts = 0;
                 let snapshots = 0;
+                const painted = (n) => requestAnimationFrame(() => setTimeout(() => {
+                    if (n > 0) painted(n - 1); else window.__btLoaded = true;
+                }));
                 this.addEventListener('message', (e) => {
-                    const snapshot = JSON.parse(e.data).Snapshot?.Pipeline;
-                    if (snapshot && ++snapshots === snapshot.pipelines.length) {
-                        setTimeout(() => { window.__btLoaded = true; });
-                    }
+                    const message = JSON.parse(e.data);
+                    parts += 'Snapshot' in message;
+                    const snapshot = message.Snapshot?.Pipeline;
+                    if (snapshot && ++snapshots === snapshot.pipelines.length) painted(parts);
                 });
             }
         }

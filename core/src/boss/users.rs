@@ -131,9 +131,10 @@ pub(super) async fn guard(
         return next.run(request).await;
     }
     // 401 when logging in could help, 403 when the user is logged in and still may not.
-    let status = match me.logged_in {
-        false => StatusCode::UNAUTHORIZED,
-        true => StatusCode::FORBIDDEN,
+    let status = if me.logged_in {
+        StatusCode::FORBIDDEN
+    } else {
+        StatusCode::UNAUTHORIZED
     };
     (status, me.refused(needed)).into_response()
 }

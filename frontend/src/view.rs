@@ -35,15 +35,10 @@ pub fn header(crumbs: Html, actions: Html, account: Html) -> Html {
 /// a button (`.icon` in style.css). A link to `href`, or with none, the button that opens the
 /// account menu.
 fn icon(name: &str, href: Option<&str>, shapes: Html) -> Html {
-    let drawing = html! {
-        <svg aria-hidden="true">
-            { shapes }
-        </svg>
-    };
     let tag = if href.is_some() { "a" } else { "button" };
     let popover = href.is_none().then_some("account");
     html! {
-        <@{tag} class="icon" href={href.map(str::to_string)} popovertarget={popover} title={name.to_string()} aria-label={name.to_string()}>{ drawing }</@>
+        <@{tag} class="icon" href={href.map(str::to_string)} popovertarget={popover} title={name.to_string()} aria-label={name.to_string()}><svg aria-hidden="true">{ shapes }</svg></@>
     }
 }
 
@@ -122,7 +117,13 @@ pub fn label_layout(columns: &[f64], rooms: &[f64], labels: &[f64], line: f64) -
 /// stage as wide as the square root of its tasks: more tasks make a stage wider, but each of them
 /// narrower, so each of a stage of 2 gets 71% of a single task's width, not 50%. Stages sit
 /// further apart than tasks. `rows` are rows whose cells `run_row` makes.
-pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
+pub fn grid(
+    pipeline: &Pipeline,
+    layout: &GridLayout,
+    rows: Html,
+    hidden: bool,
+    node: &NodeRef,
+) -> Html {
     // The run ids' own width: a running run is cancelled from its results or a task's page.
     let mut columns = String::from("max-content");
     for stage in &pipeline.stages {
@@ -132,7 +133,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
-        <div class="grid" role="table" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
+        <div class="grid" ref={node} role="table" {hidden} style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
             <style>
                 { dense_rule(pipeline, layout) }
                 // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px
@@ -309,9 +310,10 @@ fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
         }
         column += tasks;
     }
-    match selectors.is_empty() {
-        true => String::new(),
-        false => format!("{}{{padding-left:0}}", selectors.join(",")),
+    if selectors.is_empty() {
+        String::new()
+    } else {
+        format!("{}{{padding-left:0}}", selectors.join(","))
     }
 }
 
@@ -367,7 +369,7 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
         (state, _) => state.as_str(),
     };
     let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
-    let mut tasks: Vec<(&str, &TaskRun)> = (run.stages.iter())
+    let mut tasks: Vec<_> = (run.stages.iter())
         .flat_map(|stage| stage.tasks.iter().map(|task| (stage.name.as_str(), task)))
         .collect();
     // Fails first, those that failed a test before those that errored, then the slowest first.
@@ -457,8 +459,8 @@ fn tally(part: u64, total: u64, noun: &str, verb: &str) -> Html {
 /// "1,031,284": a count, for people to read.
 fn count(n: u64) -> String {
     let digits = n.to_string();
-    let groups: Vec<&str> = (digits.as_bytes().rchunks(3).rev())
-        .filter_map(|group| std::str::from_utf8(group).ok())
+    let groups: Vec<_> = (digits.as_bytes().rchunks(3).rev())
+        .map(String::from_utf8_lossy)
         .collect();
     groups.join(",")
 }
@@ -566,9 +568,10 @@ pub fn settings(
 /// button that opens their `menu`.
 pub fn account(me: &Me) -> Html {
     let person = html! { <><circle cx="12" cy="8" r="3.5" /><path d="M5 20c1.3-3.3 3.7-5 7-5s5.7 1.7 7 5" /></> };
-    match me.logged_in {
-        true => icon(&format!("Account, {}", me.name), None, person),
-        false => icon("Log In", Some("/login"), person),
+    if me.logged_in {
+        icon(&format!("Account, {}", me.name), None, person)
+    } else {
+        icon("Log In", Some("/login"), person)
     }
 }
 

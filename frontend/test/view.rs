@@ -105,7 +105,9 @@ fn grid_matches_tasks_by_name() {
         to_html(&grid(
             &pipeline(),
             &GridLayout::default(),
-            html! { <div></div> }
+            html! { <div></div> },
+            false,
+            &NodeRef::default()
         )),
         concat!(
             r#"<div role="table" style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid"><style>"#,
@@ -145,7 +147,13 @@ fn tilted_names_and_dense_stages() {
         dense: vec![false, true],
     };
     assert_eq!(
-        to_html(&grid(&pipeline(), &layout, html! {})),
+        to_html(&grid(
+            &pipeline(),
+            &layout,
+            html! {},
+            false,
+            &NodeRef::default()
+        )),
         concat!(
             r#"<div role="table" style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid">"#,
             r#"<style>.grid :nth-child(n+4):nth-child(-n+4)>.cell{padding-left:0}"#,
