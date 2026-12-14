@@ -137,7 +137,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
                 { dense_rule(pipeline, layout) }
                 // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px
                 // and a pixel spare), a run is one cell. A pipeline yet to run keeps its stage names.
-                { format!("@container (width<{}px){{.grid:has(.whole) :is(thead,.cell){{display:none}}.grid .cell.whole{{display:block;grid-column:2/-1}}}}", 57 + 46 * pipeline.stages.len()) }
+                { format!("@container (width<{}px){{.grid:has(.whole) thead,.grid .cell{{display:none}}.grid .cell.whole{{display:block;grid-column:2/-1}}}}", 57 + 46 * pipeline.stages.len()) }
             </style>
             <thead>
                 <tr class={stages.class()}>

@@ -69,7 +69,9 @@ a {
     text-underline-offset: 3px;
 }
 
-:is(.icon, .tab, .grid a) {
+.icon,
+.tab,
+.grid a {
     text-decoration: none;
 }
 
@@ -110,7 +112,8 @@ header .home {
     background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 114.356 97.423'><linearGradient id='g' gradientUnits='userSpaceOnUse' x1='114.356' x2='0' y2='97.423'><stop stop-color='red'/><stop offset='1' stop-color='%23ffb700'/></linearGradient><path fill='url(%23g)' fill-rule='evenodd' d='M24.356 0L114.356 0L50.034 36.985L105.109 36.985L0 97.423Z M33.71 10L73.894 10L26.963 36.985Z M23.173 52.146L31.6 47.3L28.502 59.694L50.605 46.985L64.648 46.985L17.717 73.97Z'/></svg>") center / contain no-repeat;
 }
 
-header :is(.context, .actions) {
+header .context,
+header .actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -235,16 +238,17 @@ button:focus-visible,
     background: color-mix(in srgb, var(--text) 22%, transparent);
 }
 
-:is(button, .icon):active,
-:is(button, .icon):active::before,
+button:active,
+button:active::before,
+.icon:active,
+.icon:active::before,
 .cell a:active {
     background: #ffffff;
     color: #000000;
 }
 
-:is(button, .icon).released,
-:is(button, .icon).released::before,
-.cell a.released {
+.released,
+.released::before {
     animation: released var(--fade) ease-out;
 }
 
@@ -456,7 +460,9 @@ main {
     color: var(--muted);
 }
 
-header :is(.commit, .worker, .runtime) {
+header .commit,
+header .worker,
+header .runtime {
     color: var(--muted);
     font: 13px/1 var(--mono);
 }
@@ -545,13 +551,17 @@ input:focus {
 
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
    below, each row is a block of labelled values instead, so no text is cut off. */
-:is(.workers, .users, .results) {
+.workers,
+.users,
+.results {
     width: 100%;
     border-collapse: collapse;
     overflow-wrap: anywhere;
 }
 
-:is(.workers, .users, .results) th,
+.workers th,
+.users th,
+.results th,
 .view figcaption {
     padding: 4px 16px 4px 0;
     color: var(--muted);
@@ -560,7 +570,9 @@ input:focus {
     text-align: left;
 }
 
-:is(.workers, .users, .results) td {
+.workers td,
+.users td,
+.results td {
     padding: 6px 16px 6px 0;
     border-top: 1px solid var(--line);
     vertical-align: top;
