@@ -27,7 +27,7 @@ PROBLEMS = """() => {
     if (main.scrollWidth > main.clientWidth) {
         problems.push(`main scrolls sideways: ${main.scrollWidth}px in ${main.clientWidth}px`);
     }
-    for (const name of document.querySelectorAll('.grid th.stage span')) {
+    for (const name of document.querySelectorAll('.grid .stage span')) {
         if (name.scrollWidth > name.clientWidth) {
             problems.push(`stage ${name.textContent} is cut off`);
         }
@@ -72,7 +72,7 @@ def main() -> None:
         browser = playwright.chromium.launch()
         page = browser.new_page()
         settle(page, "/pipeline/long_names")
-        page.wait_for_selector("th.run.running", state="detached", timeout=120_000)
+        page.wait_for_selector(".run.running", state="detached", timeout=120_000)
         for width in WIDTHS:
             phone = browser.new_context(
                 viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
@@ -82,7 +82,7 @@ def main() -> None:
                 settle(page, path)
                 failures += [f"{width}px {path}: {p}" for p in page.evaluate(PROBLEMS)]
             settle(page, "/pipeline/long_names")
-            stages = page.locator(".grid th.stage span").count()
+            stages = page.locator(".grid .stage span").count()
             if stages != STAGES:
                 failures.append(
                     f"{width}px: {stages} stage names on long_names, not {STAGES}"

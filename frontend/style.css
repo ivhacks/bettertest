@@ -225,10 +225,10 @@ button.small {
 
 button:hover,
 button:focus-visible,
-.cell a:hover,
-.cell a:focus-visible {
+a.cell:hover,
+a.cell:focus-visible {
     outline: none;
-    background: color-mix(in srgb, var(--fill), #ffffff 22%);
+    background-color: color-mix(in srgb, var(--fill), #ffffff 22%);
 }
 
 /* Its outline is the text's color, so it shows on a white ground as well as on black. */
@@ -242,8 +242,8 @@ button:active,
 button:active::before,
 .icon:active,
 .icon:active::before,
-.cell a:active {
-    background: #ffffff;
+a.cell:active {
+    background-color: #ffffff;
     color: #000000;
 }
 
@@ -255,7 +255,7 @@ button:active::before,
 /* From the pressed look back to whatever the button looks like now, hovered or not. */
 @keyframes released {
     from {
-        background: #ffffff;
+        background-color: #ffffff;
         color: #000000;
     }
 }
@@ -299,27 +299,20 @@ main {
 }
 
 /* Run grid: one row per run, one column per task, grouped under its stage. A CSS grid whose tracks
-   the view sizes by stage; the table's rows and sections step aside so every cell is a grid item.
+   the view sizes by stage; the rows step aside so every cell is a grid item, and a cell is one
+   element, its link: showing the grid styles and lays out every element in it again.
    Square corners, labels narrowed to width 62 rather than shrunk. */
 
 .grid {
     display: grid;
     row-gap: 3px;
+    color: var(--muted);
     font: 500 20px/1.2 var(--font);
     font-stretch: 62%;
 }
 
-.grid thead,
-.grid tbody,
-.grid tr {
+.grid > div {
     display: contents;
-}
-
-.grid th,
-.grid td {
-    padding: 0;
-    font-weight: 500;
-    color: var(--muted);
 }
 
 /* Tasks sit 2px apart and stages 10px, or a tenth of a column if that is less, so no number of
@@ -371,7 +364,7 @@ main {
     text-align: center;
 }
 
-.grid th span {
+.head span {
     display: inline-block;
 }
 
@@ -401,19 +394,12 @@ main {
     white-space: nowrap;
 }
 
-/* A cell's color is its link's, which lights up and presses like a button. A skipped task has no
-   link, so its cell stays still. */
+/* A cell is a link that lights up and presses like a button. A skipped task has no link, so its
+   cell stays still. */
 .cell {
     --fill: var(--surface);
     height: 22px;
-    background: var(--surface);
-    background-clip: content-box;
-}
-
-.cell a {
-    display: block;
-    height: 100%;
-    background: var(--fill);
+    background: var(--fill) content-box;
 }
 
 .cell.pass {
@@ -427,6 +413,10 @@ main {
 .cell.running {
     --fill: var(--running);
     animation: pulse 1.2s ease-in-out infinite;
+}
+
+.cell.running.released {
+    animation: released var(--fade) ease-out, pulse 1.2s ease-in-out infinite;
 }
 
 .cell.skipped {
@@ -854,7 +844,8 @@ select {
         grid-area: auto / 1 / span var(--stages);
     }
 
-    .grid :is(thead tr + tr, .cell:not(.most)) {
+    .grid .head + .head,
+    .grid .cell:not(.most) {
         display: none;
     }
 
@@ -917,32 +908,23 @@ select {
     }
 
     .grid .cell {
-        position: relative;
         height: 32px;
         padding-block: 6px;
     }
 
-    .cell a {
-        margin-block: -6px;
-        border-block: 6px solid var(--background);
-    }
-
-    .cell a::after {
-        content: "";
-        position: absolute;
-        inset: 0;
-    }
-
-    /* A failure stands full height, at least 10px wide, and takes taps 44px across, over its
-       neighbours: its column may be a few pixels. */
-    .cell.fail a {
-        border-color: transparent;
+    /* A failure stands full height, at least 10px wide past its gap, and takes taps 44px across,
+       over its neighbours: its column may be a few pixels. */
+    .grid .cell.fail {
         position: relative;
         z-index: 1;
-        margin-inline: min(0px, 50% - 5px);
+        height: 44px;
+        padding-block: 0;
+        margin-inline: min(0px, 50% - 6px);
     }
 
-    .cell.fail a::after {
+    .cell.fail::after {
+        content: "";
+        position: absolute;
         inset: 0 min(0px, 50% - 22px);
     }
 }

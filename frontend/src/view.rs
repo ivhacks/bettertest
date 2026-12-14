@@ -132,38 +132,34 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
-        <table class="grid" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
+        <div class="grid" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
             <style>
                 { dense_rule(pipeline, layout) }
                 // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px
                 // and a pixel spare), a run is one cell. A pipeline yet to run keeps its stage names.
-                { format!("@container (width<{}px){{.grid:has(.whole) thead,.grid .cell{{display:none}}.grid .cell.whole{{display:block;grid-column:2/-1}}}}", 57 + 46 * pipeline.stages.len()) }
+                { format!("@container (width<{}px){{.grid:has(.whole) .head,.grid .cell{{display:none}}.grid .cell.whole{{display:block;grid-column:2/-1}}}}", 57 + 46 * pipeline.stages.len()) }
             </style>
-            <thead>
-                <tr class={stages.class()}>
-                    <th class="run"></th>
-                    { for pipeline.stages.iter().map(|stage| html! {
-                        <th class="stage" style={format!("--tasks: {}; {}", stage.tasks.len(), stages.height().unwrap_or_default())}>
-                            <span style={stages.rotate()}>{ &stage.name }</span>
-                        </th>
-                    }) }
-                </tr>
-                <tr class={tasks.class()}>
-                    <th style={tasks.height()}></th>
-                    { for pipeline.stages.iter().enumerate().flat_map(|(s, stage)| {
-                        stage.tasks.iter().enumerate().map(move |(t, task)| html! {
-                            // `first` opens a stage, after the wider gap between stages; `dense` packs its tasks.
-                            <th class={classes!("task", (t == 0).then_some("first"), (layout.dense.get(s) == Some(&true)).then_some("dense"))} style={tasks.height()}>
-                                <span style={tasks.rotate()}>{ &task.name }</span>
-                            </th>
-                        })
-                    }) }
-                </tr>
-            </thead>
-            <tbody>
-                { rows }
-            </tbody>
-        </table>
+            <div class={classes!("head", stages.class())}>
+                <div class="run"></div>
+                { for pipeline.stages.iter().map(|stage| html! {
+                    <div class="stage" style={format!("--tasks: {}; {}", stage.tasks.len(), stages.height().unwrap_or_default())}>
+                        <span style={stages.rotate()}>{ &stage.name }</span>
+                    </div>
+                }) }
+            </div>
+            <div class={classes!("head", tasks.class())}>
+                <div style={tasks.height()}></div>
+                { for pipeline.stages.iter().enumerate().flat_map(|(s, stage)| {
+                    stage.tasks.iter().enumerate().map(move |(t, task)| html! {
+                        // `first` opens a stage, after the wider gap between stages; `dense` packs its tasks.
+                        <div class={classes!("task", (t == 0).then_some("first"), (layout.dense.get(s) == Some(&true)).then_some("dense"))} style={tasks.height()}>
+                            <span style={tasks.rotate()}>{ &task.name }</span>
+                        </div>
+                    })
+                }) }
+            </div>
+            { rows }
+        </div>
     }
 }
 
@@ -194,7 +190,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         .collect();
     // Writing to a String cannot fail, so the results of write! are ignored.
     let mut row = String::new();
-    let _ = write!(row, r#"<th class="run {}""#, run.state.as_str());
+    let _ = write!(row, r#"<div class="run {}""#, run.state.as_str());
     if let Some(commit) = &run.commit {
         row.push_str(r#" title=""#);
         escape(&mut row, &commit.label());
@@ -202,7 +198,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     }
     let mut href = String::new();
     escape(&mut href, &run_href(run));
-    let _ = write!(row, r#"><a href="{href}">{}</a></th>"#, short_id(run.id));
+    let _ = write!(row, r#"><a href="{href}">{}</a></div>"#, short_id(run.id));
     let mut failed = vec![];
     use TaskState::*;
     for stage in &pipeline.stages {
@@ -221,7 +217,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
             let first = if t == 0 { " first" } else { "" };
             let most = pick.filter(|(p, _)| *p == t).map_or("", |_| " most");
             let Some(task_run) = get(task) else {
-                let _ = write!(row, r#"<td class="cell{first}{most}"></td>"#);
+                let _ = write!(row, r#"<span class="cell{first}{most}"></span>"#);
                 continue;
             };
             let state = task_run.state.as_str();
@@ -230,15 +226,17 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
             }
             let carried = task_run.carried_from.is_some();
             let carried_class = if carried { " carried" } else { "" };
+            // A skipped task never ran: it has no page worth opening.
+            let link = task_run.state != Skipped;
+            let tag = if link { "a" } else { "span" };
             let _ = write!(
                 row,
-                r#"<td class="cell {state}{carried_class}{first}{most}">"#
+                r#"<{tag} class="cell {state}{carried_class}{first}{most}""#
             );
-            // A skipped task never ran: it has no page worth opening.
-            if task_run.state != Skipped {
+            if link {
                 // The cell says whose it is: a dense stage hides its tasks' names. A running
                 // task's time would go stale in a tooltip, so only finished ones say.
-                let _ = write!(row, r#"<a href="/task/{}" title=""#, task_run.id);
+                let _ = write!(row, r#" href="/task/{}" title=""#, task_run.id);
                 escape(&mut row, &task.name);
                 let _ = write!(row, ": {state}");
                 if let (true, Some(ms)) = (task_run.state.is_over(), task_run.runtime(0)) {
@@ -247,9 +245,9 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
                 if carried {
                     row.push_str(", carried over");
                 }
-                row.push_str(r#"" draggable="false"></a>"#);
+                row.push_str(r#"" draggable="false""#);
             }
-            row.push_str("</td>");
+            let _ = write!(row, "></{tag}>");
         }
     }
     let worst = task_runs
@@ -259,13 +257,13 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         .map_or("", TaskState::as_str);
     let _ = write!(
         row,
-        r#"<td class="cell whole {worst}" hidden><a href="{href}" draggable="false"></a></td>"#
+        r#"<a class="cell whole {worst}" hidden href="{href}" draggable="false"></a>"#
     );
     // Under the cells, for where they cannot show their names (see style.css).
     if !failed.is_empty() {
-        row.push_str(r#"<td class="failed">"#);
+        row.push_str(r#"<div class="failed">"#);
         escape(&mut row, &failed.join(", "));
-        row.push_str("</td>");
+        row.push_str("</div>");
     }
     row
 }
@@ -295,7 +293,7 @@ fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
         let tasks = stage.tasks.len();
         if layout.dense.get(s) == Some(&true) && tasks > 1 {
             selectors.push(format!(
-                ".grid tbody td:nth-child(n+{}):nth-child(-n+{})",
+                ".grid .cell:nth-child(n+{}):nth-child(-n+{})",
                 column + 1,
                 column + tasks - 1
             ));

@@ -84,7 +84,7 @@ def shown(selector):
 
 
 def rows(pipeline):
-    runs = shown(f"tbody th.run a[href^='/pipeline/{pipeline}?']")
+    runs = shown(f".grid .run a[href^='/pipeline/{pipeline}?']")
     return f"{runs}.length >= {RUNS}"
 
 

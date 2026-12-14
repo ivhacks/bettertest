@@ -380,7 +380,7 @@ fn fade_released_buttons() {
     let down = pressed.clone();
     EventListener::new(&document, "pointerdown", move |event| {
         let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
-        let button = target.and_then(|e| e.closest("button, .icon, .cell a").ok().flatten());
+        let button = target.and_then(|e| e.closest("button, .icon, a.cell").ok().flatten());
         if let Some(button) = &button {
             let _ = button.class_list().remove_1("released");
         }

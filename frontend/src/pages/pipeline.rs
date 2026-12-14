@@ -324,10 +324,10 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
             edge - r.left() - r.width() * from
         })
     };
-    let columns = sizes(".grid th.task", &|e| e.get_bounding_client_rect().width());
-    let labels = sizes(".grid th.task span", &|e| e.offset_width().into());
+    let columns = sizes(".grid .task", &|e| e.get_bounding_client_rect().width());
+    let labels = sizes(".grid .task span", &|e| e.offset_width().into());
     // Stage names are as tall as task names, which a phone hides.
-    let line = sizes(".grid th span", &|e| e.offset_height().into());
+    let line = sizes(".grid .head span", &|e| e.offset_height().into());
     let line = line.into_iter().fold(0.0, f64::max);
     // A stage whose columns are narrower than a line cannot show its tasks' names, even
     // upright: its tasks run together and leave their names to the tooltips.
@@ -344,12 +344,12 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     view::GridLayout {
         // A stage's name rises from where the stage starts.
         stages: view::label_layout(
-            &sizes(".grid th.stage", &|e| e.get_bounding_client_rect().width()),
-            &rooms(".grid th.stage", 0.0),
-            &sizes(".grid th.stage span", &|e| e.offset_width().into()),
+            &sizes(".grid .stage", &|e| e.get_bounding_client_rect().width()),
+            &rooms(".grid .stage", 0.0),
+            &sizes(".grid .stage span", &|e| e.offset_width().into()),
             line,
         ),
-        tasks: view::label_layout(&columns, &rooms(".grid th.task", 0.5), &shown, line),
+        tasks: view::label_layout(&columns, &rooms(".grid .task", 0.5), &shown, line),
         dense,
     }
 }
@@ -437,7 +437,7 @@ impl Component for RunRow {
 
     /// Only a changed run renders: the row's cells are this run's now.
     fn view(&self, ctx: &Context<Self>) -> Html {
-        let Ok(row) = gloo::utils::document().create_element("tr") else {
+        let Ok(row) = gloo::utils::document().create_element("div") else {
             return html! {};
         };
         let props = ctx.props();
