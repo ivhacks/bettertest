@@ -133,13 +133,11 @@ pub(super) async fn guard(
         return next.run(request).await;
     }
     // 401 when logging in could help, 403 when the user is logged in and still may not.
-    let needs = needed.as_str();
-    if !me.logged_in {
-        return unauthorized(format!("log in to do this: it needs {needs} access")).into_response();
-    }
-    let (name, role) = (&me.name, me.role.as_str());
-    let why = format!("{name} has {role} access, and this needs {needs}");
-    (StatusCode::FORBIDDEN, why).into_response()
+    let status = match me.logged_in {
+        false => StatusCode::UNAUTHORIZED,
+        true => StatusCode::FORBIDDEN,
+    };
+    (status, me.refused(needed)).into_response()
 }
 
 /// The session cookie again, for 30 more days, when the request came with one of `user`'s.

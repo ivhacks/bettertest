@@ -419,6 +419,17 @@ pub struct Me {
     pub logged_in: bool,
 }
 
+impl Me {
+    /// Why this browser may not do what needs `needs`, as the boss answers it.
+    pub fn refused(&self, needs: Role) -> String {
+        let (name, role, needs) = (&self.name, self.role.as_str(), needs.as_str());
+        match self.logged_in {
+            false => format!("log in to do this: it needs {needs} access"),
+            true => format!("{name} has {role} access, and this needs {needs}"),
+        }
+    }
+}
+
 /// A row of the users page: a user and the ways it logs in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct User {

@@ -77,16 +77,8 @@ impl Component for UsersPage {
     // Users change rarely and mostly here: read as the tab opens and after each change. The boss
     // lists them for an admin alone, so anyone else hears why not as the boss would say it.
     fn create(ctx: &Context<Self>) -> Self {
-        let refused = crate::me()
-            .filter(|me| me.role < Role::Admin)
-            .map(|me| match me.logged_in {
-                false => "log in to do this: it needs admin access".into(),
-                true => format!(
-                    "{} has {} access, and this needs admin",
-                    me.name,
-                    me.role.as_str()
-                ),
-            });
+        let me = crate::me().filter(|me| me.role < Role::Admin);
+        let refused = me.map(|me| me.refused(Role::Admin));
         if refused.is_none() {
             ctx.link().send_message(UsersMsg::Load);
         }
