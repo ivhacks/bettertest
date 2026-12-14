@@ -1,3 +1,5 @@
+TODO: non-slop human rewrite of README
+
 <img src="brand/logo_assets/bettertest-gradient.svg" alt="" width="96">
 
 # bettertest
