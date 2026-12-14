@@ -117,7 +117,13 @@ pub fn label_layout(columns: &[f64], rooms: &[f64], labels: &[f64], line: f64) -
 /// stage as wide as the square root of its tasks: more tasks make a stage wider, but each of them
 /// narrower, so each of a stage of 2 gets 71% of a single task's width, not 50%. Stages sit
 /// further apart than tasks. `rows` are rows whose cells `run_row` makes.
-pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html, hidden: bool) -> Html {
+pub fn grid(
+    pipeline: &Pipeline,
+    layout: &GridLayout,
+    rows: Html,
+    hidden: bool,
+    node: &NodeRef,
+) -> Html {
     // The run ids' own width: a running run is cancelled from its results or a task's page.
     let mut columns = String::from("max-content");
     for stage in &pipeline.stages {
@@ -127,7 +133,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html, hidden: bool) 
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
-        <div class="grid" role="table" {hidden} style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
+        <div class="grid" ref={node} role="table" {hidden} style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
             <style>
                 { dense_rule(pipeline, layout) }
                 // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px
@@ -304,9 +310,10 @@ fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
         }
         column += tasks;
     }
-    match selectors.is_empty() {
-        true => String::new(),
-        false => format!("{}{{padding-left:0}}", selectors.join(",")),
+    if selectors.is_empty() {
+        String::new()
+    } else {
+        format!("{}{{padding-left:0}}", selectors.join(","))
     }
 }
 
@@ -561,9 +568,10 @@ pub fn settings(
 /// button that opens their `menu`.
 pub fn account(me: &Me) -> Html {
     let person = html! { <><circle cx="12" cy="8" r="3.5" /><path d="M5 20c1.3-3.3 3.7-5 7-5s5.7 1.7 7 5" /></> };
-    match me.logged_in {
-        true => icon(&format!("Account, {}", me.name), None, person),
-        false => icon("Log In", Some("/login"), person),
+    if me.logged_in {
+        icon(&format!("Account, {}", me.name), None, person)
+    } else {
+        icon("Log In", Some("/login"), person)
     }
 }
 

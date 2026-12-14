@@ -355,9 +355,10 @@ async fn end_run(boss: &Shared, run: &Run, why: String, link: Option<String>) {
             boss.set_task_state(run, task.id, TaskState::Skipped);
         }
     }
-    let (state, status, said) = match tasks().all(|t| t.state == TaskState::Pass) {
-        true => (RunState::Pass, "success", "passed"),
-        false => (RunState::Fail, "failure", "failed"),
+    let (state, status, said) = if tasks().all(|t| t.state == TaskState::Pass) {
+        (RunState::Pass, "success", "passed")
+    } else {
+        (RunState::Fail, "failure", "failed")
     };
     boss.set_run_state(run, state);
     boss.report(run, status, said, link.as_deref()).await;
@@ -440,9 +441,10 @@ pub(super) async fn cancel_run(
 ) -> Result<StatusCode, Failure> {
     let id = Uuid::parse_str(&run).map_err(|_| not_found(format!("run {run}")))?;
     let (me, _) = who(&boss, &headers, &peer)?;
-    let reason = match me.logged_in {
-        true => format!("cancelled by {}", me.name),
-        false => "cancelled".to_string(),
+    let reason = if me.logged_in {
+        format!("cancelled by {}", me.name)
+    } else {
+        "cancelled".to_string()
     };
     match lock(&boss.going).get_mut(&id) {
         Some(going) => {

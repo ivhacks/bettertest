@@ -25,10 +25,9 @@ pub struct PipelinePage {
     notice: Option<String>,
     // The views of the run whose results show, once the boss has drawn them.
     views: Vec<view::View>,
-    // Whether the grid on screen may lie another way than measured: a new size, font, pipeline or
-    // pipedef. Nothing else moves a column.
+    // A new size, font, pipeline or pipedef may move a column; nothing else does.
     measure: bool,
-    main: NodeRef,
+    grid: NodeRef,
     // Made once: a new callback would differ from the old one, and render every row again.
     cancel: Callback<String>,
     // The run whose results show instead of the grid.
@@ -73,7 +72,7 @@ impl Component for PipelinePage {
             notice: None,
             views: vec![],
             measure: true,
-            main: NodeRef::default(),
+            grid: NodeRef::default(),
             cancel: cancel_run(link.callback(PipelineMsg::Notice)),
             run: ctx.props().run.clone(),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
@@ -176,9 +175,8 @@ impl Component for PipelinePage {
         if !std::mem::take(&mut self.measure) {
             return;
         }
-        let grid = self.main.cast::<Element>();
         let (Some(grid), Some(Ok(pipeline))) = (
-            grid.and_then(|main| main.query_selector(".grid").ok()?),
+            self.grid.cast::<Element>(),
             self.pipelines.get(name).map(|shown| &shown.pipeline),
         ) else {
             return;
@@ -186,11 +184,9 @@ impl Component for PipelinePage {
         // Hidden, everything measures 0 wide. A grid on a page left, or behind a run's results, is
         // shown for the measuring alone, in a turn the browser paints none of, so its rows go in
         // while it is hidden, and showing it costs only what showing it again would.
+        let hidden = || grid.closest("[hidden]").ok().flatten();
         let mut unhidden = vec![];
-        while let Ok(Some(e)) = grid.closest("[hidden]") {
-            let Ok(_) = e.toggle_attribute("hidden") else {
-                break;
-            };
+        while let Some(e) = hidden().filter(|e| e.toggle_attribute("hidden").is_ok()) {
             unhidden.push(e);
         }
         let layout = measure_grid(&grid, pipeline);
@@ -254,6 +250,7 @@ impl Component for PipelinePage {
                         layout.unwrap_or(&view::GridLayout::default()),
                         html! { { for rows } },
                         results.is_some(),
+                        &self.grid,
                     )
                 }
                 Err(e) => view::notice(&Some(format!("the pipedef does not parse:\n{e}"))),
@@ -262,7 +259,7 @@ impl Component for PipelinePage {
         html! {
             <>
                 { top(crumbs, actions, &self.notice) }
-                <main ref={self.main.clone()}>{ body }{ results.unwrap_or_default() }</main>
+                <main>{ body }{ results.unwrap_or_default() }</main>
                 { for tabs }
             </>
         }
