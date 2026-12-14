@@ -5,7 +5,7 @@
 // ssh until it works.
 
 use crate::{
-    client, lock, tools,
+    client, lock, text, tools,
     workdir::{self, RemoveOnDrop, sibling},
     worker,
 };
@@ -315,11 +315,6 @@ fn ssh_options(vm: &Vm) -> String {
     )
 }
 
-/// An error as text, the form this module's errors take.
-fn text(e: impl ToString) -> String {
-    e.to_string()
-}
-
 fn console_tail(console: &Path) -> String {
     let excerpt = console_excerpt(&fs::read_to_string(console).unwrap_or_default());
     format!("\nlast lines of the vm console:\n{excerpt}")
@@ -443,8 +438,6 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     if !final_text.contains(EMULATED_KERNEL_ARGS) {
         return Err("grub.cfg is missing the emulated boot timeout".to_string());
     }
-    // It has to pass a read-only check: a directory entry aimed at a deleted inode still reads
-    // back the old bytes, so reading grub.cfg is not enough.
     tool("e2fsck", &["-fn", &spec])
         .map_err(|e| format!("rewritten vm image is not a consistent filesystem: {e}"))?;
     convert("raw", "qcow2", &raw.0, &rewritten.0)?;

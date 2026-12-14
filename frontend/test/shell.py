@@ -37,6 +37,7 @@ import tempfile
 import threading
 import time
 import traceback
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -184,8 +185,36 @@ def snapshot(body):
 
 
 def part(kind, body):
-    """A snapshot message of the tab's stream: the workers, or a pipeline."""
+    """A snapshot message of the tab's stream: the workers, or a pipeline, its runs as the boss
+    sends them."""
+    if kind == "Pipeline":
+        body = {**body, "runs": [wire(run) for run in body["runs"]]}
     return json.dumps({"Snapshot": {kind: body}}).encode()
+
+
+def wire(run):
+    """A run in a snapshot's short form (shared's compact): each task a list, its id the difference
+    from the one before it and each time the difference from the time before."""
+    last = at = 0
+
+    def time(t):
+        nonlocal at
+        if t is None:
+            return None
+        t, at = t - at, t
+        return t
+
+    stages = []
+    for stage in run["stages"]:
+        tasks = []
+        for t in stage["tasks"]:
+            n = uuid.UUID(t["id"]).int
+            step, last = (n - last) % (1 << 128), n
+            tests = t.get("tests") and [t["tests"]["total"], t["tests"]["failed"]]
+            started, ended = time(t.get("started")), time(t.get("ended"))
+            tasks.append([step, t["name"], t["state"], started, ended, t.get("carried_from"), tests])
+        stages.append([stage["name"], tasks])
+    return [run["id"], run["pipeline"], run["state"], run["commit"], stages]
 
 
 def log_table(x, name, lines):
@@ -256,7 +285,9 @@ TASKS = {
 WORKERS = part("Workers", {"now": 10_000, "workers": []})
 # The first pipeline, which `/` shows, as the document names it. None: the boss has none.
 FIRST = "app"
-# Who the document and /api/me say the browser is, and what /api/users lists. Other tests change
+# The web ui's build, as the document and every stream name it.
+BUILD = "0123456789abcdef"
+# Who the document says the browser is, and what /api/users lists. Other tests change
 # them.
 ME = b'{"name":"logged out","role":"admin","logged_in":false}'
 # As the boss lists them: logged out is always there.
@@ -305,14 +336,8 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(self.connection, ssl.SSLSocket):
             RESUMED.append(self.connection.session_reused)
         path = urlparse(self.path).path
-        if path == "/api/me":
-            self._json(ME)
-            return
         if path == "/api/pipelines":
             self._json(b'["app","docs"]')
-            return
-        if path == "/api/settings":
-            self._json(b'{"artifact_days":null,"log_days":null}')
             return
         if path == "/api/users":
             if USERS is None or json.loads(ME)["role"] != "admin":
@@ -328,9 +353,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/events":
             # The workers, the page's own pipeline, then every other, each a message, as the boss
-            # sends them. Without a first pipeline, the workers alone.
-            first = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("first")
-            pipelines = list(PIPELINES.values()) if first else []
+            # sends them.
+            first = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("first", [""])
+            pipelines = list(PIPELINES.values())
             pipelines.sort(key=lambda body: body != PIPELINES.get(first[0]))
             self._sse(WORKERS, *pipelines[:1], later=pipelines[1:])
             return
@@ -367,7 +392,9 @@ class Handler(BaseHTTPRequestHandler):
             # What the app starts from, as the boss writes it into every page.
             me = json.loads(ME)
             first = FIRST if me["role"] != "none" else None
-            boot = json.dumps({"me": me, "first": first, "https": None}).encode()
+            settings = {"artifact_days": None, "log_days": None} if me["role"] != "none" else None
+            boot = {"build": BUILD, "me": me, "first": first, "https": None, "settings": settings}
+            boot = json.dumps(boot).encode()
             script = b'<script id="boot" type="application/json">' + boot + b"</script><header"
             self._file("index.html", lambda html: html.replace(b"<header", script, 1))
             return
@@ -416,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             for body in now:
-                self.wfile.write(b"event: message\ndata: " + body + b"\n\n")
+                self.wfile.write(f"id: {BUILD}\nevent: message\ndata: ".encode() + body + b"\n\n")
             self.wfile.flush()
             # The rest have not arrived yet: the page must keep showing what it had, which a test
             # can only see if this wait is long enough to paint.
@@ -1247,8 +1274,8 @@ def test_a_tab_holds_one_stream_for_all_its_pages(browser, base):
     grid and the workers held two, so three such tabs left a fourth on "Loading…" for good. A tab
     holds one stream, for the workers and every pipeline. Four tabs that went from the grid to the
     workers and back, then a fifth opened on the workers, all load, with a connection to spare for
-    what the pages fetch. The fifth's stream carries the workers alone until the grid is pointed
-    at, then the pipelines too; going between the grid and the workers opens no stream again."""
+    what the pages fetch. The fifth's stream carries the workers and the pipelines from the start;
+    going between the grid and the workers opens no stream again."""
     context = browser.new_context()
     try:
         pages = [context.new_page() for _ in range(5)]
@@ -1278,7 +1305,7 @@ def test_a_tab_holds_one_stream_for_all_its_pages(browser, base):
             last.wait_for_selector(ready, timeout=10_000)
         last.wait_for_timeout(300)
         got = [url.replace(base, "") for url in streams]
-        assert got == ["/api/events", "/api/events?first=app"], f"the fifth tab followed {got}"
+        assert got == ["/api/events?first=app"], f"the fifth tab followed {got}"
     finally:
         context.close()
 
@@ -1357,8 +1384,66 @@ def test_a_stream_that_says_nothing_is_opened_again(browser, base):
         page.close()
 
 
+def test_a_page_loads_anew_once_its_boss_runs_another_build(browser, base):
+    """A tab left open across a deploy ran its old app against the new boss, whose messages it may
+    not read (the snapshot's runs changed shape on 12/13). Every live stream names the boss's
+    build: a page running another loads anew, once, and runs the new one."""
+    global BUILD
+    built = BUILD
+    page = browser.new_page()
+    documents = []
+    page.on("request", lambda r: r.resource_type == "document" and documents.append(r.url))
+    try:
+        page.goto(base + "/pipeline/app")
+        page.wait_for_selector(f"a[href='/task/{TASK}']", timeout=10_000)
+        # Its stream opened again (the boss restarted, or the tab came back into sight), same build.
+        hide_tab(page, True)
+        hide_tab(page, False)
+        page.wait_for_timeout(500)
+        assert documents == [base + "/pipeline/app"], documents
+        BUILD = "fedcba9876543210"
+        hide_tab(page, True)
+        hide_tab(page, False)
+        page.wait_for_selector(f"a[href='/task/{TASK}']", timeout=10_000)
+        page.wait_for_timeout(1000)
+        assert documents == [base + "/pipeline/app"] * 2, documents
+    finally:
+        BUILD = built
+        page.close()
+
+
+# What each file of frontend/assets holds: served as immutable under its name, a file that changes
+# has to change its name (.vN) too, or browsers keep the old one forever.
+ASSETS = {
+    "Archivo-OFL.txt": "108b4e57c9c796d3d38d0428ca7ee39de47ad93187302718d9b2d8864b9b716b",
+    "MartianMono-OFL.txt": "ddafd2c3f37ef1d83ef284ca63e159befd3820850c5e9eded14ca52eee92c256",
+    "archivo.v2.woff2": "8c25de094495aa2d39e81d7f62eac1c201d9c59606b5af30340f0444bd9c09a8",
+    "favicon-32.v1.png": "bffe4a5f84c86b4f2e2f41e16135725a2d9b6f893e39f392cbc374caa15b37a0",
+    "favicon.v1.svg": "961a9eb8a768ba1744eb39d6e353bd604d7f2eb2f6cfed55d830a0fdea7a5ae8",
+    "martian-mono.v2.woff2": "1af9fc24b76cb8805c50ab4b29d9673b588ae17ee01bd1580f59cfb31beb2393",
+    "plotly-LICENSE.txt": "8c45d9eaf50c2f72dd9c7ab9ef440788ba58a3538484b5c51c1f17d5128752e7",
+    "plotly.v1.min.js": "ef721d3ac14d278279c9fbccf09ae00e764d79a6ddffe56a7d59ad0eac1bbca8",
+}
+
+
+def test_an_asset_that_changes_changes_its_name(_browser, _base):
+    """A file of frontend/assets is cached forever under its name. Its content is pinned here, by
+    name: a change has to come with a new name, and a new line here."""
+    import hashlib
+
+    held = {
+        file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+        for file in sorted((DIST.parent / "assets").iterdir())
+    }
+    changed = sorted(name for name in held.keys() & ASSETS.keys() if held[name] != ASSETS[name])
+    assert not changed, f"changed without a new name (.vN): {changed}"
+    assert held.keys() == ASSETS.keys(), f"assets now: {held}"
+
+
 TESTS = [
     test_the_frame_tells_pages_from_unknown_paths,
+    test_a_page_loads_anew_once_its_boss_runs_another_build,
+    test_an_asset_that_changes_changes_its_name,
     test_tabs_out_of_sight_let_go_of_their_streams,
     test_a_stream_that_says_nothing_is_opened_again,
     test_a_tab_holds_one_stream_for_all_its_pages,

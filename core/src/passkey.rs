@@ -2,6 +2,7 @@
 // ceremonies with the OpenSSL compiled in). This file only fits it to the boss: which origin a
 // request came to, and how a user id becomes WebAuthn's user handle.
 
+use crate::text;
 use uuid::Uuid;
 use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 
@@ -12,7 +13,7 @@ pub const CEREMONY_MS: u64 = 5 * 60 * 1000;
 /// WebAuthn for `origin`, where the browser reached the boss. Passkeys are bound to its host name,
 /// so a passkey made at one name does not log in at another.
 pub fn webauthn(origin: &str) -> Result<Webauthn, String> {
-    let origin = Url::parse(origin).map_err(|e| e.to_string())?;
+    let origin = Url::parse(origin).map_err(text)?;
     let rp_id = origin.host_str().ok_or("no host name in the Host header")?;
     WebauthnBuilder::new(rp_id, &origin)
         .and_then(|builder| builder.rp_name("bettertest").build())

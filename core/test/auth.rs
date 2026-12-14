@@ -41,7 +41,6 @@ fn what_each_route_needs() {
     assert_eq!(needed("GET", "/artifact/debian.qcow2"), Some(Role::Read));
     assert_eq!(needed("POST", "/api/start-run/app"), Some(Role::Write));
     assert_eq!(needed("PUT", "/artifact/debian.qcow2"), Some(Role::Write));
-    assert_eq!(needed("GET", "/api/settings"), Some(Role::Read));
     assert_eq!(needed("PUT", "/api/settings"), Some(Role::Admin));
     assert_eq!(needed("GET", "/api/users"), Some(Role::Admin));
     assert_eq!(needed("POST", "/api/set-role"), Some(Role::Admin));
@@ -51,7 +50,6 @@ fn what_each_route_needs() {
 #[test]
 fn a_head_request_needs_what_its_get_needs() {
     for path in [
-        "/api/settings",
         "/api/pipelines",
         "/api/users",
         "/artifact/app.deb",
@@ -59,8 +57,7 @@ fn a_head_request_needs_what_its_get_needs() {
     ] {
         assert_eq!(needed("HEAD", path), needed("GET", path), "{path}");
     }
-    assert_eq!(needed("HEAD", "/api/settings"), Some(Role::Read));
-    // Anything else that changes the settings is an admin's.
+    // Anything that changes the settings is an admin's.
     assert_eq!(needed("POST", "/api/settings"), Some(Role::Admin));
 }
 

@@ -261,7 +261,106 @@ pub struct PipelineSnapshot {
     // The pipedef as it is right now. Err holds python's complaint when it does not parse.
     pub pipeline: Result<Arc<Pipeline>, String>,
     // Newest first. Shared, so a page can tell a run that did not change by its pointer alone.
+    #[serde(with = "compact")]
     pub runs: Vec<Arc<Run>>,
+}
+
+/// A snapshot's runs on the wire, a quarter of their JSON as the API and views have it: each task a
+/// list rather than an object, its id the difference from the one before it (a run's ids count up
+/// from one random id) and each of its times the difference from the time before it.
+mod compact {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    type Task<S> = (
+        u128,
+        S,
+        TaskState,
+        Option<i64>,
+        Option<i64>,
+        Option<Uuid>,
+        Option<(u64, u64)>,
+    );
+    type Wire<S> = (Uuid, S, RunState, Option<Commit>, Vec<(S, Vec<Task<S>>)>);
+
+    pub fn serialize<S: Serializer>(runs: &[Arc<Run>], to: S) -> Result<S::Ok, S::Error> {
+        let wire = runs.iter().map(|run| {
+            let (mut last, mut at) = (0, 0);
+            let mut time =
+                |t: Option<u64>| t.map(|t| t.wrapping_sub(std::mem::replace(&mut at, t)) as i64);
+            let stages = run.stages.iter().map(|stage| {
+                let tasks = stage.tasks.iter().map(|t| {
+                    let id =
+                        t.id.as_u128()
+                            .wrapping_sub(std::mem::replace(&mut last, t.id.as_u128()));
+                    let tests = t.tests.map(|tests| (tests.total, tests.failed));
+                    (
+                        id,
+                        t.name.as_str(),
+                        t.state,
+                        time(t.started),
+                        time(t.ended),
+                        t.carried_from,
+                        tests,
+                    )
+                });
+                (stage.name.as_str(), tasks.collect())
+            });
+            (
+                run.id,
+                run.pipeline.as_str(),
+                run.state,
+                run.commit.clone(),
+                stages.collect(),
+            )
+        });
+        to.collect_seq(wire.collect::<Vec<Wire<&str>>>())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Arc<Run>>, D::Error> {
+        let wire: Vec<Wire<String>> = Deserialize::deserialize(from)?;
+        let runs = wire
+            .into_iter()
+            .map(|(id, pipeline, state, commit, stages)| {
+                let (mut last, mut at) = (0u128, 0u64);
+                let mut time = |t: Option<i64>| {
+                    t.map(|t| {
+                        at = at.wrapping_add(t as u64);
+                        at
+                    })
+                };
+                let stages = stages.into_iter().map(|(name, tasks)| {
+                    let tasks = tasks.into_iter().map(
+                        |(id, name, state, started, ended, carried_from, tests)| {
+                            last = last.wrapping_add(id);
+                            let tests = tests.map(|(total, failed)| Tests { total, failed });
+                            let (started, ended) = (time(started), time(ended));
+                            TaskRun {
+                                id: Uuid::from_u128(last),
+                                name,
+                                state,
+                                started,
+                                ended,
+                                carried_from,
+                                tests,
+                            }
+                        },
+                    );
+                    StageRun {
+                        name,
+                        tasks: tasks.collect(),
+                    }
+                });
+                Arc::new(Run {
+                    id,
+                    pipeline,
+                    state,
+                    stages: stages.collect(),
+                    commit,
+                })
+            });
+        Ok(runs.collect())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -318,6 +417,17 @@ pub struct Me {
     // What it may do: its user's role, or the logged-out user's if that is more.
     pub role: Role,
     pub logged_in: bool,
+}
+
+impl Me {
+    /// Why this browser may not do what needs `needs`, as the boss answers it.
+    pub fn refused(&self, needs: Role) -> String {
+        let (name, role, needs) = (&self.name, self.role.as_str(), needs.as_str());
+        match self.logged_in {
+            false => format!("log in to do this: it needs {needs} access"),
+            true => format!("{name} has {role} access, and this needs {needs}"),
+        }
+    }
 }
 
 /// A row of the users page: a user and the ways it logs in.
@@ -433,9 +543,13 @@ pub enum Part {
 /// What the boss writes into every page, so the app starts without asking.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Boot {
+    // The web ui's build, which every live stream names too: a page running another (open across
+    // a deploy) loads anew.
+    pub build: String,
     pub me: Me,
     pub first: Option<String>,
     pub https: Option<Https>,
+    pub settings: Option<Settings>,
 }
 
 /// What a live SSE stream carries: first a snapshot of `S`, then events. The boss takes the

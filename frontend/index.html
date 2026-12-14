@@ -19,8 +19,8 @@
   <link data-trunk rel="copy-dir" href="assets" />
   <link rel="icon" href="/assets/favicon.v1.svg" type="image/svg+xml" />
   <link rel="icon" href="/assets/favicon-32.v1.png" type="image/png" sizes="32x32" />
-  <link rel="preload" href="/assets/archivo.v1.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="preload" href="/assets/martian-mono.v1.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/assets/archivo.v2.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/assets/martian-mono.v2.woff2" as="font" type="font/woff2" crossorigin />
   <link data-trunk rel="css" href="style.css" />
   <link data-trunk rel="rust" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-multivalue --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types --enable-sign-ext" />
   <!-- If the app never starts, say why on the page and to the boss, instead of leaving the frame. -->
@@ -92,7 +92,7 @@
       failed(`not started after 20 s; fetched: ${fetched.join(" ")}`);
     }, 20000);
     function failed(why) {
-      if (document.body.hasAttribute("data-started") || document.body.hasAttribute("data-failed")) return;
+      if (document.body.matches("[data-started],[data-failed]")) return;
       document.body.setAttribute("data-failed", "");
       document.body.textContent = `bettertest could not start: ${why}`;
       navigator.sendBeacon("/api/startup-error", why);
@@ -126,8 +126,8 @@
           tab.className = "tab current";
           tab.href = "/pipeline/" + encodeURIComponent(name);
           tab.textContent = name;
-          tabs.appendChild(tab);
-          document.body.insertBefore(tabs, document.currentScript);
+          tabs.append(tab);
+          document.currentScript.before(tabs);
         }
       } else {
         context.remove();

@@ -4,7 +4,7 @@
 // credentials: they get a commit's files from the boss as a tarball.
 
 use crate::{
-    client,
+    client, text,
     workdir::{self, RemoveOnDrop},
     worker::cache_key,
 };
@@ -45,7 +45,7 @@ impl Repo {
             ));
         }
         let dir = workdir::dir("repos")
-            .map_err(|e| e.to_string())?
+            .map_err(text)?
             .join(cache_key(public.as_str()));
         Ok(Repo {
             url,
@@ -96,7 +96,7 @@ impl Repo {
     /// Brings the mirror up to date with every branch, and its HEAD with the default branch.
     pub async fn fetch(&self) -> Result<(), String> {
         if !self.dir.join("HEAD").exists() {
-            workdir::shared_dir(&self.dir).map_err(|e| e.to_string())?;
+            workdir::shared_dir(&self.dir).map_err(text)?;
             // 0666 files and 0777 directories, so intern 2 can fetch into intern 1's mirror.
             self.git(&["init", "--quiet", "--bare", "--shared=0666", "."])
                 .await?;
@@ -220,7 +220,7 @@ fn status_call(
         host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
     });
     let (mut url, api, state, description) = if github {
-        let url = Url::parse("https://api.github.com/").map_err(|e| e.to_string())?;
+        let url = Url::parse("https://api.github.com/").map_err(text)?;
         // A cancelled run is `warning` on Forgejo and Gitea. GitHub would reject that state.
         let state = if state == "warning" { "failure" } else { state };
         (url, "", state, format!("{description:.140}"))

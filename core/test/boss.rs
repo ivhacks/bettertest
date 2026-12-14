@@ -668,7 +668,7 @@ async fn a_path_with_a_slash_after_it_is_the_page_without() {
         ("/pipeline/app/", "/pipeline/app"),
         ("/pipeline/app/?run=0123abcd", "/pipeline/app?run=0123abcd"),
         ("/task/0123abcd/", "/task/0123abcd"),
-        ("/api/me/", "/api/me"),
+        ("/api/pipelines/", "/api/pipelines"),
         // Never to another host: `//elsewhere` would be one.
         ("//elsewhere.example/", "/elsewhere.example"),
         ("/login//", "/login"),
@@ -749,6 +749,7 @@ async fn a_path_with_a_slash_after_it_never_redirects_off_the_boss() {
 fn the_document_says_what_the_app_starts_from() {
     let index = b"<!doctype html><title>bettertest</title><header>frame</header>";
     let boot = Boot {
+        build: "0123456789abcdef".into(),
         me: Me {
             name: "</script><b>iv".into(),
             role: Role::Admin,
@@ -756,12 +757,13 @@ fn the_document_says_what_the_app_starts_from() {
         },
         first: Some("app".into()),
         https: None,
+        settings: None,
     };
     assert_eq!(
         with_boot(index, &boot),
         "<!doctype html><title>bettertest</title><script id=\"boot\" type=\"application/json\">\
-         {\"me\":{\"name\":\"\\u003c/script>\\u003cb>iv\",\"role\":\"admin\",\"logged_in\":true},\
-         \"first\":\"app\",\"https\":null}</script><header>frame</header>"
+         {\"build\":\"0123456789abcdef\",\"me\":{\"name\":\"\\u003c/script>\\u003cb>iv\",\"role\":\"admin\",\"logged_in\":true},\
+         \"first\":\"app\",\"https\":null,\"settings\":null}</script><header>frame</header>"
     );
 }
 
@@ -777,7 +779,12 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File("app.py".into()));
     let service = router(boss.clone()).into_make_service_with_connect_info::<tls::Peer>();
     spawn(async move { axum::serve(tls::PlainListener(listener), service).await });
-    let boot = r#"<script id="boot" type="application/json">{"me":{"name":"logged out","role":"admin","logged_in":false},"first":"app","https":null}</script><header"#;
+    // The build: what index.html names, hashed. A page running another loads anew.
+    let build = build();
+    assert_eq!(build.len(), 16);
+    let boot = format!(
+        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"admin","logged_in":false}},"first":"app","https":null,"settings":{{"artifact_days":null,"log_days":null}}}}</script><header"#
+    );
     // As it comes, so what it says of its encoding shows.
     let client = reqwest::Client::builder().no_gzip().build().unwrap();
     for page in ["/", "/pipeline/docs", "/workers", "/login"] {
@@ -794,7 +801,7 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
         let mut gunzip = flate2::write::GzDecoder::new(vec![]);
         std::io::Write::write_all(&mut gunzip, &answer.bytes().await.unwrap()).unwrap();
         let html = String::from_utf8(gunzip.finish().unwrap()).unwrap();
-        assert_eq!(html.matches(boot).count(), 1, "{page}: {html}");
+        assert_eq!(html.matches(&boot).count(), 1, "{page}: {html}");
         let plain = get("identity").send().await.unwrap();
         assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
         assert_eq!(plain.text().await.unwrap(), html, "{page}");
@@ -802,8 +809,10 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
 
     boss.db().set_role(0, Role::None).unwrap();
     let login = client.get(format!("{url}/login")).send().await.unwrap();
-    let boot = r#"<script id="boot" type="application/json">{"me":{"name":"logged out","role":"none","logged_in":false},"first":null,"https":null}</script><header"#;
-    assert_eq!(login.text().await.unwrap().matches(boot).count(), 1);
+    let boot = format!(
+        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"none","logged_in":false}},"first":null,"https":null,"settings":null}}</script><header"#
+    );
+    assert_eq!(login.text().await.unwrap().matches(&boot).count(), 1);
 }
 
 #[test]
@@ -1486,7 +1495,9 @@ async fn first_snapshot(boss: &Shared, name: &str) -> (Duration, usize, String, 
     let took = started.elapsed() - (waited_for_cpu() - waited);
     let text = String::from_utf8(gunzip.get_ref().clone()).expect("utf-8");
     let pipeline = text.split("\n\n").nth(1).expect("the pipeline's message");
-    let data = pipeline.strip_prefix("data: ").expect("data");
+    let data = pipeline
+        .strip_prefix(&format!("id: {}\ndata: ", build()))
+        .expect("data");
     match serde_json::from_str(data).expect("json") {
         Live::Snapshot(Part::Pipeline(snapshot)) => (took, wire, data.to_string(), snapshot),
         other => panic!("expected the pipeline's snapshot after the workers', got {other:?}"),
@@ -1571,7 +1582,8 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
 /// The sqlite pipeline's page, 50 runs of its 1521 tasks, each passed and counting its tests, loads
 /// from a snapshot of what the page shows: no task says its worker, which only the task's own page
 /// shows, and a run's task ids follow one another, so they gzip. That took it from 17.2 MB, 3.6 MB
-/// gzipped, to 13.8 MB, 1.9 MB gzipped. Sorting the rows, which sqlite no longer has to, and
+/// gzipped, to 13.8 MB, 1.9 MB gzipped; its runs in short form (shared's compact), and gzip at its
+/// default level rather than its fastest, to 3.8 MB, 0.94 MB gzipped. Sorting the rows, which sqlite no longer has to, and
 /// reading each row's ids took it from 213 ms to 127 ms; loaded, it takes up to twice as long.
 #[tokio::test]
 async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
@@ -1609,28 +1621,21 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         eprintln!("{} bytes, {wire} on the wire, in {took:?}", json.len());
         quickest = quickest.min(took);
         assert!(
-            json.len() < 14_000_000,
+            json.len() < 4_000_000,
             "the snapshot is {} bytes",
             json.len()
         );
         assert!(
-            wire < 2_000_000,
+            wire < 1_000_000,
             "the snapshot took {wire} bytes on the wire"
         );
-        // What the page shows of a task: its cell, its tooltip, and its row in the run's results.
+        // What the page shows of a task: its cell, its tooltip, and its row in the run's results:
+        // its id, name, state, started, ended, carried_from and tests, in the snapshot's short
+        // form, the id and times as differences (see shared's compact).
         let json: serde_json::Value = serde_json::from_str(&json).expect("json");
-        let task = &json["Snapshot"]["Pipeline"]["runs"][0]["stages"][1]["tasks"][0];
-        let fields: Vec<&String> = task.as_object().expect("a task").keys().collect();
-        let shown = [
-            "carried_from",
-            "ended",
-            "id",
-            "name",
-            "started",
-            "state",
-            "tests",
-        ];
-        assert_eq!(fields, shown);
+        let task = &json["Snapshot"]["Pipeline"]["runs"][0][4][1][1][1];
+        let fields = serde_json::json!([1, "sort4", "pass", -1198, 1236, null, [1002, 0]]);
+        assert_eq!(*task, fields);
         assert_eq!(snapshot.runs.len(), RECENT_RUNS);
         let task = &snapshot.runs[0].stages[1].tasks[1519];
         assert_eq!(task.runtime(0), Some(1234 + 1520));
@@ -1686,7 +1691,11 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
             text.push_str(std::str::from_utf8(&bytes).expect("utf-8"));
         }
         let (message, rest) = text.split_once("\n\n").expect("a message");
-        let data = message.strip_prefix("data: ").expect("data");
+        // Each snapshot names the boss's build: a page running another loads anew.
+        let data = message.strip_prefix(&format!("id: {}\ndata: ", build()));
+        let data = data
+            .or_else(|| message.strip_prefix("data: "))
+            .expect("data");
         let live = serde_json::from_str(data).expect("json");
         text = rest.to_string();
         live
@@ -1714,30 +1723,6 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
         (2, vec![old.id])
     );
     assert!(snapshots.iter().all(|s| s.pipelines == ["first", "second"]));
-
-    // Without a pipeline to put first, the workers alone: a page that shows no grid has no use for
-    // the pipelines, by far the most the stream would carry.
-    let alone = runs::events(
-        State(boss.clone()),
-        HeaderMap::new(),
-        Query(runs::First { first: None }),
-    )
-    .await
-    .expect("events");
-    let mut alone = alone.into_body().into_data_stream();
-    let mut said = String::new();
-    while !said.contains("\n\n") {
-        let bytes = alone.next().await.expect("a message").expect("bytes");
-        said.push_str(std::str::from_utf8(&bytes).expect("utf-8"));
-    }
-    let (message, rest) = said.split_once("\n\n").expect("a message");
-    let workers: Live<Part> =
-        serde_json::from_str(message.strip_prefix("data: ").expect("data")).expect("json");
-    assert!(
-        matches!(workers, Live::Snapshot(Part::Workers(_))),
-        "{workers:?}"
-    );
-    assert_eq!(rest, "");
 
     let new = start(&boss);
     match next().await {

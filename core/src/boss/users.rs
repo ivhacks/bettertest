@@ -133,22 +133,11 @@ pub(super) async fn guard(
         return next.run(request).await;
     }
     // 401 when logging in could help, 403 when the user is logged in and still may not.
-    let needs = needed.as_str();
-    if !me.logged_in {
-        return unauthorized(format!("log in to do this: it needs {needs} access")).into_response();
-    }
-    let (name, role) = (&me.name, me.role.as_str());
-    let why = format!("{name} has {role} access, and this needs {needs}");
-    (StatusCode::FORBIDDEN, why).into_response()
-}
-
-pub(super) async fn get_me(
-    State(boss): State<Shared>,
-    ConnectInfo(peer): ConnectInfo<tls::Peer>,
-    headers: HeaderMap,
-) -> Result<Response, Failure> {
-    let (me, user) = who(&boss, &headers, &peer)?;
-    Ok((kept_session(&headers, user), Json(me)).into_response())
+    let status = match me.logged_in {
+        false => StatusCode::UNAUTHORIZED,
+        true => StatusCode::FORBIDDEN,
+    };
+    (status, me.refused(needed)).into_response()
 }
 
 /// The session cookie again, for 30 more days, when the request came with one of `user`'s.
@@ -175,7 +164,6 @@ pub(super) async fn login(
     // The same answer for an unknown name as for a wrong password, so it says nothing about who exists.
     let refused = || unauthorized("that name and password do not match");
     let (user, stored) = found.ok_or_else(refused)?;
-    // Argon2 takes a moment of CPU and memory on purpose: off the async threads.
     let checks =
         tokio::task::spawn_blocking(move || auth::check_password(&login.password, &stored));
     if !checks.await.map_err(internal)? {
@@ -414,8 +402,7 @@ pub(super) async fn new_passkey_options(
 ) -> Result<Json<serde_json::Value>, Failure> {
     let (me, mine) = who(&boss, &headers, &peer)?;
     let user = match (body.id, mine) {
-        (Some(id), Some(mine)) if id == mine => id,
-        (Some(id), _) if me.role == Role::Admin => id,
+        (Some(id), mine) if mine == Some(id) || me.role == Role::Admin => id,
         (None, Some(mine)) => mine,
         _ if me.logged_in => {
             let why = format!("{} may add passkeys only for themselves", me.name);

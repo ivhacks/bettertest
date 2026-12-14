@@ -91,23 +91,14 @@ pub(super) async fn get_pipelines(State(boss): State<Shared>) -> Json<Vec<String
     Json(boss.pipelines())
 }
 
-pub(super) async fn get_pipeline(
-    State(boss): State<Shared>,
-    AxumPath(name): AxumPath<String>,
-) -> Result<Json<Pipeline>, Failure> {
-    let pipeline = shown_pipeline(&boss, &name).await?;
-    pipeline.map(Json).map_err(unprocessable)
-}
-
 /// A browser tab's one stream (a browser opens six connections to the boss, for all its tabs): the
-/// workers, then, given `first`, every pipeline's snapshot, `first`'s first, each a message, then
-/// their events. Without it, the workers alone: the pipelines are a page's only once it needs them.
+/// workers, then every pipeline's snapshot, `first`'s first, each a message, then their events.
 pub(super) async fn events(
     State(boss): State<Shared>,
     headers: HeaderMap,
     Query(first): Query<First>,
 ) -> Result<Response, Failure> {
-    let pipelines = (first.first.as_ref()).map_or(vec![], |_| boss.pipelines());
+    let pipelines = boss.pipelines();
     let mut parsed = vec![];
     for name in &pipelines {
         // One the boss cannot read shows why in place of its grid, as a broken pipedef does.
@@ -1011,7 +1002,7 @@ struct BossTask<'a> {
 
 impl<'a> BossTask<'a> {
     fn new(r: &'a Running, id: Uuid) -> Self {
-        // Without a token (no randomness to be had) the task acts as logged out, as it used to.
+        // Without a token (no randomness to be had) the task acts as logged out.
         let token = auth::new_token().ok().map(|(token, hash)| {
             lock(&r.boss.task_tokens).insert(hash, id);
             token
@@ -1050,7 +1041,7 @@ impl client::TaskIo for BossTask<'_> {
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {
-        task_artifacts_dir(self.id).map_err(|e| e.to_string())
+        task_artifacts_dir(self.id).map_err(text)
     }
 
     fn saved(&mut self, artifact: Artifact) {
@@ -1097,7 +1088,7 @@ pub(super) async fn get_views(
 ) -> Result<Response, Failure> {
     let run = find_run(&boss, &id)?;
     let source = load_source(&boss, &run.pipeline, run.commit.as_ref()).await?;
-    let log = |task| boss.db().log(task).map(log_text).map_err(|e| e.to_string());
+    let log = |task| boss.db().log(task).map(log_text).map_err(text);
     let views = pipedef::ask("views", &source.map_err(unprocessable)?, Some(&run), log).await;
     let headers = [(header::CONTENT_TYPE, "application/json")];
     Ok((headers, views.map_err(unprocessable)?).into_response())

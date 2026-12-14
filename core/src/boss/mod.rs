@@ -7,7 +7,7 @@ use crate::{
     db::{self, Db},
     lock, passkey, pipedef,
     repo::Repo,
-    tls, workdir,
+    text, tls, workdir,
 };
 use axum::{
     Json, Router,
@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use bettertest_shared::*;
 use flate2::{Compression, write::GzEncoder};
@@ -58,6 +58,13 @@ use workers::*;
 #[derive(Embed)]
 #[folder = "$OUT_DIR/web/"]
 struct EmbeddedWebAssets;
+
+/// This build of the web ui (see `Boot::build`): its index.html names every file of the shell and
+/// every asset.
+fn build() -> String {
+    let index = EmbeddedWebAssets::get("index.html").map(|file| file.data);
+    auth::hex(&openssl::sha::sha256(&index.unwrap_or_default())[..8])
+}
 
 pub const LISTEN_PORT: u16 = 7357;
 
@@ -251,13 +258,11 @@ fn router(boss: Shared) -> Router {
     Router::new()
         .route("/api/pipelines", get(get_pipelines))
         .route("/api/events", get(events))
-        .route("/api/pipeline/{name}", get(get_pipeline))
         .route("/api/start-run/{name}", post(start_run))
         .route("/api/push-hook", post(push_hook))
         .route("/api/cancel-run/{run}", post(cancel_run))
         .route("/api/restart/{*restart}", post(restart))
-        .route("/api/settings", get(get_settings).put(put_settings))
-        .route("/api/me", get(get_me))
+        .route("/api/settings", put(put_settings))
         .route("/api/startup-error", post(startup_error))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
@@ -346,10 +351,6 @@ fn parse_id(id: &str) -> Result<Uuid, Failure> {
     Uuid::parse_str(id).map_err(|_| bad_request(format!("{id:?} is not a uuid")))
 }
 
-async fn get_settings(State(boss): State<Shared>) -> Result<Json<Settings>, Failure> {
-    boss.db().settings().map(Json).map_err(internal)
-}
-
 /// Saves the settings and applies them at once, so what they no longer keep is gone by the time
 /// this returns.
 async fn put_settings(
@@ -369,8 +370,8 @@ async fn put_settings(
 /// An SSE stream that starts with a snapshot, then sends every event `wanted` keeps of any part of
 /// it. A client too slow to keep up gets a fresh snapshot rather than a gap. `snapshot` is in parts,
 /// each a message of its own, so a page can show the first before the rest arrive; none means there
-/// is no such thing to watch. Gzipped when the browser takes gzip (`headers`), which shrinks a big
-/// snapshot about tenfold: each message is flushed through on its own, so none waits for the next.
+/// is no such thing to watch. Gzipped when the browser takes gzip (`headers`), which shrinks a
+/// snapshot about fourfold: each message is flushed through on its own, so none waits for the next.
 fn live<S: Serialize + Send + Sync + 'static>(
     boss: Shared,
     headers: &HeaderMap,
@@ -382,18 +383,20 @@ fn live<S: Serialize + Send + Sync + 'static>(
         return Err((StatusCode::NOT_FOUND, "not found".into()));
     }
     let gzip = accepts(headers, "gzip");
-    // One gzip stream for the whole connection, at the fastest level: a snapshot is mostly ids
-    // and repeated names, which compress anyway.
-    let mut wire = gzip.then(|| GzEncoder::new(vec![], Compression::fast()));
+    // One gzip stream for the whole connection, at the default level: the fastest left a snapshot
+    // a fifth bigger.
+    let mut wire = gzip.then(|| GzEncoder::new(vec![], Compression::default()));
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
+    let build = format!("id: {}\n", build());
     spawn(async move {
         // Events the page does not want say nothing to it, so they do not put off the ping.
         let ping = sleep(PING);
         tokio::pin!(ping);
         loop {
             for part in &current {
-                if !send(&tx, &mut wire, &sse_message(&Live::Snapshot(part))).await {
+                let message = [build.as_bytes(), &sse_message(&Live::Snapshot(part))].concat();
+                if !send(&tx, &mut wire, &message).await {
                     return;
                 }
             }
@@ -591,7 +594,7 @@ pub(crate) async fn file_body(path: &Path) -> std::io::Result<impl IntoResponse>
 
 /// Every page: the document, with what the app starts from (`Boot`) written into it. `/` is the
 /// first pipeline's, served here rather than redirected to, a round trip. A session in use is sent
-/// again, as `/api/me` does.
+/// again.
 async fn page(
     State(boss): State<Shared>,
     ConnectInfo(peer): ConnectInfo<tls::Peer>,
@@ -602,8 +605,10 @@ async fn page(
     // As the API tells them, only to those who may read.
     let read = me.role >= Role::Read;
     let boot = Boot {
+        build: build(),
         first: boss.pipelines().into_iter().next().filter(|_| read),
         https: boss.tls.as_ref().and_then(tls::Tls::https).filter(|_| read),
+        settings: boss.db().settings().ok().filter(|_| read),
         me,
     };
     let html = with_boot(&index.data, &boot).into_bytes();

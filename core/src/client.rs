@@ -2,6 +2,7 @@
 // exactly the same thing whether it was kicked from the web ui or from a laptop.
 
 use crate::{
+    text,
     workdir::{self, RemoveOnDrop},
     worker::{StartSandbox, Started},
 };
@@ -150,7 +151,7 @@ pub async fn start_sandbox(
         Ok::<_, String>(started.id)
     });
     let id = tokio::select! {
-        started = &mut starting => started.map_err(|e| e.to_string())??,
+        started = &mut starting => started.map_err(text)??,
         reason = cancellation(&mut cancelled) => {
             let (http, worker) = (http.clone(), worker.to_string());
             tokio::spawn(async move {
@@ -362,17 +363,17 @@ async fn save_artifact(
 /// beside it, so that `path` never holds half a file. Ok is its size.
 pub async fn save(mut response: Response, url: &str, path: &Path) -> Result<u64, String> {
     let partial = workdir::sibling(path, &Uuid::new_v4().simple().to_string());
-    let file = workdir::new_shared_file(&partial).map_err(|e| e.to_string())?;
+    let file = workdir::new_shared_file(&partial).map_err(text)?;
     let partial = RemoveOnDrop(partial);
     let mut file = tokio::fs::File::from_std(file);
     let mut size = 0;
     let lost = |e| format!("lost connection to {url}: {}", why(&e));
     while let Some(chunk) = response.chunk().await.map_err(lost)? {
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        file.write_all(&chunk).await.map_err(text)?;
         size += chunk.len() as u64;
     }
-    file.flush().await.map_err(|e| e.to_string())?;
-    fs::rename(&partial.0, path).map_err(|e| e.to_string())?;
+    file.flush().await.map_err(text)?;
+    fs::rename(&partial.0, path).map_err(text)?;
     Ok(size)
 }
 

@@ -74,10 +74,18 @@ impl Component for UsersPage {
     type Message = UsersMsg;
     type Properties = crate::PageProps;
 
-    // Users change rarely and mostly here: read as the tab opens and after each change.
+    // Users change rarely and mostly here: read as the tab opens and after each change. The boss
+    // lists them for an admin alone, so anyone else hears why not as the boss would say it.
     fn create(ctx: &Context<Self>) -> Self {
-        ctx.link().send_message(UsersMsg::Load);
-        Self::default()
+        let me = crate::me().filter(|me| me.role < Role::Admin);
+        let refused = me.map(|me| me.refused(Role::Admin));
+        if refused.is_none() {
+            ctx.link().send_message(UsersMsg::Load);
+        }
+        Self {
+            notice: refused,
+            ..Self::default()
+        }
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
