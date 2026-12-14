@@ -47,7 +47,7 @@ impl Running {
                 }
             };
             if !said {
-                boss.log(task, LogStream::Bettertest, format!("waiting: {busy}"));
+                boss.log(task, format!("waiting: {busy}"));
                 said = true;
             }
             let mut cancelled = Some(self.cancelled.clone());

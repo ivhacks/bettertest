@@ -84,7 +84,7 @@ def shown(selector):
 
 
 def rows(pipeline):
-    runs = shown(f"tbody th.run a[href^='/pipeline/{pipeline}?']")
+    runs = shown(f".grid .run a[href^='/pipeline/{pipeline}?']")
     return f"{runs}.length >= {RUNS}"
 
 
@@ -223,7 +223,7 @@ def navigation(page, pages):
     for name, path in pages:
         if name == "pipeline":
             continue
-        link = "tbody" if name == "task" else "header"
+        link = ".grid" if name == "task" else "header"
         links = shown(f"{link} a[href='{path}']")
         click = f"{links}[0].click()"
         there, back = [], []

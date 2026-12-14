@@ -172,18 +172,28 @@ impl Component for PipelinePage {
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
-        // Hidden, everything measures 0 wide. It measures once shown again.
-        if !ctx.props().shown || self.run.is_some() || !std::mem::take(&mut self.measure) {
+        let Some(name) = &self.shown else { return };
+        // Hidden, everything measures 0 wide. A grid never measured is shown for the measuring
+        // alone, in a turn the browser paints none of, so its rows go in while it is hidden and
+        // its first switch costs what the next does; one measured waits to be shown.
+        let hidden = !ctx.props().shown;
+        if self.run.is_some()
+            || hidden && self.layouts.contains_key(name)
+            || !std::mem::take(&mut self.measure)
+        {
             return;
         }
-        let Some(name) = &self.shown else { return };
         let (Some(main), Some(Ok(pipeline))) = (
             self.main.cast::<Element>(),
             self.pipelines.get(name).map(|shown| &shown.pipeline),
         ) else {
             return;
         };
+        let page = main.parent_element().filter(|_| hidden);
+        let toggle = || page.as_ref().map(|page| page.toggle_attribute("hidden"));
+        toggle();
         let layout = measure_grid(&main, pipeline);
+        toggle();
         // Only a real change renders again, so this settles after one round.
         let moved = |a: view::Tilt, b: view::Tilt| {
             (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
@@ -310,10 +320,10 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
             edge - r.left() - r.width() * from
         })
     };
-    let columns = sizes(".grid th.task", &|e| e.get_bounding_client_rect().width());
-    let labels = sizes(".grid th.task span", &|e| e.offset_width().into());
+    let columns = sizes(".task", &|e| e.get_bounding_client_rect().width());
+    let labels = sizes(".task span", &|e| e.offset_width().into());
     // Stage names are as tall as task names, which a phone hides.
-    let line = sizes(".grid th span", &|e| e.offset_height().into());
+    let line = sizes(".head span", &|e| e.offset_height().into());
     let line = line.into_iter().fold(0.0, f64::max);
     // A stage whose columns are narrower than a line cannot show its tasks' names, even
     // upright: its tasks run together and leave their names to the tooltips.
@@ -330,12 +340,12 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     view::GridLayout {
         // A stage's name rises from where the stage starts.
         stages: view::label_layout(
-            &sizes(".grid th.stage", &|e| e.get_bounding_client_rect().width()),
-            &rooms(".grid th.stage", 0.0),
-            &sizes(".grid th.stage span", &|e| e.offset_width().into()),
+            &sizes(".stage", &|e| e.get_bounding_client_rect().width()),
+            &rooms(".stage", 0.0),
+            &sizes(".stage span", &|e| e.offset_width().into()),
             line,
         ),
-        tasks: view::label_layout(&columns, &rooms(".grid th.task", 0.5), &shown, line),
+        tasks: view::label_layout(&columns, &rooms(".task", 0.5), &shown, line),
         dense,
     }
 }
@@ -396,8 +406,8 @@ impl Component for Figure {
 }
 
 /// One run's row of the grid. A live event changes one run, so only its row renders again: with
-/// thousands of tasks, rendering every row for every event kept the browser busy. Its cells are
-/// HTML that run_row builds, set in one go as the row is made.
+/// thousands of tasks, rendering every row for every event kept the browser busy. It is HTML
+/// that run_row builds, set in one go as the row is made.
 struct RunRow;
 
 #[derive(Properties)]
@@ -423,11 +433,7 @@ impl Component for RunRow {
 
     /// Only a changed run renders: the row's cells are this run's now.
     fn view(&self, ctx: &Context<Self>) -> Html {
-        let Ok(row) = gloo::utils::document().create_element("tr") else {
-            return html! {};
-        };
         let props = ctx.props();
-        row.set_inner_html(&view::run_row(&props.pipeline, &props.run));
-        Html::VRef(row.into())
+        Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run).into())
     }
 }

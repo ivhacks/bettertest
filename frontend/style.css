@@ -4,7 +4,7 @@
 
 @font-face {
     font-family: "Archivo";
-    src: url("/assets/archivo.v2.woff2") format("woff2");
+    src: url("/assets/archivo.v3.woff2") format("woff2");
     font-weight: 400 700;
     font-stretch: 62% 80%;
     font-display: swap;
@@ -12,7 +12,7 @@
 
 @font-face {
     font-family: "Martian Mono";
-    src: url("/assets/martian-mono.v2.woff2") format("woff2");
+    src: url("/assets/martian-mono.v3.woff2") format("woff2");
     font-weight: 400 500;
     font-stretch: 75%;
     font-display: swap;
@@ -69,7 +69,9 @@ a {
     text-underline-offset: 3px;
 }
 
-:is(.icon, .tab, .grid a) {
+.icon,
+.tab,
+.grid a {
     text-decoration: none;
 }
 
@@ -110,7 +112,8 @@ header .home {
     background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 114.356 97.423'><linearGradient id='g' gradientUnits='userSpaceOnUse' x1='114.356' x2='0' y2='97.423'><stop stop-color='red'/><stop offset='1' stop-color='%23ffb700'/></linearGradient><path fill='url(%23g)' fill-rule='evenodd' d='M24.356 0L114.356 0L50.034 36.985L105.109 36.985L0 97.423Z M33.71 10L73.894 10L26.963 36.985Z M23.173 52.146L31.6 47.3L28.502 59.694L50.605 46.985L64.648 46.985L17.717 73.97Z'/></svg>") center / contain no-repeat;
 }
 
-header :is(.context, .actions) {
+header .context,
+header .actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -220,12 +223,20 @@ button.small {
     padding: 0;
 }
 
+.icon svg {
+    width: 24px;
+    height: 24px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+}
+
 button:hover,
 button:focus-visible,
-.cell a:hover,
-.cell a:focus-visible {
+a.cell:hover,
+a.cell:focus-visible {
     outline: none;
-    background: color-mix(in srgb, var(--fill), #ffffff 22%);
+    background-color: color-mix(in srgb, var(--fill), #ffffff 22%);
 }
 
 /* Its outline is the text's color, so it shows on a white ground as well as on black. */
@@ -235,23 +246,24 @@ button:focus-visible,
     background: color-mix(in srgb, var(--text) 22%, transparent);
 }
 
-:is(button, .icon):active,
-:is(button, .icon):active::before,
-.cell a:active {
-    background: #ffffff;
+button:active,
+button:active::before,
+.icon:active,
+.icon:active::before,
+a.cell:active {
+    background-color: #ffffff;
     color: #000000;
 }
 
-:is(button, .icon).released,
-:is(button, .icon).released::before,
-.cell a.released {
+.released,
+.released::before {
     animation: released var(--fade) ease-out;
 }
 
 /* From the pressed look back to whatever the button looks like now, hovered or not. */
 @keyframes released {
     from {
-        background: #ffffff;
+        background-color: #ffffff;
         color: #000000;
     }
 }
@@ -295,50 +307,44 @@ main {
 }
 
 /* Run grid: one row per run, one column per task, grouped under its stage. A CSS grid whose tracks
-   the view sizes by stage; the table's rows and sections step aside so every cell is a grid item.
+   the view sizes by stage; the rows, and the cells a screen reader finds each link in, step aside
+   so every link is a grid item: showing the grid styles and lays out every element in it again.
    Square corners, labels narrowed to width 62 rather than shrunk. */
 
 .grid {
     display: grid;
     row-gap: 3px;
+    color: var(--muted);
     font: 500 20px/1.2 var(--font);
     font-stretch: 62%;
 }
 
-.grid thead,
-.grid tbody,
-.grid tr {
+.grid > div,
+span[role="cell"] {
     display: contents;
-}
-
-.grid th,
-.grid td {
-    padding: 0;
-    font-weight: 500;
-    color: var(--muted);
 }
 
 /* Tasks sit 2px apart and stages 10px, or a tenth of a column if that is less, so no number of
    stages pushes the grid past the screen: padding the cell's color stays out of. A stage too
    narrow for gaps runs its tasks together into one rectangle. */
-.grid .cell,
-.grid .task {
+.cell,
+.task {
     padding-left: 2px;
 }
 
 /* Hidden, the names still have their size, for measuring, but take no room: a row of only hidden
    names is no taller than nothing. */
-.grid .dense {
+.dense {
     height: 0;
     padding-left: 0;
     overflow: hidden;
 }
 
-.grid .dense span {
+.dense span {
     visibility: hidden;
 }
 
-.grid .first {
+.first {
     padding-left: min(10px, 10%);
 }
 
@@ -360,14 +366,14 @@ main {
     }
 }
 
-.grid .stage,
-.grid .task {
+.stage,
+.task {
     position: relative;
     white-space: nowrap;
     text-align: center;
 }
 
-.grid th span {
+.head span {
     display: inline-block;
 }
 
@@ -397,19 +403,12 @@ main {
     white-space: nowrap;
 }
 
-/* A cell's color is its link's, which lights up and presses like a button. A skipped task has no
-   link, so its cell stays still. */
+/* A cell is a link that lights up and presses like a button. A skipped task has no link, so its
+   cell stays still. */
 .cell {
     --fill: var(--surface);
     height: 22px;
-    background: var(--surface);
-    background-clip: content-box;
-}
-
-.cell a {
-    display: block;
-    height: 100%;
-    background: var(--fill);
+    background: var(--fill) content-box;
 }
 
 .cell.pass {
@@ -423,6 +422,10 @@ main {
 .cell.running {
     --fill: var(--running);
     animation: pulse 1.2s ease-in-out infinite;
+}
+
+.cell.running.released {
+    animation: released var(--fade) ease-out, pulse 1.2s ease-in-out infinite;
 }
 
 .cell.skipped {
@@ -456,7 +459,9 @@ main {
     color: var(--muted);
 }
 
-header :is(.commit, .worker, .runtime) {
+header .commit,
+header .worker,
+header .runtime {
     color: var(--muted);
     font: 13px/1 var(--mono);
 }
@@ -545,7 +550,9 @@ input:focus {
 
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
    below, each row is a block of labelled values instead, so no text is cut off. */
-:is(.workers, .users, .results) {
+.workers,
+.users,
+.results {
     width: 100%;
     border-collapse: collapse;
     overflow-wrap: anywhere;
@@ -842,11 +849,12 @@ select {
         grid-area: auto / 1 / span var(--stages);
     }
 
-    .grid :is(thead tr + tr, .cell:not(.most)) {
+    .grid .head + .head,
+    .grid > div > span:not(.most) {
         display: none;
     }
 
-    .grid .most {
+    .grid .most > .cell {
         padding-left: 2px !important;
     }
 
@@ -905,32 +913,23 @@ select {
     }
 
     .grid .cell {
-        position: relative;
         height: 32px;
         padding-block: 6px;
     }
 
-    .cell a {
-        margin-block: -6px;
-        border-block: 6px solid var(--background);
-    }
-
-    .cell a::after {
-        content: "";
-        position: absolute;
-        inset: 0;
-    }
-
-    /* A failure stands full height, at least 10px wide, and takes taps 44px across, over its
-       neighbours: its column may be a few pixels. */
-    .cell.fail a {
-        border-color: transparent;
+    /* A failure stands full height, at least 10px wide past its gap, and takes taps 44px across,
+       over its neighbours: its column may be a few pixels. */
+    .grid .cell.fail {
         position: relative;
         z-index: 1;
-        margin-inline: min(0px, 50% - 5px);
+        height: 44px;
+        padding-block: 0;
+        margin-inline: min(0px, 50% - 6px);
     }
 
-    .cell.fail a::after {
+    .cell.fail::after {
+        content: "";
+        position: absolute;
         inset: 0 min(0px, 50% - 22px);
     }
 }

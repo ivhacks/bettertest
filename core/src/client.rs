@@ -35,7 +35,8 @@ pub trait TaskIo {
     /// Lines that arrived together, which the boss writes in one go.
     fn log_lines(&mut self, lines: Vec<LogLine>);
 
-    fn log(&mut self, stream: LogStream, line: String) {
+    fn log(&mut self, line: String) {
+        let stream = LogStream::Bettertest;
         self.log_lines(vec![LogLine { stream, line }]);
     }
 
@@ -92,21 +93,17 @@ pub async fn execute_task(
         ..Default::default()
     });
     let cancelled = io.boss().map(|boss| boss.cancelled);
-    let mut log = |stream, line| io.log(stream, line);
-    let target = match start_sandbox(http, worker, &sandbox, &mut log, cancelled).await {
-        Ok(target) => target,
-        Err(e) => {
-            io.log(LogStream::Bettertest, e);
-            return false;
-        }
+    let ran = async {
+        let mut log = |line| io.log(line);
+        let target = start_sandbox(http, worker, &sandbox, &mut log, cancelled).await?;
+        let passed = run_task(http, worker, pipedef, &stage.name, task, &target, io).await;
+        // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
+        stop_sandbox(http, worker, &target).await.map(|()| passed)
     };
-    let passed = run_task(http, worker, pipedef, &stage.name, task, &target, io).await;
-    // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
-    if let Err(e) = stop_sandbox(http, worker, &target).await {
-        io.log(LogStream::Bettertest, e);
-        return false;
-    }
-    passed
+    ran.await.unwrap_or_else(|e| {
+        io.log(e);
+        false
+    })
 }
 
 /// Starts the sandbox on `worker`. Cancelling the run stops the wait at once: a VM can take
@@ -116,7 +113,7 @@ pub async fn start_sandbox(
     http: &Client,
     worker: &str,
     sandbox: &Sandbox,
-    log: &mut impl FnMut(LogStream, String),
+    log: &mut impl FnMut(String),
     mut cancelled: Option<watch::Receiver<Option<String>>>,
 ) -> Result<Target, String> {
     let (kind, image) = match (&sandbox.image, &sandbox.vm) {
@@ -125,7 +122,7 @@ pub async fn start_sandbox(
         (None, None) => return Ok(None),
     };
     let target = |id| Some(Sandboxed { kind, id });
-    log(LogStream::Bettertest, format!("starting {kind} {image}"));
+    log(format!("starting {kind} {image}"));
     let url = format!("{worker}/start-{kind}");
     let (image, arch) = (image.clone(), sandbox.arch);
     let request = http.post(&url).json(&StartSandbox { image, arch });
@@ -148,7 +145,7 @@ pub async fn start_sandbox(
             return Err(reason);
         }
     };
-    log(LogStream::Bettertest, format!("started {kind} {id}"));
+    log(format!("started {kind} {id}"));
     Ok(target(id))
 }
 
@@ -215,7 +212,7 @@ pub async fn run_task(
             // The boss's own count said this worker had a slot. The worker disagreed: a task
             // that just exited still held its permit, or a dispatch is using one. Wait.
             if !said {
-                io.log(LogStream::Bettertest, format!("waiting: {why}"));
+                io.log(format!("waiting: {why}"));
                 said = true;
             }
             tokio::select! {
@@ -233,7 +230,7 @@ pub async fn run_task(
         Ok(code) => (format!("exit code {code}"), code == 0),
         Err(e) => (e, false),
     };
-    io.log(LogStream::Bettertest, said);
+    io.log(said);
     passed
 }
 
@@ -277,14 +274,14 @@ async fn follow_task(
                     let outputs = io.outputs()?;
                     let artifact = save_artifact(http, worker, &data, &outputs).await?;
                     let kept = format!("kept artifact {} ({} bytes)", artifact.name, artifact.size);
-                    io.log(LogStream::Bettertest, kept);
+                    io.log(kept);
                     io.saved(artifact);
                 }
                 "tests" => {
                     let tests: Tests = serde_json::from_str(&data)
                         .map_err(|e| format!("bad tests {data:?}: {e}"))?;
                     let said = format!("{} tests, {} failed", tests.total, tests.failed);
-                    io.log(LogStream::Bettertest, said);
+                    io.log(said);
                     io.tests(tests);
                 }
                 "exit" => {

@@ -6,10 +6,6 @@ license = "MIT"
 repository = "https://github.com/ivhacks/bettertest"
 description = "CI that doesn't suck: one binary, pipelines written in Python, no YAML"
 
-[[bin]]
-name = "bettertest"
-path = "src/main.rs"
-
 [dependencies]
 argon2 = "0.6"
 axum = { version = "0.8", features = ["multipart"] }

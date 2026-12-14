@@ -42,7 +42,7 @@ HIT_AREAS = """([finger, scope]) => {
     for (const target of targets) {
         const shown = target.getBoundingClientRect();
         if (!shown.width || !shown.height || getComputedStyle(target).visibility === 'hidden') continue;
-        const cell = target.closest('.grid td');
+        const cell = target.closest('.grid .cell');
         let box = (cell || target).getBoundingClientRect();
         // main scrolls under the header and above the tabs.
         const view = target.closest('main')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight};
@@ -97,7 +97,7 @@ GRIDS = ["/", "/pipeline/app", "/pipeline/selftest", "/pipeline/many_stages"]
 def pages():
     task = shell.TASK
     many = pipeline_page.run_id(3)
-    return [(path, ".grid tbody th.run a") for path in GRIDS] + [
+    return [(path, ".grid .run a") for path in GRIDS] + [
         (f"/pipeline/app?run={shell.RUN}", ".results"),
         (f"/pipeline/selftest?run={run_page.UNDER_WAY}", ".results"),
         (f"/pipeline/many_stages?run={many}", ".results"),
@@ -146,11 +146,11 @@ def grid_cells_stand_tall(browsers, base):
             )
             page = context.new_page()
             for path in GRIDS:
-                pipeline_page.settle(page, base + path, ".grid tbody th.run a")
+                pipeline_page.settle(page, base + path, ".grid .run a")
                 # The cells shown, one for each stage or for the run: how wide and tall each link
                 # stands, and its color.
                 cells = page.evaluate(
-                    "() => [...document.querySelectorAll('.grid tbody .cell a')]"
+                    "() => [...document.querySelectorAll('.grid a.cell')]"
                     ".filter(a => a.getClientRects().length)"
                     # clientHeight leaves out the borders, the page's color, above and below.
                     ".map(a => [a.getBoundingClientRect().width, a.getBoundingClientRect().height, a.clientHeight])"
@@ -175,17 +175,17 @@ LAYOUT = """() => {
     const box = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
     const order = ['fail', 'running', 'pending', 'skipped', 'pass'];
     const grid = document.querySelector('.grid');
-    const rows = [...grid.querySelectorAll('tbody tr')].map(tr => {
-        const id = tr.querySelector('th.run a');
-        const states = [...tr.querySelectorAll('td.cell:not(.whole)')]
+    const rows = [...grid.querySelectorAll(':scope > :not(.head, style)')].map(tr => {
+        const id = tr.querySelector('.run a');
+        const states = [...tr.querySelectorAll(':not(.whole) > .cell')]
             .map(c => order.findIndex(s => c.classList.contains(s))).filter(i => i >= 0);
-        const cells = [...tr.querySelectorAll('td.cell')].filter(shown).map(c => ({
-            whole: c.matches('.whole'),
-            href: c.querySelector('a')?.getAttribute('href'),
+        const cells = [...tr.querySelectorAll('.cell')].filter(shown).map(c => ({
+            whole: c.matches('.whole > *'),
+            href: c.getAttribute('href'),
             state: order.find(s => c.classList.contains(s)) ?? null,
-            box: box(c.querySelector('a') ?? c),
+            box: box(c),
         }));
-        const failed = [...tr.querySelectorAll('td.failed')].filter(shown).map(box);
+        const failed = [...tr.querySelectorAll('.failed')].filter(shown).map(box);
         return {run: id.textContent, href: id.getAttribute('href'), id: box(id), cells, failed,
                 worst: states.length ? order[Math.min(...states)] : null};
     });
@@ -193,7 +193,7 @@ LAYOUT = """() => {
         getComputedStyle(e).textOverflow === 'ellipsis' || e.textContent.includes('\u2026') ||
         (getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1)))
         .map(e => e.outerHTML.slice(0, 80));
-    return {names: [...grid.querySelectorAll('thead th')].filter(shown).length,
+    return {names: [...grid.querySelectorAll('.head > *')].filter(shown).length,
             right: grid.getBoundingClientRect().right, rows, cut};
 }"""
 
@@ -216,7 +216,7 @@ def stages_fit_or_give_way(browsers, base):
             )
             page = context.new_page()
             for path, stages in [("/pipeline/many_stages", 41), ("/pipeline/selftest", 5)]:
-                pipeline_page.settle(page, base + path, ".grid tbody th.run a")
+                pipeline_page.settle(page, base + path, ".grid .run a")
                 where = f"{name} {width}px {path}"
                 grid = page.evaluate(LAYOUT)
                 whole = stages == 41

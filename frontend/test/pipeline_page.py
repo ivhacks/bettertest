@@ -153,7 +153,7 @@ SIDEWAYS = """() => {
     // A name's line, 1.2em of the grid's font: a phone hides the task names, and may hide all.
     const line = 1.2 * parseFloat(getComputedStyle(document.querySelector('.grid') || document.body).fontSize);
     let before = null;
-    for (const stage of document.querySelectorAll('.grid th.stage span')) {
+    for (const stage of document.querySelectorAll('.grid .stage span')) {
         if (stage.scrollWidth > stage.clientWidth || getComputedStyle(stage).textOverflow !== 'clip') {
             problems.push(`stage ${stage.textContent} is cut off`);
         }
@@ -226,10 +226,10 @@ SWITCH = """(name) => new Promise(done => {
     const start = performance.now();
     [...document.querySelectorAll('.tab')].find(a => a.textContent === name).click();
     const drawn = () => {
-        const rows = document.querySelectorAll('.grid tbody tr');
+        const rows = document.querySelectorAll('.grid > :not(.head, style)');
         // A row ends in its cell for a phone too narrow for its stages, then, if it failed, the name of
         // what failed.
-        const cells = document.querySelectorAll('.grid tbody td.cell:not(.whole)');
+        const cells = document.querySelectorAll('.grid :not(.whole) > .cell');
         if (rows.length === %d && cells.length === %d) {
             requestAnimationFrame(() => done(performance.now() - start));
         } else if (performance.now() - start > 5000) {
@@ -246,14 +246,14 @@ def switching_pipelines_draws_at_once(browser, base):
     page = browser.new_page(viewport={"width": 1440, "height": 900})
     try:
         page.goto(f"{base}/pipeline/many_stages")
-        page.wait_for_selector(".grid tbody td")
+        page.wait_for_selector(".grid .cell")
         took = []
         for _ in range(5):
             took.append(page.evaluate(SWITCH, "big_ish"))
             assert not isinstance(took[-1], str), took[-1]
             page.locator(".tab", has_text="many_stages").click()
             # Stage 7 is wide enough at any width to show its name.
-            page.wait_for_selector(".grid th.stage >> text=VerifyEverythingInStep07")
+            page.wait_for_selector(".grid .stage >> text=VerifyEverythingInStep07")
         print(f"switching to big_ish took {[round(t) for t in took]} ms")
         assert min(took) < SWITCH_MS, f"switching to big_ish took {min(took):.0f} ms at best"
     finally:
@@ -279,7 +279,7 @@ LIVE = """([run, ids]) => new Promise(done => {
     const pass = (task) => window.__btStream.dispatchEvent(new MessageEvent('message', {
         data: JSON.stringify({Event: {TaskState: {pipeline: 'many_stages', run, task, state: 'pass', at: 3000}}}),
     }));
-    const passed = (task) => document.querySelector(`a[href="/task/${task}"]`).closest('td').classList.contains('pass');
+    const passed = (task) => document.querySelector(`a[href="/task/${task}"]`).classList.contains('pass');
     const start = performance.now();
     const seen = {};
     pass(ids[0]);
@@ -310,7 +310,7 @@ def live_changes_show_at_once_then_wait_a_second(browser, base):
     try:
         page.add_init_script(STREAM)
         page.goto(f"{base}/pipeline/many_stages")
-        page.wait_for_selector(".grid tbody td.cell.running")
+        page.wait_for_selector(".grid .cell.running")
         ids = [task_run(3, 5, t, "running")["id"] for t in range(2)]
         seen = page.evaluate(LIVE, [run_id(3), ids])
         print(f"live changes showed after {seen} ms")
@@ -352,14 +352,14 @@ SWITCH_FRAMES = """(name) => new Promise(done => {
     const look = () => {
         frames += 1;
         const current = document.querySelector('nav.tabs a.tab.current');
-        const rows = [...document.querySelectorAll('main .grid tbody tr')];
+        const rows = [...document.querySelectorAll('main .grid > :not(.head, style)')];
         if ((current && current.textContent === name && rows.length) || frames === 120) {
             done({
                 frames,
                 current: current && current.textContent,
-                stage: document.querySelector('main .grid th.stage span')?.textContent,
+                stage: document.querySelector('main .grid .stage span')?.textContent,
                 rows: rows.length,
-                first: rows[0]?.querySelector('th.run')?.textContent,
+                first: rows[0]?.querySelector('.run')?.textContent,
             });
         } else {
             requestAnimationFrame(look);
@@ -383,7 +383,7 @@ def loaded_tabs_switch_from_memory(browser, base):
     page.on("request", lambda request: fetched.append(request.url))
     try:
         page.goto(f"{base}/pipeline/many_stages")
-        page.wait_for_selector(".grid tbody td")
+        page.wait_for_selector(".grid .cell")
         try:
             page.wait_for_function("() => window.__btLoaded === true", timeout=5000)
         except PlaywrightTimeout:
@@ -421,10 +421,10 @@ def settle(page, url, ready, state="visible"):
 # the runs.
 SHOWN = """() => {
     const shown = e => e.getClientRects().length > 0;
-    const runs = [...document.querySelectorAll('.grid tbody th.run a')];
-    const wholes = [...document.querySelectorAll('.grid tbody td.cell.whole')].filter(shown)
-        .filter(c => c.querySelector('a').getAttribute('href') === c.parentElement.querySelector('th.run a').getAttribute('href'));
-    return [[...document.querySelectorAll('.grid th.stage')].filter(shown).length, wholes.length, runs.length];
+    const runs = [...document.querySelectorAll('.grid .run a')];
+    const wholes = [...document.querySelectorAll('.grid .whole > .cell')].filter(shown)
+        .filter(c => c.getAttribute('href') === c.closest('[role=row]').querySelector('.run a').getAttribute('href'));
+    return [[...document.querySelectorAll('.grid .stage')].filter(shown).length, wholes.length, runs.length];
 }"""
 
 
@@ -437,13 +437,13 @@ def nothing_scrolls_sideways(browser, base):
         )
         page = context.new_page()
         for path, ready in [
-            ("/pipeline/many_stages", ".grid tbody th.run a"),
+            ("/pipeline/many_stages", ".grid .run a"),
             (f"/pipeline/many_stages?run={run_id(2)}", ".results"),
         ]:
             settle(page, base + path, ready)
             failures += [f"{width}px {path}: {p}" for p in page.evaluate(SIDEWAYS)]
-            if ready == ".grid tbody th.run a":
-                stages = page.locator(".grid th.stage").count()
+            if ready == ".grid .run a":
+                stages = page.locator(".grid .stage").count()
                 if stages != STAGES:
                     failures.append(
                         f"{width}px: {stages} stages in the grid, not {STAGES}"
@@ -484,7 +484,7 @@ WRAPPED = [11, 14, STAGES]
 # hair: separating axes).
 NAMES_CLEAR = """() => {
     const problems = [];
-    const quads = [...document.querySelectorAll('.grid th.stage span')].map(s => {
+    const quads = [...document.querySelectorAll('.grid .stage span')].map(s => {
         const style = getComputedStyle(s);
         if (s.getClientRects().length === 0 || style.visibility !== 'visible') problems.push(`${s.textContent} hidden`);
         const m = new DOMMatrix(style.transform === 'none' ? undefined : style.transform);
@@ -522,8 +522,8 @@ NAMES_CLEAR = """() => {
 # stages, as summing their widths would.
 TILT = """() => {
     const grid = document.querySelector('.grid').getBoundingClientRect();
-    const spans = [...document.querySelectorAll('.grid th.stage span')];
-    const line = Math.max(...[...document.querySelectorAll('.grid th span')].map(s => s.offsetHeight));
+    const spans = [...document.querySelectorAll('.grid .stage span')];
+    const line = Math.max(...[...document.querySelectorAll('.grid .head span')].map(s => s.offsetHeight));
     const stages = spans.map(s => s.parentElement.getBoundingClientRect());
     const narrowest = Math.min(...stages.map(r => r.width));
     const deg = r => r * 180 / Math.PI;
@@ -551,7 +551,7 @@ def names_wait_for_runs_and_stay_inside(browser, webkit, base):
     try:
         context = browser.new_context(viewport={"width": 1280, "height": 800})
         page = context.new_page()
-        settle(page, base + "/pipeline/edge_names", ".grid th.stage")
+        settle(page, base + "/pipeline/edge_names", ".grid .stage")
         tilt = page.evaluate(TILT)
         if tilt["edge"] - tilt["spacing"] < 1 or abs(tilt["edge"] - tilt["gapless"]) < 0.5:
             failures.append(f"1280px: the right edge does not decide the angle past a gap: {tilt}")
@@ -563,7 +563,7 @@ def names_wait_for_runs_and_stay_inside(browser, webkit, base):
         )
         page = context.new_page()
         # Rendered, shown or not: a blank grid is the failure to report.
-        settle(page, base + "/pipeline/edge_names", ".grid th.stage", "attached")
+        settle(page, base + "/pipeline/edge_names", ".grid .stage", "attached")
         shown = page.evaluate(SHOWN)
         if shown != [len(EDGE_STAGES), 0, 0]:
             failures.append(f"320px: {shown[0]} of {len(EDGE_STAGES)} stage names show with no runs")
@@ -577,7 +577,7 @@ def names_wait_for_runs_and_stay_inside(browser, webkit, base):
                 page = context.new_page()
                 for n in WRAPPED:
                     where = f"{engine} {width}px, {n} stages"
-                    settle(page, f"{base}/pipeline/wrapped_{n}", ".grid th.stage", "attached")
+                    settle(page, f"{base}/pipeline/wrapped_{n}", ".grid .stage", "attached")
                     shown = page.evaluate(SHOWN)
                     if shown != [n, 0, 0]:
                         failures.append(f"{where}: {shown[0]} of {n} stage names show with no runs")
@@ -591,6 +591,67 @@ def names_wait_for_runs_and_stay_inside(browser, webkit, base):
     assert not failures, "\n".join(failures)
 
 
+# What a screen reader finds in the grid: (role, accessible name) of every element with a role, in
+# order. Playwright's own reading of roles (ARIA's rules, as in its aria snapshots) in both engines.
+ROLES = ("table", "row", "columnheader", "rowheader", "cell")
+
+
+def roles_in(page):
+    grid = page.locator(".page:not([hidden]) .grid")
+    return {role: grid.get_by_role(role).count() for role in ROLES[1:]} | {
+        "table": page.locator(".page:not([hidden]) main").get_by_role("table").count()
+    }
+
+
+def the_grid_reads_as_a_table(browser, webkit, base):
+    """The grid is divs laid out as a CSS grid; their ARIA roles make it the table it was: a row of
+    stage names and one of task names, each a column header, then a row per run, its id the row's
+    header and each task a cell, its link inside. Counted against the data, in Chromium and WebKit,
+    where every stage shows, where a phone shows a cell a stage (and what failed, under each row),
+    and where it shows one a run."""
+    many = sum(tasks_in(s) for s in range(STAGES))
+    big = BIG_STAGES * BIG_TASKS
+    # (pipeline, width, rows, column headers, row headers, cells, the run cells' names)
+    cases = [
+        ("many_stages", 1280, 2 + 3, 2 + STAGES + many, 3, 3 * many, []),
+        ("big_ish", 1280, 2 + BIG_RUNS, 2 + BIG_STAGES + big, BIG_RUNS, BIG_RUNS * big, []),
+        # One row of headers, the run's id and a stage each; every big_ish run failed somewhere.
+        ("big_ish", 390, 1 + BIG_RUNS, 1 + BIG_STAGES, BIG_RUNS, BIG_RUNS * (BIG_STAGES + 1), []),
+        # No headers; each run one cell, then what failed in the failed run.
+        ("many_stages", 320, 3, 0, 3, 3 + 1, ["6dfde3 running", "6dfde2 fail", "6dfde1 pass"]),
+    ]
+    failures = []
+    for engine, b in (("chromium", browser), ("webkit", webkit)):
+        for pipeline, width, rows, columns, runs, cells, wholes in cases:
+            context = b.new_context(viewport={"width": width, "height": 800})
+            page = context.new_page()
+            settle(page, f"{base}/pipeline/{pipeline}", ".grid .run a")
+            want = {"table": 1, "row": rows, "columnheader": columns, "rowheader": runs, "cell": cells}
+            got = roles_in(page)
+            if got != want:
+                failures.append(f"{engine} {pipeline} {width}px: {got}, not {want}")
+            named = page.locator(".grid .whole").get_by_role("link")
+            names = [named.nth(n).evaluate("a => a.getAttribute('aria-label')") for n in range(named.count())]
+            if names != wholes:
+                failures.append(f"{engine} {pipeline} {width}px: the run cells are named {names}, not {wholes}")
+            if pipeline == "many_stages" and width == 320:
+                row = page.locator(".grid > :not(.head, style)").nth(1).aria_snapshot()
+                want_row = (
+                    '- row "6dfde2 6dfde2 fail VerifyEverythingInStep30.check_0":\n'
+                    "  - rowheader \"6dfde2\":\n"
+                    "    - link \"6dfde2\":\n"
+                    f"      - /url: /pipeline/many_stages?run={run_id(2)}\n"
+                    '  - cell "6dfde2 fail":\n'
+                    '    - link "6dfde2 fail":\n'
+                    f"      - /url: /pipeline/many_stages?run={run_id(2)}\n"
+                    '  - cell "VerifyEverythingInStep30.check_0"'
+                )
+                if row != want_row:
+                    failures.append(f"{engine} 320px: a failed run's row reads\n{row}\nnot\n{want_row}")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
 def background(locator):
     return locator.evaluate("e => getComputedStyle(e).backgroundColor")
 
@@ -599,15 +660,15 @@ def cells_answer_like_buttons(browser, base):
     page = browser.new_page(
         viewport={"width": 1440, "height": 800}, color_scheme="dark"
     )
-    settle(page, base + "/pipeline/many_stages", ".grid tbody td")
-    run_ids = page.locator(".grid th.run a")
+    settle(page, base + "/pipeline/many_stages", ".grid .cell")
+    run_ids = page.locator(".grid .run a")
     assert run_ids.count() == 3
     color = run_ids.first.evaluate("e => getComputedStyle(e).color")
     assert color == MUTED, f"run id is {color}, not muted {MUTED}"
 
     skipped = page.locator(".cell.skipped")
     assert skipped.count() == sum(tasks_in(s) for s in range(FAILS_AT + 1, STAGES))
-    assert page.locator(".cell.skipped a").count() == 0, "a skipped cell is a link"
+    assert page.locator("a.cell.skipped").count() == 0, "a skipped cell is a link"
     cell = skipped.first
     cursor = cell.evaluate("e => getComputedStyle(e).cursor")
     assert cursor != "pointer", "a skipped cell shows the pointer cursor"
@@ -619,7 +680,7 @@ def cells_answer_like_buttons(browser, base):
     page.mouse.up()
 
     for state in ["pass", "fail", "running"]:
-        link = page.locator(f".cell.{state} a").first
+        link = page.locator(f"a.cell.{state}").first
         page.mouse.move(0, 0)
         rest = background(link)
         link.hover()
@@ -634,9 +695,9 @@ def cells_answer_like_buttons(browser, base):
         fade = link.evaluate(
             "e => e.classList.contains('released') && getComputedStyle(e).animationName"
         )
-        assert fade == "released", (
-            f"a released {state} cell does not fade back ({fade})"
-        )
+        # A running cell, its own link now, keeps pulsing as it fades.
+        want = "released, pulse" if state == "running" else "released"
+        assert fade == want, f"a released {state} cell does not fade back ({fade})"
     page.close()
 
 
@@ -754,10 +815,10 @@ WATCH = r"""(target) => {
             t: Math.round(performance.now() - state.t0),
             loading: [...document.querySelectorAll("main .empty")].some(visible),
             visibleGrids: grids.length,
-            stages: grid ? [...grid.querySelectorAll("th.stage span")].map((e) => e.textContent) : [],
-            tasks: grid ? [...grid.querySelectorAll("th.task span")].map((e) => e.textContent) : [],
-            rows: grid ? grid.querySelectorAll("tbody tr").length : 0,
-            cells: grid ? grid.querySelectorAll("tbody td:not(.whole)").length : 0,
+            stages: grid ? [...grid.querySelectorAll(".stage span")].map((e) => e.textContent) : [],
+            tasks: grid ? [...grid.querySelectorAll(".task span")].map((e) => e.textContent) : [],
+            rows: grid ? grid.querySelectorAll(":scope > :not(.head, style)").length : 0,
+            cells: grid ? grid.querySelectorAll(":not(.whole) > .cell, .failed").length : 0,
             tabs: tabs.map((t) => t.textContent),
             current: current.length === 1 ? current[0] : current.join(","),
             header: rect(document.querySelector("header")),
@@ -924,7 +985,7 @@ def switching_tabs_never_flickers(chromium, webkit, base):
                 try:
                     shell.RELEASED.clear()
                     page.goto(f"{base}/pipeline/red", wait_until="domcontentloaded")
-                    page.wait_for_selector(".grid tbody td")
+                    page.wait_for_selector(".grid .cell")
                     page.evaluate("() => document.fonts.ready")
                     page.wait_for_timeout(300)
                     print(f"{browser_name} {width}px")
@@ -962,9 +1023,13 @@ def main():
             def names_wait_for_runs_and_stay_inside_both(browser, base):
                 names_wait_for_runs_and_stay_inside(browser, webkit, base)
 
+            def the_grid_reads_as_a_table_in_both(browser, base):
+                the_grid_reads_as_a_table(browser, webkit, base)
+
             tests = [
                 nothing_scrolls_sideways,
                 names_wait_for_runs_and_stay_inside_both,
+                the_grid_reads_as_a_table_in_both,
                 cells_answer_like_buttons,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,

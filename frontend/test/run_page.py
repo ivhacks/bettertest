@@ -305,12 +305,12 @@ def settle(page, url, ready):
 # Each row at a phone's width: for every cell shown (one a stage, its `most`, or one for the run,
 # `whole`), its column, whether its own link takes the taps, and how many whole pixels down its
 # middle and across its middle a tap lands on that link; and how wide the grid is.
-ROW_TAPS = """() => [...document.querySelectorAll('.grid tbody th.run')].map(th => {
+ROW_TAPS = """() => [...document.querySelectorAll('.grid > :not(.head) > .run')].map(th => {
     const row = th.parentElement;
     const hit = (x, y) => document.elementFromPoint(x, y)?.closest('a');
-    const cells = [...row.querySelectorAll('td.cell')].filter(cell => cell.getClientRects().length);
-    const taps = cells.filter(cell => cell.querySelector('a')).map(cell => {
-        const link = cell.querySelector('a');
+    const cells = [...row.querySelectorAll('.cell')].filter(cell => cell.getClientRects().length);
+    const taps = cells.filter(cell => cell.matches('a')).map(cell => {
+        const link = cell;
         const box = cell.getBoundingClientRect();
         const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
         let down = 0, across = 0;
@@ -321,7 +321,7 @@ ROW_TAPS = """() => [...document.querySelectorAll('.grid tbody th.run')].map(th 
     });
     const id = th.getBoundingClientRect();
     return {run: th.querySelector('a').textContent, href: th.querySelector('a').getAttribute('href'),
-            shown: cells.length, whole: cells.filter(cell => cell.matches('.whole')).length, taps,
+            shown: cells.length, whole: cells.filter(cell => cell.matches('.whole > *')).length, taps,
             id: [id.left + id.width / 2, id.top + 22], grid: document.querySelector('.grid').clientWidth};
 })"""
 
@@ -346,7 +346,7 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
                 )
                 page = context.new_page()
                 where = f"{name} {width}px{' touch' if touch else ''}"
-                settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell a")
+                settle(page, f"{base}/pipeline/selftest", ".grid a.cell")
                 rows = page.evaluate(ROW_TAPS)
                 if len(rows) != 5:
                     failures.append(f"{where}: {len(rows)} rows")
@@ -390,7 +390,7 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
                     if page.url != base + tap["href"]:
                         failures.append(f"{where}: {tap['href']} opened {page.url}")
                     page.go_back()
-                    page.wait_for_selector(".grid tbody th.run a")
+                    page.wait_for_selector(".grid .run a")
                 press(*rows[-1]["id"])
                 page.wait_for_url(lambda url: url != grid)
                 if "/pipeline/selftest?run=" not in page.url:
@@ -404,7 +404,7 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
 # Each tilted stage name shown: how far its own left edge is from its stage's, before the rotation,
 # how far apart it and the next one are across their slope, against its line, and how far it
 # reaches past the grid's right edge and above its own line of names.
-STAGE_NAMES = """() => [...document.querySelectorAll('.grid th.stage')].filter(stage => stage.checkVisibility()).map((stage, i, all) => {
+STAGE_NAMES = """() => [...document.querySelectorAll('.grid .stage')].filter(stage => stage.checkVisibility()).map((stage, i, all) => {
     const name = stage.querySelector('span');
     const angle = Math.asin(-new DOMMatrix(getComputedStyle(name).transform).b);
     const [box, shown] = [stage.getBoundingClientRect(), name.getBoundingClientRect()];
@@ -426,7 +426,7 @@ def stage_names_rise_from_their_stage(browser, base):
             viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
         )
         page = context.new_page()
-        settle(page, f"{base}/pipeline/{path}", ".grid tbody th.run a")
+        settle(page, f"{base}/pipeline/{path}", ".grid .run a")
         names = page.evaluate(STAGE_NAMES)
         if len(names) != {"selftest": len(STAGES), "many_stages": 0}[path]:
             failures.append(f"{width}px: {len(names)} of {path}'s names show")
@@ -739,11 +739,11 @@ def only_failures_are_badges(browser, base):
 GRID_PANE = """() => {
     const main = document.querySelector('.page:not([hidden]) main');
     const pane = main.getBoundingClientRect();
-    const cells = [...main.querySelectorAll('.grid td.cell')].map(c => c.getBoundingClientRect());
+    const cells = [...main.querySelectorAll('.grid .cell')].map(c => c.getBoundingClientRect());
     const right = Math.max(...cells.map(c => c.right));
     const scrolls = main.scrollHeight > main.clientHeight;
     main.scrollTop = main.scrollHeight;
-    const rows = [...main.querySelectorAll('.grid tbody th.run')];
+    const rows = [...main.querySelectorAll('.grid > :not(.head) > .run')];
     return {
         width: main.querySelector('.grid').getBoundingClientRect().width,
         scrolls,
@@ -766,7 +766,7 @@ def grid_scrollbar_keeps_its_own_lane(scrollbars, base):
                     has_touch=touch,
                 )
                 page = context.new_page()
-                settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell a")
+                settle(page, f"{base}/pipeline/selftest", ".grid a.cell")
                 pane = page.evaluate(GRID_PANE)
                 where = f"{width}x{height}{' touch' if touch else ''}"
                 if pane["scrolls"] != (height == 300):
@@ -1061,18 +1061,21 @@ def task_page_fits_a_phone(browser, base):
 # and how many whole pixels across the middle of the row a tap lands on it.
 FAILED_CELL = """() => {
     // A phone shows one cell a stage, or one a run.
-    const shown = [...document.querySelectorAll('.grid tbody td.cell')].filter(c => c.getClientRects().length);
+    const shown = [...document.querySelectorAll('.grid .cell')].filter(c => c.getClientRects().length);
     const cell = shown.find(c => c.matches('.fail'));
-    const a = cell.querySelector('a');
+    const a = cell;
     const box = cell.getBoundingClientRect();
-    const color = a.getBoundingClientRect();
-    const beside = Math.max(...shown.filter(c => c !== cell).map(c => c.querySelector('a')?.clientHeight ?? 0));
+    // A cell is its link, colored past its gap (padding-left) and, but for a failure, within its
+    // padding above and below, which still takes taps.
+    const style = (c) => getComputedStyle(c);
+    const color = {width: box.width - parseFloat(style(cell).paddingLeft), height: parseFloat(style(cell).height)};
+    const beside = Math.max(...shown.filter(c => c !== cell && c.matches('a')).map(c => parseFloat(style(c).height)));
     const y = box.top + box.height / 2;
     let across = 0;
     for (let x = Math.floor(box.left) - 40; x < box.right + 40; x++) {
         if (a.contains(document.elementFromPoint(x, y))) across++;
     }
-    const failed = cell.parentElement.querySelector('.failed');
+    const failed = cell.closest('[role=row]').querySelector('.failed');
     const named = failed && failed.checkVisibility();
     return {column: box.width, row: box.height, width: color.width, height: color.height, beside, across,
             named: named ? failed.textContent : null, below: named ? failed.getBoundingClientRect().top - box.bottom : null,
@@ -1090,7 +1093,7 @@ def failures_stand_out_on_a_phone(browser, base):
                 has_touch=touch,
             )
             page = context.new_page()
-            settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell.fail a")
+            settle(page, f"{base}/pipeline/selftest", ".grid a.cell.fail")
             cell = page.evaluate(FAILED_CELL)
             where = f"{width}px{' touch' if touch else ''}: {cell}"
             if cell["width"] < 10 - 0.5:
@@ -1108,7 +1111,7 @@ def failures_stand_out_on_a_phone(browser, base):
             context.close()
     # With a mouse, at a width where the cell's tooltip names it, the grid adds nothing.
     page = browser.new_page(viewport={"width": 1280, "height": 800})
-    settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell.fail a")
+    settle(page, f"{base}/pipeline/selftest", ".grid a.cell.fail")
     if page.locator(".grid .failed").is_visible():
         failures.append("1280px: the failed task is named under its row as well")
     page.close()
@@ -1355,7 +1358,7 @@ MISFITS = """() => {
     }
     const context = document.querySelector('.page:not([hidden]) header .context')?.getBoundingClientRect();
     for (const e of document.querySelectorAll('.page:not([hidden]) header *, main *, nav.tabs *')) {
-        if (!e.textContent.trim() || !e.checkVisibility() || e.closest('svg, .grid thead, .view')) continue;
+        if (!e.textContent.trim() || !e.checkVisibility() || e.closest('svg, .grid .head, .view')) continue;
         const box = e.getBoundingClientRect();
         if (box.width === 0) continue;
         const what = `${e.tagName.toLowerCase()}.${e.className} ${JSON.stringify(e.textContent.slice(0, 40))}`;
@@ -1371,7 +1374,7 @@ MISFITS = """() => {
 
 def no_page_is_cut_off_on_a_phone(browser, base):
     pages = [
-        ("/pipeline/selftest", ".grid tbody td.cell a"),
+        ("/pipeline/selftest", ".grid a.cell"),
         (f"/pipeline/selftest?run={RUN}", ".results"),
         (f"/pipeline/selftest?run={UNDER_WAY}", ".results"),
         (f"/task/{FINISHED}", ".artifacts"),
@@ -1522,8 +1525,8 @@ def users_form_only_for_admins(browser, base):
 
 
 # Every cell that has a page: its link's name, and where it goes.
-CELL_LINKS = """() => [...document.querySelectorAll('.grid tbody td.cell:not(.whole) a')].map(a => ({
-    name: a.title, href: a.getAttribute('href'), column: a.closest('td').getBoundingClientRect().width,
+CELL_LINKS = """() => [...document.querySelectorAll('.grid a:not(.whole) > .cell')].map(a => ({
+    name: a.title, href: a.getAttribute('href'), column: a.getBoundingClientRect().width,
 }))"""
 
 
@@ -1533,15 +1536,15 @@ def hidden_task_names_are_a_tap_away(browser, base):
     failures = []
     for width in PHONES:
         page = browser.new_page(viewport={"width": width, "height": 800})
-        settle(page, f"{base}/pipeline/selftest", ".grid tbody td.cell a")
-        if page.locator(".grid th.task span:visible").count():
+        settle(page, f"{base}/pipeline/selftest", ".grid a.cell")
+        if page.locator(".grid .task span:visible").count():
             failures.append(f"{width}px: task names show, so this checks nothing")
         tasks = [t for _, names in STAGES for t in names]
         for link in page.evaluate(CELL_LINKS):
             name = link["name"].split(":")[0]
             if name not in tasks or not link["href"].startswith("/task/"):
                 failures.append(f"{width}px: {link}")
-        failed = page.locator(".grid tbody td.cell.fail:not(.whole) a")
+        failed = page.locator(".grid :not(.whole) > a.cell.fail")
         if not failed.get_attribute("title").startswith("intern: fail in "):
             failures.append(
                 f"{width}px: the failed cell is {failed.get_attribute('title')!r}"

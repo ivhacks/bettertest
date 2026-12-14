@@ -887,7 +887,8 @@ impl Boss {
         }
     }
 
-    fn log(&self, task: Uuid, stream: LogStream, line: String) {
+    fn log(&self, task: Uuid, line: String) {
+        let stream = LogStream::Bettertest;
         self.log_lines(task, vec![LogLine { stream, line }]);
     }
 
