@@ -3,11 +3,11 @@
 use super::*;
 
 impl Running {
-    /// The worker for task `task`: `named`, or one whose labels cover `labels` (see `pick_worker`),
-    /// once it has a free slot. Waits while every match is busy, and says so in the task's log. A
-    /// slot goes to the oldest run waiting that can use it, so newer runs never keep a run waiting
-    /// (one the boss went on with after a restart, say). Err says why there is none, or that the
-    /// run was cancelled meanwhile.
+    /// The worker for task `task`: `named` (a url from the pipedef, or the worker a sandbox of this
+    /// run is on), or one whose labels cover `labels` (see `pick_worker`), once it has a free slot. Waits while every match is busy, and says so
+    /// in the task's log. A slot goes to the oldest run waiting that can use it, so newer runs
+    /// never keep a run waiting (one the boss went on with after a restart, say). Err says why
+    /// there is none, or that the run was cancelled meanwhile.
     pub(super) async fn claim(
         &self,
         task: Uuid,
@@ -95,10 +95,10 @@ impl Boss {
 
     /// Changes what the boss knows about its workers under the lock `subscribe` takes, and
     /// broadcasts the event `change` returns, if any.
-    pub(super) fn change_workers<T>(
+    pub(super) fn change_workers<T, E>(
         &self,
-        change: impl FnOnce(&Db, &mut BTreeMap<String, Watched>) -> rusqlite::Result<(Option<Event>, T)>,
-    ) -> rusqlite::Result<T> {
+        change: impl FnOnce(&Db, &mut BTreeMap<String, Watched>) -> Result<(Option<Event>, T), E>,
+    ) -> Result<T, E> {
         let db = self.db();
         let mut workers = lock(&self.workers);
         let (event, value) = change(&db, &mut workers)?;
@@ -111,18 +111,15 @@ impl Boss {
 
     /// Changes worker `url`, if the boss knows it, and tells whoever watches.
     pub(super) fn change_worker(&self, url: &str, change: impl FnOnce(&mut Worker)) {
-        let changed = self.change_workers(|_, workers| {
+        let Ok(()) = self.change_workers(|_, workers| {
             let Some(watched) = workers.get_mut(worker_key(url)) else {
                 return Ok((None, ()));
             };
             let before = watched.worker.clone();
             change(&mut watched.worker);
             let event = (watched.worker != before).then(|| Event::Worker(watched.worker.clone()));
-            Ok((event, ()))
+            Ok::<_, Infallible>((event, ()))
         });
-        if let Err(e) = changed {
-            eprintln!("could not record a change to worker {url}: {e}");
-        }
     }
 
     pub(super) fn worker_list(&self) -> Vec<Worker> {
@@ -151,7 +148,7 @@ impl Boss {
                 watcher: Some(watcher),
             };
             workers.insert(url.to_string(), watched);
-            Ok((Some(Event::Worker(worker)), ()))
+            Ok::<_, rusqlite::Error>((Some(Event::Worker(worker)), ()))
         });
         if let Err(e) = added {
             eprintln!("could not add worker {url}: {e}");
@@ -182,7 +179,7 @@ impl Boss {
 
     /// Task `id` is over, so whichever worker it ran on no longer runs it.
     pub(super) fn task_ended(&self, id: Uuid) {
-        let changed = self.change_workers(|_, workers| {
+        let Ok(()) = self.change_workers(|_, workers| {
             for watched in workers.values_mut() {
                 let before = watched.worker.tasks.len();
                 watched.worker.tasks.retain(|t| t.id != id);
@@ -190,11 +187,8 @@ impl Boss {
                     return Ok((Some(Event::Worker(watched.worker.clone())), ()));
                 }
             }
-            Ok((None, ()))
+            Ok::<_, Infallible>((None, ()))
         });
-        if let Err(e) = changed {
-            eprintln!("could not record that task {id} is over: {e}");
-        }
     }
 }
 
@@ -271,7 +265,8 @@ pub(super) fn pick_worker(
         w.worker.info.is_none() && (w.worker.problem.is_none() || waited_for)
     };
     if let Some(url) = named.map(worker_key) {
-        // One the boss cannot reach is tried anyway: the task then says what went wrong.
+        // The pipedef named this worker, or the sandbox is already there. One the boss cannot
+        // reach is tried anyway: the task then says what went wrong.
         return Ok(match workers.get(url) {
             Some(w) if connecting(w) => Pick::Busy(format!("{url} is connecting")),
             Some(w) if w.worker.info.is_some() && full(w) => {
@@ -280,22 +275,21 @@ pub(super) fn pick_worker(
             _ => Pick::Worker(url.to_string()),
         });
     }
+    let asked = labels.join(", ");
     let mut fitting = workers.values().filter(|w| has(w, labels)).peekable();
     if fitting.peek().is_some() {
         let free: Vec<&Watched> = fitting.filter(|w| !full(w)).collect();
         return Ok(match fastrand::choice(free) {
             Some(watched) => Pick::Worker(watched.worker.url.clone()),
             None => Pick::Busy(format!(
-                "every worker with labels {} is running as many tasks as it takes",
-                labels.join(", ")
+                "every worker with labels {asked} is running as many tasks as it takes"
             )),
         });
     }
     // A worker still connecting may be the one: the boss has just started, say.
     if workers.values().any(connecting) {
         return Ok(Pick::Busy(format!(
-            "no connected worker has labels {} yet, and some are still connecting",
-            labels.join(", ")
+            "no connected worker has labels {asked} yet, and some are still connecting"
         )));
     }
     let described = |w: &Watched| {
@@ -321,9 +315,8 @@ pub(super) fn pick_worker(
         }
     }
     Err(format!(
-        "no connected worker has labels {}.{} Connected workers: {up}. The workers page shows \
-         them all.",
-        labels.join(", "),
+        "no connected worker has labels {asked}.{} Connected workers: {up}. The workers page \
+         shows them all.",
         similar.concat()
     ))
 }
@@ -469,7 +462,7 @@ pub(super) async fn forget_worker(
         let event = Event::WorkerForgotten {
             url: key.to_string(),
         };
-        Ok((Some(event), true))
+        Ok::<_, rusqlite::Error>((Some(event), true))
     });
     let gone = forgot.map_err(internal)?.then_some(StatusCode::NO_CONTENT);
     gone.ok_or_else(|| not_found(format!("worker {url}")))

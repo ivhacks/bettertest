@@ -20,6 +20,7 @@ pub struct Repo {
     url: Url,
     // The url without credentials, for logs.
     pub public: String,
+    // owner/name, as the forge calls it.
     pub full_name: String,
     dir: PathBuf,
 }
@@ -100,7 +101,8 @@ impl Repo {
             self.git(&["init", "--quiet", "--bare", "--shared=0666", "."])
                 .await?;
         }
-        // The url goes on the command line rather than into the mirror's config.
+        // The url goes on the command line rather than into the mirror's config, and without its
+        // credentials: those reach git through `remote`.
         let url = self.public.as_str();
         let refs = self.remote(&["ls-remote", "--symref", url, "HEAD"]).await?;
         let default = refs
@@ -213,18 +215,18 @@ fn status_call(
     link: Option<&str>,
 ) -> Result<(Url, reqwest::RequestBuilder), String> {
     let sha = checked(sha)?;
-    let full_name = full_name(repo);
     let github = repo.host_str().is_some_and(|host| {
         host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
     });
     let (mut url, api, state, description) = if github {
         let url = Url::parse("https://api.github.com/").map_err(text)?;
+        // A cancelled run is `warning` on Forgejo and Gitea. GitHub would reject that state.
         let state = if state == "warning" { "failure" } else { state };
         (url, "", state, format!("{description:.140}"))
     } else {
         (public(repo), "/api/v1", state, description.to_string())
     };
-    url.set_path(&format!("{api}/repos/{full_name}/statuses/{sha}"));
+    url.set_path(&format!("{api}/repos/{}/statuses/{sha}", full_name(repo)));
     let mut body = serde_json::json!({
         "state": state,
         "context": format!("bettertest/{context}"),
@@ -237,13 +239,13 @@ fn status_call(
     if !github {
         return Ok((url, request.basic_auth(repo.username(), repo.password())));
     }
-    let request = request
+    let mut request = request
         .header("user-agent", "bettertest")
         .header("accept", "application/vnd.github+json");
-    match credential(repo) {
-        Some(token) => Ok((url, request.bearer_auth(token))),
-        None => Ok((url, request)),
+    if let Some(token) = credential(repo) {
+        request = request.bearer_auth(token);
     }
+    Ok((url, request))
 }
 
 /// `text` in a file only this user can read, removed when dropped. Not 0666 like everything else in

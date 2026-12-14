@@ -176,13 +176,7 @@ pub async fn entry(
         eprintln!("could not remove leftover vms: {e}");
     }
     for name in ["tasks", "containers"] {
-        let empty = || -> io::Result<()> {
-            for entry in fs::read_dir(workdir::dir(name)?)? {
-                fs::remove_dir_all(entry?.path())?;
-            }
-            Ok(())
-        };
-        if let Err(e) = empty() {
+        if let Err(e) = workdir::dir(name).and_then(fs::remove_dir_all) {
             eprintln!("could not remove leftover {name}: {e}");
         }
     }
@@ -266,14 +260,12 @@ async fn events(
         labels,
         capacity,
     };
-    let hello = Event::default()
-        .event("worker")
-        .data(serde_json::to_string(&info).unwrap_or_default());
+    let hello = Event::default().event("worker").json_data(info);
     // Holding the receiver until the boss hangs up, which is what the stopping worker waits for.
     let stopping = WatchStream::from_changes(stopping)
         .filter(|stopping| *stopping)
         .map(|_| Event::default().event("stopping"));
-    let stream = tokio_stream::once(hello).chain(stopping);
+    let stream = tokio_stream::once(hello.unwrap_or_default()).chain(stopping);
     Sse::new(stream.map(Ok::<_, Infallible>)).keep_alive(KeepAlive::default())
 }
 
@@ -286,20 +278,16 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
     let id = Uuid::new_v4().to_string();
     let channel = channel(&id).map_err(internal)?;
     workdir::shared_dir(&channel).map_err(internal)?;
-    let commands = channel.join("commands");
-    output(
-        Command::new("mkfifo").args(["-m", "666"]).arg(&commands),
-        None,
-    )
-    .await
-    .map_err(internal)?;
     let mount = format!("{}:/.bettertest:z", channel.display());
     let mut run = Command::new("docker");
     run.args(["run", "--detach", "--init", "--label", CONTAINER_LABEL])
         .args(["--name", &id, "--volume", &mount])
         .args(["--entrypoint", "/bin/sh", &image, "-c", SERVE_COMMANDS]);
+    let mut mkfifo = Command::new("mkfifo");
+    mkfifo.args(["-m", "666"]).arg(channel.join("commands"));
     // docker run returns before the loop opens `commands`, which run() needs open.
     let started = async {
+        output(&mut mkfifo, None).await?;
         output(&mut run, None).await?;
         docker(&["exec", &id, "sh", "-c", ": >/.bettertest/commands"]).await
     };
@@ -367,8 +355,8 @@ pub async fn output(
     if let (Some((mut response, url)), Some(mut stdin)) = (response, child.stdin.take()) {
         let lost = |e: reqwest::Error| format!("lost connection to {url}: {}", client::why(&e));
         while let Some(chunk) = response.chunk().await.map_err(lost)? {
-            let written = stdin.write_all(&chunk).await;
-            written.map_err(|e| format!("{program} stopped reading: {e}"))?;
+            (stdin.write_all(&chunk).await)
+                .map_err(|e| format!("{program} stopped reading: {e}"))?;
         }
     }
     // Not killed when dropped: that closes stdin, which ends tar and docker load anyway.
@@ -401,7 +389,7 @@ async fn load_image(url: &str) -> Result<String, String> {
 
     let response = client::check(url, reqwest::get(url).await).await?;
     let stdout = output(Command::new("docker").arg("load"), Some((response, url))).await?;
-    // "Loaded image ID" is for untagged images.
+    // docker load prints "Loaded image: <name>", or "Loaded image ID: <id>" for untagged images.
     let Some(loaded) = stdout.lines().find_map(|line| {
         line.strip_prefix("Loaded image: ")
             .or_else(|| line.strip_prefix("Loaded image ID: "))
@@ -504,7 +492,8 @@ async fn start_task(
     let task = task.ok_or_else(|| missing("task"))?;
     let files = TaskFiles::create().map_err(internal)?;
 
-    // Where run() in python sends commands.
+    // Where run() in python sends commands: the task's sandbox, as `start-task` names it
+    // (`container:<id>`, `vm:<id>`), or none.
     let target = match req.target.as_deref().map(|t| t.split_once(':')) {
         None => serde_json::Value::Null,
         Some(Some(("container", id))) => {
@@ -514,10 +503,10 @@ async fn start_task(
         Some(Some(("vm", id))) => {
             let options = (shared.vms.ssh(id)).ok_or_else(|| not_found(format!("vm {id}")))?;
             let reboot = format!("http://127.0.0.1:{}/vm/{id}/reboot", shared.vms.port);
-            let ssh = tools::path("ssh").map_err(internal)?;
-            let scp = tools::path("scp").map_err(internal)?;
+            let tool = |name| tools::path(name).map_err(internal);
             serde_json::json!({
-                "kind": "vm", "reboot": reboot, "ssh": ssh, "scp": scp, "options": options,
+                "kind": "vm", "reboot": reboot, "options": options,
+                "ssh": tool("ssh")?, "scp": tool("scp")?,
             })
         }
         Some(_) => return Err(bad_request("bad target")),
@@ -621,6 +610,8 @@ async fn start_task(
             Ok(_) = quit.wait_for(|quit| *quit) => return, // The worker is stopping.
             status = finished => status,
         };
+        // The task is no longer running. Free the slot before the caller hears that, so it can
+        // start another task while it is still reading this stream.
         drop(slot);
         // No exit code means a signal killed it, or the fork that waited for it.
         let code = match status {
@@ -647,7 +638,7 @@ async fn start_task(
             let _ = tx.send(("tests", tests)).await;
         }
         let _ = tx.send(("exit", code.to_string())).await;
-        // Keep `files` until the caller has what it wants.
+        // Dropping `files` removes them, so wait until the caller has what it wants.
         tx.closed().await;
     });
 
@@ -681,7 +672,7 @@ fn boss_url(req: &StartTask, address: SocketAddr) -> Result<Option<String>, Fail
 /// A process, or, negative, a process group: every process a task started, python and whatever it
 /// ran. Dropping this kills them all, so a task that times out or is hung up on leaves nothing
 /// behind, not even a subprocess it started.
-struct Kill(i32);
+pub(crate) struct Kill(pub(crate) i32);
 
 impl Drop for Kill {
     fn drop(&mut self) {
@@ -689,7 +680,6 @@ impl Drop for Kill {
         // shell is on every machine. Failing means nothing was left to kill.
         let _ = Command::new("sh")
             .args(["-c", &format!("kill -KILL {}", self.0)])
-            .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
     }

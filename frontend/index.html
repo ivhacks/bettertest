@@ -32,11 +32,11 @@
         throw "this page cannot use passkeys: browsers allow them over HTTPS, or at localhost";
       }
       try {
-        const json = JSON.parse(options);
+        const { ceremony, publicKey } = JSON.parse(options);
         const credential = create
-          ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(json) })
-          : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(json) });
-        return JSON.stringify(credential.toJSON());
+          ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(publicKey) })
+          : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(publicKey) });
+        return JSON.stringify({ ceremony, credential: credential.toJSON() });
       } catch (e) {
         throw e && e.message ? e.message : String(e);
       }
@@ -116,27 +116,21 @@
       if (!parts.length) {
         name = JSON.parse(document.getElementById("boot")?.textContent || "{}").first || "";
       } else if (parts[0] === "pipeline" && parts.length === 2) name = decode(parts[1]);
-      var context = document.getElementById("frame-context");
       var main = document.getElementById("frame-main");
-      if (name !== null) {
-        if (location.search) context.remove();
-        if (name) {
-          var tabs = document.createElement("nav");
-          tabs.className = "tabs";
-          var tab = document.createElement("a");
-          tab.className = "tab current";
-          tab.href = "/pipeline/" + encodeURIComponent(name);
-          tab.textContent = name;
-          tabs.append(tab);
-          document.currentScript.before(tabs);
-        }
-      } else {
-        context.remove();
-        if (path === "login") {
-          main.innerHTML = '<form class="login" onsubmit="return false"><input type="text" placeholder="name" autocomplete="username"><input type="password" placeholder="password" autocomplete="current-password"><button class="primary" type="button">Log In</button><button type="button">Log In With Passkey</button></form>';
-        } else if (!/^(task\/[^/]+|workers|settings|users)$/.test(path)) {
-          main.firstChild.textContent = "Not found";
-        }
+      if (name === null || location.search) document.getElementById("frame-context").remove();
+      if (name) {
+        var tabs = document.createElement("nav");
+        tabs.className = "tabs";
+        var tab = document.createElement("a");
+        tab.className = "tab current";
+        tab.href = "/pipeline/" + encodeURIComponent(name);
+        tab.textContent = name;
+        tabs.append(tab);
+        document.currentScript.before(tabs);
+      } else if (path === "login") {
+        main.innerHTML = '<form class="login" onsubmit="return false"><input type="text" placeholder="name" autocomplete="username"><input type="password" placeholder="password" autocomplete="current-password"><button class="primary" type="button">Log In</button><button type="button">Log In With Passkey</button></form>';
+      } else if (name === null && !/^(task\/[^/]+|workers|settings|users)$/.test(path)) {
+        main.firstChild.textContent = "Not found";
       }
     })();
   </script>

@@ -72,7 +72,7 @@ impl Vms {
     /// is the image's architecture, this worker's own when None.
     pub async fn start(&self, image_url: &str, arch: Option<Arch>) -> Result<String, String> {
         let arch = arch.unwrap_or(NATIVE);
-        // Its firmware is among the tools.
+        // qemu for a vm of `arch`, with the machine it needs. Its firmware is among the tools.
         let mut qemu = Command::new(tools::path(&format!("qemu-system-{}", arch.as_str()))?);
         if arch == Arch::Aarch64 {
             // virt is qemu's machine made for vms; arm boots a disk image through UEFI. With
@@ -306,11 +306,10 @@ runcmd:
 /// What ssh and scp are given to reach `vm`, a task's run() and copy() too. They ignore
 /// ~/.ssh/config, agents and known_hosts: the vm is brand new and only our key works.
 fn ssh_options(vm: &Vm) -> String {
-    let key = vm.dir.join("key");
     format!(
         "-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=no \
          -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i {} -o Port={}",
-        key.display(),
+        vm.dir.join("key").display(),
         vm.ssh_port
     )
 }
@@ -331,7 +330,8 @@ fn console_excerpt(text: &str) -> String {
     lines[start..].join("\n")
 }
 
-/// Downloads the image at `url` the first time it is asked for.
+/// Downloads the image at `url` the first time it is asked for. The copy is keyed by that URL, so
+/// a later change at the same URL is not fetched again.
 async fn cached_image(url: &str) -> Result<PathBuf, String> {
     remove_stale_temps("vm-images");
     remove_stale_temps("tools");
@@ -342,6 +342,7 @@ async fn cached_image(url: &str) -> Result<PathBuf, String> {
     }
 
     let response = client::check(url, reqwest::get(url).await).await?;
+    // A half-written image is never mistaken for a cached one.
     client::save(response, url, &path)
         .await
         .map_err(|e| format!("could not download {url}: {e}"))?;
@@ -366,15 +367,13 @@ fn remove_stale_temps(dir: &str) {
 pub fn remove_leftovers() -> std::io::Result<()> {
     for entry in fs::read_dir(workdir::dir("vms")?)? {
         let dir = entry?.path();
-        // After a reboot the pid may belong to something else entirely.
+        // Only kill the pid if it is still that qemu. After a reboot the number may belong to
+        // something else entirely.
         if let Ok(pid) = fs::read_to_string(dir.join("qemu.pid")) {
             let pid = pid.trim();
             let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
             if String::from_utf8_lossy(&cmdline).contains(&*dir.to_string_lossy()) {
-                // The shell's kill: kill(1) is not on every machine.
-                std::process::Command::new("sh")
-                    .args(["-c", "kill \"$0\"", pid])
-                    .status()?;
+                drop(pid.parse().map(worker::Kill));
             }
         }
         println!("removing leftover vm {}", dir.display());
@@ -415,8 +414,8 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     read.map_err(text)?;
     let offset = largest_partition_offset(&prefix)?;
     let spec = format!("{}?offset={offset}", raw.0.display());
-    // The edit is on a raw copy; the cached qcow is replaced only after e2fsck accepts it, so a
-    // crash mid-edit leaves the previous image.
+    // Debian's grub.cfg and Fedora's grub2 one. The edit is on a raw copy; the cached qcow is
+    // replaced only after e2fsck accepts it, so a crash mid-edit leaves the previous image.
     let Some((cfg_path, grub)) = find_grub(&spec)? else {
         return write_marker(&marker);
     };
@@ -424,8 +423,10 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     // pointing at a deleted inode, and skipping the write would stamp that image as done.
     let updated = extend_linux_cmdline(&grub)?;
     fs::write(&grub_file.0, &updated).map_err(text)?;
-    // The old name goes first, then the file is written as a new inode (see cmdline_stamp). Reading
-    // it back cannot tell a deleted inode, which still returns its old bytes.
+    // The old name goes first, then the file is written as a new inode. debugfs `ln` does not keep
+    // a link count, and writing a second name while the old entry still points at a deleted inode
+    // makes debugfs reuse that inode and the entry stays deleted. Reading the file cannot tell: a
+    // deleted inode still returns its old bytes.
     let _ = debugfs(&spec, &format!("rm {cfg_path}"), true);
     let write = format!("write {} {cfg_path}", grub_file.0.display());
     debugfs(&spec, &write, true)?;
@@ -495,9 +496,10 @@ fn tool(program: &str, args: &[&str]) -> Result<(String, String), String> {
         .map_err(|e| format!("could not run {program}: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    match output.status.success() {
-        true => Ok((stdout, stderr)),
-        false => Err(format!("{program} failed: {stderr}{stdout}")),
+    if output.status.success() {
+        Ok((stdout, stderr))
+    } else {
+        Err(format!("{program} failed: {stderr}{stdout}"))
     }
 }
 

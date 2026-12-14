@@ -287,8 +287,8 @@ WORKERS = part("Workers", {"now": 10_000, "workers": []})
 FIRST = "app"
 # The web ui's build, as the document and every stream name it.
 BUILD = "0123456789abcdef"
-# Who the document says the browser is, and the users it and /api/users list. Other tests
-# change them.
+# Who the document says the browser is, and what /api/users lists. Other tests change
+# them.
 ME = b'{"name":"logged out","role":"admin","logged_in":false}'
 # As the boss lists them: logged out is always there.
 LOGGED_OUT = {
@@ -393,9 +393,7 @@ class Handler(BaseHTTPRequestHandler):
             me = json.loads(ME)
             first = FIRST if me["role"] != "none" else None
             settings = {"artifact_days": None, "log_days": None} if me["role"] != "none" else None
-            # Only an admin gets the users, as the boss gives them.
-            users = json.loads(USERS) if USERS is not None and me["role"] == "admin" else None
-            boot = {"build": BUILD, "me": me, "first": first, "https": None, "settings": settings, "users": users}
+            boot = {"build": BUILD, "me": me, "first": first, "https": None, "settings": settings}
             boot = json.dumps(boot).encode()
             script = b'<script id="boot" type="application/json">' + boot + b"</script><header"
             self._file("index.html", lambda html: html.replace(b"<header", script, 1))

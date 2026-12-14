@@ -30,16 +30,15 @@ pub enum UsersMsg {
     Load,
     Loaded(Vec<User>),
     Notice(String),
-    Role(i64, Role),
+    // A change: its url, and the json it sends.
+    Post(&'static str, serde_json::Value),
     AskPassword(i64),
     NewToken(i64),
     NewCertificate(i64),
     Secret(String, Html, String),
     NewPasskey(i64),
-    Revoke(i64),
     Cancel,
     SetPassword,
-    Remove(i64),
     Add,
 }
 
@@ -61,10 +60,6 @@ impl UsersPage {
         });
     }
 
-    fn post(&mut self, ctx: &Context<Self>, url: &str, body: serde_json::Value) {
-        self.change(ctx, send(Request::post(url).json(&body)));
-    }
-
     fn name(&self, id: i64) -> &str {
         (self.users.iter().find(|u| u.id == id)).map_or("", |u| u.name.as_str())
     }
@@ -74,15 +69,16 @@ impl Component for UsersPage {
     type Message = UsersMsg;
     type Properties = crate::PageProps;
 
-    // Users change rarely and mostly here: as the document says them, read again after each
-    // change. The boss lists them for an admin alone, so anyone else hears why not as it would.
-    fn create(_ctx: &Context<Self>) -> Self {
+    // Users change rarely and mostly here: read as the tab opens and after each change. The boss
+    // lists them for an admin alone, so anyone else hears why not as the boss would say it.
+    fn create(ctx: &Context<Self>) -> Self {
         let me = crate::me().filter(|me| me.role < Role::Admin);
+        let refused = me.map(|me| me.refused(Role::Admin));
+        if refused.is_none() {
+            ctx.link().send_message(UsersMsg::Load);
+        }
         Self {
-            users: crate::boot()
-                .and_then(|boot| boot.users)
-                .unwrap_or_default(),
-            notice: me.map(|me| me.refused(Role::Admin)),
+            notice: refused,
             ..Self::default()
         }
     }
@@ -99,9 +95,7 @@ impl Component for UsersPage {
                 self.loads += 1;
             }
             UsersMsg::Notice(text) => self.notice = Some(text),
-            UsersMsg::Role(id, role) => {
-                self.post(ctx, "/api/set-role", json!({ "id": id, "role": role }));
-            }
+            UsersMsg::Post(url, body) => self.change(ctx, send(Request::post(url).json(&body))),
             UsersMsg::AskPassword(id) => self.password_for = Some(id),
             UsersMsg::Cancel => {
                 self.password_for = None;
@@ -132,7 +126,6 @@ impl Component for UsersPage {
                 self.change(ctx, passkey::ceremony(true, json!({ "id": id })));
                 return false;
             }
-            UsersMsg::Revoke(id) => self.post(ctx, "/api/revoke-credential", json!({ "id": id })),
             UsersMsg::NewToken(id) => {
                 let name = self.name(id).to_string();
                 let request = Request::post("/api/new-token").json(&json!({ "id": id }));
@@ -152,10 +145,9 @@ impl Component for UsersPage {
             UsersMsg::SetPassword => {
                 if let Some(id) = self.password_for.take() {
                     let body = json!({ "id": id, "password": value(&self.password) });
-                    self.post(ctx, "/api/set-password", body);
+                    self.change(ctx, send(Request::post("/api/set-password").json(&body)));
                 }
             }
-            UsersMsg::Remove(id) => self.post(ctx, "/api/remove-user", json!({ "id": id })),
             UsersMsg::Add => {
                 let role = self.new_role.cast::<web_sys::HtmlSelectElement>();
                 let role = role.map(|s| s.value()).unwrap_or_default();
@@ -165,7 +157,7 @@ impl Component for UsersPage {
                         input.set_value("");
                     }
                 }
-                self.post(ctx, "/api/add-user", body);
+                self.change(ctx, send(Request::post("/api/add-user").json(&body)));
             }
         }
         true
@@ -212,14 +204,17 @@ impl Component for UsersPage {
                 </div>
             }
         });
+        let post = |url| link.callback(move |id| UsersMsg::Post(url, json!({ "id": id })));
         let actions = view::UserActions {
-            change: link.callback(|(id, role)| UsersMsg::Role(id, role)),
+            change: link.callback(|(id, role)| {
+                UsersMsg::Post("/api/set-role", json!({ "id": id, "role": role }))
+            }),
             password: link.callback(UsersMsg::AskPassword),
             token: link.callback(UsersMsg::NewToken),
             certificate: link.callback(UsersMsg::NewCertificate),
             passkey: link.callback(UsersMsg::NewPasskey),
-            revoke: link.callback(UsersMsg::Revoke),
-            remove: link.callback(UsersMsg::Remove),
+            revoke: post("/api/revoke-credential"),
+            remove: post("/api/remove-user"),
         };
         // Only an admin gets the users, logged out among them: no one else gets the form.
         let body = match self.users.is_empty() {

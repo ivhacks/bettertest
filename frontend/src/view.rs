@@ -40,11 +40,10 @@ fn icon(name: &str, href: Option<&str>, shapes: Html) -> Html {
             { shapes }
         </svg>
     };
-    let name = name.to_string();
     let tag = if href.is_some() { "a" } else { "button" };
     let popover = href.is_none().then_some("account");
     html! {
-        <@{tag} class="icon" href={href.map(str::to_string)} popovertarget={popover} title={name.clone()} aria-label={name}>{ drawing }</@>
+        <@{tag} class="icon" href={href.map(str::to_string)} popovertarget={popover} title={name.to_string()} aria-label={name.to_string()}>{ drawing }</@>
     }
 }
 
@@ -423,12 +422,12 @@ pub fn views(views: &[View], figure: impl Fn(&serde_json::Value) -> Html) -> Htm
         return html! {};
     }
     let shown = |view: &View| match (&view.error, &view.figure, &view.page) {
-        (Some(_), _, _) => notice(&view.error),
-        (None, Some(drawn), _) => figure(drawn),
-        (None, None, Some(page)) => {
+        (Some(_), ..) => notice(&view.error),
+        (_, Some(drawn), _) => figure(drawn),
+        (_, _, Some(page)) => {
             html! { <iframe src={page.clone()} sandbox="allow-scripts" title={view.name.clone()}></iframe> }
         }
-        (None, None, None) => html! {},
+        _ => html! {},
     };
     html! {
         <section class="views">
@@ -460,14 +459,16 @@ fn count(n: u64) -> String {
 /// Where and how long the task ran (so far, by `now`), for the right end of the header. Nothing
 /// before it has started.
 pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
-    let worker = worker.map(|worker| {
-        let host = worker.split_once("://").map_or(worker, |(_, host)| host);
-        html! { <span class="worker">{ "on " }{ host }</span> }
-    });
-    let runtime = task
-        .runtime(now)
-        .map(|ms| html! { <span class="runtime">{ duration(ms) }</span> });
-    html! { <>{ for worker }{ for runtime }</> }
+    html! {
+        <>
+            if let Some(worker) = worker {
+                <span class="worker">{ "on " }{ worker.split_once("://").map_or(worker, |(_, host)| host) }</span>
+            }
+            if let Some(ms) = task.runtime(now) {
+                <span class="runtime">{ duration(ms) }</span>
+            }
+        </>
+    }
 }
 
 /// The restart buttons for task `task` of `run` in `stage`, from the task page, under one label.
@@ -614,7 +615,6 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                         let value = e.target_unchecked_into::<web_sys::HtmlSelectElement>().value();
                         (id, Role::parse(&value).unwrap_or(Role::None))
                     });
-                    let roles = [Role::None, Role::Read, Role::Write, Role::Admin];
                     let button = |act: &Callback<i64>, label: &'static str| html! {
                         <button class="small" onclick={act.reform(move |_| id)}>{ label }</button>
                     };
@@ -636,8 +636,8 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                             <td class="name">{ &u.name }</td>
                             <td data-label="role">
                                 <select {onchange}>
-                                    { for roles.iter().map(|r| html! {
-                                        <option value={r.as_str()} selected={*r == u.role}>{ r.as_str() }</option>
+                                    { for [Role::None, Role::Read, Role::Write, Role::Admin].map(|r| html! {
+                                        <option value={r.as_str()} selected={r == u.role}>{ r.as_str() }</option>
                                     }) }
                                 </select>
                             </td>
@@ -662,24 +662,21 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
 /// says so. A certificate that expires within 30 days says that too: renewing it takes someone with
 /// the site's certificate authority, and a restart.
 pub fn https(https: &Option<Https>) -> Html {
-    let (state, soon) = match https {
-        None => ("Off. Start the boss with --cert and --key to turn it on.".to_string(), None),
-        Some(https) => (
-            format!("On, with a certificate for {}, expiring {}.", https.names.join(", "), https.expires),
-            (https.days_left < 30).then(|| {
-                let s = if https.days_left == 1 { "" } else { "s" };
-                notice(&Some(format!(
-                    "The certificate expires in {} day{s}. Restart the boss with a new one before then.",
-                    https.days_left
-                )))
-            }),
-        ),
-    };
     html! {
         <section class="https">
             <h2>{ "HTTPS" }</h2>
-            <p>{ state }</p>
-            { for soon }
+            if let Some(https) = https {
+                <p>{ format!("On, with a certificate for {}, expiring {}.", https.names.join(", "), https.expires) }</p>
+                if https.days_left < 30 {
+                    { notice(&Some(format!(
+                        "The certificate expires in {} day{}. Restart the boss with a new one before then.",
+                        https.days_left,
+                        if https.days_left == 1 { "" } else { "s" }
+                    ))) }
+                }
+            } else {
+                <p>{ "Off. Start the boss with --cert and --key to turn it on." }</p>
+            }
         </section>
     }
 }

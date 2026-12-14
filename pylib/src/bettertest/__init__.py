@@ -93,6 +93,16 @@ LATEST = "latest"
 _ARTIFACT_NAME = re.compile(r"[A-Za-z0-9_\-][A-Za-z0-9_.\-]*")
 
 
+def _one_place(
+    who: str, worker: str | None, labels: Sequence, image: str | None, vm: str | None
+) -> None:
+    """Refuses a task or a stage that says two things about where it runs."""
+    if image is not None and vm is not None:
+        raise ValueError(f"{who} gets an image or a vm, not both")
+    if worker is not None and labels:
+        raise ValueError(f"{who} names its worker or picks one by labels, not both")
+
+
 def task(
     worker: str | None = None,
     image: str | None = None,
@@ -120,15 +130,12 @@ def task(
     `timeout` is how many seconds the task body may take. Once they are up, the task is killed,
     along with everything it started, and fails. Starting its sandbox does not count.
     """
-    if image is not None and vm is not None:
-        raise ValueError("a task gets an image or a vm, not both")
+    _one_place("a task", worker, labels, image, vm)
     if sandbox is not None and (labels or (worker, image, vm, arch) != (None,) * 4):
         raise ValueError(
             "a task in a Sandbox runs where the Sandbox is: leave out worker, labels, image, vm"
             " and arch"
         )
-    if worker is not None and labels:
-        raise ValueError("a task names its worker or picks one by labels, not both")
     if arch is not None and vm is None:
         raise ValueError("arch is the architecture of a vm: give the task a vm too")
     if timeout is not None and (
@@ -180,14 +187,8 @@ def _sandbox_json(
     owner: "type[Stage] | Sandbox", labels: list[str], parallel: bool
 ) -> dict:
     """A stage's own sandbox, or one of the pipeline's, as parse dumps it."""
-    return {
-        "worker": owner.worker,
-        "labels": labels,
-        "image": owner.image,
-        "vm": owner.vm,
-        "arch": owner.arch,
-        "parallel": parallel,
-    }
+    where = {key: getattr(owner, key) for key in ("worker", "image", "vm", "arch")}
+    return {**where, "labels": labels, "parallel": parallel}
 
 
 def _label_values(owner: str, labels: Sequence[Labels]) -> list[str]:
@@ -212,6 +213,7 @@ def _label_values(owner: str, labels: Sequence[Labels]) -> list[str]:
 
 def dump_json(pipedef: dict[str, Any]) -> str:
     """The pipeline the pipedef (its module's namespace) defines, as JSON for the boss."""
+    # The name of each Sandbox the pipedef declares, by id: the name it is assigned to.
     sandbox_names: dict[int, str] = {}
     for name, value in pipedef.items():
         if isinstance(value, Sandbox):
@@ -242,12 +244,7 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             )
         shared = stage.image is not None or stage.vm is not None
         stage_labels = _label_values(f"stage {name}", stage.labels)
-        if stage.image is not None and stage.vm is not None:
-            raise ValueError(f"stage {name} gets an image or a vm, not both")
-        if stage.worker is not None and stage_labels:
-            raise ValueError(
-                f"stage {name} names its worker or picks one by labels, not both"
-            )
+        _one_place(f"stage {name}", stage.worker, stage_labels, stage.image, stage.vm)
         if shared and stage.worker is None and not stage_labels:
             raise ValueError(
                 f"stage {name} has a sandbox, so it needs a worker or labels"
@@ -266,9 +263,7 @@ def dump_json(pipedef: dict[str, Any]) -> str:
 
         tasks = []
         for task_name, obj in stage.__dict__.items():
-            if not isinstance(obj, staticmethod):
-                continue
-            own = getattr(obj.__func__, "bettertest_task", None)
+            own = getattr(getattr(obj, "__func__", None), "bettertest_task", None)
             if own is None:
                 continue
             spanning = own["sandbox"]
@@ -278,9 +273,8 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                 raise ValueError(
                     f"{name}.{task_name} runs in its stage's sandbox: use @task()"
                 )
-            sandbox_name = None
+            sandbox_name = sandbox_names.get(id(spanning))
             if spanning is not None:
-                sandbox_name = sandbox_names.get(id(spanning))
                 if sandbox_name is None:
                     raise ValueError(
                         f"{name}.{task_name}: its Sandbox is not one the pipedef declares at its"
@@ -388,6 +382,7 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
 
 
 def _pump(source: int, sink: int) -> bytes:
+    """Copies `source` to `sink` until it ends. Returns what it copied."""
     copied = bytearray()
     while chunk := os.read(source, 65536):
         copied += chunk
@@ -473,6 +468,7 @@ def get_artifact_this_run(task: Callable[[], None], *, name: str) -> Path:
     to the file, not its contents: open it, or copy() it into the sandbox. `task` is a task of
     this pipedef, like Build.packages, so the IDE checks it.
     """
+    # "Render.frame" for a task defined in class Render.
     qualname: str = getattr(task, "__qualname__", "")
     stage, _, task_name = qualname.rpartition(".")
     files = _task_files(f"Can't get artifact {name} of {qualname}")
@@ -520,18 +516,15 @@ def _fetch(files: dict, url: str, parts: list[str], announce: str | None) -> Pat
     import socket
     import ssl
 
-    stage, task, name = parts[-3:]
-    parsed = urllib.parse.urlsplit(f"{url}/{stage}/{task}/{name}")
+    parsed = urllib.parse.urlsplit("/".join([url, *parts[-3:]]))
     # Over HTTPS the boss's certificate is for a name DNS may not know, so this connects to the
     # address the boss called the worker from and checks the certificate against the name in the
     # url, with the machine's trust store.
     address = files.get("boss_address")
-    if parsed.scheme == "https" and address:
+    if address:
         host, _, port = address.rpartition(":")
         context = ssl.create_default_context()
-        connection = http.client.HTTPSConnection(
-            parsed.hostname or "", int(port), context=context
-        )
+        connection = http.client.HTTPSConnection(parsed.netloc, context=context)
         # A connection that has its socket already does not open one to the name.
         connection.sock = context.wrap_socket(
             socket.create_connection((host.strip("[]"), int(port))),
@@ -633,9 +626,7 @@ def views_json(pipedef: dict[str, Any]) -> str:
                 continue
             if hasattr(figure, "to_json"):
                 figure = json.loads(figure.to_json())
-            if not isinstance(figure, dict) or not (
-                "data" in figure or "page" in figure
-            ):
+            if not isinstance(figure, dict) or not {"data", "page"} & figure.keys():
                 raise TypeError(
                     f"view {name} returns a Plotly figure or embed(...), not {figure!r}"
                 )

@@ -22,8 +22,7 @@ pub enum WorkersMsg {
     Notice(String),
     Tick,
     Add,
-    AskForget(String),
-    Cancel,
+    Forgetting(Option<String>),
     Forget,
 }
 
@@ -47,8 +46,7 @@ impl Component for WorkersPage {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            WorkersMsg::AskForget(url) => self.forgetting = Some(url),
-            WorkersMsg::Cancel => self.forgetting = None,
+            WorkersMsg::Forgetting(url) => self.forgetting = url,
             WorkersMsg::Live(Live::Snapshot(snapshot)) => {
                 self.clock = (snapshot.now, monotonic());
                 self.snapshot = Some(snapshot);
@@ -91,10 +89,10 @@ impl Component for WorkersPage {
         let now = boss_now(self.clock);
         let link = ctx.link();
         let window = self.forgetting.as_ref().map(|url| {
-            let cancel = link.callback(|_| WorkersMsg::Cancel);
+            let cancel = link.callback(|_| WorkersMsg::Forgetting(None));
             view::forget_window(url, cancel, link.callback(|_| WorkersMsg::Forget))
         });
-        let forget = link.callback(WorkersMsg::AskForget);
+        let forget = link.callback(|url| WorkersMsg::Forgetting(Some(url)));
         let body = (self.snapshot.as_ref())
             .map_or_else(view::loading, |s| view::workers(&s.workers, now, &forget));
         // Above the list, as on the users page: in the header, a phone had no room for it.

@@ -95,9 +95,7 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
             let run = url.split_once("?run=").map(|(_, run)| run.to_string());
             html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} {live} /> }
         }
-        ["task", id] => {
-            html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> }
-        }
+        ["task", id] => html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> },
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },
         ["settings"] => html! { <pages::settings::SettingsPage {shown} /> },
         ["users"] => html! { <pages::users::UsersPage {shown} /> },
@@ -106,34 +104,28 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
     })
 }
 
+/// What kind of page `url` is: the first part of its path.
 fn kind(url: &str) -> &str {
     let path = url.trim_start_matches('/');
     path.split(['/', '?', '#']).next().unwrap_or_default()
 }
 
+/// The path and query in the address bar.
 fn here() -> String {
     let location = window().location();
     location.pathname().unwrap_or_default() + &location.search().unwrap_or_default()
-}
-
-fn write_history(url: &str, replace: bool) {
-    let Ok(history) = window().history() else {
-        return;
-    };
-    let _ = match replace {
-        true => history.replace_state_with_url(&JsValue::NULL, "", Some(url)),
-        false => history.push_state_with_url(&JsValue::NULL, "", Some(url)),
-    };
 }
 
 fn boot() -> Option<Boot> {
     BOOT.with(|cell| cell.borrow().clone())
 }
 
+/// Who this browser is.
 fn me() -> Option<Me> {
     boot().map(|boot| boot.me)
 }
 
+/// The first pipeline, which `/` shows.
 fn first() -> Option<String> {
     boot()?.first
 }
@@ -234,25 +226,20 @@ impl Component for App {
 
     fn update(&mut self, _ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            AppMsg::Go(url) => {
-                self.go(url, false);
-                true
-            }
+            AppMsg::Go(url) => self.go(url, false),
             AppMsg::Pop => {
                 self.url = here();
                 self.go(self.url.clone(), true);
-                true
             }
-            AppMsg::Warm => {
-                self.keep_all();
-                true
-            }
+            AppMsg::Warm => self.keep_all(),
         }
+        true
     }
 
     fn view(&self, _ctx: &Context<Self>) -> Html {
         // A list of its own: among unkeyed siblings, Yew would match pages by place, not by key,
         // and make each new again whenever one is added.
+        // Whatever page shows, so moving between them never opens it again.
         let live = !document().hidden();
         let pages: Html = (self.pages.iter())
             .map(|url| {
@@ -288,12 +275,10 @@ impl App {
     fn go(&mut self, url: String, replace: bool) {
         // In the place of the page redirected from: going back would only redirect again.
         let (mut url, replace) = redirect(&url).map_or((url, replace), |to| (to, true));
-        let grid = self.pages.iter().find(|page| kind(page) == "pipeline");
-        let grid = grid
-            .and_then(|page| page.split('?').next())
-            .map(String::from);
         if let (Some(first), "") = (first(), kind(&url)) {
-            url = grid.unwrap_or(format!("/pipeline/{first}"));
+            let grid = self.pages.iter().find(|page| kind(page) == "pipeline");
+            let grid = grid.and_then(|page| page.split('?').next());
+            url = grid.map_or(format!("/pipeline/{first}"), String::from);
         }
         self.show(url, replace);
         // After the page shown; a task page's once painted (see follow). Logging in loads anew.
@@ -316,7 +301,12 @@ impl App {
             }
         }
         if url != self.url {
-            write_history(&url, replace);
+            if let Ok(history) = window().history() {
+                let _ = match replace {
+                    true => history.replace_state_with_url(&JsValue::NULL, "", Some(&url)),
+                    false => history.push_state_with_url(&JsValue::NULL, "", Some(&url)),
+                };
+            }
             self.url = url.clone();
         }
         self.pages.retain(|page| kept(page) || kind(page) == to);
@@ -518,6 +508,7 @@ fn follow_data(
     Followed(stop)
 }
 
+/// Milliseconds on the browser's monotonic clock.
 fn monotonic() -> f64 {
     window().performance().map_or(0.0, |p| p.now())
 }

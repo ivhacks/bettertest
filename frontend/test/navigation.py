@@ -444,8 +444,7 @@ def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
         page.wait_for_selector(PAGES["pipelines"][2])
         icon(page, "Users").click()
         page.wait_for_function(f"() => ({SHOWN})({PAGES['users'][2]!r})", timeout=10_000)
-        # In the document the login loaded.
-        assert asked == [], asked
+        assert len(asked) == 1, asked
 
         icon(page, "Account, iv").click()
         shell.ME = READER
@@ -454,7 +453,7 @@ def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
         icon(page, "Users").click()
         page.wait_for_function(f"() => ({SHOWN})({shows('users')!r})", timeout=10_000)
         assert page.locator("table.users").count() == 0
-        assert asked == [], f"asked for the users: {asked}"
+        assert len(asked) == 1, f"asked for the users once logged out: {asked}"
     finally:
         shell.ME = logged_in
         context.close()
@@ -462,13 +461,13 @@ def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
 
 def test_a_cold_page_loads_every_page_s_data(browser, base, device):
     """A page opened cold asks for its own data first, then for what every other page the header
-    opens shows, so going to one is instant: the tab's stream (the workers and every pipeline). The
-    settings, and the users for an admin, come in the document. Opened from a task page, the first
+    opens shows, so going to one is instant: the tab's stream (the workers and every pipeline) and,
+    for an admin, the users. The settings come in the document. Opened from a task page, the first
     switch fetched the settings and opened the stream, and the grid loaded all its pipelines on the
     click."""
     me = shell.ME
     try:
-        for shell.ME in [me, READER]:
+        for shell.ME, users in [(me, ["/api/users"]), (READER, [])]:
             for start, own in [
                 (f"/task/{shell.TASK}", [f"/api/task/{shell.TASK}/events"]),
                 ("/workers", []),
@@ -483,7 +482,7 @@ def test_a_cold_page_loads_every_page_s_data(browser, base, device):
                 try:
                     page.goto(base + start)
                     page.wait_for_timeout(1000)
-                    rest = ["/api/events?first=app"]
+                    rest = sorted(["/api/events?first=app", *users])
                     ok = asked[: len(own)] == own and sorted(asked[len(own) :]) == rest
                     assert ok, (shell.ME, start, asked)
                 finally:

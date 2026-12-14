@@ -61,8 +61,7 @@ impl Boss {
                 names.join(", ")
             ));
         }
-        let dir = task_artifacts_dir(id).map_err(text)?;
-        Ok(dir.join(name))
+        Ok(task_artifacts_dir(id).map_err(text)?.join(name))
     }
 
     /// The run of `pipeline` that `run` names: `latest`, the newest one in which `stage.task`
@@ -232,8 +231,8 @@ pub(super) async fn put_artifact(
             file.write_all(&chunk).await.map_err(text)?;
         }
         file.flush().await.map_err(text)
-    };
-    let written = written.await;
+    }
+    .await;
     let linked = written.and_then(|()| fs::hard_link(&partial, &path).map_err(text));
     let _ = fs::remove_file(&partial);
     match linked {

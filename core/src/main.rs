@@ -122,7 +122,10 @@ impl BossArgs {
                 return Err(format!("{} lists no sources", file.display()).into());
             }
         }
-        let tls = self.https.load()?;
+        let https = self.https.cert.zip(self.https.key);
+        let tls = https
+            .map(|(cert, key)| tls::load(&cert, &key))
+            .transpose()?;
         boss::entry(self.sources, tls, self.boss_port, worker).await
     }
 }
@@ -138,13 +141,6 @@ struct Https {
     /// The certificate's private key, PEM.
     #[arg(long, requires = "cert")]
     key: Option<PathBuf>,
-}
-
-impl Https {
-    fn load(&self) -> Result<Option<tls::Tls>, Box<dyn Error>> {
-        let both = self.cert.as_ref().zip(self.key.as_ref());
-        Ok(both.map(|(cert, key)| tls::load(cert, key)).transpose()?)
-    }
 }
 
 fn main() -> ExitCode {
