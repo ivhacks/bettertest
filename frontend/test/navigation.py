@@ -20,6 +20,8 @@
   its task, then the tab's stream and, for an admin, the users. The settings come in the
   document.
 - A run's results opened cold, then the grid of its pipeline, shows the grid's rows.
+- Opened cold on another page, the tab draws the grid, rows and all, behind it while it is hidden:
+  the first switch to it only shows it, as every later one does.
 - Each of those pages fits a 320px phone without anything scrolling sideways, and its tables span
   a 1280px screen.
 
@@ -523,6 +525,46 @@ def test_a_run_s_results_then_its_grid(browser, base, device):
     assert not failures, "\n".join(failures)
 
 
+# Elements the grid's page gains or loses from now on (`window.__grid`).
+GRID_CHANGES = """() => {
+    const seen = (window.__grid = { changed: 0 });
+    new MutationObserver((records) => {
+        for (const r of records) {
+            seen.changed += [...r.addedNodes, ...r.removedNodes].filter((n) => n.nodeType === 1).length;
+        }
+    }).observe(document.querySelector(".grid").closest(".page"), { childList: true, subtree: true });
+}"""
+
+
+def test_the_grid_is_drawn_before_it_first_shows(browser, base, device):
+    """Opened cold on another page, the tab draws the grid behind it, rows and all, while it is
+    hidden, so the first switch to it only shows it, as every later one does. Drawn at the switch,
+    the rows made the first switch twice as slow as the next (26 ms against 14 on the 12/14
+    measurements, ~60 under a trace from a task page)."""
+    from playwright.sync_api import TimeoutError as Timeout
+
+    failures = []
+    for start in [f"/task/{shell.TASK}", "/workers", "/settings", "/users"]:
+        context = browser.new_context(**device)
+        page = context.new_page()
+        try:
+            page.goto(base + start)
+            try:
+                page.wait_for_selector(".page[hidden] .grid a.cell", state="attached", timeout=10_000)
+            except Timeout:
+                failures.append(f"from {start}: the grid behind it has no rows")
+                continue
+            page.evaluate(GRID_CHANGES)
+            visit(page, "pipelines")
+            page.wait_for_timeout(200)
+            changed = page.evaluate("window.__grid.changed")
+            if changed:
+                failures.append(f"from {start}: showing the grid added or took away {changed} elements")
+        finally:
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
 def test_a_refusal_shows_until_a_change_goes_through(browser, base, device):
     """The users page says why the boss refused a change until a later change goes through, whatever
     the change: a refusal left up would read as the later change failing too."""
@@ -589,6 +631,7 @@ def main():
                     test_the_login_page_sends_someone_logged_in_on,
                     test_logging_in_comes_back_to_the_run_it_was_sent,
                     test_a_run_s_results_then_its_grid,
+                    test_the_grid_is_drawn_before_it_first_shows,
                     test_a_refusal_shows_until_a_change_goes_through,
                     test_an_admin_who_logs_in_sees_the_users,
                     test_a_cold_page_loads_every_page_s_data,
