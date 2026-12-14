@@ -16,7 +16,7 @@ use gloo_net::{eventsource::futures::EventSource, http::Request};
 use serde::de::DeserializeOwned;
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen_futures::{JsFuture, js_sys, spawn_local};
 use web_sys::{Element, Event, HtmlAnchorElement, MouseEvent};
 use yew::prelude::*;
 
@@ -67,9 +67,13 @@ pub fn navigate(url: &str) {
     to_app(AppMsg::Go(url.to_string()));
 }
 
-/// Puts up every kept page behind a task page, once it shows its task: their data comes after.
-pub fn warm() {
-    to_app(AppMsg::Warm);
+/// Once the browser has painted what is drawn now: its next frame, then a turn after it.
+async fn painted() {
+    let frame = js_sys::Promise::new(&mut |paint, _| {
+        let _ = window().request_animation_frame(&paint);
+    });
+    let _ = JsFuture::from(frame).await;
+    TimeoutFuture::new(0).await;
 }
 
 fn to_app(msg: AppMsg) {
@@ -176,8 +180,7 @@ struct App {
     // The page's path and query.
     url: String,
     // The url of every page in the document, one of each kind: the one on screen, and the kept
-    // ones, hidden, holding their data, so showing one paints at once. They are all up from the
-    // first page shown, whichever it is, and the tab's stream with them.
+    // ones, hidden, holding their data, so showing one paints at once.
     pages: Vec<String>,
     _listeners: Vec<EventListener>,
 }
@@ -279,7 +282,7 @@ impl App {
     fn keep_all(&mut self) {
         let grid = format!("/pipeline/{}", first().unwrap_or_default());
         for url in [grid.as_str(), "/workers", "/settings", "/users"].map(String::from) {
-            if kept(&url) && !self.pages.iter().any(|page| kind(page) == kind(&url)) {
+            if !self.pages.iter().any(|page| kind(page) == kind(&url)) {
                 self.pages.push(url);
             }
         }
@@ -298,8 +301,7 @@ impl App {
             url = grid.unwrap_or(format!("/pipeline/{first}"));
         }
         self.show(url, replace);
-        // After the page shown. A task page asks for them once it shows (`warm`): its own data
-        // first. Logging in loads the page anew.
+        // After the page shown; a task page's once painted (see follow). Logging in loads anew.
         if kept(&self.url) {
             self.keep_all();
         }
@@ -477,6 +479,12 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
                         }
                         let data = message.data().as_string().unwrap_or_default();
                         match serde_json::from_str(&data) {
+                            // Painted before the next part, and the pages kept behind it.
+                            Ok(live @ Live::Snapshot(_)) => {
+                                on_live.emit(live);
+                                painted().await;
+                                to_app(AppMsg::Warm);
+                            }
                             Ok(live) => on_live.emit(live),
                             Err(e) => on_notice
                                 .emit(format!("could not read a message from the boss: {e}")),
