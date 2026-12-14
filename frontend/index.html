@@ -92,7 +92,7 @@
       failed(`not started after 20 s; fetched: ${fetched.join(" ")}`);
     }, 20000);
     function failed(why) {
-      if (document.body.hasAttribute("data-started") || document.body.hasAttribute("data-failed")) return;
+      if (document.body.matches("[data-started],[data-failed]")) return;
       document.body.setAttribute("data-failed", "");
       document.body.textContent = `bettertest could not start: ${why}`;
       navigator.sendBeacon("/api/startup-error", why);
@@ -126,8 +126,8 @@
           tab.className = "tab current";
           tab.href = "/pipeline/" + encodeURIComponent(name);
           tab.textContent = name;
-          tabs.appendChild(tab);
-          document.body.insertBefore(tabs, document.currentScript);
+          tabs.append(tab);
+          document.currentScript.before(tabs);
         }
       } else {
         context.remove();

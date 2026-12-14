@@ -189,7 +189,7 @@ pub(super) async fn get_pipeline_artifact(
 /// show it. An HTML page shows (a test report, in a view), but sandboxed in an origin of its own:
 /// what a task made must not act as whoever looks at it.
 pub(super) async fn file_response(
-    path: &std::path::Path,
+    path: &Path,
     name: &str,
     attachment: bool,
 ) -> Result<Response, Failure> {

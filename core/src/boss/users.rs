@@ -402,8 +402,7 @@ pub(super) async fn new_passkey_options(
 ) -> Result<Json<serde_json::Value>, Failure> {
     let (me, mine) = who(&boss, &headers, &peer)?;
     let user = match (body.id, mine) {
-        (Some(id), Some(mine)) if id == mine => id,
-        (Some(id), _) if me.role == Role::Admin => id,
+        (Some(id), mine) if mine == Some(id) || me.role == Role::Admin => id,
         (None, Some(mine)) => mine,
         _ if me.logged_in => {
             let why = format!("{} may add passkeys only for themselves", me.name);

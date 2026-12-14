@@ -665,12 +665,10 @@ pub fn https(https: &Option<Https>) -> Html {
         Some(https) => (
             format!("On, with a certificate for {}, expiring {}.", https.names.join(", "), https.expires),
             (https.days_left < 30).then(|| {
-                let days = match https.days_left {
-                    1 => "1 day".to_string(),
-                    n => format!("{n} days"),
-                };
+                let s = if https.days_left == 1 { "" } else { "s" };
                 notice(&Some(format!(
-                    "The certificate expires in {days}. Restart the boss with a new one before then."
+                    "The certificate expires in {} day{s}. Restart the boss with a new one before then.",
+                    https.days_left
                 )))
             }),
         ),
