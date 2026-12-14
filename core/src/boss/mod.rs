@@ -59,9 +59,8 @@ use workers::*;
 #[folder = "$OUT_DIR/web/"]
 struct EmbeddedWebAssets;
 
-/// This build of the web ui: its index.html names every file of the shell (hashed) and every asset
-/// (versioned). Every live stream says it, and a page running another loads anew, so a tab left
-/// open across a deploy never runs its old app against this boss.
+/// This build of the web ui (see `Boot::build`): its index.html names every file of the shell and
+/// every asset.
 fn build() -> String {
     let index = EmbeddedWebAssets::get("index.html").map(|file| file.data);
     auth::hex(&openssl::sha::sha256(&index.unwrap_or_default())[..8])
