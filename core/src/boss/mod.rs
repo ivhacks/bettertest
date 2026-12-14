@@ -72,7 +72,7 @@ struct Boss {
     // Pipeline name (the pipedef's file name without .py) to where its pipedef is. Repos add the
     // pipedefs their default branch has whenever they are fetched.
     pipedefs: Mutex<BTreeMap<String, Pipedef>>,
-    // By pipeline name, the pipeline as its page shows it.
+    // By pipeline name.
     shown: Mutex<HashMap<String, Shown>>,
     repos: Vec<Repo>,
     // Runs not finished yet, so a newer commit on the same branch can cancel them.
@@ -84,17 +84,15 @@ struct Boss {
     // The hashes of the tokens of tasks running now, which may read from the boss (their checkout,
     // artifacts) whatever logged out may do.
     task_tokens: Mutex<HashMap<String, Uuid>>,
-    // Passkey ceremonies under way, by the id the boss handed out for each.
     ceremonies: Mutex<HashMap<String, Pending>>,
     events: broadcast::Sender<Event>,
     // Woken whenever a worker changes, or a task stops waiting for one, which is when a task waiting
     // for a busy worker may get one.
     freed: Notify,
     // The tasks waiting for a busy worker, by run order (see Db::run_order) and task, with the
-    // worker or labels each needs. A freed slot goes to the oldest run that can use it.
+    // worker or labels each needs.
     waiting: Mutex<BTreeMap<(i64, Uuid), Wants>>,
     http: reqwest::Client,
-    // The certificate the boss presents, when it speaks HTTPS.
     tls: Option<tls::Tls>,
     // Where the web UI and API listen. Workers call back here: they take the IP from the
     // start-task connection and this port from that same form.
@@ -196,8 +194,7 @@ pub async fn entry(
     for url in enrolled {
         boss.enroll(&url);
     }
-    // Unified's own worker. enroll does nothing when this url is already known, so a restart, or
-    // adding the same url on the workers page, leaves one row.
+    // Unified's own worker. A restart, or adding the same url on the workers page, leaves one row.
     if let Some(url) = local_worker {
         boss.enroll(url);
     }
@@ -298,8 +295,7 @@ fn router(boss: Shared) -> Router {
             get(get_pipeline_artifact),
         )
         .route("/artifact/{name}", get(get_artifact).put(put_artifact))
-        // The homepage's "Try now": one curl|sh, then these bytes. The files themselves are copied
-        // into place at deploy (see DL_DIR); nothing here writes them.
+        // The homepage's "Try now": one curl|sh, then these bytes (see DL_DIR).
         .route("/install.sh", get(install_sh))
         .route("/dl/{name}", get(download_binary))
         // Pages of the web ui. The frontend reads the path and decides what to show.
@@ -604,13 +600,16 @@ async fn page(
     let (me, user) = who(&boss, &headers, &peer)?;
     // As the API tells them, only to those who may read.
     let read = me.role >= Role::Read;
+    let db = boss.db();
     let boot = Boot {
         build: build(),
         first: boss.pipelines().into_iter().next().filter(|_| read),
         https: boss.tls.as_ref().and_then(tls::Tls::https).filter(|_| read),
-        settings: boss.db().settings().ok().filter(|_| read),
+        settings: db.settings().ok().filter(|_| read),
+        users: db.users().ok().filter(|_| me.role == Role::Admin),
         me,
     };
+    drop(db);
     let html = with_boot(&index.data, &boot).into_bytes();
     let gzip = accepts(&headers, "gzip").then(|| {
         let mut enc = GzEncoder::new(Vec::new(), Compression::best());

@@ -12,7 +12,7 @@ pub struct Task {
     pub labels: Vec<String>,
     pub image: Option<String>,
     pub vm: Option<String>,
-    // The vm's architecture. None means the worker's own.
+    // None means the worker's own.
     pub arch: Option<Arch>,
     // How many seconds the task body may take. None means as long as it likes.
     pub timeout: Option<f64>,
@@ -104,7 +104,6 @@ pub struct TaskRun {
     pub tests: Option<Tests>,
 }
 
-/// How many tests a task ran, and how many of them failed.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tests {
     pub total: u64,
@@ -112,7 +111,6 @@ pub struct Tests {
 }
 
 impl TaskRun {
-    /// A task that has not run (yet).
     pub fn pending(id: Uuid, name: String) -> TaskRun {
         TaskRun {
             id,
@@ -334,13 +332,12 @@ mod compact {
                         |(id, name, state, started, ended, carried_from, tests)| {
                             last = last.wrapping_add(id);
                             let tests = tests.map(|(total, failed)| Tests { total, failed });
-                            let (started, ended) = (time(started), time(ended));
                             TaskRun {
                                 id: Uuid::from_u128(last),
                                 name,
                                 state,
-                                started,
-                                ended,
+                                started: time(started),
+                                ended: time(ended),
                                 carried_from,
                                 tests,
                             }
@@ -439,7 +436,6 @@ pub struct User {
     pub passwords: u32,
     // API tokens, for scripts and curl.
     pub tokens: u32,
-    // Its client certificates, for certificate login.
     pub certs: Vec<Certificate>,
     pub keys: Vec<Passkey>,
 }
@@ -452,7 +448,6 @@ pub struct Certificate {
     pub expires: String,
 }
 
-/// The most client certificates one user may have.
 pub const MOST_CERTIFICATES: usize = 5;
 
 /// A passkey a user logs in with: the credential's id and its name.
@@ -462,7 +457,6 @@ pub struct Passkey {
     pub label: String,
 }
 
-/// The most passkeys one user may have.
 pub const MOST_PASSKEYS: usize = 5;
 
 /// The certificate the boss presents over HTTPS, for the settings page. None: plain HTTP.
@@ -494,13 +488,12 @@ pub struct NewCertificate {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Worker {
     pub url: String,
-    // What the worker said about itself. None while the boss cannot reach it.
+    // None while the boss cannot reach it.
     pub info: Option<WorkerInfo>,
     // When it last connected or disconnected, in milliseconds since 1970 by the boss's clock.
     pub since: u64,
     // Why the boss cannot reach it, once it has tried.
     pub problem: Option<String>,
-    // The tasks running on it now.
     pub tasks: Vec<WorkerTask>,
 }
 
@@ -550,6 +543,8 @@ pub struct Boot {
     pub first: Option<String>,
     pub https: Option<Https>,
     pub settings: Option<Settings>,
+    // For an admin, the one role the boss lists them for.
+    pub users: Option<Vec<User>>,
 }
 
 /// What a live SSE stream carries: first a snapshot of `S`, then events. The boss takes the
@@ -606,7 +601,6 @@ pub enum Event {
 }
 
 impl Event {
-    /// The pipeline and run the event is about, if it is about a run.
     pub fn run(&self) -> Option<(&str, Uuid)> {
         match self {
             Event::RunStarted(run) => Some((&run.pipeline, run.id)),
@@ -618,7 +612,6 @@ impl Event {
         }
     }
 
-    /// The task the event is about, if it is about one.
     pub fn task(&self) -> Option<Uuid> {
         match self {
             Event::TaskStarted { task, .. }

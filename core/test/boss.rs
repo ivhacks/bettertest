@@ -758,18 +758,20 @@ fn the_document_says_what_the_app_starts_from() {
         first: Some("app".into()),
         https: None,
         settings: None,
+        users: None,
     };
     assert_eq!(
         with_boot(index, &boot),
         "<!doctype html><title>bettertest</title><script id=\"boot\" type=\"application/json\">\
          {\"build\":\"0123456789abcdef\",\"me\":{\"name\":\"\\u003c/script>\\u003cb>iv\",\"role\":\"admin\",\"logged_in\":true},\
-         \"first\":\"app\",\"https\":null,\"settings\":null}</script><header>frame</header>"
+         \"first\":\"app\",\"https\":null,\"settings\":null,\"users\":null}</script><header>frame</header>"
     );
 }
 
 /// Every page is that document, gzipped when the browser takes gzip, checked again on every load
 /// and kept by no shared cache, and the same at `/`, whose pipeline is the first. Someone who may
-/// read nothing learns no pipeline from it, as /api/pipelines would tell them none.
+/// read nothing learns no pipeline from it, as /api/pipelines would tell them none, and only an
+/// admin the users.
 #[tokio::test]
 async fn every_page_is_the_document_with_what_the_app_starts_from() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -783,7 +785,7 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
     let build = build();
     assert_eq!(build.len(), 16);
     let boot = format!(
-        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"admin","logged_in":false}},"first":"app","https":null,"settings":{{"artifact_days":null,"log_days":null}}}}</script><header"#
+        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"admin","logged_in":false}},"first":"app","https":null,"settings":{{"artifact_days":null,"log_days":null}},"users":[{{"id":0,"name":"logged out","role":"admin","passwords":0,"tokens":0,"certs":[],"keys":[]}}]}}</script><header"#
     );
     // As it comes, so what it says of its encoding shows.
     let client = reqwest::Client::builder().no_gzip().build().unwrap();
@@ -807,10 +809,17 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
         assert_eq!(plain.text().await.unwrap(), html, "{page}");
     }
 
+    // The users only for an admin, the one role the boss lists them for.
+    boss.db().set_role(0, Role::Write).unwrap();
+    let workers = client.get(format!("{url}/workers")).send().await.unwrap();
+    let boot = format!(
+        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"write","logged_in":false}},"first":"app","https":null,"settings":{{"artifact_days":null,"log_days":null}},"users":null}}</script><header"#
+    );
+    assert_eq!(workers.text().await.unwrap().matches(&boot).count(), 1);
     boss.db().set_role(0, Role::None).unwrap();
     let login = client.get(format!("{url}/login")).send().await.unwrap();
     let boot = format!(
-        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"none","logged_in":false}},"first":null,"https":null,"settings":null}}</script><header"#
+        r#"<script id="boot" type="application/json">{{"build":"{build}","me":{{"name":"logged out","role":"none","logged_in":false}},"first":null,"https":null,"settings":null,"users":null}}</script><header"#
     );
     assert_eq!(login.text().await.unwrap().matches(&boot).count(), 1);
 }
