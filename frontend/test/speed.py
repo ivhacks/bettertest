@@ -223,7 +223,7 @@ def navigation(page, pages):
     for name, path in pages:
         if name == "pipeline":
             continue
-        link = "tbody" if name == "task" else "header"
+        link = ".grid" if name == "task" else "header"
         links = shown(f"{link} a[href='{path}']")
         click = f"{links}[0].click()"
         there, back = [], []
