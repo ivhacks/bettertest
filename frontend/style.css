@@ -73,14 +73,19 @@ a {
     text-decoration: none;
 }
 
-/* Each page's header, main and tabs lay out in the body. A page left stays in the document,
-   hidden, so coming back to it paints at once. */
+/* Each page lays out on its own, over the whole window. A page left stays in the document, laid
+   out but skipped, so coming back to it paints at once: display: none dropped its layout, and the
+   grid took ~10 ms to lay out again. */
 .page {
-    display: contents;
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
 }
 
 .page[hidden] {
-    display: none;
+    content-visibility: hidden;
+    visibility: hidden;
 }
 
 /* One row: the mark, the page's own path and buttons, then an icon for each page and the account.
@@ -627,7 +632,6 @@ input:focus {
     display: block;
 }
 
-/* A pop-up window: cut corners like a button, 16px. */
 .backdrop {
     position: fixed;
     inset: 0;
@@ -668,8 +672,6 @@ h2 {
     gap: 10px;
 }
 
-/* Settings */
-
 /* Lines of prose a reader can follow across, however wide the screen. */
 .https,
 .settings {
@@ -709,8 +711,6 @@ h2 {
 main > .hint {
     margin-top: 12px;
 }
-
-/* Users and logging in */
 
 /* They wrap onto more lines where the page is too narrow for one. */
 .users .actions button {
