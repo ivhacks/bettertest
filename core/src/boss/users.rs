@@ -142,15 +142,6 @@ pub(super) async fn guard(
     (StatusCode::FORBIDDEN, why).into_response()
 }
 
-pub(super) async fn get_me(
-    State(boss): State<Shared>,
-    ConnectInfo(peer): ConnectInfo<tls::Peer>,
-    headers: HeaderMap,
-) -> Result<Response, Failure> {
-    let (me, user) = who(&boss, &headers, &peer)?;
-    Ok((kept_session(&headers, user), Json(me)).into_response())
-}
-
 /// The session cookie again, for 30 more days, when the request came with one of `user`'s.
 pub(super) fn kept_session(headers: &HeaderMap, user: Option<i64>) -> HeaderMap {
     let cookie = match auth::session_token(text_header(headers, header::COOKIE)) {

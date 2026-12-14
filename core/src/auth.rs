@@ -22,7 +22,6 @@ pub fn needed(method: &str, path: &str) -> Option<Role> {
     let open = [
         "/api/login",
         "/api/logout",
-        "/api/me",
         // A browser that cannot start the ui cannot have logged in.
         "/api/startup-error",
         "/api/passkey-login-options",
@@ -43,12 +42,16 @@ pub fn needed(method: &str, path: &str) -> Option<Role> {
         "/api/revoke-tokens",
         "/api/new-certificate",
         "/api/revoke-credential",
+        "/api/settings",
     ];
-    let read = matches!(method, "GET" | "HEAD");
-    if admin.contains(&path) || (path == "/api/settings" && !read) {
+    if admin.contains(&path) {
         return Some(Role::Admin);
     }
-    Some(if read { Role::Read } else { Role::Write })
+    Some(if matches!(method, "GET" | "HEAD") {
+        Role::Read
+    } else {
+        Role::Write
+    })
 }
 
 /// Whether `users`, as they would be after a change, leave nobody able to administer the boss: the

@@ -90,6 +90,19 @@ impl Caller {
         self.call(reqwest::Method::GET, path, None).await
     }
 
+    /// Who the boss takes this caller for: `me` in the Boot of a page, which sends the session again.
+    async fn me(&self) -> Answer {
+        let mut page = self.get("/login").await;
+        let boot = page
+            .body
+            .split(r#"type="application/json">"#)
+            .nth(1)
+            .unwrap();
+        let boot: Value = serde_json::from_str(boot.split("</script>").next().unwrap()).unwrap();
+        page.body = boot["me"].to_string();
+        page
+    }
+
     async fn post(&self, path: &str, body: Value) -> Answer {
         self.call(reqwest::Method::POST, path, Some(body)).await
     }
@@ -150,12 +163,12 @@ async fn logging_in_starts_a_session_and_logging_out_ends_it() {
     );
     let iv = anyone.with_cookie(pair);
     let me = json!({"name": "iv", "role": "admin", "logged_in": true});
-    assert_eq!(iv.get("/api/me").await.json(), me);
+    assert_eq!(iv.me().await.json(), me);
     let logged_out = json!({"name": "logged out", "role": "admin", "logged_in": false});
-    assert_eq!(anyone.get("/api/me").await.json(), logged_out);
+    assert_eq!(anyone.me().await.json(), logged_out);
     // A cookie the boss never handed out is nobody's.
     let forged = anyone.with_cookie(&format!("bettertest_session={}", "0".repeat(64)));
-    assert_eq!(forged.get("/api/me").await.json(), logged_out);
+    assert_eq!(forged.me().await.json(), logged_out);
 
     let out = iv.post("/api/logout", json!({})).await;
     assert_eq!(out.status, StatusCode::NO_CONTENT);
@@ -164,7 +177,7 @@ async fn logging_in_starts_a_session_and_logging_out_ends_it() {
         Some("bettertest_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
     );
     // The session is over on the boss too, not only gone from this browser.
-    assert_eq!(iv.get("/api/me").await.json(), logged_out);
+    assert_eq!(iv.me().await.json(), logged_out);
 }
 
 /// A session lasts 30 days since it was last used: one in use is pushed out, at most once a day, and
@@ -186,20 +199,20 @@ async fn a_session_in_use_lasts_and_an_old_one_does_not() {
     let start = now();
 
     let (used, hash) = session(start + 2 * day);
-    assert_eq!(used.get("/api/me").await.json()["name"], "iv");
+    assert_eq!(used.me().await.json()["name"], "iv");
     let pushed = expires(&hash).unwrap();
     assert!(pushed >= start + auth::SESSION_MS, "{pushed}");
 
     // Used again within the day: not written again.
     let (fresh, hash) = session(start + auth::SESSION_MS - 60 * 60 * 1000);
-    assert_eq!(fresh.get("/api/me").await.json()["name"], "iv");
+    assert_eq!(fresh.me().await.json()["name"], "iv");
     assert_eq!(
         expires(&hash),
         Some(start + auth::SESSION_MS - 60 * 60 * 1000)
     );
 
     let (old, _) = session(start - 1);
-    assert_eq!(old.get("/api/me").await.json()["logged_in"], false);
+    assert_eq!(old.me().await.json()["logged_in"], false);
 }
 
 #[tokio::test]
@@ -225,7 +238,7 @@ async fn locking_down_takes_an_admin_who_can_log_in_and_then_roles_count() {
     assert_eq!(pipelines.status, StatusCode::UNAUTHORIZED);
     assert_eq!(pipelines.body, "log in to do this: it needs read access");
     let me = json!({"name": "logged out", "role": "none", "logged_in": false});
-    assert_eq!(anyone.get("/api/me").await.json(), me);
+    assert_eq!(anyone.me().await.json(), me);
 
     let ci = anyone.log_in("ci", "correct horse").await;
     assert_eq!(ci.get("/api/pipelines").await.status, StatusCode::OK);
@@ -297,7 +310,7 @@ async fn tokens_act_as_their_user_until_revoked_and_a_task_only_reads() {
     let token = made["token"].as_str().unwrap();
     let forge = anyone.with_token(token);
     let me = json!({"name": "forge", "role": "write", "logged_in": true});
-    assert_eq!(forge.get("/api/me").await.json(), me);
+    assert_eq!(forge.me().await.json(), me);
     assert_eq!(forge.get("/api/pipelines").await.status, StatusCode::OK);
     let users = boss.db().users().unwrap();
     let counted = users.iter().find(|u| u.id == forge_id).unwrap().tokens;
@@ -717,7 +730,7 @@ async fn a_passkey_logs_its_user_in_until_copied_or_revoked() {
     assert_eq!(login.status, StatusCode::NO_CONTENT, "{}", login.body);
     let cookie = login.cookie.unwrap();
     let session = anyone.with_cookie(cookie.split(';').next().unwrap());
-    let me = session.get("/api/me").await.json();
+    let me = session.me().await.json();
     assert_eq!(me["name"], "iv");
     assert_eq!(me["logged_in"], true);
 
@@ -843,7 +856,7 @@ async fn a_session_in_use_keeps_its_cookie_in_the_browser_too() {
     let day = 24 * 60 * 60 * 1000;
     boss.db().add_session(&hash, iv, now() + day).unwrap();
     let browser = anyone.with_cookie(&format!("bettertest_session={token}"));
-    let answer = browser.get("/api/me").await;
+    let answer = browser.me().await;
     assert_eq!(answer.json()["name"], "iv");
     assert_eq!(
         answer.cookie,
@@ -852,9 +865,9 @@ async fn a_session_in_use_keeps_its_cookie_in_the_browser_too() {
         ))
     );
     // Logged out, or with a session the boss no longer has, nothing is set.
-    assert_eq!(anyone.get("/api/me").await.cookie, None);
+    assert_eq!(anyone.me().await.cookie, None);
     let forged = anyone.with_cookie(&format!("bettertest_session={}", "0".repeat(64)));
-    assert_eq!(forged.get("/api/me").await.cookie, None);
+    assert_eq!(forged.me().await.cookie, None);
 }
 
 /// On a boss that lets logged out read, the router and guard together: HEAD reads what GET reads
@@ -866,10 +879,10 @@ async fn reading_is_reading_whatever_the_method_or_slash() {
     boss.db().set_role(0, Role::Read).unwrap();
     let anyone = Caller::anyone(&url);
     let head = anyone
-        .call(reqwest::Method::HEAD, "/api/settings", None)
+        .call(reqwest::Method::HEAD, "/api/pipelines", None)
         .await;
     assert_eq!((head.status, head.body.as_str()), (StatusCode::OK, ""));
-    let get = anyone.get("/api/settings").await;
+    let get = anyone.get("/api/pipelines").await;
     assert_eq!(get.status, StatusCode::OK, "{}", get.body);
     let put = anyone
         .call(

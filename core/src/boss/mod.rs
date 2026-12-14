@@ -16,7 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use bettertest_shared::*;
 use flate2::{Compression, write::GzEncoder};
@@ -263,8 +263,7 @@ fn router(boss: Shared) -> Router {
         .route("/api/push-hook", post(push_hook))
         .route("/api/cancel-run/{run}", post(cancel_run))
         .route("/api/restart/{*restart}", post(restart))
-        .route("/api/settings", get(get_settings).put(put_settings))
-        .route("/api/me", get(get_me))
+        .route("/api/settings", put(put_settings))
         .route("/api/startup-error", post(startup_error))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
@@ -351,10 +350,6 @@ fn unauthorized(why: impl ToString) -> Failure {
 
 fn parse_id(id: &str) -> Result<Uuid, Failure> {
     Uuid::parse_str(id).map_err(|_| bad_request(format!("{id:?} is not a uuid")))
-}
-
-async fn get_settings(State(boss): State<Shared>) -> Result<Json<Settings>, Failure> {
-    boss.db().settings().map(Json).map_err(internal)
 }
 
 /// Saves the settings and applies them at once, so what they no longer keep is gone by the time
@@ -600,7 +595,7 @@ pub(crate) async fn file_body(path: &Path) -> std::io::Result<impl IntoResponse>
 
 /// Every page: the document, with what the app starts from (`Boot`) written into it. `/` is the
 /// first pipeline's, served here rather than redirected to, a round trip. A session in use is sent
-/// again, as `/api/me` does.
+/// again.
 async fn page(
     State(boss): State<Shared>,
     ConnectInfo(peer): ConnectInfo<tls::Peer>,

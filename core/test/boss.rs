@@ -668,7 +668,7 @@ async fn a_path_with_a_slash_after_it_is_the_page_without() {
         ("/pipeline/app/", "/pipeline/app"),
         ("/pipeline/app/?run=0123abcd", "/pipeline/app?run=0123abcd"),
         ("/task/0123abcd/", "/task/0123abcd"),
-        ("/api/me/", "/api/me"),
+        ("/api/pipelines/", "/api/pipelines"),
         // Never to another host: `//elsewhere` would be one.
         ("//elsewhere.example/", "/elsewhere.example"),
         ("/login//", "/login"),

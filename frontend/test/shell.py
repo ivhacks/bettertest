@@ -287,7 +287,7 @@ WORKERS = part("Workers", {"now": 10_000, "workers": []})
 FIRST = "app"
 # The web ui's build, as the document and every stream name it.
 BUILD = "0123456789abcdef"
-# Who the document and /api/me say the browser is, and what /api/users lists. Other tests change
+# Who the document says the browser is, and what /api/users lists. Other tests change
 # them.
 ME = b'{"name":"logged out","role":"admin","logged_in":false}'
 # As the boss lists them: logged out is always there.
@@ -336,14 +336,8 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(self.connection, ssl.SSLSocket):
             RESUMED.append(self.connection.session_reused)
         path = urlparse(self.path).path
-        if path == "/api/me":
-            self._json(ME)
-            return
         if path == "/api/pipelines":
             self._json(b'["app","docs"]')
-            return
-        if path == "/api/settings":
-            self._json(b'{"artifact_days":null,"log_days":null}')
             return
         if path == "/api/users":
             if USERS is None or json.loads(ME)["role"] != "admin":

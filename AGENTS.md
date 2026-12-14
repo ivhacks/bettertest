@@ -276,9 +276,9 @@ The boss keeps a connection to every worker it knows: each one a pipedef names b
 
 Every request acts as a user: the one whose session cookie it carries, or else **logged out** (users row 0, always there). Roles are `none` < `read` < `write` (start and restart runs, add workers, upload artifacts) < `admin` (settings and users). A request's role is the higher of its user's and logged out's, so logging in never takes anything away. Logged out starts as admin: a boss nobody locked down works as it always did, and the first admin is made by whoever opens the users page. To lock down, add an admin who can log in, then lower logged out (to `none`, everything needs a login).
 
-- `auth::needed` maps a request to the role it needs: pages, assets, login, logout and `/api/me` need none (the API calls a page makes are checked on their own); reads need read, other methods write; users, and changing settings, admin. Not enough is 401 when logged out (with what to do) and 403 when logged in.
+- `auth::needed` maps a request to the role it needs: pages, assets, login and logout need none (the API calls a page makes are checked on their own); reads need read, other methods write; users, and changing settings, admin. Not enough is 401 when logged out (with what to do) and 403 when logged in.
 - Passwords are Argon2id through the RustCrypto `argon2` crate, with its defaults (OWASP's minimum: 19 MiB, 2 passes), kept as PHC strings; at least 8 characters, hashed and checked off the async threads (the crate compares in constant time). Login gives the same answer for an unknown name as for a wrong password.
-- Sessions: 32 random bytes in an HttpOnly, SameSite=Lax cookie; the db keeps only their sha256. 30 days since last use, extended at most once a day. Every page the boss serves (and `/api/me`) sends the cookie again for 30 days, so the browser keeps it as long as the boss keeps the session.
+- Sessions: 32 random bytes in an HttpOnly, SameSite=Lax cookie; the db keeps only their sha256. 30 days since last use, extended at most once a day. Every page the boss serves sends the cookie again for 30 days, so the browser keeps it as long as the boss keeps the session.
 - `credentials` holds every way a user can log in, several per user (`kind`: password, certificate, passkey); the users page has a column per kind.
 - The boss refuses (409) any change that would leave nobody able to administer it: logged out below admin and no admin with a credential (`auth::locks_out`), since undoing that would mean editing the db by hand.
 - **Certificate login** (needs HTTPS). An admin clicks New Certificate on a user's row: the boss makes a P-256 key and a self-signed client certificate for that user (CN = the name, two years, `clientAuth`), packs them as PKCS#12 under a random password, and hands both over once, as a download and a line to copy. It keeps only the certificate's SHA-256 fingerprint, label and expiry, as a `certificate` credential; at most 5 per user (`MOST_CERTIFICATES`), numbered on so no two share a name. Over TLS the boss asks every browser for a client certificate without insisting and takes any (`tls::Peer`, from the connection), and a known fingerprint is that user on every request, no password. bettertest is still no CA: nothing chains to anything, the fingerprint is the identity. Revoke deletes the credential, and the certificate logs nobody in from then on.
@@ -359,10 +359,9 @@ Boss :7357 (`--boss-port`)
   POST /api/cancel-run/{run}               cancels a running run, all of it (409 once it is over)
   POST /api/restart/{run}[/{stage}[/{task}]]  restart from there, carrying over what came before; returns the
                                           new run (409 while the run runs, or if an earlier stage failed)
-  GET  /api/settings                      {"artifact_days": 30, "log_days": null}; null keeps forever
-  PUT  /api/settings                      the same; applies them at once, returns {"logs": n, "artifacts": n}
+  PUT  /api/settings                      {"artifact_days": 30, "log_days": null}, null keeping forever;
+                                          applies them at once, returns {"logs": n, "artifacts": n}
                                           that it deleted
-  GET  /api/me                            {"name", "role", "logged_in"}: who this browser is
   POST /api/startup-error                 plain text: why this browser could not start the app; the boss logs it
   POST /api/login                         {"name", "password"}: sets the session cookie
   POST /api/logout                        ends the session
