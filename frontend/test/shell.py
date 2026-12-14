@@ -1419,9 +1419,9 @@ def test_a_page_loads_anew_once_its_boss_runs_another_build(browser, base):
 ASSETS = {
     "Archivo-OFL.txt": "108b4e57c9c796d3d38d0428ca7ee39de47ad93187302718d9b2d8864b9b716b",
     "MartianMono-OFL.txt": "ddafd2c3f37ef1d83ef284ca63e159befd3820850c5e9eded14ca52eee92c256",
-    "archivo.v2.woff2": "8c25de094495aa2d39e81d7f62eac1c201d9c59606b5af30340f0444bd9c09a8",
+    "archivo.v3.woff2": "b281106641bf3bc9bb5a3d22b72fba2cbdcb30370d94394b5ca48b793bced60b",
     "favicon-32.v1.png": "bffe4a5f84c86b4f2e2f41e16135725a2d9b6f893e39f392cbc374caa15b37a0",
-    "martian-mono.v2.woff2": "1af9fc24b76cb8805c50ab4b29d9673b588ae17ee01bd1580f59cfb31beb2393",
+    "martian-mono.v3.woff2": "220dd8474c5c93127e7a3f94f4953daae83347b53d05d76527d59d8e9c02a12c",
     "plotly-LICENSE.txt": "8c45d9eaf50c2f72dd9c7ab9ef440788ba58a3538484b5c51c1f17d5128752e7",
     "plotly.v1.min.js": "ef721d3ac14d278279c9fbccf09ae00e764d79a6ddffe56a7d59ad0eac1bbca8",
 }
