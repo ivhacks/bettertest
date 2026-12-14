@@ -73,10 +73,11 @@ a {
     text-decoration: none;
 }
 
-/* Each page lays out on its own, over the whole window. A page left stays in the document, laid
-   out but skipped, so coming back to it paints at once: display: none dropped its layout, and the
-   grid took ~10 ms to lay out again. Opaque, or Chromium draws the fixed layer's text without
-   subpixel smoothing. */
+/* Each page lays out on its own, over the whole window. A page left stays in the document,
+   hidden, so coming back to it paints at once. Not content-visibility: hidden, which kept the
+   grid's layout: however it was toggled, Chromium sometimes left a page shown again hidden for
+   good. visibility: hidden made leaving the grid as slow as coming back. Opaque, or Chromium
+   draws the fixed layer's text without subpixel smoothing. */
 .page {
     position: fixed;
     inset: 0;
@@ -86,8 +87,7 @@ a {
 }
 
 .page[hidden] {
-    content-visibility: hidden;
-    visibility: hidden;
+    display: none;
 }
 
 /* One row: the mark, the page's own path and buttons, then an icon for each page and the account.
