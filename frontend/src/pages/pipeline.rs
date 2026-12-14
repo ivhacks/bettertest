@@ -190,13 +190,10 @@ impl Component for PipelinePage {
             return;
         };
         let page = main.parent_element().filter(|_| hidden);
-        if let Some(page) = &page {
-            let _ = page.remove_attribute("hidden");
-        }
+        let toggle = || page.as_ref().map(|page| page.toggle_attribute("hidden"));
+        toggle();
         let layout = measure_grid(&main, pipeline);
-        if let Some(page) = &page {
-            let _ = page.set_attribute("hidden", "");
-        }
+        toggle();
         // Only a real change renders again, so this settles after one round.
         let moved = |a: view::Tilt, b: view::Tilt| {
             (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
@@ -323,10 +320,10 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
             edge - r.left() - r.width() * from
         })
     };
-    let columns = sizes(".grid .task", &|e| e.get_bounding_client_rect().width());
-    let labels = sizes(".grid .task span", &|e| e.offset_width().into());
+    let columns = sizes(".task", &|e| e.get_bounding_client_rect().width());
+    let labels = sizes(".task span", &|e| e.offset_width().into());
     // Stage names are as tall as task names, which a phone hides.
-    let line = sizes(".grid .head span", &|e| e.offset_height().into());
+    let line = sizes(".head span", &|e| e.offset_height().into());
     let line = line.into_iter().fold(0.0, f64::max);
     // A stage whose columns are narrower than a line cannot show its tasks' names, even
     // upright: its tasks run together and leave their names to the tooltips.
@@ -343,12 +340,12 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     view::GridLayout {
         // A stage's name rises from where the stage starts.
         stages: view::label_layout(
-            &sizes(".grid .stage", &|e| e.get_bounding_client_rect().width()),
-            &rooms(".grid .stage", 0.0),
-            &sizes(".grid .stage span", &|e| e.offset_width().into()),
+            &sizes(".stage", &|e| e.get_bounding_client_rect().width()),
+            &rooms(".stage", 0.0),
+            &sizes(".stage span", &|e| e.offset_width().into()),
             line,
         ),
-        tasks: view::label_layout(&columns, &rooms(".grid .task", 0.5), &shown, line),
+        tasks: view::label_layout(&columns, &rooms(".task", 0.5), &shown, line),
         dense,
     }
 }

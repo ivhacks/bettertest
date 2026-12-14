@@ -128,7 +128,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     for stage in &pipeline.stages {
         let each = (stage.tasks.len() as f64).sqrt() / stage.tasks.len() as f64;
         // minmax(0, …): the weights alone size the columns, never the names in them.
-        columns.push_str(&format!(" minmax(0, {}fr)", decimal(each, 4)).repeat(stage.tasks.len()));
+        columns += &format!(" minmax(0, {}fr)", decimal(each, 4)).repeat(stage.tasks.len());
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
@@ -227,13 +227,16 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
             let carried = task_run.carried_from.is_some();
             let carried_class = if carried { " carried" } else { "" };
             // A skipped task never ran: it has no page worth opening.
-            let link = task_run.state != Skipped;
-            let tag = if link { "a" } else { "span" };
+            let tag = if task_run.state == Skipped {
+                "span"
+            } else {
+                "a"
+            };
             let _ = write!(
                 row,
                 r#"<{tag} class="cell {state}{carried_class}{first}{most}""#
             );
-            if link {
+            if tag == "a" {
                 // The cell says whose it is: a dense stage hides its tasks' names. A running
                 // task's time would go stale in a tooltip, so only finished ones say.
                 let _ = write!(row, r#" href="/task/{}" title=""#, task_run.id);

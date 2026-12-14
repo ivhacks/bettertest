@@ -554,10 +554,7 @@ fn extend_linux_cmdline(cfg: &str) -> Result<String, String> {
             })
             .collect();
         let newline = if line.ends_with('\n') { "\n" } else { "" };
-        out.push_str(&format!(
-            "{indent}{} {EMULATED_KERNEL_ARGS}{newline}",
-            kept.join(" ")
-        ));
+        out += &format!("{indent}{} {EMULATED_KERNEL_ARGS}{newline}", kept.join(" "));
         changed = true;
     }
     changed.then_some(out).ok_or_else(|| {

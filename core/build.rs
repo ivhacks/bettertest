@@ -62,9 +62,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), Box<dyn Error>> {
         brotli::BrotliCompress(&mut data.as_slice(), &mut br, &best)?;
         for (extension, copy) in [("gz", gzip.finish()?), ("br", br)] {
             if copy.len() * 10 < data.len() * 9 {
-                let mut name = target.clone().into_os_string();
-                name.push(format!(".{extension}"));
-                fs::write(name, copy)?;
+                fs::write(target.with_added_extension(extension), copy)?;
             }
         }
     }

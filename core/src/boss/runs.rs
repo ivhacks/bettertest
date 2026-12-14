@@ -174,7 +174,7 @@ pub(super) async fn start_run(
 
 /// Where people see pipeline `name`, as the one who called us reached us.
 pub(super) fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<String> {
-    let origin = public_origin(boss.tls.is_some(), text_header(headers, header::HOST))?;
+    let origin = boss.origin(headers).ok()?;
     Some(format!("{origin}/pipeline/{name}"))
 }
 
@@ -832,23 +832,21 @@ async fn run_in_sandbox(
             Some(worker) => (Some(worker.as_str()), &[][..]),
             None => (sandbox.worker.as_deref(), &sandbox.labels[..]),
         };
-        let worker = match r.claim(id, named, labels).await {
-            Ok(worker) => worker,
+        let started = async {
+            let worker = r.claim(id, named, labels).await?;
+            let up = lock(&r.spanning).remove(name);
+            let target = match up {
+                Some(up) => up.target,
+                None => r.start_sandbox(id, &worker, sandbox).await?,
+            };
+            Ok::<_, String>((worker, target))
+        };
+        let (worker, target) = match started.await {
+            Ok(started) => started,
             Err(e) => {
                 passed = r.refuse(id, e);
                 continue;
             }
-        };
-        let up = lock(&r.spanning).remove(name);
-        let target = match up {
-            Some(up) => up.target,
-            None => match r.start_sandbox(id, &worker, sandbox).await {
-                Ok(target) => target,
-                Err(e) => {
-                    passed = r.refuse(id, e);
-                    continue;
-                }
-            },
         };
         passed = r.run_task(id, &worker, stage, &task, &target).await;
         r.end(id, passed);

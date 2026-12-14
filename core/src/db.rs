@@ -237,7 +237,7 @@ impl Db {
                         task.state.as_str(),
                         task.started.map(to_sql),
                         task.ended.map(to_sql),
-                        task.carried_from.map(|id| id.to_string()),
+                        task.carried_from.map(String::from),
                         task.tests.map(|t| to_sql(t.total)),
                         task.tests.map(|t| to_sql(t.failed)),
                     ),

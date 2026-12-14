@@ -70,7 +70,7 @@ pub fn locks_out(users: &[User]) -> bool {
 pub fn hash_password(password: &str) -> Result<String, String> {
     Argon2::default()
         .hash_password(password.as_bytes())
-        .map(|hash| hash.to_string())
+        .map(text)
         .map_err(text)
 }
 

@@ -318,24 +318,24 @@ main {
 /* Tasks sit 2px apart and stages 10px, or a tenth of a column if that is less, so no number of
    stages pushes the grid past the screen: padding the cell's color stays out of. A stage too
    narrow for gaps runs its tasks together into one rectangle. */
-.grid .cell,
-.grid .task {
+.cell,
+.task {
     padding-left: 2px;
 }
 
 /* Hidden, the names still have their size, for measuring, but take no room: a row of only hidden
    names is no taller than nothing. */
-.grid .dense {
+.dense {
     height: 0;
     padding-left: 0;
     overflow: hidden;
 }
 
-.grid .dense span {
+.dense span {
     visibility: hidden;
 }
 
-.grid .first {
+.first {
     padding-left: min(10px, 10%);
 }
 
@@ -357,8 +357,8 @@ main {
     }
 }
 
-.grid .stage,
-.grid .task {
+.stage,
+.task {
     position: relative;
     white-space: nowrap;
     text-align: center;

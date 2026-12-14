@@ -92,21 +92,17 @@ pub async fn execute_task(
         ..Default::default()
     });
     let cancelled = io.boss().map(|boss| boss.cancelled);
-    let mut log = |stream, line| io.log(stream, line);
-    let target = match start_sandbox(http, worker, &sandbox, &mut log, cancelled).await {
-        Ok(target) => target,
-        Err(e) => {
-            io.log(LogStream::Bettertest, e);
-            return false;
-        }
+    let ran = async {
+        let mut log = |stream, line| io.log(stream, line);
+        let target = start_sandbox(http, worker, &sandbox, &mut log, cancelled).await?;
+        let passed = run_task(http, worker, pipedef, &stage.name, task, &target, io).await;
+        // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
+        stop_sandbox(http, worker, &target).await.map(|()| passed)
     };
-    let passed = run_task(http, worker, pipedef, &stage.name, task, &target, io).await;
-    // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
-    if let Err(e) = stop_sandbox(http, worker, &target).await {
+    ran.await.unwrap_or_else(|e| {
         io.log(LogStream::Bettertest, e);
-        return false;
-    }
-    passed
+        false
+    })
 }
 
 /// Starts the sandbox on `worker`. Cancelling the run stops the wait at once: a VM can take
