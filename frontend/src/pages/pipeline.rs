@@ -406,8 +406,8 @@ impl Component for Figure {
 }
 
 /// One run's row of the grid. A live event changes one run, so only its row renders again: with
-/// thousands of tasks, rendering every row for every event kept the browser busy. Its cells are
-/// HTML that run_row builds, set in one go as the row is made.
+/// thousands of tasks, rendering every row for every event kept the browser busy. It is HTML
+/// that run_row builds, set in one go as the row is made.
 struct RunRow;
 
 #[derive(Properties)]
@@ -433,11 +433,7 @@ impl Component for RunRow {
 
     /// Only a changed run renders: the row's cells are this run's now.
     fn view(&self, ctx: &Context<Self>) -> Html {
-        let Ok(row) = gloo::utils::document().create_element("div") else {
-            return html! {};
-        };
         let props = ctx.props();
-        row.set_inner_html(&view::run_row(&props.pipeline, &props.run));
-        Html::VRef(row.into())
+        Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run).into())
     }
 }

@@ -36,7 +36,7 @@ pub fn header(crumbs: Html, actions: Html, account: Html) -> Html {
 /// account menu.
 fn icon(name: &str, href: Option<&str>, shapes: Html) -> Html {
     let drawing = html! {
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+        <svg aria-hidden="true">
             { shapes }
         </svg>
     };
@@ -132,27 +132,27 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html) -> Html {
     }
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
-        <div class="grid" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
+        <div class="grid" role="table" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
             <style>
                 { dense_rule(pipeline, layout) }
                 // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px
                 // and a pixel spare), a run is one cell. A pipeline yet to run keeps its stage names.
-                { format!("@container (width<{}px){{.grid:has(.whole) .head,.grid .cell{{display:none}}.grid .cell.whole{{display:block;grid-column:2/-1}}}}", 57 + 46 * pipeline.stages.len()) }
+                { format!("@container (width<{}px){{.grid:has(.whole) .head,.grid>div>span{{display:none}}.grid .whole{{display:contents}}.whole a{{grid-column:2/-1}}}}", 57 + 46 * pipeline.stages.len()) }
             </style>
-            <div class={classes!("head", stages.class())}>
-                <div class="run"></div>
+            <div class={classes!("head", stages.class())} role="row">
+                <div class="run" role="columnheader"></div>
                 { for pipeline.stages.iter().map(|stage| html! {
-                    <div class="stage" style={format!("--tasks: {}; {}", stage.tasks.len(), stages.height().unwrap_or_default())}>
+                    <div class="stage" role="columnheader" style={format!("--tasks: {}; {}", stage.tasks.len(), stages.height().unwrap_or_default())}>
                         <span style={stages.rotate()}>{ &stage.name }</span>
                     </div>
                 }) }
             </div>
-            <div class={classes!("head", tasks.class())}>
-                <div style={tasks.height()}></div>
+            <div class={classes!("head", tasks.class())} role="row">
+                <div role="columnheader" style={tasks.height()}></div>
                 { for pipeline.stages.iter().enumerate().flat_map(|(s, stage)| {
                     stage.tasks.iter().enumerate().map(move |(t, task)| html! {
                         // `first` opens a stage, after the wider gap between stages; `dense` packs its tasks.
-                        <div class={classes!("task", (t == 0).then_some("first"), (layout.dense.get(s) == Some(&true)).then_some("dense"))} style={tasks.height()}>
+                        <div class={classes!("task", (t == 0).then_some("first"), (layout.dense.get(s) == Some(&true)).then_some("dense"))} role="columnheader" style={tasks.height()}>
                             <span style={tasks.rotate()}>{ &task.name }</span>
                         </div>
                     })
@@ -177,11 +177,10 @@ impl Tilt {
     }
 }
 
-/// The cells of one run's row of the grid, as HTML for the row's innerHTML. A row is the run's id,
-/// then a cell per task of the pipedef as it is now. Built as text and handed over in one piece,
-/// which a browser takes in far quicker than a node at a time: a page of 50 runs of 200 tasks is
-/// 10 000 cells. Nothing here depends on how the names are laid out, so measuring them never
-/// draws the rows again.
+/// One run's row of the grid, as HTML. A row is the run's id, then a cell per task of the pipedef
+/// as it is now. Built as text and handed over in one piece, which a browser takes in far quicker
+/// than a node at a time: a page of 50 runs of 200 tasks is 10 000 cells. Nothing here depends on
+/// how the names are laid out, so measuring them never draws the rows again.
 pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     use std::fmt::Write;
     // By (stage, task): a stage can have thousands of tasks, too many to search for each cell.
@@ -189,8 +188,12 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         .flat_map(|s| (s.tasks.iter()).map(move |t| ((s.name.as_str(), t.name.as_str()), t)))
         .collect();
     // Writing to a String cannot fail, so the results of write! are ignored.
-    let mut row = String::new();
-    let _ = write!(row, r#"<div class="run {}""#, run.state.as_str());
+    let mut row = String::from(r#"<div role="row">"#);
+    let _ = write!(
+        row,
+        r#"<div class="run {}" role="rowheader""#,
+        run.state.as_str()
+    );
     if let Some(commit) = &run.commit {
         row.push_str(r#" title=""#);
         escape(&mut row, &commit.label());
@@ -198,7 +201,8 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     }
     let mut href = String::new();
     escape(&mut href, &run_href(run));
-    let _ = write!(row, r#"><a href="{href}">{}</a></div>"#, short_id(run.id));
+    let id = short_id(run.id);
+    let _ = write!(row, r#"><a href="{href}">{id}</a></div>"#);
     let mut failed = vec![];
     use TaskState::*;
     for stage in &pipeline.stages {
@@ -215,9 +219,13 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         });
         for (t, task) in stage.tasks.iter().enumerate() {
             let first = if t == 0 { " first" } else { "" };
-            let most = pick.filter(|(p, _)| *p == t).map_or("", |_| " most");
+            // A link cannot be a table's cell (ARIA), so each sits in one that makes no box.
+            let most = pick
+                .filter(|(p, _)| *p == t)
+                .map_or("", |_| r#" class="most""#);
+            let _ = write!(row, r#"<span role="cell"{most}>"#);
             let Some(task_run) = get(task) else {
-                let _ = write!(row, r#"<span class="cell{first}{most}"></span>"#);
+                let _ = write!(row, r#"<span class="cell{first}"></span></span>"#);
                 continue;
             };
             let state = task_run.state.as_str();
@@ -232,10 +240,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
             } else {
                 "a"
             };
-            let _ = write!(
-                row,
-                r#"<{tag} class="cell {state}{carried_class}{first}{most}""#
-            );
+            let _ = write!(row, r#"<{tag} class="cell {state}{carried_class}{first}""#);
             if tag == "a" {
                 // The cell says whose it is: a dense stage hides its tasks' names. A running
                 // task's time would go stale in a tooltip, so only finished ones say.
@@ -250,7 +255,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
                 }
                 row.push_str(r#"" draggable="false""#);
             }
-            let _ = write!(row, "></{tag}>");
+            let _ = write!(row, "></{tag}></span>");
         }
     }
     let worst = task_runs
@@ -260,14 +265,15 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         .map_or("", TaskState::as_str);
     let _ = write!(
         row,
-        r#"<a class="cell whole {worst}" hidden href="{href}" draggable="false"></a>"#
+        r#"<div class="whole" role="cell" hidden><a class="cell {worst}" href="{href}" aria-label="{id} {worst}" draggable="false"></a></div>"#
     );
     // Under the cells, for where they cannot show their names (see style.css).
     if !failed.is_empty() {
-        row.push_str(r#"<div class="failed">"#);
+        row.push_str(r#"<div class="failed" role="cell">"#);
         escape(&mut row, &failed.join(", "));
         row.push_str("</div>");
     }
+    row.push_str("</div>");
     row
 }
 
@@ -296,7 +302,7 @@ fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
         let tasks = stage.tasks.len();
         if layout.dense.get(s) == Some(&true) && tasks > 1 {
             selectors.push(format!(
-                ".grid .cell:nth-child(n+{}):nth-child(-n+{})",
+                ".grid :nth-child(n+{}):nth-child(-n+{})>.cell",
                 column + 1,
                 column + tasks - 1
             ));
@@ -594,7 +600,7 @@ pub struct UserActions {
     pub remove: Callback<i64>,
 }
 
-pub fn users(users: &[User], actions: &UserActions) -> Html {
+pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
     // Each with its label, and when it expires if it does.
     let credential = |id: i64, label: &String, title: Option<String>| {
         html! {
@@ -636,7 +642,7 @@ pub fn users(users: &[User], actions: &UserActions) -> Html {
                         <tr>
                             <td class="name">{ &u.name }</td>
                             <td data-label="role">
-                                <select {onchange}>
+                                <select key={loads} {onchange}>
                                     { for [Role::None, Role::Read, Role::Write, Role::Admin].map(|r| html! {
                                         <option value={r.as_str()} selected={r == u.role}>{ r.as_str() }</option>
                                     }) }

@@ -22,6 +22,9 @@
 - A run's results opened cold, then the grid of its pipeline, shows the grid's rows.
 - Opened cold on another page, the tab draws the grid, rows and all, behind it while it is hidden:
   the first switch to it only shows it, as every later one does.
+- A press on the frame that the app's start would cut in two (begun on the frame's link, ended on
+  the app's) still clicks: the app waits for it to end. A press on a users page button that a
+  reload of the users lands in still clicks: the reload rebuilds only the role dropdowns.
 - Each of those pages fits a 320px phone without anything scrolling sideways, and its tables span
   a 1280px screen.
 
@@ -600,6 +603,79 @@ def test_a_refusal_shows_until_a_change_goes_through(browser, base, device):
         context.close()
 
 
+# The pointer at the middle of what `locator` finds.
+def point_at(page, locator):
+    box = locator.bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+
+def test_a_press_across_the_app_s_start_still_clicks(browser, base, device):
+    """Pressed on the frame's Pipelines icon while the wasm loads, released once it has loaded: the
+    app has not replaced the frame meanwhile, so the press is a click and goes where it says. The
+    12/14 verification lost such taps in WebKit: begun on the frame's icon and ended on the app's,
+    a press makes no click."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    held = []
+    page.route("**/*.wasm", lambda route: held.append(route))
+    try:
+        page.goto(base + "/login", wait_until="commit")
+        frame = icon(page, "Pipelines")
+        frame.wait_for()
+        while not held:
+            page.wait_for_timeout(10)
+        point_at(page, frame)
+        page.mouse.down()
+        page.unroute("**/*.wasm")
+        page.wait_for_function("performance.getEntriesByType('resource').some(r => r.name.endsWith('.wasm') && r.responseEnd)")
+        # Long enough for the app to have started, had it not waited.
+        page.wait_for_timeout(1000)
+        assert not page.evaluate("document.body.hasAttribute('data-started')"), "the app started under a press"
+        page.mouse.up()
+        page.wait_for_url("**/pipeline/app", timeout=10_000)
+        page.wait_for_selector("body[data-started]", state="attached")
+    finally:
+        context.close()
+
+
+def test_a_press_across_a_reload_of_the_users_still_clicks(browser, base, device):
+    """The users page loads the users again after every change, refused or not. A press on Remove
+    that the reload lands in still removes: the buttons stay as they were."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    users = shell.USERS
+    iv = {"id": 1, "name": "iv", "role": "admin", "passwords": 1, "tokens": 0, "certs": [], "keys": []}
+    shell.USERS = json.dumps([shell.LOGGED_OUT, iv]).encode()
+    removes = []
+    page.on("request", lambda r: r.url.endswith("/api/remove-user") and removes.append(r))
+    held = []
+    try:
+        page.goto(base + "/users")
+        row = page.locator("table.users tr").filter(has=page.locator("td.name", has_text="iv"))
+        remove = row.locator("button", has_text="Remove")
+        # Loaded, before the reloads are held.
+        remove.wait_for()
+        shell.REFUSED["/api/remove-user"] = "that would leave nobody able to administer this boss"
+        page.route("**/api/users", lambda route: held.append(route))
+        remove.click()
+        page.locator("pre.notice").wait_for()
+        while not held:
+            page.wait_for_timeout(10)
+        del shell.REFUSED["/api/remove-user"]
+        point_at(page, remove)
+        page.mouse.down()
+        page.unroute("**/api/users")
+        page.locator("pre.notice").wait_for()
+        page.wait_for_load_state("networkidle")
+        page.mouse.up()
+        page.locator("pre.notice").wait_for(state="detached", timeout=10_000)
+        assert len(removes) == 2, f"{len(removes)} removes sent"
+    finally:
+        shell.REFUSED.clear()
+        shell.USERS = users
+        context.close()
+
+
 def main():
     if shell.dist_stale():
         raise SystemExit(
@@ -633,6 +709,8 @@ def main():
                     test_a_run_s_results_then_its_grid,
                     test_the_grid_is_drawn_before_it_first_shows,
                     test_a_refusal_shows_until_a_change_goes_through,
+                    test_a_press_across_the_app_s_start_still_clicks,
+                    test_a_press_across_a_reload_of_the_users_still_clicks,
                     test_an_admin_who_logs_in_sees_the_users,
                     test_a_cold_page_loads_every_page_s_data,
                 ]

@@ -229,7 +229,7 @@ SWITCH = """(name) => new Promise(done => {
         const rows = document.querySelectorAll('.grid > :not(.head, style)');
         // A row ends in its cell for a phone too narrow for its stages, then, if it failed, the name of
         // what failed.
-        const cells = document.querySelectorAll('.grid .cell:not(.whole)');
+        const cells = document.querySelectorAll('.grid :not(.whole) > .cell');
         if (rows.length === %d && cells.length === %d) {
             requestAnimationFrame(() => done(performance.now() - start));
         } else if (performance.now() - start > 5000) {
@@ -422,8 +422,8 @@ def settle(page, url, ready, state="visible"):
 SHOWN = """() => {
     const shown = e => e.getClientRects().length > 0;
     const runs = [...document.querySelectorAll('.grid .run a')];
-    const wholes = [...document.querySelectorAll('.grid .cell.whole')].filter(shown)
-        .filter(c => c.getAttribute('href') === c.parentElement.querySelector('.run a').getAttribute('href'));
+    const wholes = [...document.querySelectorAll('.grid .whole > .cell')].filter(shown)
+        .filter(c => c.getAttribute('href') === c.closest('[role=row]').querySelector('.run a').getAttribute('href'));
     return [[...document.querySelectorAll('.grid .stage')].filter(shown).length, wholes.length, runs.length];
 }"""
 
@@ -588,6 +588,67 @@ def names_wait_for_runs_and_stay_inside(browser, webkit, base):
         del shell.PIPELINES["edge_names"]
         for n in WRAPPED:
             del shell.PIPELINES[f"wrapped_{n}"]
+    assert not failures, "\n".join(failures)
+
+
+# What a screen reader finds in the grid: (role, accessible name) of every element with a role, in
+# order. Playwright's own reading of roles (ARIA's rules, as in its aria snapshots) in both engines.
+ROLES = ("table", "row", "columnheader", "rowheader", "cell")
+
+
+def roles_in(page):
+    grid = page.locator(".page:not([hidden]) .grid")
+    return {role: grid.get_by_role(role).count() for role in ROLES[1:]} | {
+        "table": page.locator(".page:not([hidden]) main").get_by_role("table").count()
+    }
+
+
+def the_grid_reads_as_a_table(browser, webkit, base):
+    """The grid is divs laid out as a CSS grid; their ARIA roles make it the table it was: a row of
+    stage names and one of task names, each a column header, then a row per run, its id the row's
+    header and each task a cell, its link inside. Counted against the data, in Chromium and WebKit,
+    where every stage shows, where a phone shows a cell a stage (and what failed, under each row),
+    and where it shows one a run."""
+    many = sum(tasks_in(s) for s in range(STAGES))
+    big = BIG_STAGES * BIG_TASKS
+    # (pipeline, width, rows, column headers, row headers, cells, the run cells' names)
+    cases = [
+        ("many_stages", 1280, 2 + 3, 2 + STAGES + many, 3, 3 * many, []),
+        ("big_ish", 1280, 2 + BIG_RUNS, 2 + BIG_STAGES + big, BIG_RUNS, BIG_RUNS * big, []),
+        # One row of headers, the run's id and a stage each; every big_ish run failed somewhere.
+        ("big_ish", 390, 1 + BIG_RUNS, 1 + BIG_STAGES, BIG_RUNS, BIG_RUNS * (BIG_STAGES + 1), []),
+        # No headers; each run one cell, then what failed in the failed run.
+        ("many_stages", 320, 3, 0, 3, 3 + 1, ["6dfde3 running", "6dfde2 fail", "6dfde1 pass"]),
+    ]
+    failures = []
+    for engine, b in (("chromium", browser), ("webkit", webkit)):
+        for pipeline, width, rows, columns, runs, cells, wholes in cases:
+            context = b.new_context(viewport={"width": width, "height": 800})
+            page = context.new_page()
+            settle(page, f"{base}/pipeline/{pipeline}", ".grid .run a")
+            want = {"table": 1, "row": rows, "columnheader": columns, "rowheader": runs, "cell": cells}
+            got = roles_in(page)
+            if got != want:
+                failures.append(f"{engine} {pipeline} {width}px: {got}, not {want}")
+            named = page.locator(".grid .whole").get_by_role("link")
+            names = [named.nth(n).evaluate("a => a.getAttribute('aria-label')") for n in range(named.count())]
+            if names != wholes:
+                failures.append(f"{engine} {pipeline} {width}px: the run cells are named {names}, not {wholes}")
+            if pipeline == "many_stages" and width == 320:
+                row = page.locator(".grid > :not(.head, style)").nth(1).aria_snapshot()
+                want_row = (
+                    '- row "6dfde2 6dfde2 fail VerifyEverythingInStep30.check_0":\n'
+                    "  - rowheader \"6dfde2\":\n"
+                    "    - link \"6dfde2\":\n"
+                    f"      - /url: /pipeline/many_stages?run={run_id(2)}\n"
+                    '  - cell "6dfde2 fail":\n'
+                    '    - link "6dfde2 fail":\n'
+                    f"      - /url: /pipeline/many_stages?run={run_id(2)}\n"
+                    '  - cell "VerifyEverythingInStep30.check_0"'
+                )
+                if row != want_row:
+                    failures.append(f"{engine} 320px: a failed run's row reads\n{row}\nnot\n{want_row}")
+            context.close()
     assert not failures, "\n".join(failures)
 
 
@@ -757,7 +818,7 @@ WATCH = r"""(target) => {
             stages: grid ? [...grid.querySelectorAll(".stage span")].map((e) => e.textContent) : [],
             tasks: grid ? [...grid.querySelectorAll(".task span")].map((e) => e.textContent) : [],
             rows: grid ? grid.querySelectorAll(":scope > :not(.head, style)").length : 0,
-            cells: grid ? grid.querySelectorAll(".cell:not(.whole), .failed").length : 0,
+            cells: grid ? grid.querySelectorAll(":not(.whole) > .cell, .failed").length : 0,
             tabs: tabs.map((t) => t.textContent),
             current: current.length === 1 ? current[0] : current.join(","),
             header: rect(document.querySelector("header")),
@@ -962,9 +1023,13 @@ def main():
             def names_wait_for_runs_and_stay_inside_both(browser, base):
                 names_wait_for_runs_and_stay_inside(browser, webkit, base)
 
+            def the_grid_reads_as_a_table_in_both(browser, base):
+                the_grid_reads_as_a_table(browser, webkit, base)
+
             tests = [
                 nothing_scrolls_sideways,
                 names_wait_for_runs_and_stay_inside_both,
+                the_grid_reads_as_a_table_in_both,
                 cells_answer_like_buttons,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,

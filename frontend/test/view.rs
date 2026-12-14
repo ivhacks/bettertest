@@ -108,25 +108,25 @@ fn grid_matches_tasks_by_name() {
             html! { <div></div> }
         )),
         concat!(
-            r#"<div style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid"><style>"#,
+            r#"<div role="table" style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid"><style>"#,
             // Two stages a finger each past a run's id, or a cell a run.
-            r#"@container (width<149px){.grid:has(.whole) .head,.grid .cell{display:none}.grid .cell.whole{display:block;grid-column:2/-1}}</style>"#,
-            r#"<div class="head"><div class="run"></div><div style="--tasks: 1; " class="stage"><span>Build</span></div>"#,
-            r#"<div style="--tasks: 2; " class="stage"><span>Test</span></div></div>"#,
-            r#"<div class="head"><div></div><div class="task first"><span>compile</span></div><div class="task first"><span>unit</span></div>"#,
-            r#"<div class="task"><span>e2e</span></div></div>"#,
+            r#"@container (width<149px){.grid:has(.whole) .head,.grid>div>span{display:none}.grid .whole{display:contents}.whole a{grid-column:2/-1}}</style>"#,
+            r#"<div role="row" class="head"><div role="columnheader" class="run"></div><div role="columnheader" style="--tasks: 1; " class="stage"><span>Build</span></div>"#,
+            r#"<div role="columnheader" style="--tasks: 2; " class="stage"><span>Test</span></div></div>"#,
+            r#"<div role="row" class="head"><div role="columnheader"></div><div role="columnheader" class="task first"><span>compile</span></div><div role="columnheader" class="task first"><span>unit</span></div>"#,
+            r#"<div role="columnheader" class="task"><span>e2e</span></div></div>"#,
             r#"<div></div></div>"#,
         )
     );
     assert_eq!(
         run_row(&pipeline(), &runs[0]),
         concat!(
-            r#"<div class="run running"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<a class="cell pass first most" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a>"#,
-            r#"<a class="cell running first most" href="/task/00000000-0000-0000-0000-000000000003" title="unit: running" draggable="false"></a>"#,
-            r#"<span class="cell"></span>"#,
+            r#"<div role="row"><div class="run running" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
+            r#"<span role="cell" class="most"><a class="cell pass first" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></span>"#,
+            r#"<span role="cell" class="most"><a class="cell running first" href="/task/00000000-0000-0000-0000-000000000003" title="unit: running" draggable="false"></a></span>"#,
+            r#"<span role="cell"><span class="cell"></span></span>"#,
             // Where the stages do not fit a phone, one cell for the run, its worst task, opens it.
-            r#"<a class="cell whole running" hidden href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" draggable="false"></a>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell running" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 running" draggable="false"></a></div></div>"#,
         )
     );
 }
@@ -147,17 +147,17 @@ fn tilted_names_and_dense_stages() {
     assert_eq!(
         to_html(&grid(&pipeline(), &layout, html! {})),
         concat!(
-            r#"<div style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid">"#,
-            r#"<style>.grid .cell:nth-child(n+4):nth-child(-n+4){padding-left:0}"#,
-            r#"@container (width<149px){.grid:has(.whole) .head,.grid .cell{display:none}.grid .cell.whole{display:block;grid-column:2/-1}}</style>"#,
+            r#"<div role="table" style="grid-template-columns: max-content minmax(0, 1.0000fr) minmax(0, 0.7071fr) minmax(0, 0.7071fr); --stages: 2" class="grid">"#,
+            r#"<style>.grid :nth-child(n+4):nth-child(-n+4)>.cell{padding-left:0}"#,
+            r#"@container (width<149px){.grid:has(.whole) .head,.grid>div>span{display:none}.grid .whole{display:contents}.whole a{grid-column:2/-1}}</style>"#,
             // Each stage's name as tall as it needs, the line under it included.
-            r#"<div class="head tilted"><div class="run"></div>"#,
-            r#"<div style="--tasks: 1; height: 50px" class="stage"><span style="transform: rotate(asin(-1.00000))">Build</span></div>"#,
-            r#"<div style="--tasks: 2; height: 50px" class="stage"><span style="transform: rotate(asin(-1.00000))">Test</span></div></div>"#,
-            r#"<div class="head tilted"><div style="height: 84px"></div>"#,
-            r#"<div style="height: 84px" class="task first"><span style="transform: rotate(asin(-0.60000))">compile</span></div>"#,
-            r#"<div style="height: 84px" class="task first dense"><span style="transform: rotate(asin(-0.60000))">unit</span></div>"#,
-            r#"<div style="height: 84px" class="task dense"><span style="transform: rotate(asin(-0.60000))">e2e</span></div>"#,
+            r#"<div role="row" class="head tilted"><div role="columnheader" class="run"></div>"#,
+            r#"<div role="columnheader" style="--tasks: 1; height: 50px" class="stage"><span style="transform: rotate(asin(-1.00000))">Build</span></div>"#,
+            r#"<div role="columnheader" style="--tasks: 2; height: 50px" class="stage"><span style="transform: rotate(asin(-1.00000))">Test</span></div></div>"#,
+            r#"<div role="row" class="head tilted"><div role="columnheader" style="height: 84px"></div>"#,
+            r#"<div role="columnheader" style="height: 84px" class="task first"><span style="transform: rotate(asin(-0.60000))">compile</span></div>"#,
+            r#"<div role="columnheader" style="height: 84px" class="task first dense"><span style="transform: rotate(asin(-0.60000))">unit</span></div>"#,
+            r#"<div role="columnheader" style="height: 84px" class="task dense"><span style="transform: rotate(asin(-0.60000))">e2e</span></div>"#,
             r#"</div></div>"#,
         )
     );
@@ -184,10 +184,10 @@ fn tilted_names_and_dense_stages() {
     assert_eq!(
         run_row(&pipeline(), &run),
         concat!(
-            r#"<div class="run pass"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div><span class="cell first most"></span>"#,
-            r#"<a class="cell pass first most" href="/task/00000000-0000-0000-0000-000000000003" title="unit: pass" draggable="false"></a>"#,
-            r#"<span class="cell"></span>"#,
-            r#"<a class="cell whole pass" hidden href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" draggable="false"></a>"#,
+            r#"<div role="row"><div class="run pass" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div><span role="cell" class="most"><span class="cell first"></span></span>"#,
+            r#"<span role="cell" class="most"><a class="cell pass first" href="/task/00000000-0000-0000-0000-000000000003" title="unit: pass" draggable="false"></a></span>"#,
+            r#"<span role="cell"><span class="cell"></span></span>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell pass" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 pass" draggable="false"></a></div></div>"#,
         )
     );
 }
@@ -243,10 +243,18 @@ fn one_task_stands_for_each_stage_on_a_phone() {
         commit: None,
     };
     let row = run_row(&pipeline, &run);
-    // By stage, the classes of each cell.
-    let cells: Vec<&str> = (row.split(r#" class=""#).skip(1))
-        .map(|cell| cell.split('"').next().unwrap_or_default())
-        .filter(|class| class.starts_with("cell"))
+    // By stage, the classes of each cell, and `most` where it is the one cell that shows.
+    let cells: Vec<String> = (row.split(r#"<span role="cell""#).skip(1))
+        .map(|cell| {
+            let class = (cell.split(r#"class=""#))
+                .find(|class| class.starts_with("cell"))
+                .and_then(|class| class.split('"').next())
+                .unwrap_or_default();
+            match cell.starts_with(r#" class="most""#) {
+                true => format!("{class} most"),
+                false => class.to_string(),
+            }
+        })
         .collect();
     let mut at = 0;
     let picked: Vec<(usize, &str)> = (pipeline.stages.iter())
@@ -257,7 +265,7 @@ fn one_task_stands_for_each_stage_on_a_phone() {
                 .filter(|c| shown[*c].ends_with(" most"))
                 .collect();
             assert_eq!(most.len(), 1, "{}: {shown:?}", stage.name);
-            (most[0], shown[most[0]])
+            (most[0], shown[most[0]].as_str())
         })
         .collect();
     assert_eq!(
@@ -272,7 +280,7 @@ fn one_task_stands_for_each_stage_on_a_phone() {
         ]
     );
     // Where the stages do not fit a phone, the run's one cell is its worst task's.
-    assert_eq!(cells.last(), Some(&"cell whole fail"));
+    assert!(row.ends_with(r#"<div class="whole" role="cell" hidden><a class="cell fail" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 fail" draggable="false"></a></div><div class="failed" role="cell">Fails.t3, Fails.t5</div></div>"#));
 }
 
 /// A failed run names what failed after its cells, across the task columns: on a phone a stage
@@ -312,12 +320,12 @@ fn a_failed_run_names_what_failed() {
     assert_eq!(
         run_row(&pipeline, &run),
         concat!(
-            r#"<div class="run fail"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<a class="cell pass first most" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a>"#,
-            r#"<a class="cell fail first most" href="/task/00000000-0000-0000-0000-000000000003" title="unit: fail" draggable="false"></a>"#,
-            r#"<a class="cell fail" href="/task/00000000-0000-0000-0000-000000000004" title="e2e&lt;b&gt;: fail" draggable="false"></a>"#,
-            r#"<a class="cell whole fail" hidden href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" draggable="false"></a>"#,
-            r#"<div class="failed">Test.unit, Test.e2e&lt;b&gt;</div>"#,
+            r#"<div role="row"><div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
+            r#"<span role="cell" class="most"><a class="cell pass first" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></span>"#,
+            r#"<span role="cell" class="most"><a class="cell fail first" href="/task/00000000-0000-0000-0000-000000000003" title="unit: fail" draggable="false"></a></span>"#,
+            r#"<span role="cell"><a class="cell fail" href="/task/00000000-0000-0000-0000-000000000004" title="e2e&lt;b&gt;: fail" draggable="false"></a></span>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell fail" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 fail" draggable="false"></a></div>"#,
+            r#"<div class="failed" role="cell">Test.unit, Test.e2e&lt;b&gt;</div></div>"#,
         )
     );
 }
@@ -409,9 +417,9 @@ fn runs_show_their_commit() {
     assert_eq!(
         run_row(&pipeline, &run),
         concat!(
-            r#"<div class="run pass" title="main @ 3fe66e3"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
+            r#"<div role="row"><div class="run pass" role="rowheader" title="main @ 3fe66e3"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             // No tasks yet: the run's cell has no color.
-            r#"<a class="cell whole " hidden href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" draggable="false"></a>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell " href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 " draggable="false"></a></div></div>"#,
         )
     );
     // A branch name is anyone's: the row's HTML holds it as text.
@@ -425,8 +433,8 @@ fn runs_show_their_commit() {
     assert_eq!(
         run_row(&pipeline, &branch),
         concat!(
-            r#"<div class="run pass" title="x&quot;&gt;&lt;script&gt;&amp; @ 3fe66e3"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<a class="cell whole " hidden href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" draggable="false"></a>"#,
+            r#"<div role="row"><div class="run pass" role="rowheader" title="x&quot;&gt;&lt;script&gt;&amp; @ 3fe66e3"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell " href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 " draggable="false"></a></div></div>"#,
         )
     );
     let snapshot = TaskSnapshot {
@@ -532,9 +540,9 @@ fn finished_tasks_keep_their_runtime() {
     assert_eq!(
         run_row(&pipeline, &run),
         concat!(
-            r#"<div class="run fail"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div><a class="cell fail first most" href="/task/00000000-0000-0000-0000-000000000002" title="compile: fail in 1m 23s" draggable="false"></a>"#,
-            r#"<a class="cell whole fail" hidden href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" draggable="false"></a>"#,
-            r#"<div class="failed">Build.compile</div>"#,
+            r#"<div role="row"><div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div><span role="cell" class="most"><a class="cell fail first" href="/task/00000000-0000-0000-0000-000000000002" title="compile: fail in 1m 23s" draggable="false"></a></span>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell fail" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 fail" draggable="false"></a></div>"#,
+            r#"<div class="failed" role="cell">Build.compile</div></div>"#,
         )
     );
 }
@@ -571,9 +579,9 @@ fn skipped_tasks_are_no_link() {
     assert_eq!(
         run_row(&pipeline, &run),
         concat!(
-            r#"<div class="run fail"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<span class="cell skipped first most"></span>"#,
-            r#"<a class="cell whole skipped" hidden href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" draggable="false"></a>"#,
+            r#"<div role="row"><div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
+            r#"<span role="cell" class="most"><span class="cell skipped first"></span></span>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell skipped" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 skipped" draggable="false"></a></div></div>"#,
         )
     );
 }
@@ -672,8 +680,8 @@ fn carried_over_tasks_say_where_from() {
     assert_eq!(
         run_row(&pipeline, &run),
         concat!(
-            r#"<div class="run pass"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div><a class="cell pass carried first most" href="/task/00000000-0000-0000-0000-000000000005" title="unit: pass, carried over" draggable="false"></a>"#,
-            r#"<a class="cell whole pass" hidden href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" draggable="false"></a>"#,
+            r#"<div role="row"><div class="run pass" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div><span role="cell" class="most"><a class="cell pass carried first" href="/task/00000000-0000-0000-0000-000000000005" title="unit: pass, carried over" draggable="false"></a></span>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell pass" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 pass" draggable="false"></a></div></div>"#,
         )
     );
     let snapshot = TaskSnapshot {
@@ -930,7 +938,7 @@ fn users_show_how_each_can_log_in() {
         revoke: Callback::noop(),
         remove: Callback::noop(),
     };
-    let html = to_html(&super::users(&users, &actions));
+    let html = to_html(&super::users(&users, 0, &actions));
     assert_eq!(
         html,
         concat!(
@@ -953,7 +961,7 @@ fn users_show_how_each_can_log_in() {
 }
 
 const PERSON: &str = concat!(
-    r#"<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">"#,
+    r#"<svg aria-hidden="true">"#,
     r#"<circle cx="12" cy="8" r="3.5"></circle><path d="M5 20c1.3-3.3 3.7-5 7-5s5.7 1.7 7 5"></path></svg>"#,
 );
 
@@ -1001,7 +1009,7 @@ fn account_is_a_person_icon() {
 
 #[test]
 fn header_is_one_row_of_the_mark_the_page_and_icons() {
-    let svg = r#"<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">"#;
+    let svg = r#"<svg aria-hidden="true">"#;
     let icons = [
         r#"<nav class="links"><a href="/" title="Pipelines" aria-label="Pipelines" class="icon">"#,
         svg,

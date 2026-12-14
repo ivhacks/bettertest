@@ -11,8 +11,9 @@ use yew::prelude::*;
 #[derive(Default)]
 pub struct UsersPage {
     users: Vec<User>,
-    // Bumped by every load, to rebuild the table: a dropdown the boss refused a change for must
-    // show what really is, though the data did not change.
+    // Bumped by every load, to rebuild the role dropdowns: one the boss refused a change for must
+    // show what really is, though the data did not change. Not the buttons: one rebuilt under a
+    // press gets no click.
     loads: u32,
     notice: Option<String>,
     // The user the set-password window is open for.
@@ -221,7 +222,7 @@ impl Component for UsersPage {
             false => html! {
                 <>
                     { add }
-                    <div key={self.loads}>{ view::users(&self.users, &actions) }</div>
+                    { view::users(&self.users, self.loads, &actions) }
                     <p class="hint">{ "To lock the boss down: add an admin with a password, then lower logged out." }</p>
                 </>
             },

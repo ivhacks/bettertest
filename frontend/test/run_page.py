@@ -321,7 +321,7 @@ ROW_TAPS = """() => [...document.querySelectorAll('.grid > :not(.head) > .run')]
     });
     const id = th.getBoundingClientRect();
     return {run: th.querySelector('a').textContent, href: th.querySelector('a').getAttribute('href'),
-            shown: cells.length, whole: cells.filter(cell => cell.matches('.whole')).length, taps,
+            shown: cells.length, whole: cells.filter(cell => cell.matches('.whole > *')).length, taps,
             id: [id.left + id.width / 2, id.top + 22], grid: document.querySelector('.grid').clientWidth};
 })"""
 
@@ -1075,7 +1075,7 @@ FAILED_CELL = """() => {
     for (let x = Math.floor(box.left) - 40; x < box.right + 40; x++) {
         if (a.contains(document.elementFromPoint(x, y))) across++;
     }
-    const failed = cell.parentElement.querySelector('.failed');
+    const failed = cell.closest('[role=row]').querySelector('.failed');
     const named = failed && failed.checkVisibility();
     return {column: box.width, row: box.height, width: color.width, height: color.height, beside, across,
             named: named ? failed.textContent : null, below: named ? failed.getBoundingClientRect().top - box.bottom : null,
@@ -1525,7 +1525,7 @@ def users_form_only_for_admins(browser, base):
 
 
 # Every cell that has a page: its link's name, and where it goes.
-CELL_LINKS = """() => [...document.querySelectorAll('.grid a.cell:not(.whole)')].map(a => ({
+CELL_LINKS = """() => [...document.querySelectorAll('.grid a:not(.whole) > .cell')].map(a => ({
     name: a.title, href: a.getAttribute('href'), column: a.getBoundingClientRect().width,
 }))"""
 
@@ -1544,7 +1544,7 @@ def hidden_task_names_are_a_tap_away(browser, base):
             name = link["name"].split(":")[0]
             if name not in tasks or not link["href"].startswith("/task/"):
                 failures.append(f"{width}px: {link}")
-        failed = page.locator(".grid a.cell.fail:not(.whole)")
+        failed = page.locator(".grid :not(.whole) > a.cell.fail")
         if not failed.get_attribute("title").startswith("intern: fail in "):
             failures.append(
                 f"{width}px: the failed cell is {failed.get_attribute('title')!r}"

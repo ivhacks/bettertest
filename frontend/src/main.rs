@@ -36,14 +36,17 @@ fn main() {
         .and_then(|e| e.text_content());
     let boot = boot.and_then(|json| serde_json::from_str(&json).ok());
     BOOT.with(|cell| *cell.borrow_mut() = boot);
-    // The document already painted this route's frame. Mark the app up, then drop the frame and
-    // draw in the same turn, so the header is not blank between the two. The watchdog stands down
-    // once data-started is set.
-    if let Some(body) = document().body() {
-        let _ = body.set_attribute("data-started", "");
-        body.set_text_content(None);
-        yew::Renderer::<App>::with_root(body.into()).render();
-    }
+    // The document already painted this route's frame. Once a press on it is over (`pressed`),
+    // mark the app up, then drop the frame and draw in the same turn, so the header is not blank
+    // between the two. The watchdog stands down once data-started is set.
+    spawn_local(async {
+        pressed().await;
+        if let Some(body) = document().body() {
+            let _ = body.set_attribute("data-started", "");
+            body.set_text_content(None);
+            yew::Renderer::<App>::with_root(body.into()).render();
+        }
+    });
 }
 
 // The JS the app calls: functions the document defines (index.html), so they cost no request.
@@ -53,6 +56,7 @@ extern "C" {
     async fn passkey(options: String, create: bool) -> Result<JsValue, JsValue>;
     fn plot(element: &Element, figure: &str);
     fn purge(element: &Element);
+    async fn pressed();
 }
 
 /// Hands the workers page what the tab's stream says of the workers.

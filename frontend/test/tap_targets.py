@@ -177,10 +177,10 @@ LAYOUT = """() => {
     const grid = document.querySelector('.grid');
     const rows = [...grid.querySelectorAll(':scope > :not(.head, style)')].map(tr => {
         const id = tr.querySelector('.run a');
-        const states = [...tr.querySelectorAll('.cell:not(.whole)')]
+        const states = [...tr.querySelectorAll(':not(.whole) > .cell')]
             .map(c => order.findIndex(s => c.classList.contains(s))).filter(i => i >= 0);
         const cells = [...tr.querySelectorAll('.cell')].filter(shown).map(c => ({
-            whole: c.matches('.whole'),
+            whole: c.matches('.whole > *'),
             href: c.getAttribute('href'),
             state: order.find(s => c.classList.contains(s)) ?? null,
             box: box(c),

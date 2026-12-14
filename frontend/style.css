@@ -223,6 +223,14 @@ button.small {
     padding: 0;
 }
 
+.icon svg {
+    width: 24px;
+    height: 24px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+}
+
 button:hover,
 button:focus-visible,
 a.cell:hover,
@@ -299,8 +307,8 @@ main {
 }
 
 /* Run grid: one row per run, one column per task, grouped under its stage. A CSS grid whose tracks
-   the view sizes by stage; the rows step aside so every cell is a grid item, and a cell is one
-   element, its link: showing the grid styles and lays out every element in it again.
+   the view sizes by stage; the rows, and the cells a screen reader finds each link in, step aside
+   so every link is a grid item: showing the grid styles and lays out every element in it again.
    Square corners, labels narrowed to width 62 rather than shrunk. */
 
 .grid {
@@ -311,7 +319,8 @@ main {
     font-stretch: 62%;
 }
 
-.grid > div {
+.grid > div,
+span[role="cell"] {
     display: contents;
 }
 
@@ -841,11 +850,11 @@ select {
     }
 
     .grid .head + .head,
-    .grid .cell:not(.most) {
+    .grid > div > span:not(.most) {
         display: none;
     }
 
-    .grid .most {
+    .grid .most > .cell {
         padding-left: 2px !important;
     }
 

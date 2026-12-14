@@ -334,7 +334,7 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
     // After the event, which forgets a carried task's log (another run's) on pages that follow it.
     if task.started.is_some() {
         let line = format!("{why}: running this again");
-        boss.log(task.id, LogStream::Bettertest, line);
+        boss.log(task.id, line);
     }
 }
 
@@ -349,7 +349,7 @@ async fn end_run(boss: &Shared, run: &Run, why: String, link: Option<String>) {
             && task.started.is_some()
             && task.carried_from.is_none();
         if cut_short {
-            boss.log(task.id, LogStream::Bettertest, why.clone());
+            boss.log(task.id, why.clone());
             boss.set_task_state(run, task.id, TaskState::Fail);
         } else if task.state == TaskState::Pending {
             boss.set_task_state(run, task.id, TaskState::Skipped);
@@ -470,13 +470,13 @@ pub(super) async fn restart(
         let why = format!("run {short} is still running. Restart it once it is over.");
         return Err(conflict(why));
     }
-    let name = earlier.pipeline.clone();
-    let (source, pipeline) = load_pipeline(&boss, &name, earlier.commit.as_ref()).await?;
+    let name = &earlier.pipeline;
+    let (source, pipeline) = load_pipeline(&boss, name, earlier.commit.as_ref()).await?;
     let pipeline = pipeline.map_err(unprocessable)?;
     let carried = carry_over(&earlier, &pipeline, stage, task)?;
     begin_run(
         &boss,
-        &name,
+        name,
         source,
         pipeline,
         earlier.commit,
@@ -621,7 +621,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
     let left = std::mem::take(&mut *lock(&r.spanning));
     for (_, up) in left {
         if let Err(e) = client::stop_sandbox(&r.boss.http, &up.worker, &up.target).await {
-            r.boss.log(up.last, LogStream::Bettertest, e);
+            r.boss.log(up.last, e);
         }
     }
     let (boss, run) = (&r.boss, &*r.run);
@@ -678,7 +678,7 @@ impl Running {
 
     /// Ends task `id`, which could not run, saying why in its log. Returns that it did not pass.
     fn refuse(&self, id: Uuid, why: String) -> bool {
-        self.boss.log(id, LogStream::Bettertest, why);
+        self.boss.log(id, why);
         self.end(id, false);
         false
     }
@@ -690,7 +690,7 @@ impl Running {
         worker: &str,
         sandbox: &Sandbox,
     ) -> Result<client::Target, String> {
-        let mut log = |stream, line| self.boss.log(id, stream, line);
+        let mut log = |line| self.boss.log(id, line);
         let cancelled = Some(self.cancelled.clone());
         client::start_sandbox(&self.boss.http, worker, sandbox, &mut log, cancelled).await
     }
