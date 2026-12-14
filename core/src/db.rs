@@ -24,7 +24,7 @@ pub struct Db {
 pub fn open() -> Result<Db, Box<dyn Error>> {
     let path = workdir::dir("")?.join("bettertest.db");
     // sqlite gives the -wal and -shm files the same permissions as the db file, so making this
-    // one 0666 lets every user write all three. One that exists already is left alone.
+    // one 0666 lets every user write all three.
     if let Err(e) = workdir::new_shared_file(&path)
         && e.kind() != ErrorKind::AlreadyExists
     {
@@ -528,7 +528,6 @@ impl Db {
                 (SELECT count(*) FROM credentials c WHERE c.user_id = u.id AND kind = 'password'),
                 (SELECT count(*) FROM api_tokens t WHERE t.user_id = u.id)
              FROM users u ORDER BY id != 0, name";
-        // Each user's client certificates and passkeys, oldest first.
         let certificates =
             "SELECT id, json_extract(data, '$.label'), json_extract(data, '$.expires')
              FROM credentials WHERE user_id = ?1 AND kind = 'certificate' ORDER BY id";

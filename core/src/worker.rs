@@ -401,7 +401,7 @@ async fn load_image(url: &str) -> Result<String, String> {
 
     let response = client::check(url, reqwest::get(url).await).await?;
     let stdout = output(Command::new("docker").arg("load"), Some((response, url))).await?;
-    // docker load prints "Loaded image: <name>", or "Loaded image ID: <id>" for untagged images.
+    // "Loaded image ID" is for untagged images.
     let Some(loaded) = stdout.lines().find_map(|line| {
         line.strip_prefix("Loaded image: ")
             .or_else(|| line.strip_prefix("Loaded image ID: "))
@@ -504,8 +504,7 @@ async fn start_task(
     let task = task.ok_or_else(|| missing("task"))?;
     let files = TaskFiles::create().map_err(internal)?;
 
-    // Where run() in python sends commands: the task's sandbox, as `start-task` names it
-    // (`container:<id>`, `vm:<id>`), or none.
+    // Where run() in python sends commands.
     let target = match req.target.as_deref().map(|t| t.split_once(':')) {
         None => serde_json::Value::Null,
         Some(Some(("container", id))) => {
@@ -622,8 +621,6 @@ async fn start_task(
             Ok(_) = quit.wait_for(|quit| *quit) => return, // The worker is stopping.
             status = finished => status,
         };
-        // The task is no longer running. Free the slot before the caller hears that, so it can
-        // start another task while it is still reading this stream.
         drop(slot);
         // No exit code means a signal killed it, or the fork that waited for it.
         let code = match status {
@@ -650,7 +647,7 @@ async fn start_task(
             let _ = tx.send(("tests", tests)).await;
         }
         let _ = tx.send(("exit", code.to_string())).await;
-        // Dropping `files` removes them, so wait until the caller has what it wants.
+        // Keep `files` until the caller has what it wants.
         tx.closed().await;
     });
 

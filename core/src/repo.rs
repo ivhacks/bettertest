@@ -20,7 +20,6 @@ pub struct Repo {
     url: Url,
     // The url without credentials, for logs.
     pub public: String,
-    // owner/name, as the forge calls it.
     pub full_name: String,
     dir: PathBuf,
 }
@@ -101,8 +100,7 @@ impl Repo {
             self.git(&["init", "--quiet", "--bare", "--shared=0666", "."])
                 .await?;
         }
-        // The url goes on the command line rather than into the mirror's config, and without its
-        // credentials: those reach git through `remote`.
+        // The url goes on the command line rather than into the mirror's config.
         let url = self.public.as_str();
         let refs = self.remote(&["ls-remote", "--symref", url, "HEAD"]).await?;
         let default = refs
@@ -221,7 +219,6 @@ fn status_call(
     });
     let (mut url, api, state, description) = if github {
         let url = Url::parse("https://api.github.com/").map_err(text)?;
-        // A cancelled run is `warning` on Forgejo and Gitea. GitHub would reject that state.
         let state = if state == "warning" { "failure" } else { state };
         (url, "", state, format!("{description:.140}"))
     } else {

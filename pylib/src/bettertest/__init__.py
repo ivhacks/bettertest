@@ -212,7 +212,6 @@ def _label_values(owner: str, labels: Sequence[Labels]) -> list[str]:
 
 def dump_json(pipedef: dict[str, Any]) -> str:
     """The pipeline the pipedef (its module's namespace) defines, as JSON for the boss."""
-    # The name of each Sandbox the pipedef declares, by id: the name it is assigned to.
     sandbox_names: dict[int, str] = {}
     for name, value in pipedef.items():
         if isinstance(value, Sandbox):
@@ -389,7 +388,6 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
 
 
 def _pump(source: int, sink: int) -> bytes:
-    """Copies `source` to `sink` until it ends. Returns what it copied."""
     copied = bytearray()
     while chunk := os.read(source, 65536):
         copied += chunk
@@ -475,7 +473,6 @@ def get_artifact_this_run(task: Callable[[], None], *, name: str) -> Path:
     to the file, not its contents: open it, or copy() it into the sandbox. `task` is a task of
     this pipedef, like Build.packages, so the IDE checks it.
     """
-    # "Render.frame" for a task defined in class Render.
     qualname: str = getattr(task, "__qualname__", "")
     stage, _, task_name = qualname.rpartition(".")
     files = _task_files(f"Can't get artifact {name} of {qualname}")

@@ -3,11 +3,11 @@
 use super::*;
 
 impl Running {
-    /// The worker for task `task`: `named` (a url from the pipedef, or the worker a sandbox of this
-    /// run is on), or one whose labels cover `labels` (see `pick_worker`), once it has a free slot. Waits while every match is busy, and says so
-    /// in the task's log. A slot goes to the oldest run waiting that can use it, so newer runs
-    /// never keep a run waiting (one the boss went on with after a restart, say). Err says why
-    /// there is none, or that the run was cancelled meanwhile.
+    /// The worker for task `task`: `named`, or one whose labels cover `labels` (see `pick_worker`),
+    /// once it has a free slot. Waits while every match is busy, and says so in the task's log. A
+    /// slot goes to the oldest run waiting that can use it, so newer runs never keep a run waiting
+    /// (one the boss went on with after a restart, say). Err says why there is none, or that the
+    /// run was cancelled meanwhile.
     pub(super) async fn claim(
         &self,
         task: Uuid,
@@ -271,8 +271,7 @@ pub(super) fn pick_worker(
         w.worker.info.is_none() && (w.worker.problem.is_none() || waited_for)
     };
     if let Some(url) = named.map(worker_key) {
-        // The pipedef named this worker, or the sandbox is already there. One the boss cannot
-        // reach is tried anyway: the task then says what went wrong.
+        // One the boss cannot reach is tried anyway: the task then says what went wrong.
         return Ok(match workers.get(url) {
             Some(w) if connecting(w) => Pick::Busy(format!("{url} is connecting")),
             Some(w) if w.worker.info.is_some() && full(w) => {

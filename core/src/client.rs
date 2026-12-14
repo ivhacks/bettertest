@@ -113,7 +113,7 @@ pub async fn execute_task(
         }
     };
     let passed = run_task(http, worker, pipedef, &stage.name, task, &target, io).await;
-    // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
+    // A sandbox that will not stop is leaking worker resources.
     match stop_sandbox(http, worker, &target).await {
         Ok(()) => passed,
         Err(e) => {
@@ -143,7 +143,6 @@ pub async fn start_sandbox(
     let url = format!("{worker}/start-{kind}");
     let (image, arch) = (image.clone(), sandbox.arch);
     let request = http.post(&url).json(&StartSandbox { image, arch });
-    // Ok is the sandbox's id, once it is up.
     let mut starting = tokio::spawn(async move {
         let response = check(&url, request.send().await).await?;
         let started: Started =
@@ -205,8 +204,7 @@ pub async fn run_task(
             match start_task(http, worker, form(), io).await {
                 Ok(code) => return Ok(code),
                 Err(StartError::Failed(e)) => return Err(e),
-                // The boss's own count said this worker had a slot. The worker disagreed: a task
-                // that just exited still held its permit, or a dispatch is using one. Wait.
+                // The boss's own count said this worker had a slot. The worker disagreed. Wait.
                 Err(StartError::Busy(why)) if io.boss().is_some() => {
                     if !said {
                         io.log(LogStream::Bettertest, format!("waiting: {why}"));
@@ -335,7 +333,6 @@ pub async fn cancellation(cancelled: &mut Option<watch::Receiver<Option<String>>
 }
 
 /// Downloads `published` (`<id>/<name>`, from an `artifact` event) from the worker into `dir`.
-/// The file appears under its name only once it is complete.
 async fn save_artifact(
     http: &Client,
     worker: &str,

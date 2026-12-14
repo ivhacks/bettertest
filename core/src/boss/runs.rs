@@ -115,7 +115,6 @@ pub(super) async fn events(
     }
     parsed.sort_by_key(|(name, _)| Some(name) != first.first.as_ref());
     let workers = boss.clone();
-    // What each pipeline's page starts from: its pipedef as shown, and its newest runs.
     let snapshot = move |db: &Db| {
         let workers = Part::Workers(WorkersSnapshot {
             now: now(),
@@ -577,7 +576,6 @@ pub(super) fn carry_over(
             }
             carried_here.push(was);
         }
-        // In a stage whose tasks build on each other in one sandbox, restarting one restarts them all.
         let all = carried_here.len() == this.tasks.len();
         let sequential = this.sandbox.as_ref().is_some_and(|s| !s.parallel);
         if sequential && !all {
@@ -645,8 +643,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
     boss.report(run, status, said, link.as_deref()).await;
 }
 
-/// What every task of a run needs to run: the boss, the run, the pipedef's source, the run's
-/// cancel, and the pipeline's sandboxes that are up. Cloned into each task, cheaply.
+/// What every task of a run needs to run. Cloned into each task, cheaply.
 #[derive(Clone)]
 pub(super) struct Running {
     pub(super) boss: Shared,
@@ -826,8 +823,7 @@ async fn run_in_sandbox(
             continue;
         }
         let up = lock(&r.spanning).remove(name);
-        // A sandbox already up stays on the worker that has it. The first task uses the url the
-        // pipedef named, or is placed by labels.
+        // A sandbox already up stays on the worker that has it.
         let (named, labels) = match &up {
             Some(up) => (Some(up.worker.as_str()), &[][..]),
             None => (sandbox.worker.as_deref(), &sandbox.labels[..]),
@@ -884,7 +880,7 @@ pub(super) async fn run_shared_stage(
     let Some((_, first)) = fresh.first() else {
         return carried_passed;
     };
-    // Nothing can run when the sandbox cannot: the first task says why, and the rest are skipped.
+    // Nothing can run when the sandbox cannot.
     let none_ran = |why: String| {
         r.refuse(first.id, why);
         for (_, task_run) in fresh.iter().skip(1) {
@@ -936,8 +932,6 @@ pub(super) async fn run_shared_stage(
         last = task_run.id;
     }
 
-    // A sandbox that will not stop is leaking worker resources. The stage did not pass cleanly:
-    // the last task that ran fails for it.
     let stopped = r.stop_sandbox(&worker, &target, last).await;
     if let Some((id, passed)) = ended.filter(|_| stopped) {
         r.end(id, passed);
@@ -1115,10 +1109,9 @@ pub(super) async fn get_source(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
     let run = find_run(&boss, &id)?;
-    let id = run.id;
     let commit = run
         .commit
-        .ok_or_else(|| not_found(format!("commit: run {id} tests none")))?;
+        .ok_or_else(|| not_found(format!("commit: run {} tests none", run.id)))?;
     let pipeline = &run.pipeline;
     let Ok(Pipedef::Repo { repo, .. }) = boss.pipedef(pipeline) else {
         return Err(not_found(format!("repo: pipeline {pipeline} is in none")));

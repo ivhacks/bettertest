@@ -71,7 +71,6 @@ pub(super) fn who(
     let db = boss.db();
     let logged_out = db.logged_out().map_err(internal)?;
     let now = now();
-    // Logging in never takes away what logged out may do.
     let me = |name, role: Role| Me {
         name,
         role: role.max(logged_out),
@@ -100,7 +99,6 @@ pub(super) fn who(
             return Ok((me(name, role), Some(id)));
         }
     }
-    // A client certificate the browser presented over HTTPS logs its user in on every request.
     if let Some(fingerprint) = peer.certificate.as_deref()
         && let Some((id, name, role)) = db.certificate_user(fingerprint).map_err(internal)?
     {
@@ -155,7 +153,7 @@ pub(super) struct Login {
     password: String,
 }
 
-/// Starts a session for a user whose password checks out, in an HttpOnly cookie.
+/// Starts a session for a user whose password checks out.
 pub(super) async fn login(
     State(boss): State<Shared>,
     Json(login): Json<Login>,
