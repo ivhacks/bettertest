@@ -156,7 +156,6 @@ button,
     --cut: 10px;
     --fill: var(--line);
     position: relative;
-    isolation: isolate;
     height: 38px;
     padding: 0 16px;
     border: none;
@@ -252,7 +251,6 @@ button:focus-visible,
 
 main {
     flex: 1;
-    min-height: 0;
     overflow: auto;
     scrollbar-gutter: stable;
     padding: 16px;

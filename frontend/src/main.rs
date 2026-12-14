@@ -188,13 +188,13 @@ enum AppMsg {
     Warm,
 }
 
-/// The pages worth keeping (`/` is a pipeline's), for a browser that may read.
+/// The pages worth keeping (`/` is a pipeline's). A browser that may read nothing only ever shows
+/// the login page (see `redirect`).
 fn kept(url: &str) -> bool {
-    me().is_some_and(|me| me.role > Role::None)
-        && matches!(
-            kind(url),
-            "" | "pipeline" | "workers" | "settings" | "users"
-        )
+    matches!(
+        kind(url),
+        "" | "pipeline" | "workers" | "settings" | "users"
+    )
 }
 
 impl Component for App {
