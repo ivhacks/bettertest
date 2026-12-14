@@ -5,7 +5,7 @@
 // ssh until it works.
 
 use crate::{
-    client, lock, tools,
+    client, lock, text, tools,
     workdir::{self, RemoveOnDrop, sibling},
     worker,
 };
@@ -313,11 +313,6 @@ fn ssh_options(vm: &Vm) -> String {
         key.display(),
         vm.ssh_port
     )
-}
-
-/// An error as text, the form this module's errors take.
-fn text(e: impl ToString) -> String {
-    e.to_string()
 }
 
 fn console_tail(console: &Path) -> String {

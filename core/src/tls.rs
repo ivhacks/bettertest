@@ -5,6 +5,7 @@
 // The listener is axum's low-level OpenSSL one (its `low-level-openssl` example): accept, hand the
 // connection to OpenSSL for the handshake, serve. TLS itself is all OpenSSL's.
 
+use crate::text;
 use axum::{
     extract::connect_info::Connected,
     serve::{IncomingStream, Listener},
@@ -74,7 +75,7 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
     let Some(leaf) = acceptor.context().certificate() else {
         return Err(format!("{cert_name} is not a PEM certificate"));
     };
-    if leaf.not_after() < Asn1Time::days_from_now(0).map_err(|e| e.to_string())? {
+    if leaf.not_after() < Asn1Time::days_from_now(0).map_err(text)? {
         return Err(format!("{cert_name} expired on {}", leaf.not_after()));
     }
     let sans = leaf.subject_alt_names().into_iter().flatten();

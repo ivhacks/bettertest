@@ -7,7 +7,7 @@ use crate::{
     db::{self, Db},
     lock, passkey, pipedef,
     repo::Repo,
-    tls, workdir,
+    text, tls, workdir,
 };
 use axum::{
     Json, Router,

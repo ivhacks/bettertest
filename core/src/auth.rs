@@ -2,6 +2,7 @@
 // the logged-out user (row 0), whose role starts as admin, so a boss nobody locked down works as it
 // always did. Locking down means adding an admin who can log in, then lowering the logged-out role.
 
+use crate::text;
 use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
@@ -70,7 +71,7 @@ pub fn hash_password(password: &str) -> Result<String, String> {
     Argon2::default()
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
-        .map_err(|e| e.to_string())
+        .map_err(text)
 }
 
 /// Whether `password` is the one `stored` is the hash of. The argon2 crate reads the cost from the
@@ -84,7 +85,7 @@ pub fn check_password(password: &str, stored: &str) -> bool {
 /// usable session.
 pub fn new_token() -> Result<(String, String), String> {
     let mut token = [0u8; 32];
-    rand_bytes(&mut token).map_err(|e| e.to_string())?;
+    rand_bytes(&mut token).map_err(text)?;
     let token = hex(&token);
     let hash = token_hash(&token);
     Ok((token, hash))

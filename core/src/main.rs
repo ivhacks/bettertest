@@ -211,6 +211,11 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// An error as text, the form most errors here take.
+pub fn text(e: impl ToString) -> String {
+    e.to_string()
+}
+
 /// Locks a mutex. A poisoned mutex only means another thread panicked while holding it, and with
 /// panic = "abort" there is no other thread left to have done that, so the data is fine as is.
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

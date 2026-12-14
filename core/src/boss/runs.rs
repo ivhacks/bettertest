@@ -1041,7 +1041,7 @@ impl client::TaskIo for BossTask<'_> {
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {
-        task_artifacts_dir(self.id).map_err(|e| e.to_string())
+        task_artifacts_dir(self.id).map_err(text)
     }
 
     fn saved(&mut self, artifact: Artifact) {
@@ -1088,7 +1088,7 @@ pub(super) async fn get_views(
 ) -> Result<Response, Failure> {
     let run = find_run(&boss, &id)?;
     let source = load_source(&boss, &run.pipeline, run.commit.as_ref()).await?;
-    let log = |task| boss.db().log(task).map(log_text).map_err(|e| e.to_string());
+    let log = |task| boss.db().log(task).map(log_text).map_err(text);
     let views = pipedef::ask("views", &source.map_err(unprocessable)?, Some(&run), log).await;
     let headers = [(header::CONTENT_TYPE, "application/json")];
     Ok((headers, views.map_err(unprocessable)?).into_response())

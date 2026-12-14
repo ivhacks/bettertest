@@ -32,7 +32,7 @@ impl Boss {
             return Err(format!("{cant}: {run_name} has no task {producer}."));
         };
         let db = self.db();
-        let unfinished = match db.task_state(id).map_err(|e| e.to_string())? {
+        let unfinished = match db.task_state(id).map_err(text)? {
             None | Some(TaskState::Pending) => Some(format!("hasn't run yet{in_run}.{earlier}")),
             Some(TaskState::Running) => Some(format!("is still running{in_run}.{earlier}")),
             Some(TaskState::Skipped) => {
@@ -43,8 +43,8 @@ impl Boss {
         if let Some(why) = unfinished {
             return Err(format!("{cant} because {producer} {why}"));
         }
-        let published = db.artifacts(id).map_err(|e| e.to_string())?;
-        let (_, deleted) = db.deleted(id).map_err(|e| e.to_string())?;
+        let published = db.artifacts(id).map_err(text)?;
+        let (_, deleted) = db.deleted(id).map_err(text)?;
         if deleted.is_some() {
             return Err(format!(
                 "{cant}: retention deleted the artifacts of {producer}{in_run}. The settings page \
@@ -61,7 +61,7 @@ impl Boss {
                 names.join(", ")
             ));
         }
-        let dir = task_artifacts_dir(id).map_err(|e| e.to_string())?;
+        let dir = task_artifacts_dir(id).map_err(text)?;
         Ok(dir.join(name))
     }
 
@@ -77,7 +77,6 @@ impl Boss {
     ) -> Result<Run, String> {
         let cant = format!("Can't get artifact {name} of {pipeline} {stage}.{task}");
         let db = self.db();
-        let text = |e: rusqlite::Error| e.to_string();
         let known =
             self.pipedef(pipeline).is_ok() || !db.runs(pipeline, 1).map_err(text)?.is_empty();
         if !known {
@@ -230,12 +229,12 @@ pub(super) async fn put_artifact(
     let written = async {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| format!("upload interrupted: {e}"))?;
-            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+            file.write_all(&chunk).await.map_err(text)?;
         }
-        file.flush().await.map_err(|e| e.to_string())
+        file.flush().await.map_err(text)
     };
     let written = written.await;
-    let linked = written.and_then(|()| fs::hard_link(&partial, &path).map_err(|e| e.to_string()));
+    let linked = written.and_then(|()| fs::hard_link(&partial, &path).map_err(text));
     let _ = fs::remove_file(&partial);
     match linked {
         Ok(()) => Ok(StatusCode::CREATED),

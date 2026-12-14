@@ -15,7 +15,7 @@ impl Running {
         labels: &[String],
     ) -> Result<String, String> {
         let (boss, run) = (&*self.boss, &self.run);
-        let order = boss.db().run_order(run.id).map_err(|e| e.to_string())?;
+        let order = boss.db().run_order(run.id).map_err(text)?;
         let waiting = Waiting {
             boss,
             key: (order, task),

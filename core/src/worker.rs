@@ -6,7 +6,7 @@ use crate::{
     boss::{self, Failure, bad_request, conflict, internal, not_found},
     client, lock,
     pipedef::{self, line},
-    tools, vm, workdir,
+    text, tools, vm, workdir,
 };
 use axum::{
     Json, Router,
@@ -372,7 +372,7 @@ pub async fn output(
         }
     }
     // Not killed when dropped: that closes stdin, which ends tar and docker load anyway.
-    let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    let output = child.wait_with_output().await.map_err(text)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("{program} failed: {stderr}"));
