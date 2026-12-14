@@ -215,7 +215,6 @@ fn status_call(
     link: Option<&str>,
 ) -> Result<(Url, reqwest::RequestBuilder), String> {
     let sha = checked(sha)?;
-    let full_name = full_name(repo);
     let github = repo.host_str().is_some_and(|host| {
         host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
     });
@@ -227,7 +226,7 @@ fn status_call(
     } else {
         (public(repo), "/api/v1", state, description.to_string())
     };
-    url.set_path(&format!("{api}/repos/{full_name}/statuses/{sha}"));
+    url.set_path(&format!("{api}/repos/{}/statuses/{sha}", full_name(repo)));
     let mut body = serde_json::json!({
         "state": state,
         "context": format!("bettertest/{context}"),
@@ -240,13 +239,13 @@ fn status_call(
     if !github {
         return Ok((url, request.basic_auth(repo.username(), repo.password())));
     }
-    let request = request
+    let mut request = request
         .header("user-agent", "bettertest")
         .header("accept", "application/vnd.github+json");
-    match credential(repo) {
-        Some(token) => Ok((url, request.bearer_auth(token))),
-        None => Ok((url, request)),
+    if let Some(token) = credential(repo) {
+        request = request.bearer_auth(token);
     }
+    Ok((url, request))
 }
 
 /// `text` in a file only this user can read, removed when dropped. Not 0666 like everything else in

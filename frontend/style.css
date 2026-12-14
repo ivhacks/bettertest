@@ -73,10 +73,17 @@ a {
     text-decoration: none;
 }
 
-/* Each page's header, main and tabs lay out in the body. A page left stays in the document,
-   hidden, so coming back to it paints at once. */
+/* Each page lays out on its own, over the whole window. A page left stays in the document,
+   hidden, so coming back to it paints at once. Not content-visibility: hidden, which kept the
+   grid's layout: however it was toggled, Chromium sometimes left a page shown again hidden for
+   good. visibility: hidden made leaving the grid as slow as coming back. Opaque, or Chromium
+   draws the fixed layer's text without subpixel smoothing. */
 .page {
-    display: contents;
+    position: fixed;
+    inset: 0;
+    background: var(--background);
+    display: flex;
+    flex-direction: column;
 }
 
 .page[hidden] {

@@ -18,12 +18,10 @@ pub async fn entry(
 ) -> Result<ExitCode, Box<dyn Error>> {
     let source = std::fs::read_to_string(path)?;
     let pipeline = pipedef::parse(&source).await?;
-    let Some(stage) = pipeline.stages.iter().find(|s| s.name == stage_name) else {
-        return Err(format!("pipedef has no stage {stage_name:?}").into());
-    };
-    let Some(task) = stage.tasks.iter().find(|t| t.name == task_name) else {
-        return Err(format!("stage {stage_name:?} has no task {task_name:?}").into());
-    };
+    let stage = pipeline.stages.iter().find(|s| s.name == stage_name);
+    let stage = stage.ok_or_else(|| format!("pipedef has no stage {stage_name:?}"))?;
+    let task = stage.tasks.iter().find(|t| t.name == task_name);
+    let task = task.ok_or_else(|| format!("stage {stage_name:?} has no task {task_name:?}"))?;
 
     // A task in one of the pipeline's sandboxes gets one of its own.
     let mut stage = stage.clone();
@@ -31,9 +29,8 @@ pub async fn entry(
         stage.sandbox = pipeline.sandboxes.get(name).cloned();
     }
     let named = stage.sandbox.as_ref().map_or(&task.worker, |s| &s.worker);
-    let Some(worker) = worker.or_else(|| named.clone()) else {
-        return Err("this task picks its worker by labels: name one with --worker".into());
-    };
+    let worker = worker.or_else(|| named.clone());
+    let worker = worker.ok_or("this task picks its worker by labels: name one with --worker")?;
 
     let http = client::http()?;
     let passed = client::execute_task(&http, &worker, &source, &stage, task, &mut Terminal).await;

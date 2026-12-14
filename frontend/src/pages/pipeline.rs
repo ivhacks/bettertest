@@ -141,9 +141,8 @@ impl Component for PipelinePage {
                 if !std::mem::take(&mut self.stale) {
                     return false;
                 }
-                let link = ctx.link().clone();
-                let redraw = move || link.send_message(PipelineMsg::Redraw);
-                self.redraw = Some(Timeout::new(REDRAW_MS, redraw));
+                let redraw = ctx.link().callback(|()| PipelineMsg::Redraw);
+                self.redraw = Some(Timeout::new(REDRAW_MS, move || redraw.emit(())));
                 return true;
             }
             PipelineMsg::Notice(text) => self.notice = Some(text),
@@ -187,7 +186,7 @@ impl Component for PipelinePage {
         let layout = measure_grid(&main, pipeline);
         // Only a real change renders again, so this settles after one round.
         let moved = |a: view::Tilt, b: view::Tilt| {
-            (a.angle - b.angle).abs() > 0.5 || (a.height - b.height).abs() > 1.0
+            (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
         };
         let moved = self.layouts.get(name).is_none_or(|old| {
             moved(layout.stages, old.stages)
@@ -202,11 +201,10 @@ impl Component for PipelinePage {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         // A run's results start no run: one started there would not show.
-        let mut actions = match self.run {
-            Some(_) => html! {},
-            None => html! {
+        let mut actions = html! {
+            if self.run.is_none() {
                 <button class="primary" onclick={ctx.link().callback(|_| PipelineMsg::StartRun)}>{ "New Run" }</button>
-            },
+            }
         };
         let shown = self.shown.as_ref().and_then(|n| self.pipelines.get(n));
         let tabs = shown.map(|snapshot| view::tabs(&snapshot.pipelines, &snapshot.name));
@@ -329,14 +327,12 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
         shown.extend(names.map(|&label| if packed { 0.0 } else { label }));
         at += stage.tasks.len();
     }
-    let stage_columns = sizes(".grid th.stage", &|e| e.get_bounding_client_rect().width());
-    let stage_labels = sizes(".grid th.stage span", &|e| e.offset_width().into());
     view::GridLayout {
         // A stage's name rises from where the stage starts.
         stages: view::label_layout(
-            &stage_columns,
+            &sizes(".grid th.stage", &|e| e.get_bounding_client_rect().width()),
             &rooms(".grid th.stage", 0.0),
-            &stage_labels,
+            &sizes(".grid th.stage span", &|e| e.offset_width().into()),
             line,
         ),
         tasks: view::label_layout(&columns, &rooms(".grid th.task", 0.5), &shown, line),
@@ -347,8 +343,9 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
 /// The tab's stream, when the page is live: the workers, then every pipeline, the page's first.
 fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
     let url = format!("/api/events?first={}", ctx.props().id);
-    let live = ctx.props().live;
-    live.then(|| follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice))
+    ctx.props()
+        .live
+        .then(|| follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice))
 }
 
 fn draw_views(ctx: &Context<PipelinePage>, run: Option<&str>) {

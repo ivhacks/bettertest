@@ -306,11 +306,10 @@ runcmd:
 /// What ssh and scp are given to reach `vm`, a task's run() and copy() too. They ignore
 /// ~/.ssh/config, agents and known_hosts: the vm is brand new and only our key works.
 fn ssh_options(vm: &Vm) -> String {
-    let key = vm.dir.join("key");
     format!(
         "-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=no \
          -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i {} -o Port={}",
-        key.display(),
+        vm.dir.join("key").display(),
         vm.ssh_port
     )
 }
@@ -374,10 +373,7 @@ pub fn remove_leftovers() -> std::io::Result<()> {
             let pid = pid.trim();
             let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
             if String::from_utf8_lossy(&cmdline).contains(&*dir.to_string_lossy()) {
-                // The shell's kill: kill(1) is not on every machine.
-                std::process::Command::new("sh")
-                    .args(["-c", "kill \"$0\"", pid])
-                    .status()?;
+                drop(pid.parse().map(worker::Kill));
             }
         }
         println!("removing leftover vm {}", dir.display());
@@ -500,9 +496,10 @@ fn tool(program: &str, args: &[&str]) -> Result<(String, String), String> {
         .map_err(|e| format!("could not run {program}: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    match output.status.success() {
-        true => Ok((stdout, stderr)),
-        false => Err(format!("{program} failed: {stderr}{stdout}")),
+    if output.status.success() {
+        Ok((stdout, stderr))
+    } else {
+        Err(format!("{program} failed: {stderr}{stdout}"))
     }
 }
 

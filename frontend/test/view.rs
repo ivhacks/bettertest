@@ -135,11 +135,11 @@ fn grid_matches_tasks_by_name() {
 fn tilted_names_and_dense_stages() {
     let layout = GridLayout {
         stages: Tilt {
-            angle: 90.0,
+            sine: 1.0,
             height: 50.0,
         },
         tasks: Tilt {
-            angle: 37.5,
+            sine: 0.6,
             height: 84.0,
         },
         dense: vec![false, true],
@@ -152,12 +152,12 @@ fn tilted_names_and_dense_stages() {
             r#"@container (width<149px){.grid:has(.whole) :is(thead,.cell){display:none}.grid .cell.whole{display:block;grid-column:2/-1}}</style><thead>"#,
             // Each stage's name as tall as it needs, the line under it included.
             r#"<tr class="tilted"><th class="run"></th>"#,
-            r#"<th style="--tasks: 1; height: 50px" class="stage"><span style="transform: rotate(-90.00deg)">Build</span></th>"#,
-            r#"<th style="--tasks: 2; height: 50px" class="stage"><span style="transform: rotate(-90.00deg)">Test</span></th></tr>"#,
+            r#"<th style="--tasks: 1; height: 50px" class="stage"><span style="transform: rotate(asin(-1.00000))">Build</span></th>"#,
+            r#"<th style="--tasks: 2; height: 50px" class="stage"><span style="transform: rotate(asin(-1.00000))">Test</span></th></tr>"#,
             r#"<tr class="tilted"><th style="height: 84px"></th>"#,
-            r#"<th style="height: 84px" class="task first"><span style="transform: rotate(-37.50deg)">compile</span></th>"#,
-            r#"<th style="height: 84px" class="task first dense"><span style="transform: rotate(-37.50deg)">unit</span></th>"#,
-            r#"<th style="height: 84px" class="task dense"><span style="transform: rotate(-37.50deg)">e2e</span></th>"#,
+            r#"<th style="height: 84px" class="task first"><span style="transform: rotate(asin(-0.60000))">compile</span></th>"#,
+            r#"<th style="height: 84px" class="task first dense"><span style="transform: rotate(asin(-0.60000))">unit</span></th>"#,
+            r#"<th style="height: 84px" class="task dense"><span style="transform: rotate(asin(-0.60000))">e2e</span></th>"#,
             r#"</tr></thead><tbody></tbody></table>"#,
         )
     );
@@ -322,13 +322,18 @@ fn a_failed_run_names_what_failed() {
     );
 }
 
+/// The angle names lie at, in degrees.
+fn angle(tilt: Tilt) -> f64 {
+    tilt.sine.asin().to_degrees()
+}
+
 #[test]
 fn names_lie_as_flat_as_they_can() {
     // Each name has the room from where it rises to the grid's right edge: from the middle of its
     // column, the half of it and every column after it.
     // Every name fits its column: flat.
     let flat = label_layout(&[100.0, 100.0], &[150.0, 50.0], &[60.0, 90.0], 24.0);
-    assert_eq!((flat.angle, flat.height), (0.0, 0.0));
+    assert_eq!((flat.sine, flat.height), (0.0, 0.0));
     // One does not: all tilt, by the angle that leaves neighbours half a line clear across, 36px
     // over 100.
     let tilt = label_layout(
@@ -337,7 +342,7 @@ fn names_lie_as_flat_as_they_can() {
         &[60.0, 150.0, 10.0],
         24.0,
     );
-    assert!((tilt.angle - 21.1).abs() < 0.1, "{}", tilt.angle);
+    assert!((angle(tilt) - 21.1).abs() < 0.1, "{}", angle(tilt));
     assert_eq!(tilt.height, 81.0);
     // The narrowest column sets the angle for all of them.
     let narrow = label_layout(
@@ -346,19 +351,19 @@ fn names_lie_as_flat_as_they_can() {
         &[60.0, 150.0, 10.0],
         24.0,
     );
-    assert!((narrow.angle - 46.1).abs() < 0.1, "{}", narrow.angle);
+    assert!((angle(narrow) - 46.1).abs() < 0.1, "{}", angle(narrow));
     // Columns narrower than the spacing stand the names upright.
     let upright = label_layout(&[20.0], &[10.0], &[150.0], 24.0);
-    assert_eq!(upright.angle, 90.0);
+    assert_eq!(upright.sine, 1.0);
     // A name near the right edge tilts them all further, to stay inside the grid.
     let edge = label_layout(&[100.0, 100.0], &[150.0, 50.0], &[60.0, 150.0], 24.0);
-    assert!((edge.angle - 72.1).abs() < 0.1, "{}", edge.angle);
+    assert!((angle(edge) - 72.1).abs() < 0.1, "{}", angle(edge));
     // Rising from the start of its column rather than the middle, a name has the whole column
     // before the edge: 96px of its 120 across rather than 46.
     let middle = label_layout(&[100.0, 100.0], &[150.0, 50.0], &[60.0, 120.0], 24.0);
-    assert!((middle.angle - 67.5).abs() < 0.1, "{}", middle.angle);
+    assert!((angle(middle) - 67.5).abs() < 0.1, "{}", angle(middle));
     let start = label_layout(&[100.0, 100.0], &[200.0, 100.0], &[60.0, 120.0], 24.0);
-    assert!((start.angle - 36.9).abs() < 0.1, "{}", start.angle);
+    assert!((angle(start) - 36.9).abs() < 0.1, "{}", angle(start));
     // A phone's stages wrap onto more lines, each ending at the edge: the name ending the first
     // line has only its own column, as the last of all does.
     let one = label_layout(
@@ -373,8 +378,8 @@ fn names_lie_as_flat_as_they_can() {
         &[10.0, 100.0, 10.0, 10.0],
         24.0,
     );
-    assert!((one.angle - 46.1).abs() < 0.1, "{}", one.angle);
-    assert!((two.angle - 62.6).abs() < 0.1, "{}", two.angle);
+    assert!((angle(one) - 46.1).abs() < 0.1, "{}", angle(one));
+    assert!((angle(two) - 62.6).abs() < 0.1, "{}", angle(two));
     // A dense stage's hidden names neither tilt the others nor need room, but leave theirs.
     let hidden = label_layout(
         &[100.0, 10.0, 300.0],
@@ -382,7 +387,7 @@ fn names_lie_as_flat_as_they_can() {
         &[150.0, 0.0, 10.0],
         24.0,
     );
-    assert!((hidden.angle - 21.1).abs() < 0.1, "{}", hidden.angle);
+    assert!((angle(hidden) - 21.1).abs() < 0.1, "{}", angle(hidden));
 }
 
 #[test]

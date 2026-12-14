@@ -2,7 +2,7 @@
 
 use super::*;
 use webauthn_rs::prelude::{
-    DiscoverableAuthentication, PasskeyRegistration, PublicKeyCredential,
+    DiscoverableAuthentication, Passkey, PasskeyRegistration, PublicKeyCredential,
     RegisterPublicKeyCredential, Webauthn,
 };
 
@@ -25,9 +25,7 @@ impl Boss {
     }
 
     fn webauthn(&self, headers: &HeaderMap) -> Result<Webauthn, Failure> {
-        let origin = public_origin(self.tls.is_some(), text_header(headers, header::HOST));
-        let origin = origin.ok_or_else(|| bad_request("no usable Host header"))?;
-        passkey::webauthn(&origin).map_err(bad_request)
+        passkey::webauthn(&self.origin(headers)?).map_err(bad_request)
     }
 
     /// Ends a ceremony, which works once, handing back its state.
@@ -222,13 +220,12 @@ pub(super) async fn add_user(
     }
     let hash = hash_password(new.password).await?;
     let mut db = boss.db();
-    let id = db.add_user(name, new.role).map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(f, _)
-            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
+    let added = db.add_user(name, new.role);
+    let id = added.map_err(|e| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::ConstraintViolation) => {
             conflict(format!("there is a user named {name} already"))
         }
-        e => internal(e),
+        _ => internal(e),
     })?;
     db.set_password(id, &hash).map_err(internal)?;
     Ok(StatusCode::CREATED)
@@ -249,6 +246,11 @@ async fn hash_password(password: String) -> Result<String, Failure> {
 fn next_label<'a>(name: &str, labels: impl Iterator<Item = &'a String>) -> String {
     let numbers = labels.filter_map(|label| label.rsplit(' ').next()?.parse::<u32>().ok());
     format!("{name} {}", numbers.max().unwrap_or(0) + 1)
+}
+
+/// The answer to a request whose write to the db went through.
+fn no_content<T>(written: rusqlite::Result<T>) -> Result<StatusCode, Failure> {
+    written.map(|_| StatusCode::NO_CONTENT).map_err(internal)
 }
 
 /// Refuses a change to users that would leave nobody able to administer the boss.
@@ -279,8 +281,7 @@ pub(super) async fn set_role(
             u.role = set.role;
         }
     })?;
-    boss.db().set_role(set.id, set.role).map_err(internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    no_content(boss.db().set_role(set.id, set.role))
 }
 
 #[derive(Deserialize)]
@@ -297,8 +298,7 @@ pub(super) async fn set_password(
         return Err(bad_request("logged out has no password"));
     }
     let hash = hash_password(set.password).await?;
-    boss.db().set_password(set.id, &hash).map_err(internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    no_content(boss.db().set_password(set.id, &hash))
 }
 
 /// A user, or a credential, by id.
@@ -316,8 +316,7 @@ pub(super) async fn remove_user(
         return Err(bad_request(why));
     }
     check_lockout(&boss, |users| users.retain(|u| u.id != user.id))?;
-    boss.db().remove_user(user.id).map_err(internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    no_content(boss.db().remove_user(user.id))
 }
 
 /// Makes an API token for a user, for scripts and curl. It is shown this once: the db keeps only
@@ -338,8 +337,7 @@ pub(super) async fn revoke_tokens(
     State(boss): State<Shared>,
     Json(user): Json<Id>,
 ) -> Result<StatusCode, Failure> {
-    boss.db().revoke_api_tokens(user.id).map_err(internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    no_content(boss.db().revoke_api_tokens(user.id))
 }
 
 /// Makes a client certificate for a user, for certificate login: the browser presents it over
@@ -357,12 +355,9 @@ pub(super) async fn new_certificate(
     let (name, made_label) = (owner.name, label.clone());
     let made = tokio::task::spawn_blocking(move || tls::client_certificate(&name, &made_label));
     let made = made.await.map_err(internal)?.map_err(internal)?;
+    let data = serde_json::json!({ "label": label, "fingerprint": made.fingerprint, "expires": made.expires });
     boss.db()
-        .add_credential(
-            user.id,
-            "certificate",
-            serde_json::json!({ "label": label, "fingerprint": made.fingerprint, "expires": made.expires }),
-        )
+        .add_credential(user.id, "certificate", data)
         .map_err(internal)?;
     Ok(Json(NewCertificate {
         label,
@@ -381,8 +376,7 @@ pub(super) async fn revoke_credential(
             u.keys.retain(|k| k.id != id);
         }
     })?;
-    boss.db().revoke_credential(id).map_err(internal)?;
-    Ok(StatusCode::NO_CONTENT)
+    no_content(boss.db().revoke_credential(id))
 }
 
 #[derive(Deserialize)]
@@ -418,7 +412,7 @@ pub(super) async fn new_passkey_options(
     // another. The db keeps each as webauthn-rs does.
     let mut exclude = vec![];
     for record in boss.db().user_passkeys(user).map_err(internal)? {
-        let key: webauthn_rs::prelude::Passkey = serde_json::from_str(&record).map_err(internal)?;
+        let key: Passkey = serde_json::from_str(&record).map_err(internal)?;
         exclude.push(key.cred_id().clone());
     }
     let (options, state) = boss
@@ -457,10 +451,8 @@ fn owner(db: &Db, id: i64, what: Few) -> Result<User, Failure> {
         Few::Passkeys => (user.keys.len(), MOST_PASSKEYS, "passkeys"),
     };
     if have >= most {
-        let name = &user.name;
-        return Err(conflict(format!(
-            "{name} has {most} {what} already: revoke one first"
-        )));
+        let why = format!("{} has {most} {what} already: revoke one first", user.name);
+        return Err(conflict(why));
     }
     Ok(user)
 }
@@ -535,12 +527,12 @@ pub(super) async fn passkey_login(
     let Some((row, user, record)) = found else {
         return Err(unauthorized("that passkey is not, or no longer, anyone's"));
     };
-    let mut key: webauthn_rs::prelude::Passkey = serde_json::from_str(&record).map_err(internal)?;
+    let mut key: Passkey = serde_json::from_str(&record).map_err(internal)?;
     let result = webauthn
         .finish_discoverable_authentication_v2(&finish.credential, state, &key)
         .map_err(|e| unauthorized(format!("the passkey does not check out: {e}")))?;
     if key.update_credential(&result) == Some(true) {
-        let record = serde_json::to_value(&key).map_err(internal)?;
+        let record = serde_json::to_string(&key).map_err(internal)?;
         boss.db().set_passkey(row, &record).map_err(internal)?;
     }
     start_session(&boss, user)

@@ -51,8 +51,9 @@ pub struct Tls {
 /// wrong with them in words for whoever started the boss: a key that is not the certificate's, a
 /// certificate that has expired.
 pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
-    let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server())
-        .map_err(|e| format!("could not set up TLS: {e}"))?;
+    let setup = |e: ErrorStack| format!("could not set up TLS: {e}");
+    let mut acceptor =
+        SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).map_err(setup)?;
     let (cert_name, key_name) = (cert.display(), key.display());
     acceptor
         .set_certificate_chain_file(cert)
@@ -66,9 +67,7 @@ pub fn load(cert: &Path, key: &Path) -> Result<Tls, String> {
     acceptor.set_verify_callback(SslVerifyMode::PEER, |_, _| true);
     // Once it asks for client certificates, OpenSSL resumes no session without this, and every
     // connection pays for a full handshake.
-    acceptor
-        .set_session_id_context(b"bettertest")
-        .map_err(|e| format!("could not set up TLS: {e}"))?;
+    (acceptor.set_session_id_context(b"bettertest")).map_err(setup)?;
     // No ALPN, so no HTTP/2: iPhone Safari got the page over it but never started the app, while
     // over HTTP/1.1, with the same certificate request, it does.
     let acceptor = acceptor.build();

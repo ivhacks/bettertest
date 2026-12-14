@@ -37,7 +37,11 @@ except BaseException as e:
     broken = e
 if command != "start":
     # One line too, because views go on reading stdin: the boss's answers to log().
-    payload = json.loads(sys.stdin.readline())
+    library._run = json.loads(sys.stdin.readline())["run"]
+    if broken:
+        raise broken
+    answer = library.dump_json if command == "parse" else library.views_json
+    print(answer(pipedef.__dict__), file=sys.__stdout__)
 else:
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     for line in sys.stdin:
@@ -67,14 +71,10 @@ else:
             os.dup2(channel.fileno(), fd)
         channel.close()
     os.chdir("src")
-if broken:
-    raise broken
-
-library._target = payload.get("target")
-library._files = payload.get("files")
-library._run = payload.get("run")
-
-if command == "start":
+    if broken:
+        raise broken
+    library._target = payload["target"]
+    library._files = payload["files"]
     stage, task = payload["task"]
     getattr(getattr(pipedef, stage), task)()
     # sys.exit frees each object, copying shared pages: most of a task. Its threads and atexit
@@ -82,6 +82,3 @@ if command == "start":
     threading._shutdown()
     atexit._run_exitfuncs()
     os._exit(0)
-else:
-    answer = library.dump_json if command == "parse" else library.views_json
-    print(answer(pipedef.__dict__), file=sys.__stdout__)

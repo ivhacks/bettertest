@@ -843,7 +843,8 @@ def test_webkit_starts_the_app_over_tls(webkit, tls_base, iphone):
         context.close()
 
 
-# Every animation frame until the app starts, as the page would paint it.
+# Every animation frame until the app starts, as the page would paint it. And the parsed document,
+# which the app cannot start before: from the cache, the wasm can start ahead of the first frame.
 RECORD_FRAMES = """
 window.__btFrames = [];
 const sample = () => {
@@ -852,6 +853,7 @@ const sample = () => {
     requestAnimationFrame(sample);
 };
 requestAnimationFrame(sample);
+document.addEventListener("DOMContentLoaded", () => window.__btFrames.push(document.body.innerText));
 """
 
 
@@ -1419,7 +1421,6 @@ ASSETS = {
     "MartianMono-OFL.txt": "ddafd2c3f37ef1d83ef284ca63e159befd3820850c5e9eded14ca52eee92c256",
     "archivo.v2.woff2": "8c25de094495aa2d39e81d7f62eac1c201d9c59606b5af30340f0444bd9c09a8",
     "favicon-32.v1.png": "bffe4a5f84c86b4f2e2f41e16135725a2d9b6f893e39f392cbc374caa15b37a0",
-    "favicon.v1.svg": "961a9eb8a768ba1744eb39d6e353bd604d7f2eb2f6cfed55d830a0fdea7a5ae8",
     "martian-mono.v2.woff2": "1af9fc24b76cb8805c50ab4b29d9673b588ae17ee01bd1580f59cfb31beb2393",
     "plotly-LICENSE.txt": "8c45d9eaf50c2f72dd9c7ab9ef440788ba58a3538484b5c51c1f17d5128752e7",
     "plotly.v1.min.js": "ef721d3ac14d278279c9fbccf09ae00e764d79a6ddffe56a7d59ad0eac1bbca8",

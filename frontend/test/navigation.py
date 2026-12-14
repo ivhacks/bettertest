@@ -7,7 +7,8 @@
 - Every page the header's icons open is up from the start, whichever page the tab opened on (a
   grid, a run's results, a task, workers, settings or users), for an admin and for a browser
   logged out that may only read. Going to the workers, users, settings or pipeline page, the
-  first time or again, in any order, paints its content without any request, its main is never
+  first time or again, in any order, paints its content without any request (none DevTools sees
+  either, the favicon and cache hits included), its main is never
   empty or without that content, and no stream opens again: the tab's one stream feeds the grid
   and the workers whichever shows.
 - Someone logged in who opens the login page goes on to where they were going, or home, and
@@ -231,6 +232,12 @@ def walk(browser, base, device, start):
     page = context.new_page()
     asked = []
     page.on("request", lambda r: asked.append(r.url.replace(base, "")))
+    # Everything Chromium asks for, as DevTools sees it: what the browser itself fetches (the
+    # favicon, again at each page, live on 12/13), data: urls and cache hits too.
+    if browser.browser_type.name == "chromium":
+        cdp = context.new_cdp_session(page)
+        cdp.send("Network.enable")
+        cdp.on("Network.requestWillBeSent", lambda e: asked.append(e["request"]["url"][:80]))
     who = json.loads(shell.ME)["name"]
     failures = []
     try:
@@ -455,8 +462,9 @@ def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
 def test_a_cold_page_loads_every_page_s_data(browser, base, device):
     """A page opened cold asks for its own data first, then for what every other page the header
     opens shows, so going to one is instant: the tab's stream (the workers and every pipeline) and,
-    for an admin, the users. The settings come in the document. Opened from a task page, the first switch fetched the
-    settings and opened the stream, and the grid loaded all its pipelines on the click."""
+    for an admin, the users. The settings come in the document. Opened from a task page, the first
+    switch fetched the settings and opened the stream, and the grid loaded all its pipelines on the
+    click."""
     me = shell.ME
     try:
         for shell.ME, users in [(me, ["/api/users"]), (READER, [])]:
@@ -561,8 +569,9 @@ def main():
     failed = 0
     try:
         with sync_playwright() as playwright:
+            # Chromium itself, not its headless shell, which fetches no favicon.
             chromium = playwright.chromium.launch(
-                args=["--no-sandbox", "--disable-dev-shm-usage"]
+                channel="chromium", args=["--no-sandbox", "--disable-dev-shm-usage"]
             )
             webkit = playwright.webkit.launch()
             desktop = {"viewport": {"width": 1280, "height": 800}}

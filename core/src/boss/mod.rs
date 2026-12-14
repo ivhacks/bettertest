@@ -193,12 +193,9 @@ pub async fn entry(
         tls,
         port,
     });
-    for url in enrolled {
-        boss.enroll(&url);
-    }
     // Unified's own worker. enroll does nothing when this url is already known, so a restart, or
     // adding the same url on the workers page, leaves one row.
-    if let Some(url) = local_worker {
+    for url in enrolled.iter().map(String::as_str).chain(local_worker) {
         boss.enroll(url);
     }
     // Retention keeps up with the clock once an hour, which is plenty for settings counted in days.
@@ -411,8 +408,9 @@ fn live<S: Serialize + Send + Sync + 'static>(
                         sse_message(&Live::<&S>::Event(event))
                     }
                     Some(Ok(_)) => continue,
-                    Some(Err(broadcast::error::RecvError::Lagged(_))) => break,
-                    Some(Err(broadcast::error::RecvError::Closed)) => return,
+                    // Fell behind, the one error: the sender is the boss's, held here, so it never
+                    // closes.
+                    Some(Err(_)) => break,
                     // A named event rather than the usual comment, which browsers keep from the
                     // page: hearing nothing, not even this, is how the page tells a lost boss from
                     // a quiet one. It has data, since browsers drop an event without any.
@@ -559,9 +557,7 @@ async fn install_sh(
     uri: Uri,
 ) -> Result<Response, Failure> {
     let arch = download_arch(uri.query()).map_err(bad_request)?;
-    let host = text_header(&headers, header::HOST);
-    let origin = public_origin(boss.tls.is_some(), host);
-    let origin = origin.ok_or_else(|| bad_request("need a plain host header"))?;
+    let origin = boss.origin(&headers)?;
     let headers = [
         (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
         (header::CACHE_CONTROL, "no-cache"),
@@ -624,9 +620,7 @@ async fn page(
         (header::CACHE_CONTROL, "private, no-cache"),
         (header::VARY, "accept-encoding, cookie"),
     ];
-    let encoded = gzip
-        .is_some()
-        .then_some([(header::CONTENT_ENCODING, "gzip")]);
+    let encoded = gzip.as_ref().map(|_| [(header::CONTENT_ENCODING, "gzip")]);
     let body = (common, encoded, gzip.unwrap_or(html));
     Ok((kept_session(&headers, user), body).into_response())
 }
@@ -713,6 +707,11 @@ impl Boss {
     fn pipedef(&self, name: &str) -> Result<Pipedef, Failure> {
         let found = lock(&self.pipedefs).get(name).cloned();
         found.ok_or_else(|| not_found(format!("pipeline {name}")))
+    }
+
+    fn origin(&self, headers: &HeaderMap) -> Result<String, Failure> {
+        let origin = public_origin(self.tls.is_some(), text_header(headers, header::HOST));
+        origin.ok_or_else(|| bad_request("need a plain Host header"))
     }
 
     fn repo(&self, index: usize) -> Result<&Repo, Failure> {

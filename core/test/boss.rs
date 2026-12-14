@@ -769,7 +769,9 @@ fn the_document_says_what_the_app_starts_from() {
 
 /// Every page is that document, gzipped when the browser takes gzip, checked again on every load
 /// and kept by no shared cache, and the same at `/`, whose pipeline is the first. Someone who may
-/// read nothing learns no pipeline from it, as /api/pipelines would tell them none.
+/// read nothing learns no pipeline from it, as /api/pipelines would tell them none. However many
+/// users there are, an admin's document is the same: they come from /api/users, so the document
+/// stays inside the first burst (2,000 users once made it 27.8 KB gzipped).
 #[tokio::test]
 async fn every_page_is_the_document_with_what_the_app_starts_from() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -806,6 +808,15 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
         assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
         assert_eq!(plain.text().await.unwrap(), html, "{page}");
     }
+
+    let alone = client.get(format!("{url}/users")).send().await.unwrap();
+    let alone = alone.text().await.unwrap();
+    for n in 0..2000 {
+        let name = format!("a user with quite a long name, number {n}");
+        boss.db().add_user(&name, Role::Admin).unwrap();
+    }
+    let many = client.get(format!("{url}/users")).send().await.unwrap();
+    assert_eq!(many.text().await.unwrap(), alone);
 
     boss.db().set_role(0, Role::None).unwrap();
     let login = client.get(format!("{url}/login")).send().await.unwrap();

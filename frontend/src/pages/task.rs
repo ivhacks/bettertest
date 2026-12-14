@@ -52,13 +52,9 @@ impl Component for TaskPage {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             TaskMsg::Restart(url) => {
+                let request = Request::post(&url).build();
                 let refused = |e: String| TaskMsg::Notice(format!("could not restart: {e}"));
-                load(
-                    ctx.link(),
-                    Request::post(&url).build(),
-                    TaskMsg::Restarted,
-                    refused,
-                );
+                load(ctx.link(), request, TaskMsg::Restarted, refused);
                 return false;
             }
             // Off to this task in the new run, to watch it run again.
@@ -88,53 +84,50 @@ impl Component for TaskPage {
             TaskMsg::Notice(text) => self.notice = Some(text),
             // Only a running task's time changes.
             TaskMsg::Tick => {
-                let shown = self.snapshot.as_ref();
-                return shown.is_some_and(|s| s.task.state == TaskState::Running);
+                return (self.snapshot.as_ref())
+                    .is_some_and(|s| s.task.state == TaskState::Running);
             }
         }
         true
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
+        let Some(snapshot) = &self.snapshot else {
+            return html! {
+                <>
+                    { top(html! {}, html! {}, &self.notice) }
+                    <main class="follow">{ view::loading() }</main>
+                </>
+            };
+        };
+        // Only a run that is over can be restarted.
+        let button = match snapshot.run.state {
+            RunState::Running => view::cancel_button(
+                &snapshot.run,
+                &cancel_run(ctx.link().callback(TaskMsg::Notice)),
+            ),
+            _ => view::restart_buttons(
+                &snapshot.run,
+                &snapshot.stage,
+                &snapshot.task,
+                &ctx.link().callback(TaskMsg::Restart),
+            ),
+        };
         let now = boss_now(self.clock);
-        let (crumbs, right, carried, artifacts, lines) = match &self.snapshot {
-            Some(snapshot) => {
-                // Only a run that is over can be restarted.
-                let button = match snapshot.run.state {
-                    RunState::Running => view::cancel_button(
-                        &snapshot.run,
-                        &cancel_run(ctx.link().callback(TaskMsg::Notice)),
-                    ),
-                    _ => view::restart_buttons(
-                        &snapshot.run,
-                        &snapshot.stage,
-                        &snapshot.task,
-                        &ctx.link().callback(TaskMsg::Restart),
-                    ),
-                };
-                let right = html! {
-                    <>
-                        { view::task_facts(snapshot.worker.as_deref(), &snapshot.task, now) }
-                        { view::commit(&snapshot.run) }
-                        { button }
-                    </>
-                };
-                (
-                    view::task_crumbs(snapshot),
-                    right,
-                    html! { <>{ view::carried(snapshot) }{ view::retention_note(snapshot) }</> },
-                    view::artifacts(&snapshot.task, &snapshot.artifacts),
-                    view::log(&snapshot.lines),
-                )
-            }
-            None => (html! {}, html! {}, html! {}, html! {}, view::loading()),
+        let right = html! {
+            <>
+                { view::task_facts(snapshot.worker.as_deref(), &snapshot.task, now) }
+                { view::commit(&snapshot.run) }
+                { button }
+            </>
         };
         html! {
             <>
-                { top(crumbs, right, &self.notice) }
-                { carried }
-                { artifacts }
-                <main class="follow">{ lines }</main>
+                { top(view::task_crumbs(snapshot), right, &self.notice) }
+                { view::carried(snapshot) }
+                { view::retention_note(snapshot) }
+                { view::artifacts(&snapshot.task, &snapshot.artifacts) }
+                <main class="follow">{ view::log(&snapshot.lines) }</main>
             </>
         }
     }

@@ -293,7 +293,6 @@ mod compact {
                     let id =
                         t.id.as_u128()
                             .wrapping_sub(std::mem::replace(&mut last, t.id.as_u128()));
-                    let tests = t.tests.map(|tests| (tests.total, tests.failed));
                     (
                         id,
                         t.name.as_str(),
@@ -301,7 +300,7 @@ mod compact {
                         time(t.started),
                         time(t.ended),
                         t.carried_from,
-                        tests,
+                        t.tests.map(|tests| (tests.total, tests.failed)),
                     )
                 });
                 (stage.name.as_str(), tasks.collect())
@@ -333,16 +332,14 @@ mod compact {
                     let tasks = tasks.into_iter().map(
                         |(id, name, state, started, ended, carried_from, tests)| {
                             last = last.wrapping_add(id);
-                            let tests = tests.map(|(total, failed)| Tests { total, failed });
-                            let (started, ended) = (time(started), time(ended));
                             TaskRun {
                                 id: Uuid::from_u128(last),
                                 name,
                                 state,
-                                started,
-                                ended,
+                                started: time(started),
+                                ended: time(ended),
                                 carried_from,
-                                tests,
+                                tests: tests.map(|(total, failed)| Tests { total, failed }),
                             }
                         },
                     );

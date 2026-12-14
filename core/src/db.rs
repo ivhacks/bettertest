@@ -82,6 +82,10 @@ fn from_sql(n: i64) -> u64 {
     u64::try_from(n).unwrap_or(0)
 }
 
+fn time(row: &Row, idx: usize) -> rusqlite::Result<Option<u64>> {
+    Ok(row.get::<_, Option<i64>>(idx)?.map(from_sql))
+}
+
 // Names in the settings table.
 const ARTIFACT_DAYS: &str = "artifact_retention_days";
 const LOG_DAYS: &str = "log_retention_days";
@@ -193,8 +197,7 @@ impl Db {
                         .tasks
                         .iter()
                         .map(|task| {
-                            let key = (stage.name.clone(), task.name.clone());
-                            match carried.get(&key) {
+                            match carried.get(&(stage.name.clone(), task.name.clone())) {
                                 Some(earlier) => TaskRun {
                                     id: id(),
                                     // A carried task points at the one that really ran.
@@ -247,18 +250,17 @@ impl Db {
 
     /// Sets a task's state at time `at`, which is when it ended if the state is a final one. A
     /// task that ended has its log packed.
-    pub fn set_task_state(&self, task: Uuid, state: TaskState, at: u64) -> rusqlite::Result<usize> {
+    pub fn set_task_state(&self, task: Uuid, state: TaskState, at: u64) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let ended = state.is_over().then(|| to_sql(at));
         let sql =
             "UPDATE task_runs SET state = ?1, ended_at = coalesce(?2, ended_at) WHERE id = ?3";
         let task = task.to_string();
-        let changed = tx.execute(sql, (state.as_str(), ended, &task))?;
+        tx.execute(sql, (state.as_str(), ended, &task))?;
         if state.is_over() {
             self.pack_log(&task)?;
         }
-        tx.commit()?;
-        Ok(changed)
+        tx.commit()
     }
 
     pub fn start_task(&self, task: Uuid, worker: &str, at: u64) -> rusqlite::Result<usize> {
@@ -396,13 +398,13 @@ impl Db {
         while let Some(row) = rows.next()? {
             let ids: (Option<i64>, Option<i64>) = (row.get(0)?, row.get(6)?);
             if last.0 != ids.0 {
-                let (sha, branch): (Option<String>, Option<String>) = (row.get(4)?, row.get(5)?);
                 runs.push(Run {
                     id: text(row, 1, uuid)?,
                     pipeline: row.get(2)?,
                     state: text(row, 3, RunState::parse)?,
                     stages: vec![],
-                    commit: sha.zip(branch).map(|(sha, branch)| Commit { sha, branch }),
+                    commit: Option::zip(row.get(4)?, row.get(5)?)
+                        .map(|(sha, branch)| Commit { sha, branch }),
                 });
             }
             let Some(run) = runs.last_mut() else { continue };
@@ -423,8 +425,8 @@ impl Db {
                 id: text(row, 8, uuid)?,
                 name: row.get(9)?,
                 state: text(row, 10, TaskState::parse)?,
-                started: row.get::<_, Option<i64>>(11)?.map(from_sql),
-                ended: row.get::<_, Option<i64>>(12)?.map(from_sql),
+                started: time(row, 11)?,
+                ended: time(row, 12)?,
                 carried_from: row.get::<_, Option<String>>(13)?.as_deref().and_then(uuid),
                 tests: Option::zip(row.get(14)?, row.get(15)?).map(|(total, failed)| Tests {
                     total: from_sql(total),
@@ -515,8 +517,7 @@ impl Db {
     pub fn deleted(&self, task: Uuid) -> rusqlite::Result<(Option<u64>, Option<u64>)> {
         let sql = "SELECT log_deleted_at, artifacts_deleted_at FROM task_runs WHERE id = ?1";
         let found = self.one(sql, [task.to_string()], |row| {
-            let at = |i| row.get::<_, Option<i64>>(i).map(|at| at.map(from_sql));
-            Ok((at(0)?, at(1)?))
+            Ok((time(row, 0)?, time(row, 1)?))
         })?;
         Ok(found.unwrap_or_default())
     }
@@ -590,14 +591,10 @@ impl Db {
     }
 
     /// Replaces webauthn-rs's record of a passkey, whose signature counter moved on at a login.
-    pub fn set_passkey(
-        &self,
-        credential: i64,
-        passkey: &serde_json::Value,
-    ) -> rusqlite::Result<usize> {
+    pub fn set_passkey(&self, credential: i64, passkey: &str) -> rusqlite::Result<usize> {
         let sql =
             "UPDATE credentials SET data = json_set(data, '$.passkey', json(?2)) WHERE id = ?1";
-        self.conn.execute(sql, (credential, passkey.to_string()))
+        self.conn.execute(sql, (credential, passkey))
     }
 
     /// What a logged-out request may do.

@@ -733,16 +733,16 @@ async fn run_parallel_stage(
 ) -> bool {
     let mut tasks = JoinSet::new();
     // The tasks of each of the pipeline's sandboxes, in the order the stage defines them.
-    let mut groups: Vec<(String, Vec<(Task, Uuid)>)> = vec![];
+    let mut groups: BTreeMap<String, Vec<(Task, Uuid)>> = BTreeMap::new();
     for (task, task_run) in stage.tasks.iter().zip(&stage_run.tasks) {
         if task_run.carried_from.is_some() {
             continue;
         }
         if let Some(name) = &task.sandbox {
-            match groups.iter_mut().find(|(n, _)| n == name) {
-                Some((_, group)) => group.push((task.clone(), task_run.id)),
-                None => groups.push((name.clone(), vec![(task.clone(), task_run.id)])),
-            }
+            groups
+                .entry(name.clone())
+                .or_default()
+                .push((task.clone(), task_run.id));
             continue;
         }
         let (r, stage, task, id) = (r.clone(), stage.clone(), task.clone(), task_run.id);
@@ -825,23 +825,21 @@ async fn run_in_sandbox(
             r.skip(id);
             continue;
         }
-        let up = lock(&r.spanning).remove(name);
+        let up_on = lock(&r.spanning).get(name).map(|up| up.worker.clone());
         // A sandbox already up stays on the worker that has it. The first task uses the url the
         // pipedef named, or is placed by labels.
-        let (named, labels) = match &up {
-            Some(up) => (Some(up.worker.as_str()), &[][..]),
+        let (named, labels) = match &up_on {
+            Some(worker) => (Some(worker.as_str()), &[][..]),
             None => (sandbox.worker.as_deref(), &sandbox.labels[..]),
         };
         let worker = match r.claim(id, named, labels).await {
             Ok(worker) => worker,
             Err(e) => {
                 passed = r.refuse(id, e);
-                if let Some(up) = up {
-                    lock(&r.spanning).insert(name.to_string(), up);
-                }
                 continue;
             }
         };
+        let up = lock(&r.spanning).remove(name);
         let target = match up {
             Some(up) => up.target,
             None => match r.start_sandbox(id, &worker, sandbox).await {
@@ -913,7 +911,6 @@ pub(super) async fn run_shared_stage(
     // the worker in between.
     let mut passed = true;
     let mut ended: Option<(Uuid, bool)> = None;
-    let mut last = first.id;
     for &(task, task_run) in &fresh {
         if !passed || r.is_cancelled() {
             r.skip(task_run.id);
@@ -933,11 +930,11 @@ pub(super) async fn run_shared_stage(
             .run_task(task_run.id, &worker, &stage.name, task, &target)
             .await;
         ended = Some((task_run.id, passed));
-        last = task_run.id;
     }
 
     // A sandbox that will not stop is leaking worker resources. The stage did not pass cleanly:
     // the last task that ran fails for it.
+    let last = ended.map_or(first.id, |(id, _)| id);
     let stopped = r.stop_sandbox(&worker, &target, last).await;
     if let Some((id, passed)) = ended.filter(|_| stopped) {
         r.end(id, passed);
@@ -1115,10 +1112,9 @@ pub(super) async fn get_source(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
     let run = find_run(&boss, &id)?;
-    let id = run.id;
     let commit = run
         .commit
-        .ok_or_else(|| not_found(format!("commit: run {id} tests none")))?;
+        .ok_or_else(|| not_found(format!("commit: run {} tests none", run.id)))?;
     let pipeline = &run.pipeline;
     let Ok(Pipedef::Repo { repo, .. }) = boss.pipedef(pipeline) else {
         return Err(not_found(format!("repo: pipeline {pipeline} is in none")));
@@ -1169,8 +1165,6 @@ pub(super) async fn task_events(
         let ran = task.carried_from.unwrap_or(id);
         let earlier = task.carried_from.map(|from| db.task(from)).transpose()?;
         let carried_from = earlier.flatten().map(|(run, ..)| run);
-        let lines = db.log(ran)?;
-        let artifacts = db.artifacts(ran)?;
         let (log_deleted, artifacts_deleted) = db.deleted(ran)?;
         Ok(vec![TaskSnapshot {
             now: now(),
@@ -1181,8 +1175,8 @@ pub(super) async fn task_events(
             stage,
             task,
             worker,
-            lines,
-            artifacts,
+            lines: db.log(ran)?,
+            artifacts: db.artifacts(ran)?,
         }])
     };
     let wanted = |snapshot: &TaskSnapshot, event: &Event| match event {

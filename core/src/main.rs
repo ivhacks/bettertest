@@ -38,22 +38,7 @@ enum Command {
     /// Each pipedef is one pipeline, named after its file. A directory stands for every *.py file
     /// in it, and a git repo url (credentials included, for its forge) for every .bettertest/*.py
     /// file of its default branch.
-    Boss {
-        /// Pipedef files, directories (every *.py in them), and git repo urls
-        /// (http://user:token@host/owner/name.git: every .bettertest/*.py of the default branch).
-        #[arg(required_unless_present = "sources_file")]
-        sources: Vec<String>,
-
-        /// A file of sources, one per line (# comments allowed): keep repo urls with credentials in
-        /// it, readable only by you, so they never show in the process list.
-        #[arg(long = "sources")]
-        sources_file: Option<PathBuf>,
-        /// Port the web UI and API listen on.
-        #[arg(long, default_value_t = boss::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
-        boss_port: u16,
-        #[command(flatten)]
-        https: Https,
-    },
+    Boss(BossArgs),
     /// Run tasks for the boss.
     Worker {
         /// A label tasks can pick this worker by, besides its architecture's (x86 or arm), like
@@ -98,20 +83,51 @@ enum Command {
     /// Enrolls that worker at http://[::1]:<worker port>, so a pipedef that only names labels has
     /// this machine to run on.
     Unified {
-        /// Pipedef files, directories (every *.py in them), and git repo urls
-        /// (http://user:token@host/owner/name.git: every .bettertest/*.py of the default branch).
-        #[arg(required = true)]
-        sources: Vec<String>,
-
-        /// Port the boss's web UI and API listen on.
-        #[arg(long, default_value_t = boss::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
-        boss_port: u16,
+        #[command(flatten)]
+        boss: BossArgs,
         /// Port the worker listens on.
         #[arg(long, default_value_t = worker::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
         worker_port: u16,
-        #[command(flatten)]
-        https: Https,
     },
+}
+
+#[derive(clap::Args)]
+struct BossArgs {
+    /// Pipedef files, directories (every *.py in them), and git repo urls
+    /// (http://user:token@host/owner/name.git: every .bettertest/*.py of the default branch).
+    #[arg(required_unless_present = "sources_file")]
+    sources: Vec<String>,
+
+    /// A file of sources, one per line (# comments allowed): keep repo urls with credentials in
+    /// it, readable only by you, so they never show in the process list.
+    #[arg(long = "sources")]
+    sources_file: Option<PathBuf>,
+    /// Port the web UI and API listen on.
+    #[arg(long, default_value_t = boss::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
+    boss_port: u16,
+    #[command(flatten)]
+    https: Https,
+}
+
+impl BossArgs {
+    async fn serve(mut self, worker: Option<&str>) -> Result<(), Box<dyn Error>> {
+        if let Some(file) = self.sources_file {
+            let text = std::fs::read_to_string(&file)
+                .map_err(|e| format!("could not read sources from {}: {e}", file.display()))?;
+            let listed = text.lines().map(str::trim);
+            let listed = listed.filter(|line| !line.is_empty() && !line.starts_with('#'));
+            let before = self.sources.len();
+            self.sources.extend(listed.map(String::from));
+            if self.sources.len() == before {
+                return Err(format!("{} lists no sources", file.display()).into());
+            }
+        }
+        let https = self.https.cert.zip(self.https.key);
+        let tls = https
+            .map(|(cert, key)| tls::load(&cert, &key))
+            .transpose()?;
+        boss::entry(self.sources, tls, self.boss_port, worker).await
+    }
 }
 
 /// HTTPS, off unless both are given. bettertest makes no certificates: bring one the browsers and
@@ -125,13 +141,6 @@ struct Https {
     /// The certificate's private key, PEM.
     #[arg(long, requires = "cert")]
     key: Option<PathBuf>,
-}
-
-impl Https {
-    fn load(&self) -> Result<Option<tls::Tls>, Box<dyn Error>> {
-        let both = self.cert.as_ref().zip(self.key.as_ref());
-        Ok(both.map(|(cert, key)| tls::load(cert, key)).transpose()?)
-    }
 }
 
 fn main() -> ExitCode {
@@ -155,29 +164,7 @@ fn block_on<F: Future>(command: F) -> std::io::Result<F::Output> {
 
 async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
     match command {
-        Command::Boss {
-            mut sources,
-            sources_file,
-            boss_port,
-            https,
-        } => {
-            // One source per line, ignoring blank lines and lines starting with #.
-            if let Some(file) = sources_file {
-                let text = std::fs::read_to_string(&file)
-                    .map_err(|e| format!("could not read sources from {}: {e}", file.display()))?;
-                let listed: Vec<String> = text
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
-                    .map(String::from)
-                    .collect();
-                if listed.is_empty() {
-                    return Err(format!("{} lists no sources", file.display()).into());
-                }
-                sources.extend(listed);
-            }
-            boss::entry(sources, https.load()?, boss_port, None).await?;
-        }
+        Command::Boss(boss) => boss.serve(None).await?,
         Command::Worker {
             labels,
             tasks,
@@ -190,13 +177,7 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
             worker,
         } => return dispatch::entry(&pipedef, &stage, &task, worker).await,
         Command::Parse { pipedef } => dispatch::parse(&pipedef).await?,
-        Command::Unified {
-            sources,
-            boss_port,
-            worker_port,
-            https,
-        } => {
-            let tls = https.load()?;
+        Command::Unified { boss, worker_port } => {
             // Plain HTTP even when the boss speaks HTTPS. The worker has no certificate; the boss
             // connects here, and the task calls the boss back at the address that connection came
             // from, on --boss-port, over HTTPS when the boss presented one.
@@ -204,7 +185,7 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
             // The worker returns once a SIGTERM has stopped it, and the whole process stops with it.
             tokio::select! {
                 stopped = worker::entry(vec![], 1, worker_port) => stopped?,
-                stopped = boss::entry(sources, tls, boss_port, Some(&local)) => stopped?,
+                stopped = boss.serve(Some(&local)) => stopped?,
             }
         }
     }

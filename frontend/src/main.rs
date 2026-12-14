@@ -95,9 +95,7 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
             let run = url.split_once("?run=").map(|(_, run)| run.to_string());
             html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} {live} /> }
         }
-        ["task", id] => {
-            html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> }
-        }
+        ["task", id] => html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> },
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },
         ["settings"] => html! { <pages::settings::SettingsPage {shown} /> },
         ["users"] => html! { <pages::users::UsersPage {shown} /> },
@@ -116,16 +114,6 @@ fn kind(url: &str) -> &str {
 fn here() -> String {
     let location = window().location();
     location.pathname().unwrap_or_default() + &location.search().unwrap_or_default()
-}
-
-fn write_history(url: &str, replace: bool) {
-    let Ok(history) = window().history() else {
-        return;
-    };
-    let _ = match replace {
-        true => history.replace_state_with_url(&JsValue::NULL, "", Some(url)),
-        false => history.push_state_with_url(&JsValue::NULL, "", Some(url)),
-    };
 }
 
 fn boot() -> Option<Boot> {
@@ -238,20 +226,14 @@ impl Component for App {
 
     fn update(&mut self, _ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            AppMsg::Go(url) => {
-                self.go(url, false);
-                true
-            }
+            AppMsg::Go(url) => self.go(url, false),
             AppMsg::Pop => {
                 self.url = here();
                 self.go(self.url.clone(), true);
-                true
             }
-            AppMsg::Warm => {
-                self.keep_all();
-                true
-            }
+            AppMsg::Warm => self.keep_all(),
         }
+        true
     }
 
     fn view(&self, _ctx: &Context<Self>) -> Html {
@@ -293,12 +275,10 @@ impl App {
     fn go(&mut self, url: String, replace: bool) {
         // In the place of the page redirected from: going back would only redirect again.
         let (mut url, replace) = redirect(&url).map_or((url, replace), |to| (to, true));
-        let grid = self.pages.iter().find(|page| kind(page) == "pipeline");
-        let grid = grid
-            .and_then(|page| page.split('?').next())
-            .map(String::from);
         if let (Some(first), "") = (first(), kind(&url)) {
-            url = grid.unwrap_or(format!("/pipeline/{first}"));
+            let grid = self.pages.iter().find(|page| kind(page) == "pipeline");
+            let grid = grid.and_then(|page| page.split('?').next());
+            url = grid.map_or(format!("/pipeline/{first}"), String::from);
         }
         self.show(url, replace);
         // After the page shown; a task page's once painted (see follow). Logging in loads anew.
@@ -321,7 +301,12 @@ impl App {
             }
         }
         if url != self.url {
-            write_history(&url, replace);
+            if let Ok(history) = window().history() {
+                let _ = match replace {
+                    true => history.replace_state_with_url(&JsValue::NULL, "", Some(&url)),
+                    false => history.push_state_with_url(&JsValue::NULL, "", Some(&url)),
+                };
+            }
             self.url = url.clone();
         }
         self.pages.retain(|page| kept(page) || kind(page) == to);
@@ -450,8 +435,23 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
     live: impl Fn(Live<S>) -> C::Message + 'static,
     notice: fn(String) -> C::Message,
 ) -> Followed {
-    let (on_live, on_notice) = (link.callback(live), link.callback(notice));
-    let url = url.to_string();
+    let on_live = link.callback(live);
+    // The one part that depends on what the stream carries: the rest is built once for all.
+    let read = Callback::from(move |data: String| {
+        let live: Live<S> = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+        let snapshot = matches!(live, Live::Snapshot(_));
+        on_live.emit(live);
+        Ok(snapshot)
+    });
+    follow_data(url.to_string(), read, link.callback(notice))
+}
+
+/// `follow` for any stream: `on_data` reads each message, and says whether it was a snapshot.
+fn follow_data(
+    url: String,
+    on_data: Callback<String, Result<bool, String>>,
+    on_notice: Callback<String>,
+) -> Followed {
     let read = async move {
         let mut heard = monotonic();
         loop {
@@ -477,15 +477,13 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
                         if event == "ping" {
                             continue;
                         }
-                        let data = message.data().as_string().unwrap_or_default();
-                        match serde_json::from_str(&data) {
+                        match on_data.emit(message.data().as_string().unwrap_or_default()) {
                             // Painted before the next part, and the pages kept behind it.
-                            Ok(live @ Live::Snapshot(_)) => {
-                                on_live.emit(live);
+                            Ok(true) => {
                                 painted().await;
                                 to_app(AppMsg::Warm);
                             }
-                            Ok(live) => on_live.emit(live),
+                            Ok(false) => {}
                             Err(e) => on_notice
                                 .emit(format!("could not read a message from the boss: {e}")),
                         }

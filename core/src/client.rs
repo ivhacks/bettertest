@@ -74,18 +74,6 @@ pub struct FromBoss<'a> {
 /// holds belongs to a task that has already exited, or to a dispatch, and is free within this.
 const BUSY_AGAIN: Duration = Duration::from_millis(200);
 
-enum StartError {
-    /// The worker is already running as many tasks as it takes. The task did not start.
-    Busy(String),
-    Failed(String),
-}
-
-impl From<String> for StartError {
-    fn from(value: String) -> Self {
-        StartError::Failed(value)
-    }
-}
-
 /// Runs one task on `worker` in a sandbox of its own: start it, run the task body, stop it. The
 /// sandbox is the stage's if the stage declares one, else the task's. Returns whether the task
 /// passed.
@@ -114,13 +102,11 @@ pub async fn execute_task(
     };
     let passed = run_task(http, worker, pipedef, &stage.name, task, &target, io).await;
     // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
-    match stop_sandbox(http, worker, &target).await {
-        Ok(()) => passed,
-        Err(e) => {
-            io.log(LogStream::Bettertest, e);
-            false
-        }
+    if let Err(e) = stop_sandbox(http, worker, &target).await {
+        io.log(LogStream::Bettertest, e);
+        return false;
     }
+    passed
 }
 
 /// Starts the sandbox on `worker`. Cancelling the run stops the wait at once: a VM can take
@@ -188,37 +174,53 @@ pub async fn run_task(
     let limit = (task.timeout)
         .and_then(|t| Duration::try_from_secs_f64(t).ok())
         .unwrap_or(Duration::MAX);
-    // start_task adds the boss's fields.
-    let form = || {
-        let form = Form::new()
-            .text("pipedef", pipedef.to_string())
-            .text("stage", stage.to_string())
-            .text("task", task.name.clone());
-        match target {
-            Some(Sandboxed { kind, id }) => form.text("target", format!("{kind}:{id}")),
-            None => form,
-        }
-    };
+    let url = format!("{worker}/start-task");
     let started = async {
         let mut said = false;
         loop {
-            match start_task(http, worker, form(), io).await {
-                Ok(code) => return Ok(code),
-                Err(StartError::Failed(e)) => return Err(e),
-                // The boss's own count said this worker had a slot. The worker disagreed: a task
-                // that just exited still held its permit, or a dispatch is using one. Wait.
-                Err(StartError::Busy(why)) if io.boss().is_some() => {
-                    if !said {
-                        io.log(LogStream::Bettertest, format!("waiting: {why}"));
-                        said = true;
-                    }
-                    let mut cancelled = io.boss().map(|boss| boss.cancelled);
-                    tokio::select! {
-                        () = tokio::time::sleep(BUSY_AGAIN) => {}
-                        reason = cancellation(&mut cancelled) => return Err(reason),
+            let mut form = Form::new()
+                .text("pipedef", pipedef.to_string())
+                .text("stage", stage.to_string())
+                .text("task", task.name.clone());
+            if let Some(Sandboxed { kind, id }) = target {
+                form = form.text("target", format!("{kind}:{id}"));
+            }
+            if let Some(boss) = io.boss() {
+                form = form
+                    .text("pipeline", boss.run.pipeline.clone())
+                    .text("run", boss.run.id.to_string())
+                    .text("boss_port", boss.port.to_string());
+                let sha = boss.run.commit.as_ref().map(|commit| commit.sha.as_str());
+                for (field, value) in [
+                    ("commit", sha),
+                    ("boss_token", boss.token),
+                    ("boss_name", boss.name),
+                ] {
+                    if let Some(value) = value {
+                        form = form.text(field, value.to_string());
                     }
                 }
-                Err(StartError::Busy(why)) => return Err(why),
+            }
+            let sent = http.post(&url).multipart(form).send().await;
+            let busy = matches!(&sent, Ok(r) if r.status() == reqwest::StatusCode::CONFLICT);
+            let why = match check(&url, sent).await {
+                Ok(response) => return follow_task(http, worker, &url, response, io).await,
+                Err(why) if busy => why,
+                Err(e) => return Err(e),
+            };
+            let mut cancelled = io.boss().map(|boss| boss.cancelled);
+            if cancelled.is_none() {
+                return Err(why);
+            }
+            // The boss's own count said this worker had a slot. The worker disagreed: a task
+            // that just exited still held its permit, or a dispatch is using one. Wait.
+            if !said {
+                io.log(LogStream::Bettertest, format!("waiting: {why}"));
+                said = true;
+            }
+            tokio::select! {
+                () = tokio::time::sleep(BUSY_AGAIN) => {}
+                reason = cancellation(&mut cancelled) => return Err(reason),
             }
         }
     };
@@ -237,55 +239,31 @@ pub async fn run_task(
 
 /// Streams the task body's output into the log, saves the artifacts it published, and returns its
 /// exit code.
-async fn start_task(
+async fn follow_task(
     http: &Client,
     worker: &str,
-    mut form: Form,
+    url: &str,
+    mut response: Response,
     io: &mut impl TaskIo,
-) -> Result<i32, StartError> {
-    if let Some(boss) = io.boss() {
-        form = form
-            .text("pipeline", boss.run.pipeline.clone())
-            .text("run", boss.run.id.to_string())
-            .text("boss_port", boss.port.to_string());
-        if let Some(commit) = &boss.run.commit {
-            form = form.text("commit", commit.sha.clone());
-        }
-        if let Some(token) = boss.token {
-            form = form.text("boss_token", token.to_string());
-        }
-        if let Some(name) = boss.name {
-            form = form.text("boss_name", name.to_string());
-        }
-    }
-
-    let url = format!("{worker}/start-task");
-    let sent = http.post(&url).multipart(form).send().await;
-    let busy = matches!(&sent, Ok(r) if r.status() == reqwest::StatusCode::CONFLICT);
-    let mut response = match check(&url, sent).await {
-        Err(e) if busy => return Err(StartError::Busy(e)),
-        sent => sent?,
-    };
-
+) -> Result<i32, String> {
     let mut events = SseDecoder::default();
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
     'stream: loop {
         // Hanging up makes the worker kill the task. The caller still stops its sandbox.
         let chunk = tokio::select! {
             chunk = tokio::time::timeout(QUIET, response.chunk()) => chunk,
-            reason = cancellation(&mut cancelled) => break Err(reason.into()),
+            reason = cancellation(&mut cancelled) => break Err(reason),
         };
         let chunk = match chunk {
             Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) => break Err(format!("{url} ended without an exit code").into()),
-            Ok(Err(e)) => break Err(format!("lost connection to {url}: {}", why(&e)).into()),
+            Ok(Ok(None)) => break Err(format!("{url} ended without an exit code")),
+            Ok(Err(e)) => break Err(format!("lost connection to {url}: {}", why(&e))),
             // Frozen, unplugged or gone off the network: a dead machine never says goodbye.
             Err(_) => {
                 break Err(format!(
                     "lost {worker}: it has said nothing for {}s, not even a keep-alive",
                     QUIET.as_secs()
-                )
-                .into());
+                ));
             }
         };
         for (event, data) in events.feed(&chunk) {
@@ -310,9 +288,7 @@ async fn start_task(
                     io.tests(tests);
                 }
                 "exit" => {
-                    break 'stream data
-                        .parse()
-                        .map_err(|_| format!("bad exit code {data:?}").into());
+                    break 'stream data.parse().map_err(|_| format!("bad exit code {data:?}"));
                 }
                 _ => {}
             }
