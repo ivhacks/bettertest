@@ -25,7 +25,8 @@ pub struct PipelinePage {
     notice: Option<String>,
     // The views of the run whose results show, once the boss has drawn them.
     views: Vec<view::View>,
-    // A live event moves no column, so only a render after anything else measures again.
+    // Whether the grid on screen may lie another way than measured: a new size, font, pipeline or
+    // pipedef. Nothing else moves a column.
     measure: bool,
     main: NodeRef,
     // Made once: a new callback would differ from the old one, and render every row again.
@@ -97,8 +98,8 @@ impl Component for PipelinePage {
             draw_views(ctx, self.run.as_deref());
             return true;
         }
-        // Drawn while hidden, the page only renders again for a measuring it put off meanwhile.
-        ctx.props().shown != old.shown && self.measure
+        // Drawn and measured while hidden, the page shows as it is.
+        false
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
@@ -158,6 +159,7 @@ impl Component for PipelinePage {
                 // The others were measured at the old size: each is measured again before it shows.
                 self.layouts
                     .retain(|name, _| Some(name) == self.shown.as_ref());
+                self.measure = true;
             }
             PipelineMsg::StartRun => {
                 let request = Request::post(&format!("/api/start-run/{}", ctx.props().id)).build();
@@ -166,18 +168,12 @@ impl Component for PipelinePage {
                 return false;
             }
         }
-        self.measure = true;
         true
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
         let Some(name) = &self.shown else { return };
-        // Hidden, everything measures 0 wide. A grid never measured is shown for the measuring
-        // alone, in a turn the browser paints none of, so its rows go in while it is hidden, on a
-        // page left or behind a run's results, and its first switch costs what the next does; one
-        // measured waits to be shown.
-        let hidden = !ctx.props().shown || self.run.is_some();
-        if hidden && self.layouts.contains_key(name) || !std::mem::take(&mut self.measure) {
+        if !std::mem::take(&mut self.measure) {
             return;
         }
         let grid = self.main.cast::<Element>();
@@ -187,19 +183,20 @@ impl Component for PipelinePage {
         ) else {
             return;
         };
-        let hiding: Vec<_> = [grid.closest(".page").ok().flatten(), Some(grid.clone())]
-            .into_iter()
-            .flatten()
-            .filter(|e| e.has_attribute("hidden"))
-            .collect();
-        let toggle = || {
-            for e in &hiding {
-                let _ = e.toggle_attribute("hidden");
-            }
-        };
-        toggle();
+        // Hidden, everything measures 0 wide. A grid on a page left, or behind a run's results, is
+        // shown for the measuring alone, in a turn the browser paints none of, so its rows go in
+        // while it is hidden, and showing it costs only what showing it again would.
+        let mut unhidden = vec![];
+        while let Ok(Some(e)) = grid.closest("[hidden]") {
+            let Ok(_) = e.toggle_attribute("hidden") else {
+                break;
+            };
+            unhidden.push(e);
+        }
         let layout = measure_grid(&grid, pipeline);
-        toggle();
+        for e in unhidden {
+            let _ = e.toggle_attribute("hidden");
+        }
         // Only a real change renders again, so this settles after one round.
         let moved = |a: view::Tilt, b: view::Tilt| {
             (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
@@ -241,27 +238,26 @@ impl Component for PipelinePage {
                 ))),
             }
         });
-        let body = match shown.map(|snapshot| (snapshot, &snapshot.pipeline)) {
+        let body = match shown {
             None => view::loading(),
-            Some((snapshot, Ok(pipeline))) => {
-                let layout = self.layouts.get(&snapshot.name);
-                let measured = layout.map(|_| &snapshot.runs);
-                let rows = measured.into_iter().flatten().map(|run| {
-                    html! {
-                        <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} />
-                    }
-                });
-                view::grid(
-                    pipeline,
-                    layout.unwrap_or(&view::GridLayout::default()),
-                    html! { { for rows } },
-                    results.is_some(),
-                )
-            }
-            Some((_, Err(e))) if results.is_none() => {
-                view::notice(&Some(format!("the pipedef does not parse:\n{e}")))
-            }
-            Some(_) => html! {},
+            Some(snapshot) => match &snapshot.pipeline {
+                Ok(pipeline) => {
+                    let layout = self.layouts.get(&snapshot.name);
+                    let measured = layout.map(|_| &snapshot.runs);
+                    let rows = measured.into_iter().flatten().map(|run| {
+                        html! {
+                            <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} />
+                        }
+                    });
+                    view::grid(
+                        pipeline,
+                        layout.unwrap_or(&view::GridLayout::default()),
+                        html! { { for rows } },
+                        results.is_some(),
+                    )
+                }
+                Err(e) => view::notice(&Some(format!("the pipedef does not parse:\n{e}"))),
+            },
         };
         html! {
             <>
@@ -279,9 +275,9 @@ impl PipelinePage {
         let name = snapshot.name.clone();
         let old = self.pipelines.get(&name);
         // Another pipedef lays out another way. The one on screen is measured again as it renders.
-        if old.is_some_and(|old| old.pipeline != snapshot.pipeline)
-            && self.shown.as_ref() != Some(&name)
-        {
+        let other = old.is_some_and(|old| old.pipeline != snapshot.pipeline);
+        self.measure |= other;
+        if other && self.shown.as_ref() != Some(&name) {
             self.layouts.remove(&name);
         }
         // Unchanged, the rows on screen stay as they are rather than render again.

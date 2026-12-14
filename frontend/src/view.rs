@@ -35,15 +35,10 @@ pub fn header(crumbs: Html, actions: Html, account: Html) -> Html {
 /// a button (`.icon` in style.css). A link to `href`, or with none, the button that opens the
 /// account menu.
 fn icon(name: &str, href: Option<&str>, shapes: Html) -> Html {
-    let drawing = html! {
-        <svg aria-hidden="true">
-            { shapes }
-        </svg>
-    };
     let tag = if href.is_some() { "a" } else { "button" };
     let popover = href.is_none().then_some("account");
     html! {
-        <@{tag} class="icon" href={href.map(str::to_string)} popovertarget={popover} title={name.to_string()} aria-label={name.to_string()}>{ drawing }</@>
+        <@{tag} class="icon" href={href.map(str::to_string)} popovertarget={popover} title={name.to_string()} aria-label={name.to_string()}><svg aria-hidden="true">{ shapes }</svg></@>
     }
 }
 
@@ -367,7 +362,7 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
         (state, _) => state.as_str(),
     };
     let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
-    let mut tasks: Vec<(&str, &TaskRun)> = (run.stages.iter())
+    let mut tasks: Vec<_> = (run.stages.iter())
         .flat_map(|stage| stage.tasks.iter().map(|task| (stage.name.as_str(), task)))
         .collect();
     // Fails first, those that failed a test before those that errored, then the slowest first.
@@ -457,8 +452,8 @@ fn tally(part: u64, total: u64, noun: &str, verb: &str) -> Html {
 /// "1,031,284": a count, for people to read.
 fn count(n: u64) -> String {
     let digits = n.to_string();
-    let groups: Vec<&str> = (digits.as_bytes().rchunks(3).rev())
-        .filter_map(|group| std::str::from_utf8(group).ok())
+    let groups: Vec<_> = (digits.as_bytes().rchunks(3).rev())
+        .map(String::from_utf8_lossy)
         .collect();
     groups.join(",")
 }
