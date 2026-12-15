@@ -1326,3 +1326,36 @@ async fn a_pipedef_whose_top_level_hangs_holds_up_no_other_pipeline() {
         .expect("held up");
     assert_eq!(events(&log, "exit"), ["0"], "{log}");
 }
+
+/// What a stopping worker kills last: every process it started itself, whichever thread did.
+#[tokio::test(flavor = "multi_thread")]
+async fn children_are_every_process_the_worker_started() {
+    let mut started = vec![];
+    for _ in 0..4 {
+        let child = tokio::spawn(async {
+            tokio::process::Command::new("sleep")
+                .arg("300")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        });
+        started.push(child.await.unwrap());
+    }
+    let pids: Vec<i32> = started.iter().map(|c| c.id().unwrap() as i32).collect();
+    let children = super::children();
+    for pid in &pids {
+        assert!(children.contains(pid), "{pid} not in {children:?}");
+    }
+    // Killed, they are zombies until reaped, which this test never does: gone all the same, at
+    // once rather than after GOODBYE each.
+    let killing = tokio::time::Instant::now();
+    for pid in pids {
+        super::gone(pid).await;
+        assert!(!running(&pid.to_string()));
+    }
+    assert!(
+        killing.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        killing.elapsed()
+    );
+}
