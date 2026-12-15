@@ -147,7 +147,8 @@ brand/                  the brand guide: style_guide.typ (Typst source), style_g
 pylib/src/bettertest/   the python library pipedefs import (Stage, task, run, copy, reboot, view)
 pipedefs/               sample pipelines: helloworld (shipped in the .deb), random_time, weather,
                         artifact, vm, views
-site/index.html         the homepage at bettertest.dev: Try now shows the install command; site/phone.py
+site/index.html         the homepage at bettertest.dev: Try now shows the install command; site/vercel.json
+                        proxies /install.sh and /dl/ to real-live, so the command names bettertest.dev; site/phone.py
                         holds it to phones and its footer to core/Cargo.toml's version
 .bettertest/            bettertest's own CI pipeline (bettertest.py) and the container its packages build in
 packaging/              systemd units and sysusers.d entry, shared by both packages
