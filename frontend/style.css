@@ -76,10 +76,11 @@ a {
 }
 
 /* Each page lays out on its own, over the whole window. A page left stays in the document,
-   hidden, so coming back to it paints at once. Not content-visibility: hidden, which kept the
-   grid's layout: however it was toggled, Chromium sometimes left a page shown again hidden for
-   good. visibility: hidden made leaving the grid as slow as coming back. Opaque, or Chromium
-   draws the fixed layer's text without subpixel smoothing. */
+   hidden, so coming back to it paints at once: content-visibility: hidden keeps its style and
+   layout, which display: none threw away, and lays it out when asked for a size. Behind the page
+   shown, not visibility: hidden, which restyled every element as it showed. A grid hidden behind
+   a run's results takes no room, not even its rows' gap. Opaque, or Chromium draws the fixed
+   layer's text without subpixel smoothing. */
 .page {
     position: fixed;
     inset: 0;
@@ -90,7 +91,9 @@ a {
 
 .page[hidden],
 .grid[hidden] {
-    display: none;
+    content-visibility: hidden;
+    contain-intrinsic-size: 0;
+    z-index: -1;
 }
 
 /* One row: the mark, the page's own path and buttons, then an icon for each page and the account.

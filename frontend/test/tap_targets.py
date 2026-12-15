@@ -41,7 +41,7 @@ HIT_AREAS = """([finger, scope]) => {
     const targets = document.querySelector(scope).querySelectorAll('a, button, input, select, textarea');
     for (const target of targets) {
         const shown = target.getBoundingClientRect();
-        if (!shown.width || !shown.height || getComputedStyle(target).visibility === 'hidden') continue;
+        if (!shown.width || !shown.height || !target.checkVisibility({visibilityProperty: true})) continue;
         const cell = target.closest('.grid .cell');
         let box = (cell || target).getBoundingClientRect();
         // main scrolls under the header and above the tabs.

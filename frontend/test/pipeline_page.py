@@ -28,6 +28,7 @@ The boss is shell.py's stand-in: frontend/dist, plus this pipeline's snapshot. L
 runs in Playwright's image (see shell_nav.rs, which runs both in cargo test).
 """
 
+import json
 import os
 import re
 import sys
@@ -415,6 +416,69 @@ def loaded_tabs_switch_from_memory(browser, base):
         context.close()
 
 
+def restyled(trace):
+    """The elements a Chromium trace restyled and the layout objects it laid out again, on the
+    page's main thread."""
+    events = json.loads(trace)["traceEvents"]
+    main = {e["tid"] for e in events if e.get("name") == "thread_name" and e["args"].get("name") == "CrRendererMain"}
+    ours = [e for e in events if e.get("tid") in main]
+    styled = sum(e["args"].get("elementCount", 0) for e in ours if e["name"] == "UpdateLayoutTree")
+    laid = sum(e["args"].get("beginData", {}).get("dirtyObjects", 0) for e in ours if e["name"] == "Layout")
+    return styled, laid
+
+
+ICON = """(title) => new Promise(done => {
+    [...document.querySelectorAll('header a.icon')].find(a => a.title === title && a.checkVisibility()).click();
+    requestAnimationFrame(() => setTimeout(done, 0));
+})"""
+
+
+EVERY_RUN = """() => {
+    const ids = [...document.querySelectorAll('.page:not([hidden]) .grid .run a')];
+    const last = ids[ids.length - 1];
+    last.scrollIntoView({block: 'end'});
+    const box = last.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return [ids.filter(a => a.checkVisibility({visibilityProperty: true})).length, hit === last];
+}"""
+
+
+def showing_the_grid_restyles_none_of_it(browser, base):
+    """A page left keeps its style and layout (content-visibility: hidden), and a hidden grid's rows
+    are laid out as they go in, so showing big_ish's grid of 2,500 cells, the first time from a
+    task page, the workers page or a run's results, or again, only paints it: Chromium's trace
+    counts the elements each switch restyles and the boxes it lays out again. Hidden with display:
+    none, every switch restyled the whole grid and laid it all out (7.5 ms of the 12/14
+    measurements' 9); with visibility: hidden besides, the first switch still restyled it all.
+    Every run still shows, and the last, scrolled to, takes a click."""
+    failures = []
+    starts = [f"/task/{shell.TASK}", "/workers", f"/pipeline/big_ish?run={big_ish()['runs'][0]['id']}"]
+    # The grid kept behind any other page is the first pipeline's.
+    first, shell.FIRST = shell.FIRST, "big_ish"
+    try:
+        for start in starts:
+            context = browser.new_context(viewport={"width": 1280, "height": 800})
+            page = context.new_page()
+            settle(page, base + start, ":is(.page[hidden], .grid[hidden]) a.cell", state="attached")
+            for switch in ("first", "again"):
+                browser.start_tracing(page=page, categories=["devtools.timeline"])
+                page.evaluate(ICON, "Pipelines")
+                styled, laid = restyled(browser.stop_tracing())
+                if not page.url.endswith("/pipeline/big_ish"):
+                    failures.append(f"from {start}, {switch}: Pipelines opened {page.url}")
+                if styled > 50 or laid > 50:
+                    failures.append(f"from {start}, {switch}: {styled} elements restyled, {laid} laid out")
+                # Every run shows, and scrolled to, the last one takes a click.
+                shown = page.evaluate(EVERY_RUN)
+                if shown != [BIG_RUNS, True]:
+                    failures.append(f"from {start}, {switch}: runs shown, last one clickable: {shown}")
+                page.evaluate(ICON, "Workers")
+            context.close()
+    finally:
+        shell.FIRST = first
+    assert not failures, "\n".join(failures)
+
+
 def settle(page, url, ready, state="visible"):
     page.goto(url)
     page.wait_for_selector(ready, state=state)
@@ -798,13 +862,8 @@ WATCH = r"""(target) => {
         stable: 0, t0: performance.now(), action: null,
     };
     window.__bt = state;
-    const visible = (el) => {
-        for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
-            const style = getComputedStyle(n);
-            if (style.display === "none" || style.visibility === "hidden") return false;
-        }
-        return true;
-    };
+    // Not display: none, hidden, or in a page left (content-visibility: hidden), itself or above.
+    const visible = (el) => el.checkVisibility({visibilityProperty: true});
     const rect = (el) => {
         if (!el) return null;
         const r = el.getBoundingClientRect();
@@ -1036,6 +1095,7 @@ def main():
                 nothing_scrolls_sideways,
                 names_wait_for_runs_and_stay_inside_both,
                 the_grid_reads_as_a_table_in_both,
+                showing_the_grid_restyles_none_of_it,
                 cells_answer_like_buttons,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,

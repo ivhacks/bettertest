@@ -153,6 +153,9 @@ impl Component for PipelinePage {
             }
             PipelineMsg::Measured(name, layout) => {
                 self.layouts.insert(name, layout);
+                // Measured again once its rows are in. Hidden (see style.css), they would wait to be
+                // laid out until the grid shows; measuring lays them out now.
+                self.measure = true;
             }
             PipelineMsg::Resized => {
                 // The others were measured at the old size: each is measured again before it shows.
@@ -171,28 +174,16 @@ impl Component for PipelinePage {
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
-        let Some(name) = &self.shown else { return };
-        if !std::mem::take(&mut self.measure) {
-            return;
-        }
-        let (Some(grid), Some(Ok(pipeline))) = (
-            self.grid.cast::<Element>(),
-            self.pipelines.get(name).map(|shown| &shown.pipeline),
-        ) else {
+        let Some(grid) = self.grid.cast::<Element>() else {
             return;
         };
-        // Hidden, everything measures 0 wide. A grid on a page left, or behind a run's results, is
-        // shown for the measuring alone, in a turn the browser paints none of, so its rows go in
-        // while it is hidden, and showing it costs only what showing it again would.
-        let hidden = || grid.closest("[hidden]").ok().flatten();
-        let mut unhidden = vec![];
-        while let Some(e) = hidden().filter(|e| e.toggle_attribute("hidden").is_ok()) {
-            unhidden.push(e);
-        }
+        let (Some(name), true) = (&self.shown, std::mem::take(&mut self.measure)) else {
+            return;
+        };
+        let Some(Ok(pipeline)) = self.pipelines.get(name).map(|shown| &shown.pipeline) else {
+            return;
+        };
         let layout = measure_grid(&grid, pipeline);
-        for e in unhidden {
-            let _ = e.toggle_attribute("hidden");
-        }
         // Only a real change renders again, so this settles after one round.
         let moved = |a: view::Tilt, b: view::Tilt| {
             (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
