@@ -900,9 +900,6 @@ impl Boss {
 
     /// Like `record`: what is written is broadcast under the same lock.
     fn log_lines(&self, task: Uuid, lines: Vec<LogLine>) {
-        if lines.is_empty() {
-            return;
-        }
         let mut db = self.db();
         if let Err(e) = db.append_log(task, &lines) {
             eprintln!("could not record log lines of task {task}: {e}");
