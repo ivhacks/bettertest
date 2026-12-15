@@ -559,7 +559,10 @@ async fn install_sh(
     let arch = download_arch(uri.query()).map_err(bad_request)?;
     // bettertest.dev proxies this script here (site/vercel.json) and names itself in
     // X-Forwarded-Host, so the download it names stays on bettertest.dev.
-    let forwarded = text_header(&headers, header::HeaderName::from_static("x-forwarded-host"));
+    let forwarded = text_header(
+        &headers,
+        header::HeaderName::from_static("x-forwarded-host"),
+    );
     let origin = if forwarded.is_empty() {
         boss.origin(&headers)?
     } else {
