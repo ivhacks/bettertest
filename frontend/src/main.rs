@@ -535,12 +535,6 @@ async fn send(request: Result<Request, gloo_net::Error>) -> Result<String, Strin
     if response.ok() { Ok(body) } else { Err(body) }
 }
 
-async fn fetch<T: DeserializeOwned>(
-    request: Result<Request, gloo_net::Error>,
-) -> Result<T, String> {
-    serde_json::from_str(&send(request).await?).map_err(|e| e.to_string())
-}
-
 /// Sends `request`, whose effect arrives through the live stream; `notice` hears `failed` and why
 /// the boss refused it.
 fn act(request: Result<Request, gloo_net::Error>, failed: &'static str, notice: Callback<String>) {
@@ -561,7 +555,9 @@ fn load<C: Component, T: DeserializeOwned + 'static>(
 ) {
     let link = link.clone();
     spawn_local(async move {
-        link.send_message(fetch(request).await.map_or_else(refused, then));
+        let reply = send(request).await;
+        let json = reply.and_then(|body| serde_json::from_str(&body).map_err(|e| e.to_string()));
+        link.send_message(json.map_or_else(refused, then));
     });
 }
 

@@ -337,20 +337,7 @@ pub(super) const COMEBACK: u64 = 2 * 60 * 1000;
 /// (one, for labels of three letters or fewer, where two would make most labels alike).
 pub(super) fn similar_label(a: &str, b: &str) -> bool {
     let most = 1 + usize::from(a.chars().count().min(b.chars().count()) > 3);
-    // Levenshtein: how many letters to insert, delete or change to turn `a` into `b`.
-    let b: Vec<char> = b.to_lowercase().chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.to_lowercase().chars().enumerate() {
-        let mut next = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let change = row.get(j).copied().unwrap_or(0) + usize::from(ca != *cb);
-            let delete = row.get(j + 1).copied().unwrap_or(0) + 1;
-            let insert = next.last().copied().unwrap_or(0) + 1;
-            next.push(change.min(delete).min(insert));
-        }
-        row = next;
-    }
-    row.last().copied().unwrap_or(0) <= most
+    strsim::levenshtein(&a.to_lowercase(), &b.to_lowercase()) <= most
 }
 
 /// Keeps a connection to the worker at `url` (its /events stream) for as long as the boss knows the

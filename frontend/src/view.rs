@@ -405,9 +405,7 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
             </p>
             { views }
             <table class="results">
-                <thead>
-                    <tr><th></th><th>{ "Stage" }</th><th>{ "Task" }</th><th>{ "Took" }</th><th>{ "Tests" }</th><th>{ "Failed" }</th></tr>
-                </thead>
+                { head(&["", "Stage", "Task", "Took", "Tests", "Failed"]) }
                 <tbody>{ for rows }</tbody>
             </table>
         </>
@@ -448,6 +446,11 @@ pub fn views(views: &[View], figure: impl Fn(&serde_json::Value) -> Html) -> Htm
             }) }
         </section>
     }
+}
+
+/// A table's head: a column of each name.
+fn head(names: &[&str]) -> Html {
+    html! { <thead><tr>{ for names.iter().map(|name| html! { <th>{ *name }</th> }) }</tr></thead> }
 }
 
 /// "2 of 6 tasks passed", "0 of 1 test failed". None at all shows nothing: "0 tests" says nothing.
@@ -615,9 +618,7 @@ pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
     };
     html! {
         <table class="users">
-            <thead>
-                <tr><th>{ "User" }</th><th>{ "Role" }</th><th>{ "Password" }</th><th>{ "Certificate" }</th><th>{ "Passkey" }</th><th>{ "API Tokens" }</th><th></th></tr>
-            </thead>
+            { head(&["User", "Role", "Password", "Certificate", "Passkey", "API Tokens", ""]) }
             <tbody>
                 { for users.iter().map(|u| {
                     let id = u.id;
@@ -737,9 +738,7 @@ pub fn workers(workers: &[Worker], now: u64, forget: &Callback<String>) -> Html 
     }
     html! {
         <table class="workers">
-            <thead>
-                <tr><th>{ "Worker" }</th><th>{ "Host" }</th><th>{ "Arch" }</th><th>{ "Labels" }</th><th>{ "Version" }</th><th>{ "Busy" }</th><th>{ "For" }</th><th>{ "Running" }</th><th></th></tr>
-            </thead>
+            { head(&["Worker", "Host", "Arch", "Labels", "Version", "Busy", "For", "Running", ""]) }
             <tbody>
                 { for workers.iter().map(|w| worker_row(w, now, forget)) }
             </tbody>

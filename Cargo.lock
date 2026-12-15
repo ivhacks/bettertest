@@ -303,6 +303,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "strsim",
  "tokio",
  "tokio-openssl",
  "tokio-stream",

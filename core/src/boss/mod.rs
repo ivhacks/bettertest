@@ -227,7 +227,7 @@ pub async fn entry(
     let parsing = boss.clone();
     spawn(async move {
         for name in parsing.pipelines() {
-            let _ = shown_pipeline(&parsing, &name).await;
+            let _ = shown_pipeline(&parsing, &name, false).await;
         }
     });
 
@@ -762,7 +762,7 @@ impl Boss {
         };
         // What the pages show is the default branch as of this fetch.
         for name in names {
-            if let Err((_, e)) = refresh_shown(self, &name, None).await {
+            if let Err((_, e)) = shown_pipeline(self, &name, true).await {
                 eprintln!("could not read pipeline {name}: {e}");
             }
         }
