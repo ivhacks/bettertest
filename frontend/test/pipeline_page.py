@@ -15,6 +15,9 @@ and a dozen tabs:
   edge, counted past the gaps between the stages after it;
 - switching to a big-ish pipeline (5 stages of 10 tasks, 50 runs: 2 500 cells) draws all its runs
   within SWITCH_MS of the tab's click.
+- scrolled down the grid, a run's results and a task's page open at their top, as does a task's
+  page from a run's results scrolled down, and going back shows each page scrolled as it was
+  left, in Chromium and WebKit, at 320, 390 and 1280px;
 - a live change shows within LIVE_MS, and one that comes in the second after it shows at that
   second's end: redraws wait for each other, and none is dropped;
 - once the page has loaded every pipeline behind the first, a tab paints its pipeline in the next
@@ -376,6 +379,93 @@ SWITCH_FRAMES = """(name) => new Promise(done => {
 })"""
 
 
+# The shown page's main, which scrolls: its scrollTop, and the link nearest the middle of what it
+# shows that matches `links`.
+SCROLLED = """(links) => {
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
+    const box = main.getBoundingClientRect();
+    const middle = box.top + box.height / 2;
+    const near = (a) => Math.abs(a.getBoundingClientRect().top - middle);
+    const link = [...main.querySelectorAll(links)].filter(a => a.checkVisibility())
+        .sort((a, b) => near(a) - near(b))[0];
+    return { top: main.scrollTop, href: link && link.getAttribute('href') };
+}"""
+
+# Scrolls the shown page's main two thirds of the way down.
+SCROLL_DOWN = """() => {
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
+    main.scrollTop = (main.scrollHeight - main.clientHeight) * 2 / 3;
+}"""
+
+RUN_LINK = ".run a"
+TASK_LINK = "a[href^='/task/']"
+
+
+def scrolled_down(page, links):
+    """Scrolls the page shown, then says where to and which link of `links` is in the middle."""
+    page.evaluate(SCROLL_DOWN)
+    page.wait_for_timeout(100)
+    return page.evaluate(SCROLLED, links)
+
+
+def open_link(page, href, shows):
+    """Clicks the link to `href` and waits for `shows` to show."""
+    if href.startswith("/task/"):
+        # The task page's own snapshot: a log long enough to scroll.
+        task = href.removeprefix("/task/")
+        shell.TASKS[task] = shell.snapshot({
+            **shell.task_body(task, "job", "big_ish"),
+            "lines": [{"stream": "stdout", "line": f"line {n}"} for n in range(200)],
+        })
+    page.locator(f"main a[href='{href}']:visible").first.click()
+    page.wait_for_function(f"() => [...document.querySelectorAll('{shows}')].some(e => e.checkVisibility())")
+    page.wait_for_timeout(100)
+
+
+def a_page_opens_at_its_top(chromium, webkit, base):
+    """Scrolled down the grid, a run's results and a task's page open at their top; scrolled down a
+    run's results, a task's page does too; going back shows each page scrolled as it was left.
+    Opened from a grid scrolled 1,200 to 2,100px down, a run's results started that far down too
+    (the 12/15 verification of #107): they scrolled in the grid's main."""
+    failures = []
+    for browser_name, browser in (("chromium", chromium), ("webkit", webkit)):
+        for width in (320, 390, 1280):
+            for path in (
+                [(RUN_LINK, ".results td"), (TASK_LINK, ".log")],
+                [(TASK_LINK, ".log")],
+            ):
+                context = browser.new_context(viewport={"width": width, "height": 700})
+                page = context.new_page()
+                at = f"{browser_name} {width}px"
+                try:
+                    page.goto(f"{base}/pipeline/big_ish")
+                    page.wait_for_selector(".grid .run a")
+                    page.wait_for_timeout(300)
+                    left = []
+                    for links, shows in path:
+                        was = scrolled_down(page, links)
+                        if not was["href"]:
+                            # A phone too narrow for the stages shows a cell a run, no task's.
+                            break
+                        at += f" {was['top']}px down, then {was['href']}"
+                        if was["top"] < 300:
+                            failures.append(f"{at}: scrolled only {was['top']}px")
+                        left.append(was["top"])
+                        open_link(page, was["href"], shows)
+                        opened = page.evaluate(SCROLLED, links)["top"]
+                        if opened != 0:
+                            failures.append(f"{at}: opened {opened}px down, not at its top")
+                    for top in reversed(left):
+                        page.go_back()
+                        page.wait_for_timeout(200)
+                        back = page.evaluate(SCROLLED, "a")["top"]
+                        if back != top:
+                            failures.append(f"{at}, back to {page.url}: {back}px down, not {top}px")
+                finally:
+                    context.close()
+    assert not failures, "\n".join(failures)
+
+
 def loaded_tabs_switch_from_memory(browser, base):
     """Once the page has loaded every pipeline behind the first, a tab paints its pipeline in the
     next frame and asks the network for nothing, whether it has shown that pipeline before (its
@@ -459,7 +549,7 @@ def showing_the_grid_restyles_none_of_it(browser, base):
         for start in starts:
             context = browser.new_context(viewport={"width": 1280, "height": 800})
             page = context.new_page()
-            settle(page, base + start, ":is(.page[hidden], .grid[hidden]) a.cell", state="attached")
+            settle(page, base + start, ":is(.page, main)[hidden] a.cell", state="attached")
             for switch in ("first", "again"):
                 browser.start_tracing(page=page, categories=["devtools.timeline"])
                 page.evaluate(ICON, "Pipelines")
@@ -669,7 +759,7 @@ ROLES = ("table", "row", "columnheader", "rowheader", "cell")
 def roles_in(page):
     grid = page.locator(".page:not([hidden]) .grid")
     return {role: grid.get_by_role(role).count() for role in ROLES[1:]} | {
-        "table": page.locator(".page:not([hidden]) main").get_by_role("table").count()
+        "table": page.locator(".page:not([hidden]) main:not([hidden])").get_by_role("table").count()
     }
 
 
@@ -1088,10 +1178,14 @@ def main():
             def names_wait_for_runs_and_stay_inside_both(browser, base):
                 names_wait_for_runs_and_stay_inside(browser, webkit, base)
 
+            def a_page_opens_at_its_top_in_both(browser, base):
+                a_page_opens_at_its_top(browser, webkit, base)
+
             def the_grid_reads_as_a_table_in_both(browser, base):
                 the_grid_reads_as_a_table(browser, webkit, base)
 
             tests = [
+                a_page_opens_at_its_top_in_both,
                 nothing_scrolls_sideways,
                 names_wait_for_runs_and_stay_inside_both,
                 the_grid_reads_as_a_table_in_both,

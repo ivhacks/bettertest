@@ -651,7 +651,7 @@ def separators_never_dangle(browser, base):
 
 # A run's totals: each one's lines and whether it is cut off, and how wide main scrolls.
 TOTALS = """() => {
-    const main = document.querySelector('.page:not([hidden]) main');
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
     const edge = main.getBoundingClientRect().left + main.clientWidth - parseFloat(getComputedStyle(main).paddingRight);
     return {
         scroll: main.scrollWidth, room: main.clientWidth,
@@ -737,7 +737,7 @@ def only_failures_are_badges(browser, base):
 # The grid against its pane: how wide it is, how far its cells stay from the pane's edge and its
 # scrollbar, and where the last row ends once scrolled to the end.
 GRID_PANE = """() => {
-    const main = document.querySelector('.page:not([hidden]) main');
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
     const pane = main.getBoundingClientRect();
     const cells = [...main.querySelectorAll('.grid .cell')].map(c => c.getBoundingClientRect());
     const right = Math.max(...cells.map(c => c.right));
@@ -983,7 +983,7 @@ TASK_PAGE_MISFITS = """() => {
     if (document.documentElement.scrollWidth > width) {
         misfits.push(`the page is ${document.documentElement.scrollWidth}px wide in ${width}px`);
     }
-    const main = document.querySelector('.page:not([hidden]) main');
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
     if (main.scrollWidth > main.clientWidth) {
         misfits.push(`main scrolls sideways: ${main.scrollWidth}px in ${main.clientWidth}px`);
     }
@@ -1195,7 +1195,7 @@ def buttons_sit_beside_the_icons_where_they_fit(browser, base):
 
 # The first button in main, against main: where it is, and whether it comes before the list.
 MAIN_BUTTON = """() => {
-    const main = document.querySelector('.page:not([hidden]) main');
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
     const button = main.querySelector('button');
     if (!button) return null;
     const [m, b] = [main, button].map(e => e.getBoundingClientRect());
@@ -1291,7 +1291,7 @@ LOG_FITS = """() => {
     const misfits = [];
     const page = document.documentElement;
     if (page.scrollWidth > page.clientWidth) misfits.push(`the page is ${page.scrollWidth}px wide in ${page.clientWidth}px`);
-    const main = document.querySelector('.page:not([hidden]) main');
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
     if (main.scrollWidth > main.clientWidth) misfits.push(`main scrolls sideways: ${main.scrollWidth}px in ${main.clientWidth}px`);
     const log = document.querySelector('.log');
     const edge = log.getBoundingClientRect().right;
