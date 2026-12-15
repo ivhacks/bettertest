@@ -68,7 +68,7 @@ impl UsersPage {
 
 impl Component for UsersPage {
     type Message = UsersMsg;
-    type Properties = crate::PageProps;
+    type Properties = ();
 
     // Users change rarely and mostly here: read as the tab opens and after each change. The boss
     // lists them for an admin alone, so anyone else hears why not as the boss would say it.
@@ -180,30 +180,26 @@ impl Component for UsersPage {
         };
         let window = self.password_for.map(|id| {
             let name = self.name(id);
-            html! {
-                <div class="backdrop">
-                    <form class="window" role="dialog" onsubmit={submit(link, || UsersMsg::SetPassword)}>
-                        <h2>{ format!("Password for {name}") }</h2>
-                        <p><input ref={self.password.clone()} type="password" placeholder="8 or more characters" autocomplete="new-password" required=true /></p>
-                        <div class="buttons">
-                            <button type="button" onclick={link.callback(|_| UsersMsg::Cancel)}>{ "Cancel" }</button>
-                            <button class="primary" type="submit">{ "Set Password" }</button>
-                        </div>
-                    </form>
-                </div>
-            }
+            let form = html! {
+                <form onsubmit={submit(link, || UsersMsg::SetPassword)}>
+                    <p><input ref={self.password.clone()} type="password" placeholder="8 or more characters" autocomplete="new-password" required=true /></p>
+                    <div class="buttons">
+                        <button type="button" onclick={link.callback(|_| UsersMsg::Cancel)}>{ "Cancel" }</button>
+                        <button class="primary" type="submit">{ "Set Password" }</button>
+                    </div>
+                </form>
+            };
+            view::window(&format!("Password for {name}"), form)
         });
         let secret_window = self.secret.as_ref().map(|(title, about, secret)| {
-            html! {
-                <div class="backdrop">
-                    <div class="window" role="dialog">
-                        <h2>{ title }</h2>
-                        <p>{ about.clone() }</p>
-                        <pre class="token">{ secret }</pre>
-                        <div class="buttons"><button class="primary" onclick={link.callback(|_| UsersMsg::Cancel)}>{ "Done" }</button></div>
-                    </div>
-                </div>
-            }
+            let body = html! {
+                <>
+                    <p>{ about.clone() }</p>
+                    <pre class="token">{ secret }</pre>
+                    <div class="buttons"><button class="primary" onclick={link.callback(|_| UsersMsg::Cancel)}>{ "Done" }</button></div>
+                </>
+            };
+            view::window(title, body)
         });
         let post = |url| link.callback(move |id| UsersMsg::Post(url, json!({ "id": id })));
         let actions = view::UserActions {

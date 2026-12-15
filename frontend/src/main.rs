@@ -100,8 +100,8 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
         }
         ["task", id] => html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> },
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },
-        ["settings"] => html! { <pages::settings::SettingsPage {shown} /> },
-        ["users"] => html! { <pages::users::UsersPage {shown} /> },
+        ["settings"] => html! { <pages::settings::SettingsPage /> },
+        ["users"] => html! { <pages::users::UsersPage /> },
         ["login"] => html! { <pages::login::LoginPage /> },
         _ => return None,
     })

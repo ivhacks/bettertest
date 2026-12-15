@@ -347,12 +347,12 @@ pub(super) fn similar_label(a: &str, b: &str) -> bool {
     strsim::levenshtein(&a.to_lowercase(), &b.to_lowercase()) <= most
 }
 
-/// Keeps a connection to the worker at `url` (its /events stream) for as long as the boss knows the
-/// worker, and records whether it is connected. A lost connection is tried again, soon at first,
-/// then less and less often.
+/// Keeps a connection to the worker at `url` (its /events stream) until forgetting the worker
+/// aborts it, and records whether it is connected. A lost connection is tried again, soon at
+/// first, then less and less often.
 async fn watch_worker(boss: Shared, url: String) {
     let mut pause = Duration::from_secs(1);
-    while lock(&boss.workers).contains_key(&url) {
+    loop {
         let started = now();
         let problem = follow_worker(&boss, &url).await;
         // A worker that went quiet was gone from its last word, not from when the boss gave up.

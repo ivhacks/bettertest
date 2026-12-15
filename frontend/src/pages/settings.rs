@@ -23,7 +23,7 @@ pub enum SettingsMsg {
 
 impl Component for SettingsPage {
     type Message = SettingsMsg;
-    type Properties = crate::PageProps;
+    type Properties = ();
 
     // Settings change rarely and mostly here: as the document says them.
     fn create(_ctx: &Context<Self>) -> Self {

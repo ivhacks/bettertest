@@ -104,6 +104,28 @@ class Hello(Stage):
         pipeline.stages[0].tasks[0].worker.as_deref(),
         Some("http://worker:7358")
     );
+
+    // A stage's own sandbox: its worker is enrolled through the tasks, which parse gives it to.
+    let stage_sandbox = r#"
+from bettertest import Stage, task
+
+class Hello(Stage):
+    worker = "http://worker:7358"
+    image = "debian"
+
+    @task()
+    def one():
+        pass
+
+    @task()
+    def two():
+        pass
+"#;
+    let pipeline = run(parse(stage_sandbox)).expect("pipedef");
+    assert_eq!(
+        pipeline.workers(),
+        ["http://worker:7358", "http://worker:7358"]
+    );
 }
 
 #[test]
@@ -395,7 +417,15 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
         ),
         (
             "class S(Stage):\n    @task(labels=[Label.x86], arch=\"aarch64\")\n    def t():\n        pass\n",
-            "arch is the architecture of a vm: give the task a vm too",
+            "a task: arch is the architecture of a vm: give it a vm too",
+        ),
+        (
+            "class S(Stage):\n    labels = (Label.x86,)\n    arch = \"aarch64\"\n\n    @task()\n    def t():\n        pass\n",
+            "stage S: arch is the architecture of a vm: give it a vm too",
+        ),
+        (
+            "B = Sandbox(labels=[Label.x86], image=\"debian\", arch=\"aarch64\")\n\nclass S(Stage):\n    @task(sandbox=B)\n    def t():\n        pass\n",
+            "a Sandbox: arch is the architecture of a vm: give it a vm too",
         ),
         (
             "class S(Stage):\n    @task(labels=[Label.x86], timeout=0)\n    def t():\n        pass\n",

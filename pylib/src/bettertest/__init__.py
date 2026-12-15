@@ -61,10 +61,7 @@ class Sandbox:
             raise ValueError(
                 "a Sandbox names its worker or picks one by labels: give it one"
             )
-        if arch is not None and vm is None:
-            raise ValueError(
-                "arch is the architecture of a vm: give the Sandbox a vm too"
-            )
+        _one_place("a Sandbox", worker, labels, image, vm, arch)
         self.worker = worker
         self.image = image
         self.vm = vm
@@ -94,13 +91,21 @@ _ARTIFACT_NAME = re.compile(r"[A-Za-z0-9_\-][A-Za-z0-9_.\-]*")
 
 
 def _one_place(
-    who: str, worker: str | None, labels: Sequence, image: str | None, vm: str | None
+    who: str,
+    worker: str | None,
+    labels: Sequence,
+    image: str | None,
+    vm: str | None,
+    arch: Arch | None,
 ) -> None:
-    """Refuses a task or a stage that says two things about where it runs."""
+    """Refuses a task, a stage or a Sandbox that says two things about where it runs, or an arch
+    without a vm."""
     if image is not None and vm is not None:
         raise ValueError(f"{who} gets an image or a vm, not both")
     if worker is not None and labels:
         raise ValueError(f"{who} names its worker or picks one by labels, not both")
+    if arch is not None and vm is None:
+        raise ValueError(f"{who}: arch is the architecture of a vm: give it a vm too")
 
 
 def task(
@@ -130,14 +135,12 @@ def task(
     `timeout` is how many seconds the task body may take. Once they are up, the task is killed,
     along with everything it started, and fails. Starting its sandbox does not count.
     """
-    _one_place("a task", worker, labels, image, vm)
+    _one_place("a task", worker, labels, image, vm, arch)
     if sandbox is not None and (labels or (worker, image, vm, arch) != (None,) * 4):
         raise ValueError(
             "a task in a Sandbox runs where the Sandbox is: leave out worker, labels, image, vm"
             " and arch"
         )
-    if arch is not None and vm is None:
-        raise ValueError("arch is the architecture of a vm: give the task a vm too")
     if timeout is not None and (
         isinstance(timeout, bool)
         or not isinstance(timeout, int | float)
@@ -244,7 +247,14 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             )
         shared = stage.image is not None or stage.vm is not None
         stage_labels = _label_values(f"stage {name}", stage.labels)
-        _one_place(f"stage {name}", stage.worker, stage_labels, stage.image, stage.vm)
+        _one_place(
+            f"stage {name}",
+            stage.worker,
+            stage_labels,
+            stage.image,
+            stage.vm,
+            stage.arch,
+        )
         if shared and stage.worker is None and not stage_labels:
             raise ValueError(
                 f"stage {name} has a sandbox, so it needs a worker or labels"
@@ -254,10 +264,6 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                 f"stage {name} sets parallel, which is for tasks that share the stage's sandbox:"
                 " give the stage an image or a vm (the tasks of other stages run at the same"
                 " time anyway)"
-            )
-        if stage.arch is not None and stage.vm is None:
-            raise ValueError(
-                f"stage {name}: arch is the architecture of a vm: give it a vm too"
             )
         sandbox = _sandbox_json(stage, stage_labels, stage.parallel) if shared else None
 

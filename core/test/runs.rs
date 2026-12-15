@@ -1130,3 +1130,129 @@ fn run_task_as(run: &Run, stage: usize, task: usize, started: u64, ended: u64) -
         ..run.stages[stage].tasks[task].clone()
     }
 }
+
+/// The boss died during Test, after Deploy (its tasks taking turns in one container) had passed.
+/// The run goes on from Test: Deploy's tasks ran before the resume and are not pending, so its
+/// container is not started again, and its tasks keep their result.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_run_leaves_a_shared_stage_that_passed_alone() {
+    let (url, calls) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
+    let source = format!(
+        "{SHARED_STAGE}
+
+class Test(Stage):
+    worker = \"WORKER\"
+    image = \"debian\"
+
+    @task()
+    def unit():
+        pass
+"
+    )
+    .replace("WORKER", &url);
+    let file = std::env::temp_dir().join(format!("resume-{}.py", Uuid::new_v4()));
+    fs::write(&file, &source).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = (boss.db())
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    {
+        let db = boss.db();
+        for (at, task) in run.stages[0].tasks.iter().enumerate() {
+            let at = at as u64 * 2;
+            db.start_task(task.id, &url, at + 1).unwrap();
+            db.set_task_state(task.id, Pass, at + 2).unwrap();
+        }
+        db.start_task(run.stages[1].tasks[0].id, &url, 7).unwrap();
+    }
+    let mut events = boss.events.subscribe();
+    spawn(resume(
+        boss.clone(),
+        run.id,
+        "the boss restarted".into(),
+        None,
+    ));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(
+        *lock(&calls),
+        ["start c1", "unit in container:c1", "stop c1"]
+    );
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    for (task, deploy) in kept.stages[0].tasks.iter().enumerate() {
+        let ended = 2 * task as u64 + 2;
+        assert_eq!(*deploy, run_task_as(&run, 0, task, ended - 1, ended));
+    }
+    assert_eq!(kept.stages[1].tasks[0].state, Pass);
+}
+
+/// Restarting the one task of a parallel shared stage that passed, beside a sibling that failed:
+/// only that task runs again, in a new container, and the run still fails for the sibling it
+/// carried over.
+#[tokio::test(flavor = "multi_thread")]
+async fn restarting_a_task_beside_a_failed_sibling_in_a_parallel_sandbox_still_fails() {
+    let (url, calls) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
+    let source = "from bettertest import Stage, task
+
+
+class Test(Stage):
+    worker = \"WORKER\"
+    image = \"debian\"
+    parallel = True
+
+    @task()
+    def bad():
+        pass
+
+    @task()
+    def good():
+        pass
+"
+    .replace("WORKER", &url);
+    let file = std::env::temp_dir().join(format!("restart-{}.py", Uuid::new_v4()));
+    fs::write(&file, &source).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let first = (boss.db())
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    {
+        let db = boss.db();
+        let (bad, good) = (first.stages[0].tasks[0].id, first.stages[0].tasks[1].id);
+        db.start_task(bad, &url, 1).unwrap();
+        db.set_task_state(bad, Fail, 2).unwrap();
+        db.start_task(good, &url, 1).unwrap();
+        db.set_task_state(good, Pass, 2).unwrap();
+        db.set_run_state(first.id, RunState::Fail).unwrap();
+    }
+    let mut events = boss.events.subscribe();
+    let path = format!("{}/Test/good", first.id);
+    let Json(again) = restart(State(boss.clone()), AxumPath(path), HeaderMap::new())
+        .await
+        .unwrap();
+    assert_eq!(finished(&mut events, again.id).await, RunState::Fail);
+    let kept = boss.db().run(again.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[("Test.bad", Fail), ("Test.good", Pass)])
+    );
+    assert_eq!(
+        kept.stages[0].tasks[0].carried_from,
+        Some(first.stages[0].tasks[0].id)
+    );
+    assert_eq!(kept.stages[0].tasks[1].carried_from, None);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(
+        *lock(&calls),
+        ["start c1", "good in container:c1", "stop c1"]
+    );
+}

@@ -76,8 +76,10 @@ async fn following_a_worker_says_why_it_ended() {
         task: "compile".into(),
     };
     let going = Going {
-        pipeline: "app".into(),
-        commit: None,
+        run: Arc::new(Run {
+            id: running.run,
+            ..run(&[])
+        }),
         cancel,
         interrupted: false,
         spanning: Default::default(),

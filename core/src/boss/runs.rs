@@ -4,8 +4,7 @@
 use super::*;
 
 pub(super) struct Going {
-    pub(super) pipeline: String,
-    pub(super) commit: Option<Commit>,
+    pub(super) run: Arc<Run>,
     // Set to the reason to cancel the run.
     pub(super) cancel: watch::Sender<Option<String>>,
     // Cancelled because a worker it uses is restarting: once stopped, it resumes (see resume).
@@ -204,7 +203,7 @@ pub(super) fn begin_run(
         for other in going.values_mut() {
             let older = |old: &Commit| old.branch == new.branch && old.sha != new.sha;
             let replaced =
-                other.pipeline == run.pipeline && other.commit.as_ref().is_some_and(older);
+                other.run.pipeline == run.pipeline && other.run.commit.as_ref().is_some_and(older);
             if replaced {
                 other.interrupted = false;
                 other.cancel.send_replace(Some(reason.clone()));
@@ -226,9 +225,9 @@ fn go(
 ) {
     let (cancel, cancelled) = watch::channel(None);
     let spanning = Spanning::default();
+    let run = Arc::new(run);
     let this = Going {
-        pipeline: run.pipeline.clone(),
-        commit: run.commit.clone(),
+        run: run.clone(),
         cancel,
         interrupted: false,
         spanning: spanning.clone(),
@@ -236,7 +235,7 @@ fn go(
     going.insert(run.id, this);
     let running = Running {
         boss: boss.clone(),
-        run: Arc::new(run),
+        run,
         source: source.into(),
         cancelled,
         spanning,
@@ -612,9 +611,6 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
             continue;
         }
         let passed = match &stage.sandbox {
-            _ if fresh().next().is_none() => {
-                stage_run.tasks.iter().all(|t| t.state == TaskState::Pass)
-            }
             Some(sandbox) => run_shared_stage(&r, stage, sandbox, stage_run).await,
             None => run_parallel_stage(&r, &pipeline, index, stage, stage_run).await,
         };
@@ -692,9 +688,8 @@ impl Running {
         worker: &str,
         sandbox: &Sandbox,
     ) -> Result<client::Target, String> {
-        let mut log = |line| self.boss.log(id, line);
-        let cancelled = Some(self.cancelled.clone());
-        client::start_sandbox(&self.boss.http, worker, sandbox, &mut log, cancelled).await
+        let io = &mut BossTask::new(self, id);
+        client::start_sandbox(&self.boss.http, worker, sandbox, io).await
     }
 
     /// Stops `target` on `worker`. Returns whether it stopped: one that will not is leaking worker
@@ -727,8 +722,9 @@ impl Running {
 }
 
 /// Every task gets a sandbox of its own, and they all run at the same time, but for the tasks of
-/// each of the pipeline's sandboxes, which take turns in it (see run_in_sandbox). Those a restart
-/// carried over do not run again, but count.
+/// each of the pipeline's sandboxes, which take turns in it (see run_in_sandbox). Those that ended
+/// already (a restart carried them over, or they ran before the run was resumed) do not run again,
+/// but count.
 async fn run_parallel_stage(
     r: &Running,
     pipeline: &Pipeline,
@@ -740,7 +736,7 @@ async fn run_parallel_stage(
     // The tasks of each of the pipeline's sandboxes, in the order the stage defines them.
     let mut groups: BTreeMap<String, Vec<(Task, Uuid)>> = BTreeMap::new();
     for (task, task_run) in stage.tasks.iter().zip(&stage_run.tasks) {
-        if task_run.carried_from.is_some() {
+        if task_run.state != TaskState::Pending {
             continue;
         }
         if let Some(name) = &task.sandbox {
@@ -780,8 +776,11 @@ async fn run_parallel_stage(
         let (r, stage) = (r.clone(), stage.name.clone());
         tasks.spawn(async move { run_in_sandbox(&r, &stage, &name, &sandbox, group, last).await });
     }
-    let mut carried = stage_run.tasks.iter().filter(|t| t.carried_from.is_some());
-    let mut passed = carried.all(|t| t.state == TaskState::Pass);
+    let mut ended = stage_run
+        .tasks
+        .iter()
+        .filter(|t| t.state != TaskState::Pending);
+    let mut passed = ended.all(|t| t.state == TaskState::Pass);
     while let Some(joined) = tasks.join_next().await {
         passed &= matches!(joined, Ok(true));
     }
@@ -874,20 +873,20 @@ async fn run_in_sandbox(
 
 /// The tasks share one sandbox. They run one at a time, in order, each building on the one before,
 /// and once one fails the rest are skipped; or, in a `parallel` stage, all at once. Starting the
-/// sandbox shows in the first task's log, stopping it in the log of the last task to end. Tasks a
-/// restart carried over (only a `parallel` stage has them) do not run again, but count.
+/// sandbox shows in the first task's log, stopping it in the log of the last task to end. Tasks that
+/// ended already (see run_parallel_stage) do not run again, but count.
 pub(super) async fn run_shared_stage(
     r: &Running,
     stage: &Stage,
     sandbox: &Sandbox,
     stage_run: &StageRun,
 ) -> bool {
-    let (carried, fresh): (Vec<_>, Vec<_>) = (stage.tasks.iter())
+    let (ended, fresh): (Vec<_>, Vec<_>) = (stage.tasks.iter())
         .zip(&stage_run.tasks)
-        .partition(|(_, task_run)| task_run.carried_from.is_some());
-    let carried_passed = carried.iter().all(|(_, t)| t.state == TaskState::Pass);
+        .partition(|(_, task_run)| task_run.state != TaskState::Pending);
+    let ended_passed = ended.iter().all(|(_, t)| t.state == TaskState::Pass);
     let Some((_, first)) = fresh.first() else {
-        return carried_passed;
+        return ended_passed;
     };
     // Nothing can run when the sandbox cannot: the first task says why, and the rest are skipped.
     let none_ran = |why: String| {
@@ -910,7 +909,7 @@ pub(super) async fn run_shared_stage(
     };
     if sandbox.parallel {
         return run_together(r, &stage.name, &fresh, first.id, &worker, &target).await
-            && carried_passed;
+            && ended_passed;
     }
 
     // The stage holds one slot of its worker from its first task to its sandbox stopping: each task

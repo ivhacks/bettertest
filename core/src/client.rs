@@ -92,10 +92,8 @@ pub async fn execute_task(
         arch: task.arch,
         ..Default::default()
     });
-    let cancelled = io.boss().map(|boss| boss.cancelled);
     let ran = async {
-        let mut log = |line| io.log(line);
-        let target = start_sandbox(http, worker, &sandbox, &mut log, cancelled).await?;
+        let target = start_sandbox(http, worker, &sandbox, io).await?;
         let passed = run_task(http, worker, pipedef, &stage.name, task, &target, io).await;
         // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
         stop_sandbox(http, worker, &target).await.map(|()| passed)
@@ -113,8 +111,7 @@ pub async fn start_sandbox(
     http: &Client,
     worker: &str,
     sandbox: &Sandbox,
-    log: &mut impl FnMut(String),
-    mut cancelled: Option<watch::Receiver<Option<String>>>,
+    io: &mut impl TaskIo,
 ) -> Result<Target, String> {
     let (kind, image) = match (&sandbox.image, &sandbox.vm) {
         (Some(image), _) => ("container", image),
@@ -122,10 +119,11 @@ pub async fn start_sandbox(
         (None, None) => return Ok(None),
     };
     let target = |id| Some(Sandboxed { kind, id });
-    log(format!("starting {kind} {image}"));
+    io.log(format!("starting {kind} {image}"));
     let url = format!("{worker}/start-{kind}");
     let (image, arch) = (image.clone(), sandbox.arch);
     let request = http.post(&url).json(&StartSandbox { image, arch });
+    let mut cancelled = io.boss().map(|boss| boss.cancelled);
     // Ok is the sandbox's id, once it is up.
     let mut starting = tokio::spawn(async move {
         let response = check(&url, request.send().await).await?;
@@ -145,7 +143,7 @@ pub async fn start_sandbox(
             return Err(reason);
         }
     };
-    log(format!("started {kind} {id}"));
+    io.log(format!("started {kind} {id}"));
     Ok(target(id))
 }
 
