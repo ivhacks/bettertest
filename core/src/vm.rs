@@ -510,10 +510,9 @@ fn debugfs(spec: &str, request: &str) -> Result<String, String> {
     run_debugfs(&["-R", request, spec])
 }
 
-/// Changes the filesystem at `spec` with debugfs `request`.
-fn debugfs_write(spec: &str, request: &str) -> Result<(), String> {
-    run_debugfs(&["-w", "-R", request, spec])?;
-    Ok(())
+/// Changes the filesystem at `spec` with debugfs `request`. Ok is what it printed.
+fn debugfs_write(spec: &str, request: &str) -> Result<String, String> {
+    run_debugfs(&["-w", "-R", request, spec])
 }
 
 /// debugfs fails some requests with exit status 0, saying so only in what it prints.
