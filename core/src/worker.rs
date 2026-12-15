@@ -329,10 +329,14 @@ async fn delete_container(Path(id): Path<Uuid>) -> Result<(), Failure> {
 async fn remove_leftover_containers() -> Result<(), String> {
     let label = format!("label={CONTAINER_LABEL}");
     let ids = docker(&["ps", "--all", "--quiet", "--filter", &label]).await?;
-    let ids: Vec<&str> = ids.split_whitespace().collect();
     if !ids.is_empty() {
-        println!("removing {} leftover containers", ids.len());
-        docker(&[&["rm", "--force", "--volumes"][..], &ids].concat()).await?;
+        println!("removing {} leftover containers", ids.lines().count());
+        // Not waited for, so the worker serves meanwhile: docker cannot kill a process the kernel
+        // holds in uninterruptible sleep (state D), and tries for 12 s before it says so.
+        let mut rm = Command::new("docker");
+        rm.args(["rm", "--force", "--volumes"])
+            .args(ids.split_whitespace());
+        rm.stdout(Stdio::null()).spawn().map_err(text)?;
     }
     Ok(())
 }
