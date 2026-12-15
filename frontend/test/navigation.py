@@ -561,7 +561,7 @@ def test_the_grid_is_drawn_before_it_first_shows(browser, base, device):
         try:
             page.goto(base + start)
             try:
-                hidden = ":is(.page[hidden], .grid[hidden]) a.cell"
+                hidden = ":is(.page, main)[hidden] a.cell"
                 page.wait_for_selector(hidden, state="attached", timeout=10_000)
             except Timeout:
                 failures.append(f"from {start}: the grid behind it has no rows")

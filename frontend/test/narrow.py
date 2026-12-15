@@ -23,7 +23,7 @@ PROBLEMS = """() => {
     if (page.scrollWidth > page.clientWidth) {
         problems.push(`the page is ${page.scrollWidth}px wide`);
     }
-    const main = document.querySelector('main');
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
     if (main.scrollWidth > main.clientWidth) {
         problems.push(`main scrolls sideways: ${main.scrollWidth}px in ${main.clientWidth}px`);
     }

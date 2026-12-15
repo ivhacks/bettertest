@@ -211,9 +211,10 @@ impl Component for PipelinePage {
         let shown = self.shown.as_ref().and_then(|n| self.pipelines.get(n));
         let tabs = shown.map(|snapshot| view::tabs(&snapshot.pipelines, &snapshot.name));
         let mut crumbs = html! {};
-        // The grid stays behind a run's results, drawn, so going back to it only shows it.
+        // The grid stays behind a run's results, drawn and scrolled, so going back to it only shows
+        // it. Each run's results scroll in a main of their own, which opens at the top.
         let results = shown.zip(self.run.as_ref()).map(|(snapshot, id)| {
-            match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
+            let results = match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
                 Some(run) => {
                     crumbs = view::run_crumb(run);
                     actions = view::commit(run);
@@ -223,7 +224,8 @@ impl Component for PipelinePage {
                     view::results(run, &self.cancel, view::views(&self.views, figure))
                 }
                 None => view::notice(&format!("run {id} is not one of the {RECENT_RUNS} newest")),
-            }
+            };
+            html! { <main key={id.as_str()}>{ results }</main> }
         });
         let body = match shown {
             None => view::loading(),
@@ -240,7 +242,6 @@ impl Component for PipelinePage {
                         pipeline,
                         layout.unwrap_or(&view::GridLayout::default()),
                         html! { { for rows } },
-                        results.is_some(),
                         &self.grid,
                     )
                 }
@@ -250,7 +251,10 @@ impl Component for PipelinePage {
         html! {
             <>
                 { top(crumbs, actions, self.notice.as_deref()) }
-                <main>{ body }{ results.unwrap_or_default() }</main>
+                <main hidden={results.is_some()}>{ body }</main>
+                // One child, there or not: Yew matches unkeyed children by place, counting from the
+                // end, and would take the grid's main for the results' and make it anew.
+                { results.unwrap_or_default() }
                 { for tabs }
             </>
         }
