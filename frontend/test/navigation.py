@@ -247,7 +247,10 @@ def walk(browser, base, device, start):
     failures = []
     try:
         page.goto(base + start)
-        page.wait_for_selector("pre.log" if "/task/" in start else "main > :not(p.loading)")
+        # Any match that shows: Playwright's wait_for_selector waits on the first, and kept pages
+        # and the shown page's grids of other pipelines, hidden, may already be in front of it.
+        content = "pre.log" if "/task/" in start else "main > :not(p.loading)"
+        page.wait_for_function(f"() => ({SHOWN})({content!r})")
         # What the other pages show arrives meanwhile, while nothing else happens.
         page.wait_for_timeout(500)
         asked.clear()
