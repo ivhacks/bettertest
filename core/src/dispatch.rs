@@ -50,13 +50,11 @@ pub async fn parse(path: &Path) -> Result<(), Box<dyn Error>> {
 struct Terminal;
 
 impl client::TaskIo for Terminal {
-    fn log_lines(&mut self, lines: Vec<LogLine>) {
-        for LogLine { stream, line } in lines {
-            match stream {
-                LogStream::Stdout => println!("{line}"),
-                LogStream::Stderr => eprintln!("{line}"),
-                LogStream::Bettertest => eprintln!("[bettertest] {line}"),
-            }
+    fn log_line(&mut self, LogLine { stream, line }: LogLine) {
+        match stream {
+            LogStream::Stdout => println!("{line}"),
+            LogStream::Stderr => eprintln!("{line}"),
+            LogStream::Bettertest => eprintln!("[bettertest] {line}"),
         }
     }
 

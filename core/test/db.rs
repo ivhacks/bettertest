@@ -62,7 +62,7 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         stream: LogStream::Stdout,
         line: "half way".into(),
     };
-    db.append_log(id, std::slice::from_ref(&line)).unwrap();
+    db.append_log(id, &line).unwrap();
     assert_eq!(db.running_runs().unwrap(), [run.id]);
 
     db.rewind_task(id).unwrap();
@@ -110,7 +110,7 @@ fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
         stream: LogStream::Stdout,
         line: "ok".into(),
     };
-    db.append_log(task.id, std::slice::from_ref(&line)).unwrap();
+    db.append_log(task.id, &line).unwrap();
     let carried = BTreeMap::from([(("Test".into(), "unit".into()), task.clone())]);
     let restart = db.insert_run("app", &pipeline, None, &carried).unwrap();
     let again = &restart.stages[0].tasks[0];
@@ -143,7 +143,7 @@ fn two_tasks(db: &mut Db) -> (Uuid, Uuid) {
             stream: LogStream::Stdout,
             line: "hello".into(),
         };
-        db.append_log(id, std::slice::from_ref(&line)).unwrap();
+        db.append_log(id, &line).unwrap();
         let artifact = Artifact {
             name: "app.deb".into(),
             size: 3,
@@ -207,7 +207,7 @@ fn retention_takes_a_hundred_tasks_at_a_time() {
     };
     for task in &run.stages[0].tasks {
         db.start_task(task.id, "http://worker:7358", START).unwrap();
-        db.append_log(task.id, std::slice::from_ref(&line)).unwrap();
+        db.append_log(task.id, &line).unwrap();
         db.add_artifact(task.id, &artifact).unwrap();
         db.set_task_state(task.id, TaskState::Pass, START).unwrap();
     }
@@ -273,7 +273,7 @@ fn running_tasks_are_never_expired() {
         stream: LogStream::Stdout,
         line: "still going".into(),
     };
-    db.append_log(id, std::slice::from_ref(&line)).unwrap();
+    db.append_log(id, &line).unwrap();
     let now = START + 1000 * DAY;
     assert_eq!(db.expire_logs(now - DAY, now).unwrap(), 0);
     assert_eq!(db.log(id).unwrap().len(), 1);
@@ -427,7 +427,7 @@ fn a_task_run_again_is_retention_s_to_deal_with_again() {
         stream: LogStream::Stdout,
         line: "again".into(),
     };
-    db.append_log(old, std::slice::from_ref(&line)).unwrap();
+    db.append_log(old, &line).unwrap();
     let artifact = Artifact {
         name: "app.deb".into(),
         size: 5,
@@ -496,7 +496,7 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
         stream: LogStream::Stdout,
         line: "0 errors out of 1234 tests".into(),
     };
-    db.append_log(id, std::slice::from_ref(&line)).unwrap();
+    db.append_log(id, &line).unwrap();
     db.set_task_state(id, TaskState::Pass, 3000).unwrap();
     assert_eq!(db.log(id).unwrap(), [line]);
 }
@@ -521,9 +521,9 @@ fn a_db_opens_again_as_it_is() {
         stream: LogStream::Stdout,
         line: line.into(),
     };
-    db.append_log(id, &[line("packed")]).unwrap();
+    db.append_log(id, &line("packed")).unwrap();
     db.set_task_state(id, TaskState::Pass, START).unwrap();
-    db.append_log(id, &[line("after")]).unwrap();
+    db.append_log(id, &line("after")).unwrap();
 
     let db = prepare(db.conn).unwrap();
     let task = &db.run(run.id).unwrap().unwrap().stages[0].tasks[0];
@@ -595,7 +595,9 @@ fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
     let quoted = "a line with \"quotes\"\tand a tab";
     lines.push(line(LogStream::Stderr, quoted.into()));
     db.start_task(id, "http://worker:7358", START).unwrap();
-    db.append_log(id, &lines).unwrap();
+    for line in &lines {
+        db.append_log(id, line).unwrap();
+    }
     let text: i64 = lines.iter().map(|l| l.line.len() as i64).sum();
     db.set_task_state(id, TaskState::Pass, START + 1).unwrap();
 
@@ -612,13 +614,13 @@ fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
     assert_eq!(db.log(id).unwrap(), lines);
 
     let stopped = line(LogStream::Bettertest, "stopped container".into());
-    db.append_log(id, std::slice::from_ref(&stopped)).unwrap();
+    db.append_log(id, &stopped).unwrap();
     lines.push(stopped);
     assert_eq!(db.log(id).unwrap(), lines);
 
     db.rewind_task(id).unwrap();
     let again = line(LogStream::Stdout, "round1-0/4/0=>0... Ok".into());
-    db.append_log(id, std::slice::from_ref(&again)).unwrap();
+    db.append_log(id, &again).unwrap();
     db.set_task_state(id, TaskState::Fail, START + 2).unwrap();
     lines.push(again);
     assert_eq!((count(&db, "log_lines"), count(&db, "logs")), (0, 1));

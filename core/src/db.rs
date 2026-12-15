@@ -128,7 +128,7 @@ impl Db {
 
     /// Runs one statement that returns no rows.
     fn write(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<()> {
-        self.conn.execute(sql, params)?;
+        self.conn.prepare_cached(sql)?.execute(params)?;
         Ok(())
     }
 
@@ -300,18 +300,9 @@ impl Db {
         self.write(sql, (state.as_str(), run.to_string()))
     }
 
-    /// In one transaction: committing each line on its own takes most of the time.
-    pub fn append_log(&mut self, task: Uuid, lines: &[LogLine]) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        let mut insert = tx.prepare_cached(
-            "INSERT INTO log_lines (task_run_id, stream, line) VALUES (?1, ?2, ?3)",
-        )?;
-        let task = task.to_string();
-        for line in lines {
-            insert.execute((&task, line.stream.as_str(), &line.line))?;
-        }
-        drop(insert);
-        tx.commit()
+    pub fn append_log(&self, task: Uuid, line: &LogLine) -> rusqlite::Result<()> {
+        let sql = "INSERT INTO log_lines (task_run_id, stream, line) VALUES (?1, ?2, ?3)";
+        self.write(sql, (task.to_string(), line.stream.as_str(), &line.line))
     }
 
     /// Of a task a restart carried over, the log of the task that ran.
