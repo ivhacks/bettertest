@@ -687,24 +687,34 @@ pub fn https(https: Option<&Https>) -> Html {
     }
 }
 
-/// Asks before forgetting worker `url`: a pop-up window over the page.
+/// A pop-up window over the page, headed `title`.
+pub fn window(title: &str, body: Html) -> Html {
+    html! {
+        <div class="backdrop">
+            <div class="window" role="dialog">
+                <h2>{ title }</h2>
+                { body }
+            </div>
+        </div>
+    }
+}
+
+/// Asks before forgetting worker `url`.
 pub fn forget_window(
     url: &str,
     cancel: Callback<MouseEvent>,
     forget: Callback<MouseEvent>,
 ) -> Html {
-    html! {
-        <div class="backdrop">
-            <div class="window" role="dialog">
-                <h2>{ "Forget Worker?" }</h2>
-                <p>{ format!("{url} stops getting tasks. A pipedef that names it will add it back.") }</p>
-                <div class="buttons">
-                    <button onclick={cancel}>{ "Cancel" }</button>
-                    <button class="primary" onclick={forget}>{ "Forget" }</button>
-                </div>
+    let body = html! {
+        <>
+            <p>{ format!("{url} stops getting tasks. A pipedef that names it will add it back.") }</p>
+            <div class="buttons">
+                <button onclick={cancel}>{ "Cancel" }</button>
+                <button class="primary" onclick={forget}>{ "Forget" }</button>
             </div>
-        </div>
-    }
+        </>
+    };
+    window("Forget Worker?", body)
 }
 
 /// Download links for the files the task published. Nothing at all when there are none.
