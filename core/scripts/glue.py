@@ -65,7 +65,9 @@ else:
     if task:
         code = max(-1, os.waitstatus_to_exitcode(os.waitpid(task, 0)[1]))
         channels[0].sendall(f"{code}\n".encode())
-        os._exit(0)
+        # What the task left running would hold its stdout open: the group goes with it, this
+        # process too.
+        os.killpg(0, signal.SIGKILL)
     for fd, channel in enumerate(channels):
         if fd:
             os.dup2(channel.fileno(), fd)

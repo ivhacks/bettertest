@@ -364,7 +364,7 @@ fn remove_stale_temps(dir: &str) {
 }
 
 /// Stops vms and deletes vm directories left behind by a worker process that died.
-pub fn remove_leftovers() -> std::io::Result<()> {
+pub async fn remove_leftovers() -> std::io::Result<()> {
     for entry in fs::read_dir(workdir::dir("vms")?)? {
         let dir = entry?.path();
         // Only kill the pid if it is still that qemu. After a reboot the number may belong to
@@ -372,8 +372,10 @@ pub fn remove_leftovers() -> std::io::Result<()> {
         if let Ok(pid) = fs::read_to_string(dir.join("qemu.pid")) {
             let pid = pid.trim();
             let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            if String::from_utf8_lossy(&cmdline).contains(&*dir.to_string_lossy()) {
-                drop(pid.parse().map(worker::Kill));
+            if String::from_utf8_lossy(&cmdline).contains(&*dir.to_string_lossy())
+                && let Ok(pid) = pid.parse()
+            {
+                worker::gone(pid).await;
             }
         }
         println!("removing leftover vm {}", dir.display());

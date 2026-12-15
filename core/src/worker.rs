@@ -172,7 +172,7 @@ pub async fn entry(
     if let Err(e) = remove_leftover_containers().await {
         eprintln!("could not remove leftover containers: {e}");
     }
-    if let Err(e) = vm::remove_leftovers() {
+    if let Err(e) = vm::remove_leftovers().await {
         eprintln!("could not remove leftover vms: {e}");
     }
     for name in ["tasks", "containers"] {
@@ -211,6 +211,11 @@ pub async fn entry(
     let _ = timeout(GOODBYE, stopping.closed()).await;
     quit.send_replace(true);
     let _ = timeout(GOODBYE, shared.slots.acquire_many(capacity)).await;
+    // Nothing else the worker started may outlive it either (the pythons that fork its tasks, its
+    // vms' qemu): systemd would find it left over.
+    for pid in children() {
+        gone(pid).await;
+    }
     Ok(())
 }
 
@@ -324,10 +329,14 @@ async fn delete_container(Path(id): Path<Uuid>) -> Result<(), Failure> {
 async fn remove_leftover_containers() -> Result<(), String> {
     let label = format!("label={CONTAINER_LABEL}");
     let ids = docker(&["ps", "--all", "--quiet", "--filter", &label]).await?;
-    let ids: Vec<&str> = ids.split_whitespace().collect();
     if !ids.is_empty() {
-        println!("removing {} leftover containers", ids.len());
-        docker(&[&["rm", "--force", "--volumes"][..], &ids].concat()).await?;
+        println!("removing {} leftover containers", ids.lines().count());
+        // Not waited for, so the worker serves meanwhile: docker cannot kill a process the kernel
+        // holds in uninterruptible sleep (state D), and tries for 12 s before it says so.
+        let mut rm = Command::new("docker");
+        rm.args(["rm", "--force", "--volumes"])
+            .args(ids.split_whitespace());
+        rm.stdout(Stdio::null()).spawn().map_err(text)?;
     }
     Ok(())
 }
@@ -582,15 +591,19 @@ async fn start_task(
     // A pipedef whose top level never ends gets as long as parsing would, then its python goes.
     let Ok(channels) = timeout(pipedef::PYTHON_TIME, start).await else {
         lock(&shared.forks).remove(&req.pipeline);
-        drop(pid.map(|pid| Kill(pid as i32)));
+        if let Some(pid) = pid {
+            gone(pid as i32).await;
+        }
         return Err(internal("python3 did not start the task"));
     };
     let [code, stdout, stderr] = channels?;
-    let group = code
-        .peer_cred()
-        .ok()
-        .and_then(|cred| cred.pid())
-        .map(|pid| Kill(-pid));
+    // The task's process group: python's fork that waits for it, the task and all it started.
+    let pgid = code.peer_cred().ok().and_then(|cred| cred.pid());
+    let kill = async move || {
+        if let Some(pgid) = pgid {
+            gone(-pgid).await;
+        }
+    };
     let mut code = BufReader::new(code).lines();
 
     let (tx, rx) = mpsc::channel(64);
@@ -599,25 +612,30 @@ async fn start_task(
         let finished = async {
             tokio::try_join!(pump(stdout, stderr, &tx), async {
                 let code = code.next_line().await;
-                // What python left running would hold its pipes open.
-                drop(group);
+                // Python kills the group once it has passed on the exit code: what the task left
+                // running would hold its pipes open. With none, the fork was killed some other way.
+                if !matches!(code, Ok(Some(_))) {
+                    kill().await;
+                }
                 Ok(code)
             })
         };
-        // Returning early drops `group`, which kills the task, and `slot`.
         let status = tokio::select! {
-            _ = tx.closed() => return, // The caller hung up.
-            Ok(_) = quit.wait_for(|quit| *quit) => return, // The worker is stopping.
-            status = finished => status,
+            _ = tx.closed() => Err(()), // The caller hung up.
+            Ok(_) = quit.wait_for(|quit| *quit) => Err(()), // The worker is stopping.
+            status = finished => status, // Err: the caller hung up mid-line.
+        };
+        let Ok((_, code)) = status else {
+            // The slot is free once the task is gone: a stopping worker waits for that.
+            return kill().await;
         };
         // The task is no longer running. Free the slot before the caller hears that, so it can
         // start another task while it is still reading this stream.
         drop(slot);
         // No exit code means a signal killed it, or the fork that waited for it.
-        let code = match status {
-            Ok((.., Ok(Some(code)))) => code.parse().unwrap_or(-1),
-            Ok(_) => -1,
-            Err(()) => return, // The caller hung up mid-line.
+        let code = match code {
+            Ok(Some(code)) => code.parse().unwrap_or(-1),
+            _ => -1,
         };
         let published = match files.published() {
             Ok(published) => published,
@@ -669,20 +687,33 @@ fn boss_url(req: &StartTask, address: SocketAddr) -> Result<Option<String>, Fail
     })
 }
 
-/// A process, or, negative, a process group: every process a task started, python and whatever it
-/// ran. Dropping this kills them all, so a task that times out or is hung up on leaves nothing
-/// behind, not even a subprocess it started.
-pub(crate) struct Kill(pub(crate) i32);
+/// Kills process `pid`, or, negative, a process group, and waits until it is gone, GOODBYE at most.
+/// std cannot signal a process group. The shell's builtin kill can, and unlike kill(1) the shell
+/// is on every machine.
+pub(crate) async fn gone(pid: i32) {
+    // A zombie is gone too: whoever started it reaps it, or init once the worker exits.
+    let zombie = format!("grep -qs '^State:.Z' /proc/{pid}/status");
+    let script =
+        format!("kill -KILL {pid}; while kill -0 {pid} && ! {zombie}; do sleep 0.01; done");
+    let mut sh = Command::new("sh");
+    sh.args(["-c", &script])
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let _ = timeout(GOODBYE, sh.status()).await;
+}
 
-impl Drop for Kill {
-    fn drop(&mut self) {
-        // std cannot signal a process group. The shell's builtin kill can, and unlike kill(1) the
-        // shell is on every machine. Failing means nothing was left to kill.
-        let _ = Command::new("sh")
-            .args(["-c", &format!("kill -KILL {}", self.0)])
-            .stderr(Stdio::null())
-            .spawn();
-    }
+/// The worker's own child processes. Each thread lists those it started, each followed by a space.
+fn children() -> Vec<i32> {
+    let threads = fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .flatten();
+    let lists =
+        threads.filter_map(|thread| fs::read_to_string(thread.path().join("children")).ok());
+    let pids: String = lists.collect();
+    pids.split_whitespace()
+        .filter_map(|pid| pid.parse().ok())
+        .collect()
 }
 
 async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response, Failure> {

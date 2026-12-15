@@ -845,7 +845,7 @@ fn boss(up: BTreeMap<String, Watched>) -> Shared {
         going: Mutex::new(HashMap::new()),
         db: Mutex::new(db),
         workers: Mutex::new(up),
-        task_tokens: Mutex::new(HashMap::new()),
+        task_tokens: Mutex::default(),
         ceremonies: Mutex::new(HashMap::new()),
         events: broadcast::channel(4096).0,
         freed: Notify::new(),
@@ -947,10 +947,11 @@ async fn restarting_a_task_of_a_parallel_stage_runs_only_that_task() {
         parallel_stage(Some((&earlier, "t7"))).await,
         (true, vec!["t7".to_string()])
     );
-    // A sibling that failed before still fails the stage.
+    // Only the task restarted runs. The sibling that failed before still fails the run, which
+    // counts carried-over results (see runs::tests::restarting_a_task_beside_a_failed_sibling_*).
     assert_eq!(
         parallel_stage(Some((&earlier, "t8"))).await,
-        (false, vec!["t8".to_string()])
+        (true, vec!["t8".to_string()])
     );
 }
 

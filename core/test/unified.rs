@@ -702,3 +702,150 @@ async fn the_install_command_runs_unified_and_both_links_answer() {
     assert!(log.contains("hello, world"), "{log}");
     let _ = fs::remove_dir_all(pipedefs);
 }
+
+/// What systemd does to stop or restart the worker's unit (`KillMode=mixed`): SIGTERM to the worker
+/// alone, then, once it has exited, whatever is still running in the unit is left over ("Found
+/// left-over process ... (python3)"). Its tasks, the processes they started and the pythons that
+/// fork them all have to be gone by the time the worker exits.
+#[tokio::test]
+async fn a_stopped_worker_leaves_no_process_behind() {
+    build_image();
+    let pipedefs =
+        std::env::temp_dir().join(format!("bettertest-unified-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&pipedefs).unwrap();
+    let pipedef = r#"
+import subprocess
+import time
+
+from bettertest import Labels, Stage, task
+
+
+class Label(Labels):
+    LABEL = "LABEL"
+
+
+class T(Stage):
+    labels = (Label.LABEL,)
+
+    @task()
+    def sleepy():
+        subprocess.Popen(["sleep", "300"])
+        print("started")
+        time.sleep(300)
+"#
+    .replace("LABEL", arch_label());
+    fs::write(pipedefs.join("sleepy.py"), pipedef).unwrap();
+    // The container's own processes are tini (1), this script and dispatch. Anything else still
+    // running once the worker has exited is the worker's.
+    let script = r#"
+        bettertest worker > /worker.log 2>&1 & worker=$!
+        until grep -q listening /worker.log; do sleep 0.1; done
+        bettertest dispatch /pipedefs/sleepy.py --stage T --task sleepy \
+            --worker 'http://[::1]:7358' > /dispatch.log 2>&1 & dispatch=$!
+        until grep -q started /dispatch.log; do sleep 0.1; done
+        kill -TERM $worker
+        wait $worker
+        echo "worker exited: $?"
+        for proc in /proc/[0-9]*; do
+            pid=${proc#/proc/}
+            case $pid in 1|$$|$dispatch) continue ;; esac
+            echo "left over: $pid $(cat $proc/comm 2>/dev/null)"
+        done
+        echo listed
+        cat /worker.log /dispatch.log
+        sleep infinity
+    "#;
+    let name = format!("bettertest-unified-{}", uuid::Uuid::new_v4());
+    let binary = format!(
+        "{}:/usr/bin/bettertest:ro",
+        env!("CARGO_BIN_EXE_bettertest")
+    );
+    let mount = format!("{}:/pipedefs:ro,z", pipedefs.display());
+    docker(&[
+        "run",
+        "--detach",
+        "--init",
+        "--name",
+        &name,
+        // The worker listens on [::], and docker turns IPv6 off in a container by default.
+        "--sysctl",
+        "net.ipv6.conf.all.disable_ipv6=0",
+        "--volume",
+        &binary,
+        "--volume",
+        &mount,
+        IMAGE,
+        "sh",
+        "-c",
+        script,
+    ]);
+    let container = Container(name);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut logs = container.logs();
+    while !logs.contains("listed") {
+        assert!(Instant::now() < deadline, "{logs}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        logs = container.logs();
+    }
+    assert!(logs.contains("worker exited: 0"), "{logs}");
+    assert!(!logs.contains("left over"), "{logs}");
+    let _ = fs::remove_dir_all(pipedefs);
+}
+
+/// A container whose process the kernel holds in uninterruptible sleep (state D: a filesystem
+/// that never finishes a write) cannot be killed, and `docker rm --force` tries for 12 s before it
+/// fails. The worker starts serving meanwhile. A `docker` of the test's own stands in for that
+/// one: it lists a leftover, and its `rm` hangs.
+#[tokio::test]
+async fn a_leftover_container_that_will_not_die_does_not_hold_up_the_worker() {
+    build_image();
+    let script = r#"
+        mkdir /fake
+        printf '#!/bin/sh\ncase $1 in ps) echo 0123456789ab ;; rm) echo "rm $*" > /rm; sleep 300 ;; esac\n' > /fake/docker
+        chmod +x /fake/docker
+        PATH=/fake:$PATH bettertest worker > /worker.log 2>&1 &
+        started=$(date +%s)
+        until grep -q listening /worker.log; do sleep 0.1; done
+        echo "listening after $(( $(date +%s) - started ))s"
+        until [ -e /rm ]; do sleep 0.1; done
+        cat /worker.log /rm
+        sleep infinity
+    "#;
+    let name = format!("bettertest-unified-{}", uuid::Uuid::new_v4());
+    let binary = format!(
+        "{}:/usr/bin/bettertest:ro",
+        env!("CARGO_BIN_EXE_bettertest")
+    );
+    docker(&[
+        "run",
+        "--detach",
+        "--init",
+        "--name",
+        &name,
+        "--sysctl",
+        "net.ipv6.conf.all.disable_ipv6=0",
+        "--volume",
+        &binary,
+        IMAGE,
+        "sh",
+        "-c",
+        script,
+    ]);
+    let container = Container(name);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut logs = container.logs();
+    while !logs.contains("listening after") {
+        assert!(Instant::now() < deadline, "{logs}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        logs = container.logs();
+    }
+    // The stand-in's rm never returns, and a worker that waited for it would not listen at all.
+    let after = logs.split("listening after ").nth(1).unwrap_or_default();
+    let seconds: u64 = after.split('s').next().unwrap().parse().unwrap();
+    assert!(seconds < 10, "{logs}");
+    assert!(logs.contains("removing 1 leftover containers"), "{logs}");
+    assert!(
+        logs.contains("rm rm --force --volumes 0123456789ab"),
+        "{logs}"
+    );
+}

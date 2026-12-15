@@ -23,7 +23,7 @@ use flate2::{Compression, write::GzEncoder};
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     convert::Infallible,
     error::Error,
     fs,
@@ -83,7 +83,7 @@ struct Boss {
     workers: Mutex<BTreeMap<String, Watched>>,
     // The hashes of the tokens of tasks running now, which may read from the boss (their checkout,
     // artifacts) whatever logged out may do.
-    task_tokens: Mutex<HashMap<String, Uuid>>,
+    task_tokens: Mutex<HashSet<String>>,
     // Passkey ceremonies under way, by the id the boss handed out for each.
     ceremonies: Mutex<HashMap<String, Pending>>,
     events: broadcast::Sender<Event>,
