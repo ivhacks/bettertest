@@ -15,6 +15,12 @@ use tokio::process::Command;
 
 const PIPEDEFS: &str = ".bettertest/";
 
+/// A pipedef in a repo: the pipeline it defines, named after the file, and its path in the repo.
+pub struct RepoPipedef {
+    pub pipeline: String,
+    pub path: String,
+}
+
 pub struct Repo {
     // As given, credentials included: git fetches with it, and the forge's API takes them too.
     url: Url,
@@ -133,32 +139,35 @@ impl Repo {
         Ok(Commit { sha, branch })
     }
 
-    /// The pipedefs in commit `sha` (or `HEAD`), as (pipeline name, path in the repo).
-    pub async fn pipedefs(&self, sha: &str) -> Result<Vec<(String, String)>, String> {
-        let rev = checked(sha)?;
-        let ls_tree = ["ls-tree", "--name-only", rev, "--", PIPEDEFS];
+    /// The pipedefs in commit `sha` (or `HEAD`).
+    pub async fn pipedefs(&self, sha: &str) -> Result<Vec<RepoPipedef>, String> {
+        checked(sha)?;
+        let ls_tree = ["ls-tree", "--name-only", sha, "--", PIPEDEFS];
         let listing = self.git(&ls_tree).await?;
         let pipedef = |path: &str| {
-            let name = path.strip_prefix(PIPEDEFS)?.strip_suffix(".py")?;
-            Some((name.to_string(), path.to_string()))
+            let pipeline = path.strip_prefix(PIPEDEFS)?.strip_suffix(".py")?;
+            Some(RepoPipedef {
+                pipeline: pipeline.to_string(),
+                path: path.to_string(),
+            })
         };
         Ok(listing.lines().filter_map(pipedef).collect())
     }
 
     /// The file at `path` in commit `sha` (or `HEAD`).
     pub async fn show(&self, sha: &str, path: &str) -> Result<String, String> {
-        let rev = checked(sha)?;
-        self.git(&["show", &format!("{rev}:{path}")]).await
+        checked(sha)?;
+        self.git(&["show", &format!("{sha}:{path}")]).await
     }
 
     /// `git archive` of commit `sha` as a tar stream on stdout.
     pub fn archive(&self, sha: &str) -> Result<Command, String> {
-        let rev = checked(sha)?;
+        checked(sha)?;
         let mut command = Command::new("git");
         command
             .arg("-C")
             .arg(&self.dir)
-            .args(["archive", "--format=tar", rev])
+            .args(["archive", "--format=tar", sha])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -214,7 +223,7 @@ fn status_call(
     description: &str,
     link: Option<&str>,
 ) -> Result<(Url, reqwest::RequestBuilder), String> {
-    let sha = checked(sha)?;
+    checked(sha)?;
     let github = repo.host_str().is_some_and(|host| {
         host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
     });
@@ -264,11 +273,11 @@ fn secret(text: &str) -> std::io::Result<RemoveOnDrop> {
     Ok(secret)
 }
 
-/// A commit id, or HEAD. Anything else could be read by git as an option.
-fn checked(sha: &str) -> Result<&str, String> {
+/// Refuses anything but a commit id, or HEAD: anything else could be read by git as an option.
+fn checked(sha: &str) -> Result<(), String> {
     let hex = !sha.is_empty() && sha.len() <= 64 && sha.chars().all(|c| c.is_ascii_hexdigit());
     if hex || sha == "HEAD" {
-        Ok(sha)
+        Ok(())
     } else {
         Err(format!("{sha:?} is not a commit id"))
     }

@@ -81,14 +81,19 @@ pub fn check_password(password: &str, stored: &str) -> bool {
         .is_ok_and(|hash| (Argon2::default().verify_password(password.as_bytes(), &hash)).is_ok())
 }
 
-/// A new session token for the cookie, and the hash of it the db keeps: a stolen db then holds no
-/// usable session.
-pub fn new_token() -> Result<(String, String), String> {
+/// A new random token, for a session's cookie, an API token or a running task, and the hash of it
+/// the boss keeps: a stolen db then holds no usable token.
+pub struct Token {
+    pub token: String,
+    pub hash: String,
+}
+
+pub fn new_token() -> Result<Token, String> {
     let mut token = [0u8; 32];
     rand_bytes(&mut token).map_err(text)?;
     let token = hex(&token);
     let hash = token_hash(&token);
-    Ok((token, hash))
+    Ok(Token { token, hash })
 }
 
 pub fn token_hash(token: &str) -> String {

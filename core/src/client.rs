@@ -263,7 +263,7 @@ async fn follow_task(
                 ));
             }
         };
-        for (event, data) in events.feed(&chunk) {
+        for SseEvent { event, data } in events.feed(&chunk) {
             match event.as_str() {
                 "stdout" | "stderr" => {
                     let stream = LogStream::parse(&event).unwrap_or(LogStream::Stdout);
@@ -384,9 +384,16 @@ pub struct SseDecoder {
     buffer: Vec<u8>,
 }
 
+/// One server-sent event: its name ("message" when it has none) and its data.
+#[derive(Debug, PartialEq)]
+pub struct SseEvent {
+    pub event: String,
+    pub data: String,
+}
+
 impl SseDecoder {
-    /// Returns every complete `(event, data)` pair received so far.
-    pub fn feed(&mut self, chunk: &[u8]) -> Vec<(String, String)> {
+    /// Returns every complete event received so far.
+    pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         self.buffer.extend_from_slice(chunk);
         let mut events = vec![];
         while let Some(end) = self.buffer.windows(2).position(|w| w == b"\n\n") {
@@ -401,7 +408,8 @@ impl SseDecoder {
                     data.push(value.strip_prefix(' ').unwrap_or(value));
                 }
             }
-            events.push((event, data.join("\n")));
+            let data = data.join("\n");
+            events.push(SseEvent { event, data });
         }
         events
     }

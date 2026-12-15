@@ -427,10 +427,10 @@ fn ensure_emulated_cmdline(image: &Path) -> Result<(), String> {
     // a link count, and writing a second name while the old entry still points at a deleted inode
     // makes debugfs reuse that inode and the entry stays deleted. Reading the file cannot tell: a
     // deleted inode still returns its old bytes.
-    let _ = debugfs(&spec, &format!("rm {cfg_path}"), true);
+    let _ = debugfs_write(&spec, &format!("rm {cfg_path}"));
     let write = format!("write {} {cfg_path}", grub_file.0.display());
-    debugfs(&spec, &write, true)?;
-    let final_text = debugfs(&spec, &format!("cat {cfg_path}"), false)?;
+    debugfs_write(&spec, &write)?;
+    let final_text = debugfs(&spec, &format!("cat {cfg_path}"))?;
     if !final_text.contains(EMULATED_KERNEL_ARGS) {
         return Err("grub.cfg is missing the emulated boot timeout".to_string());
     }
@@ -503,10 +503,19 @@ fn tool(program: &str, args: &[&str]) -> Result<(String, String), String> {
     }
 }
 
+/// Reads the filesystem at `spec` with debugfs `request`. Ok is what it printed.
+fn debugfs(spec: &str, request: &str) -> Result<String, String> {
+    run_debugfs(&["-R", request, spec])
+}
+
+/// Changes the filesystem at `spec` with debugfs `request`.
+fn debugfs_write(spec: &str, request: &str) -> Result<(), String> {
+    run_debugfs(&["-w", "-R", request, spec])?;
+    Ok(())
+}
+
 /// debugfs fails some requests with exit status 0, saying so only in what it prints.
-fn debugfs(spec: &str, request: &str, write: bool) -> Result<String, String> {
-    let args = ["-w", "-R", request, spec];
-    let args = if write { &args[..] } else { &args[1..] };
+fn run_debugfs(args: &[&str]) -> Result<String, String> {
     let (stdout, stderr) = tool("debugfs", args)?;
     for needle in [
         "Filesystem not open",
@@ -525,7 +534,7 @@ fn debugfs(spec: &str, request: &str, write: bool) -> Result<String, String> {
 /// `(path, contents)` of the image's grub.cfg. None when it has none to edit.
 fn find_grub(spec: &str) -> Result<Option<(String, String)>, String> {
     for path in ["/boot/grub/grub.cfg", "/boot/grub2/grub.cfg"] {
-        match debugfs(spec, &format!("cat {path}"), false) {
+        match debugfs(spec, &format!("cat {path}")) {
             Ok(text) => return Ok(Some((path.to_string(), text))),
             Err(e) if e.contains("File not found") => {}
             Err(e) => return Err(e),

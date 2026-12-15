@@ -16,31 +16,34 @@ pub(super) struct Going {
 /// Reads the pipedef fresh every time, so edits show up without restarting the boss, and parses it
 /// unless the page shows it already. A pipedef in a repo is read at `commit`, or else from the
 /// default branch as of the last fetch. A pipedef file has no history: it is read as it is now.
+/// Ok is its source and the pipeline, or why there is none: git could not show the pipedef, or
+/// it does not parse.
 pub(super) async fn load_pipeline(
     boss: &Boss,
     name: &str,
     commit: Option<&Commit>,
-) -> Result<(String, Result<Pipeline, String>), Failure> {
+) -> Result<Result<(String, Pipeline), String>, Failure> {
     let source = match load_source(boss, name, commit).await? {
         Ok(source) => source,
-        Err(e) => return Ok((String::new(), Err(e))),
+        Err(e) => return Ok(Err(e)),
     };
     // One that does not parse is parsed again: python's complaint may be passing.
     if let Some(shown) = lock(&boss.shown).get(name)
         && shown.source == source
         && let Ok(pipeline) = &shown.pipeline
     {
-        return Ok((source, Ok(pipeline.clone())));
+        return Ok(Ok((source, pipeline.clone())));
     }
-    Ok((source.clone(), pipedef::parse(&source).await))
+    Ok(pipedef::parse(&source)
+        .await
+        .map(|pipeline| (source, pipeline)))
 }
 
 /// The pipeline as its page shows it, from memory (see Shown). Only a pipedef file that changed
-/// since is read and parsed again, or any pipeline when `fresh`: a repo just fetched.
+/// since is read and parsed again, or one the boss forgot: a repo's, just fetched.
 pub(super) async fn shown_pipeline(
     boss: &Boss,
     name: &str,
-    fresh: bool,
 ) -> Result<Result<Pipeline, String>, Failure> {
     let stamp = match boss.pipedef(name)? {
         Pipedef::File(path) => {
@@ -48,13 +51,16 @@ pub(super) async fn shown_pipeline(
         }
         Pipedef::Repo { .. } => None,
     };
-    if !fresh
-        && let Some(shown) = lock(&boss.shown).get(name)
+    if let Some(shown) = lock(&boss.shown).get(name)
         && shown.stamp == stamp
     {
         return Ok(shown.pipeline.clone());
     }
-    let (source, pipeline) = load_pipeline(boss, name, None).await?;
+    let (source, pipeline) = match load_pipeline(boss, name, None).await? {
+        Ok((source, pipeline)) => (source, Ok(pipeline)),
+        // No source a run's could be the same as: a run reads and parses its own.
+        Err(e) => (String::new(), Err(e)),
+    };
     let shown = Shown {
         stamp,
         source,
@@ -95,7 +101,7 @@ pub(super) async fn events(
     let mut parsed = vec![];
     for name in &pipelines {
         // One the boss cannot read shows why in place of its grid, as a broken pipedef does.
-        let pipeline = shown_pipeline(&boss, name, false)
+        let pipeline = shown_pipeline(&boss, name)
             .await
             .unwrap_or_else(|(_, why)| Err(why));
         // Showing it enrolls the workers it names.
@@ -119,7 +125,7 @@ pub(super) async fn events(
                 name: name.clone(),
                 pipelines: pipelines.clone(),
                 pipeline: pipeline.clone(),
-                runs: (db.runs(name, RECENT_RUNS as i64)?.into_iter())
+                runs: (db.runs(name, RECENT_RUNS)?.into_iter())
                     .map(Arc::new)
                     .collect(),
             }))
@@ -151,16 +157,17 @@ pub(super) async fn start_run(
         }
         _ => None,
     };
-    let (source, pipeline) = load_pipeline(&boss, &name, commit.as_ref()).await?;
-    let pipeline = pipeline.map_err(unprocessable)?;
+    let loaded = load_pipeline(&boss, &name, commit.as_ref()).await?;
+    let (source, pipeline) = loaded.map_err(unprocessable)?;
+    let link = link(&boss, &headers, &name);
     begin_run(
         &boss,
         &name,
         source,
         pipeline,
         commit,
-        BTreeMap::new(),
-        &headers,
+        &BTreeMap::new(),
+        link,
     )
     .map(Json)
 }
@@ -171,23 +178,22 @@ pub(super) fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<Strin
 }
 
 /// Starts a run of pipeline `name`, parsed from `source`, at `commit`, carrying over the `carried`
-/// tasks of an earlier run. The forge links to the pipeline as the request (`headers`) reached us.
+/// tasks of an earlier run. The forge links to the pipeline at `link`, when known.
 pub(super) fn begin_run(
     boss: &Shared,
     name: &str,
     source: String,
     pipeline: Pipeline,
     commit: Option<Commit>,
-    carried: BTreeMap<(String, String), TaskRun>,
-    headers: &HeaderMap,
+    carried: &BTreeMap<(String, String), TaskRun>,
+    link: Option<String>,
 ) -> Result<Run, Failure> {
-    let link = link(boss, headers, name);
     for url in pipeline.workers() {
         boss.enroll(url);
     }
     let run = boss
         .record(|db| {
-            let run = db.insert_run(name, &pipeline, commit, &carried)?;
+            let run = db.insert_run(name, &pipeline, commit, carried)?;
             Ok((Event::RunStarted(run.clone()), run))
         })
         .map_err(internal)?;
@@ -253,18 +259,18 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
     };
     let Some(run) = read() else { return };
     let loaded = match load_pipeline(&boss, &run.pipeline, run.commit.as_ref()).await {
-        Ok((source, Ok(pipeline))) if lines_up(&run, &pipeline) => {
+        Ok(Ok((source, pipeline))) if lines_up(&run, &pipeline) => {
             let from = resume_from(&run, &pipeline).ok_or("a task failed".into());
             from.map(|from| (source, pipeline, from))
         }
-        Ok((_, Ok(_))) => Err("its pipedef no longer has the stages and tasks it had".into()),
-        Ok((_, Err(e))) | Err((_, e)) => Err(e),
+        Ok(Ok(_)) => Err("its pipedef no longer has the stages and tasks it had".into()),
+        Ok(Err(e)) | Err((_, e)) => Err(e),
     };
     let (source, pipeline, from) = match loaded {
         Ok(loaded) => loaded,
         Err(e) => {
             let why = format!("{why}, and the run cannot go on: {e}");
-            return end_run(&boss, &run, why, link).await;
+            return end_run(&boss, &run, &why, link.as_deref()).await;
         }
     };
     for stage in run.stages.iter().skip(from) {
@@ -331,7 +337,7 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
 /// Ends `run`, which will not go on. A task the restart cut short fails, its log saying `why`, so
 /// a failed run shows where it failed; the tasks still to come are skipped. The run passed if every
 /// task did.
-async fn end_run(boss: &Shared, run: &Run, why: String, link: Option<String>) {
+async fn end_run(boss: &Shared, run: &Run, why: &str, link: Option<&str>) {
     let tasks = || run.stages.iter().flat_map(|s| &s.tasks);
     for task in tasks() {
         // Started here, and neither passed nor failed: running, or skipped once a worker restarted.
@@ -339,7 +345,7 @@ async fn end_run(boss: &Shared, run: &Run, why: String, link: Option<String>) {
             && task.started.is_some()
             && task.carried_from.is_none();
         if cut_short {
-            boss.log(task.id, why.clone());
+            boss.log(task.id, why.to_string());
             boss.set_task_state(run, task.id, TaskState::Fail);
         } else if task.state == TaskState::Pending {
             boss.set_task_state(run, task.id, TaskState::Skipped);
@@ -351,7 +357,7 @@ async fn end_run(boss: &Shared, run: &Run, why: String, link: Option<String>) {
         (RunState::Fail, "failure", "failed")
     };
     boss.set_run_state(run, state);
-    boss.report(run, status, said, link.as_deref()).await;
+    boss.report(run, status, said, link).await;
 }
 
 #[derive(Deserialize)]
@@ -389,7 +395,11 @@ pub(super) async fn push_hook(
 
     let mut runs = vec![];
     let found = repo.pipedefs(&push.after).await.map_err(internal)?;
-    for (name, path) in found {
+    for RepoPipedef {
+        pipeline: name,
+        path,
+    } in found
+    {
         // Only pipelines this repo owns: another source may have claimed the name.
         if !matches!(boss.pipedef(&name), Ok(Pipedef::Repo { repo, .. }) if repo == index) {
             continue;
@@ -399,12 +409,12 @@ pub(super) async fn push_hook(
             branch: branch.to_string(),
         };
         let source = repo.show(&commit.sha, &path).await.map_err(internal)?;
+        let link = link(&boss, &headers, &name);
         let pipeline = match pipedef::parse(&source).await {
             Ok(pipeline) => pipeline,
             Err(e) => {
                 eprintln!("{name} at {}: the pipedef is broken: {e}", commit.label());
                 let (http, sha, broken) = (&boss.http, &commit.sha, "the pipedef is broken");
-                let link = link(&boss, &headers, &name);
                 let reported = repo.report(http, sha, &name, "failure", broken, link.as_deref());
                 if let Err(e) = reported.await {
                     eprintln!("could not tell {} about it: {e}", repo.public);
@@ -414,7 +424,7 @@ pub(super) async fn push_hook(
         };
         let (commit, carried) = (Some(commit), BTreeMap::new());
         runs.push(begin_run(
-            &boss, &name, source, pipeline, commit, carried, &headers,
+            &boss, &name, source, pipeline, commit, &carried, link,
         )?);
     }
     Ok(Json(runs))
@@ -463,17 +473,18 @@ pub(super) async fn restart(
         return Err(conflict(why));
     }
     let name = &earlier.pipeline;
-    let (source, pipeline) = load_pipeline(&boss, name, earlier.commit.as_ref()).await?;
-    let pipeline = pipeline.map_err(unprocessable)?;
+    let loaded = load_pipeline(&boss, name, earlier.commit.as_ref()).await?;
+    let (source, pipeline) = loaded.map_err(unprocessable)?;
     let carried = carry_over(&earlier, &pipeline, stage, task)?;
+    let link = link(&boss, &headers, name);
     begin_run(
         &boss,
         name,
         source,
         pipeline,
         earlier.commit,
-        carried,
-        &headers,
+        &carried,
+        link,
     )
     .map(Json)
 }
@@ -668,11 +679,10 @@ impl Running {
         self.boss.set_task_state(&self.run, id, TaskState::Skipped);
     }
 
-    /// Ends task `id`, which could not run, saying why in its log. Returns that it did not pass.
-    fn refuse(&self, id: Uuid, why: String) -> bool {
+    /// Ends task `id`, which could not run, saying why in its log.
+    fn refuse(&self, id: Uuid, why: String) {
         self.boss.log(id, why);
         self.end(id, false);
-        false
     }
 
     /// Starts `sandbox` on `worker` for task `id`, whose log shows it.
@@ -692,8 +702,13 @@ impl Running {
     /// run it is skipped instead, like the rest: a worker that is restarting cannot stop anything,
     /// and takes its sandboxes with it.
     async fn stop_sandbox(&self, worker: &str, target: &client::Target, last: Uuid) -> bool {
-        let stopped = client::stop_sandbox(&self.boss.http, worker, target).await;
-        stopped.map_or_else(|e| self.refuse(last, e), |()| true)
+        match client::stop_sandbox(&self.boss.http, worker, target).await {
+            Ok(()) => true,
+            Err(e) => {
+                self.refuse(last, e);
+                false
+            }
+        }
     }
 
     /// Runs task `id`'s body on `worker` in `target`, and records how it went.
@@ -739,7 +754,10 @@ async fn run_parallel_stage(
         tasks.spawn(async move {
             let worker = match r.claim(id, task.worker.as_deref(), &task.labels).await {
                 Ok(worker) => worker,
-                Err(e) => return r.refuse(id, e),
+                Err(e) => {
+                    r.refuse(id, e);
+                    return false;
+                }
             };
             let mut io = BossTask::new(&r, id);
             let http = &r.boss.http;
@@ -834,7 +852,8 @@ async fn run_in_sandbox(
         let (worker, target) = match started.await {
             Ok(started) => started,
             Err(e) => {
-                passed = r.refuse(id, e);
+                r.refuse(id, e);
+                passed = false;
                 continue;
             }
         };
@@ -951,7 +970,8 @@ async fn run_together(
         if id != first
             && let Err(e) = r.claim(id, Some(worker), &[]).await
         {
-            passed &= r.refuse(id, e);
+            r.refuse(id, e);
+            passed = false;
             continue;
         }
         let (r, stage, task) = (r.clone(), stage.to_string(), (*task).clone());
@@ -988,7 +1008,7 @@ struct BossTask<'a> {
 impl<'a> BossTask<'a> {
     fn new(r: &'a Running, id: Uuid) -> Self {
         // Without a token (no randomness to be had) the task acts as logged out.
-        let token = auth::new_token().ok().map(|(token, hash)| {
+        let token = auth::new_token().ok().map(|auth::Token { token, hash }| {
             lock(&r.boss.task_tokens).insert(hash, id);
             token
         });
@@ -1153,13 +1173,13 @@ pub(super) async fn task_events(
         let ran = task.carried_from.unwrap_or(id);
         let earlier = task.carried_from.map(|from| db.task(from)).transpose()?;
         let carried_from = earlier.flatten().map(|(run, ..)| run);
-        let (log_deleted, artifacts_deleted) = db.deleted(ran)?;
+        let deleted = db.deleted(ran)?;
         Ok(vec![TaskSnapshot {
             now: now(),
             run,
             carried_from,
-            log_deleted,
-            artifacts_deleted,
+            log_deleted: deleted.log,
+            artifacts_deleted: deleted.artifacts,
             stage,
             task,
             worker,

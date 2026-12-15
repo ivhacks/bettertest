@@ -2,29 +2,39 @@
 
 use super::*;
 
+/// How the task that asks for an artifact named the run it is in: its own run
+/// (get_artifact_this_run), where moving the task that publishes it earlier would help, or a run of
+/// a pipeline by its id (get_artifact).
+pub(super) enum RunNamed {
+    ThisRun,
+    ById,
+}
+
 impl Boss {
     /// Where artifact `name` of task `stage.task` in `run` is, or why there is none, in words
-    /// for the log of the task that asked for it. `this_run` is whether that task is in `run`
-    /// itself, which is when moving the producer earlier would help.
+    /// for the log of the task that asked for it, which named `run` as `named` says.
     pub(super) fn find_artifact(
         &self,
         run: &Run,
-        this_run: bool,
+        named: RunNamed,
         stage: &str,
         task: &str,
         name: &str,
     ) -> Result<PathBuf, String> {
         let producer = format!("{stage}.{task}");
         let cant = format!("Can't get artifact {name} of {producer}");
-        let (run_name, in_run, earlier) = if this_run {
-            let earlier = format!(
-                " Move {producer} to a stage that runs before this one for the artifact to be \
-                 available."
-            );
-            ("this run".to_string(), String::new(), earlier)
-        } else {
-            let run_name = format!("run {} of {}", short_id(run.id), run.pipeline);
-            (run_name.clone(), format!(" in {run_name}"), String::new())
+        let (run_name, in_run, earlier) = match named {
+            RunNamed::ThisRun => {
+                let earlier = format!(
+                    " Move {producer} to a stage that runs before this one for the artifact to be \
+                     available."
+                );
+                ("this run".to_string(), String::new(), earlier)
+            }
+            RunNamed::ById => {
+                let run_name = format!("run {} of {}", short_id(run.id), run.pipeline);
+                (run_name.clone(), format!(" in {run_name}"), String::new())
+            }
         };
         // A task a restart carried over published nothing itself: the run it came from did.
         let found = run.task(stage, task);
@@ -44,8 +54,7 @@ impl Boss {
             return Err(format!("{cant} because {producer} {why}"));
         }
         let published = db.artifacts(id).map_err(text)?;
-        let (_, deleted) = db.deleted(id).map_err(text)?;
-        if deleted.is_some() {
+        if db.deleted(id).map_err(text)?.artifacts.is_some() {
             return Err(format!(
                 "{cant}: retention deleted the artifacts of {producer}{in_run}. The settings page \
                  says how long they are kept."
@@ -132,7 +141,7 @@ fn artifact_path(name: &str) -> Result<PathBuf, Failure> {
 
 pub(super) async fn get_artifact(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
     let path = artifact_path(&name)?;
-    file_response(&path, &name, false).await
+    file_response(&path, &name).await
 }
 
 // Artifacts tasks published with artifact(). Each task has a directory of its own, so names only
@@ -142,13 +151,18 @@ pub(super) fn task_artifacts_dir(task: Uuid) -> std::io::Result<PathBuf> {
     Ok(workdir::dir("task-artifacts")?.join(task.to_string()))
 }
 
+/// A file task `id` published, as a download: browsers save it rather than show it.
 pub(super) async fn get_task_artifact(
     AxumPath((id, name)): AxumPath<(String, String)>,
 ) -> Result<Response, Failure> {
     let id = parse_id(&id)?;
     check_artifact_name(&name)?;
     let path = task_artifacts_dir(id).map_err(internal)?.join(&name);
-    file_response(&path, &name, true).await
+    let file = file_response(&path, &name).await?;
+    // Names are plain ascii without quotes (check_artifact_name), so they fit in the header as
+    // they are.
+    let disposition = format!("attachment; filename=\"{name}\"");
+    Ok(([(header::CONTENT_DISPOSITION, disposition)], file).into_response())
 }
 
 /// Artifact `name` of task `stage.task` in run `id`, for a later task of that run. 404 says why
@@ -160,9 +174,9 @@ pub(super) async fn get_run_artifact(
     let run = find_run(&boss, &id)?;
     check_artifact_name(&name)?;
     let path = boss
-        .find_artifact(&run, true, &stage, &task, &name)
+        .find_artifact(&run, RunNamed::ThisRun, &stage, &task, &name)
         .map_err(|reason| (StatusCode::NOT_FOUND, reason))?;
-    file_response(&path, &name, false).await
+    file_response(&path, &name).await
 }
 
 /// Artifact `name` of task `stage.task` in a run of `pipeline`: `latest` (the newest run in which
@@ -178,20 +192,15 @@ pub(super) async fn get_pipeline_artifact(
         .resolve_run(&pipeline, &run, &stage, &task, &name)
         .map_err(not_there)?;
     let path = boss
-        .find_artifact(&run, false, &stage, &task, &name)
+        .find_artifact(&run, RunNamed::ById, &stage, &task, &name)
         .map_err(not_there)?;
-    let file = file_response(&path, &name, false).await?;
+    let file = file_response(&path, &name).await?;
     Ok(([("bettertest-run", run.id.to_string())], file).into_response())
 }
 
-/// Streams the file at `path`, artifact `name`. As an `attachment`, browsers save it rather than
-/// show it. An HTML page shows (a test report, in a view), but sandboxed in an origin of its own:
-/// what a task made must not act as whoever looks at it.
-pub(super) async fn file_response(
-    path: &Path,
-    name: &str,
-    attachment: bool,
-) -> Result<Response, Failure> {
+/// Streams the file at `path`, artifact `name`. An HTML page shows (a test report, in a view), but
+/// sandboxed in an origin of its own: what a task made must not act as whoever looks at it.
+pub(super) async fn file_response(path: &Path, name: &str) -> Result<Response, Failure> {
     let body = file_body(path).await.map_err(|e| match e.kind() {
         ErrorKind::NotFound => not_found(format!("artifact {name}")),
         _ => internal(e),
@@ -205,11 +214,7 @@ pub(super) async fn file_response(
         (header::CONTENT_TYPE, kind),
         (header::CONTENT_SECURITY_POLICY, "sandbox allow-scripts"),
     ];
-    // Names are plain ascii without quotes (check_artifact_name), so they fit in the header as
-    // they are.
-    let disposition = format!("attachment; filename=\"{name}\"");
-    let saved = attachment.then_some([(header::CONTENT_DISPOSITION, disposition)]);
-    Ok((headers, saved, body).into_response())
+    Ok((headers, body).into_response())
 }
 
 pub(super) async fn put_artifact(

@@ -65,12 +65,12 @@ fn a_producer_that_has_not_published_yet_says_why() {
     };
     let short = short_id(run.id);
     assert_eq!(
-        find(true, "unit"),
+        find(RunNamed::ThisRun, "unit"),
         "Can't get artifact app.deb of Test.unit because Test.unit hasn't run yet. Move Test.unit \
          to a stage that runs before this one for the artifact to be available."
     );
     assert_eq!(
-        find(false, "unit"),
+        find(RunNamed::ById, "unit"),
         format!(
             "Can't get artifact app.deb of Test.unit because Test.unit hasn't run yet in run \
              {short} of app."
@@ -82,20 +82,20 @@ fn a_producer_that_has_not_published_yet_says_why() {
     };
     set("unit", TaskState::Running);
     assert_eq!(
-        find(true, "unit"),
+        find(RunNamed::ThisRun, "unit"),
         "Can't get artifact app.deb of Test.unit because Test.unit is still running. Move \
          Test.unit to a stage that runs before this one for the artifact to be available."
     );
     set("e2e", TaskState::Skipped);
     assert_eq!(
-        find(false, "e2e"),
+        find(RunNamed::ById, "e2e"),
         format!(
             "Can't get artifact app.deb of Test.e2e because Test.e2e was skipped in run {short} \
              of app, so it published nothing."
         )
     );
     assert_eq!(
-        find(true, "lint"),
+        find(RunNamed::ThisRun, "lint"),
         "Can't get artifact app.deb of Test.lint: this run has no task Test.lint."
     );
 
@@ -108,12 +108,12 @@ fn a_producer_that_has_not_published_yet_says_why() {
     };
     boss.db().add_artifact(unit, &artifact).unwrap();
     assert!(
-        boss.find_artifact(&run, true, "Test", "unit", "app.deb")
+        boss.find_artifact(&run, RunNamed::ThisRun, "Test", "unit", "app.deb")
             .is_ok()
     );
     boss.db().forget_artifacts(&[unit], 2).unwrap();
     assert_eq!(
-        find(false, "unit"),
+        find(RunNamed::ById, "unit"),
         format!(
             "Can't get artifact app.deb of Test.unit: retention deleted the artifacts of \
              Test.unit in run {short} of app. The settings page says how long they are kept."
@@ -139,7 +139,7 @@ fn a_carried_task_hands_over_what_the_run_that_ran_it_published() {
     let restart = (boss.db())
         .insert_run("app", &pipeline(), None, &carried)
         .unwrap();
-    let found = boss.find_artifact(&restart, true, "Build", "compile", "app.deb");
+    let found = boss.find_artifact(&restart, RunNamed::ThisRun, "Build", "compile", "app.deb");
     assert_eq!(
         found,
         Ok(task_artifacts_dir(compile).unwrap().join("app.deb"))

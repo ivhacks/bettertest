@@ -129,8 +129,8 @@ async fn a_stopping_worker_says_so_and_waits_for_the_boss_to_hang_up() {
     let mut next = async || loop {
         let chunk = timeout(Duration::from_secs(5), events.chunk()).await;
         let decoded = decoder.feed(&chunk.unwrap().unwrap().unwrap());
-        if let Some((event, _)) = decoded.into_iter().next() {
-            return event;
+        if let Some(decoded) = decoded.into_iter().next() {
+            return decoded.event;
         }
     };
     assert_eq!(next().await, "worker");

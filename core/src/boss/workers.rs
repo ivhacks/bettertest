@@ -40,7 +40,11 @@ impl Running {
                     }
                     // A worker waited for that is not back in time no longer is: look again then.
                     Pick::Busy(busy) => {
-                        queue.insert(waiting.key, (named.map(str::to_string), labels.to_vec()));
+                        let wants = Wants {
+                            worker: named.map(str::to_string),
+                            labels: labels.to_vec(),
+                        };
+                        queue.insert(waiting.key, wants);
                         let wake = workers.values().filter_map(back_by).filter(|&by| by > at);
                         (busy, wake.min().map(|by| Duration::from_millis(by - at)))
                     }
@@ -194,7 +198,10 @@ impl Boss {
 }
 
 /// What a waiting task needs: the worker it names, or the labels a worker must have.
-pub(super) type Wants = (Option<String>, Vec<String>);
+pub(super) struct Wants {
+    worker: Option<String>,
+    labels: Vec<String>,
+}
 
 /// Keeps task `key` in Boss::waiting until its claim ends, however it ends: then a newer run's
 /// task may take the slot it was waiting for.
@@ -252,9 +259,9 @@ pub(super) fn pick_worker(
     };
     let full = |w: &Watched| {
         let capacity = w.worker.info.as_ref().map_or(0, |i| i.capacity as usize);
-        let wanted = older.iter().any(|(url, labels)| match url {
+        let wanted = older.iter().any(|wants| match &wants.worker {
             Some(url) => worker_key(url) == w.worker.url,
-            None => has(w, labels),
+            None => has(w, &wants.labels),
         });
         w.worker.tasks.len() >= capacity || wanted
     };
@@ -388,7 +395,7 @@ pub(super) async fn follow_worker(boss: &Boss, url: &str) -> String {
         if let Err(e) = boss.db().heartbeat(url, now()) {
             eprintln!("could not record a heartbeat of {url}: {e}");
         }
-        for (event, data) in decoder.feed(&chunk) {
+        for client::SseEvent { event, data } in decoder.feed(&chunk) {
             if event == "stopping" {
                 // The worker waits for this hang-up before its tasks end.
                 boss.worker_stopping(url);

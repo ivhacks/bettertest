@@ -1045,8 +1045,11 @@ async fn two_stages_on(url: &str) -> (Shared, Pipeline, String) {
     std::fs::write(&file, &source).expect("write pipedef");
     let boss = boss(workers(&[(url, &["x86"], 0, 1)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file));
-    let (source, pipeline) = runs::load_pipeline(&boss, "app", None).await.expect("load");
-    (boss, pipeline.expect("parses"), source)
+    let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .expect("load")
+        .expect("parses");
+    (boss, pipeline, source)
 }
 
 /// The state run `id` ends in, from `events`.
@@ -1076,16 +1079,7 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     let url = worker_hanging_once(2, calls.clone()).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        source,
-        pipeline,
-        None,
-        BTreeMap::new(),
-        &HeaderMap::new(),
-    )
-    .expect("run");
+    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).expect("run");
     // Second.twice is running when the worker says it is stopping.
     let running = async {
         loop {
@@ -1312,7 +1306,7 @@ async fn an_html_artifact_shows_sandboxed_and_the_rest_downloads() {
         )
     };
     let sandbox = Some("sandbox allow-scripts".to_string());
-    let html = artifacts::file_response(&dir.join("report.html"), "report.html", false).await;
+    let html = artifacts::file_response(&dir.join("report.html"), "report.html").await;
     let html = headers(html.expect("html"));
     assert_eq!(
         html,
@@ -1321,7 +1315,7 @@ async fn an_html_artifact_shows_sandboxed_and_the_rest_downloads() {
             sandbox.clone()
         )
     );
-    let deb = artifacts::file_response(&dir.join("app.deb"), "app.deb", false).await;
+    let deb = artifacts::file_response(&dir.join("app.deb"), "app.deb").await;
     let deb = headers(deb.expect("deb"));
     assert_eq!(
         deb,
@@ -1342,10 +1336,13 @@ async fn an_artifact_names_its_file_and_its_run() {
     let boss = boss(BTreeMap::new());
     let name = format!("artifact-{}", Uuid::new_v4().simple());
     lock(&boss.pipedefs).insert(name.clone(), Pipedef::File(file.clone()));
-    let (_, pipeline) = runs::load_pipeline(&boss, &name, None).await.expect("load");
+    let (_, pipeline) = runs::load_pipeline(&boss, &name, None)
+        .await
+        .expect("load")
+        .expect("parses");
     let run = boss
         .db()
-        .insert_run(&name, &pipeline.expect("parses"), None, &BTreeMap::new())
+        .insert_run(&name, &pipeline, None, &BTreeMap::new())
         .expect("run");
     let task = run.stages[0].tasks[0].id;
     boss.db()
@@ -1425,7 +1422,7 @@ async fn a_missing_artifact_lists_what_the_task_published() {
         .set_task_state(task, TaskState::Pass, 1)
         .expect("pass");
     let missing = || {
-        let found = boss.find_artifact(&run, true, "Stage0", "task_0_0", "app.rpm");
+        let found = boss.find_artifact(&run, RunNamed::ThisRun, "Stage0", "task_0_0", "app.rpm");
         found.expect_err("not published")
     };
     assert_eq!(
@@ -1551,8 +1548,10 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
     let boss = boss(BTreeMap::new());
     lock(&boss.pipedefs).insert("big".into(), Pipedef::File(file.clone()));
     // What the boss does at startup.
-    let (_, pipeline) = runs::load_pipeline(&boss, "big", None).await.expect("load");
-    let pipeline = pipeline.expect("parses");
+    let (_, pipeline) = runs::load_pipeline(&boss, "big", None)
+        .await
+        .expect("load")
+        .expect("parses");
     let mut newest = vec![];
     for i in 0..300 {
         let mut db = boss.db();
@@ -1604,8 +1603,8 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
     lock(&boss.pipedefs).insert("sqlite".into(), Pipedef::File(file.clone()));
     let (_, pipeline) = runs::load_pipeline(&boss, "sqlite", None)
         .await
-        .expect("load");
-    let pipeline = pipeline.expect("parses");
+        .expect("load")
+        .expect("parses");
     let start = 1_765_400_000_000;
     for i in 0..RECENT_RUNS as u64 {
         let mut db = boss.db();
@@ -1677,8 +1676,8 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
     }
     let (_, second) = runs::load_pipeline(&boss, "second", None)
         .await
-        .expect("load");
-    let second = second.expect("parses");
+        .expect("load")
+        .expect("parses");
     let start = |boss: &Shared| {
         boss.record(|db| {
             let run = db.insert_run("second", &second, None, &BTreeMap::new())?;
@@ -1761,14 +1760,10 @@ async fn an_edited_pipedef_shows_up_on_its_page() {
     let boss = boss(BTreeMap::new());
     lock(&boss.pipedefs).insert("edited".into(), Pipedef::File(file.clone()));
     let tasks = |pipeline: Pipeline| pipeline.stages.iter().map(|s| s.tasks.len()).sum::<usize>();
-    let shown = runs::shown_pipeline(&boss, "edited", false)
-        .await
-        .expect("shown");
+    let shown = runs::shown_pipeline(&boss, "edited").await.expect("shown");
     assert_eq!(tasks(shown.expect("parses")), 1);
     std::fs::write(&file, big_pipedef(2, 3)).expect("edit pipedef");
-    let shown = runs::shown_pipeline(&boss, "edited", false)
-        .await
-        .expect("shown");
+    let shown = runs::shown_pipeline(&boss, "edited").await.expect("shown");
     assert_eq!(tasks(shown.expect("parses")), 6);
     std::fs::remove_file(&file).expect("remove pipedef");
 }
@@ -1952,8 +1947,8 @@ async fn saved_settings_delete_what_they_no_longer_keep() {
     assert_eq!((swept.logs, swept.artifacts), (125, 125));
     for task in &tasks {
         assert!(!task_artifacts_dir(*task).unwrap().exists());
-        let (log, artifacts) = boss.db().deleted(*task).unwrap();
-        assert!(log.is_some() && artifacts.is_some());
+        let deleted = boss.db().deleted(*task).unwrap();
+        assert!(deleted.log.is_some() && deleted.artifacts.is_some());
         assert!(log_text(&boss, *task).is_empty());
     }
     assert_eq!(boss.db().settings().unwrap(), keep(1));
@@ -1970,16 +1965,7 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
     let url = worker_hanging_once(1, calls.clone()).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        source,
-        pipeline,
-        None,
-        BTreeMap::new(),
-        &HeaderMap::new(),
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
     let once = run.stages[0].tasks[0].id;
     let running = async {
         loop {
@@ -2080,16 +2066,7 @@ async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
     // The boss knows the worker by its url without the slash, as enrolling it leaves it.
     *lock(&boss.workers) = workers(&[(&url, &["x86"], 0, 1)]);
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        source,
-        pipeline,
-        None,
-        BTreeMap::new(),
-        &HeaderMap::new(),
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
     assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
     let kept = boss.db().run(run.id).unwrap().unwrap();
     for stage in &kept.stages {

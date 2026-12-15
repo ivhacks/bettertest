@@ -6,7 +6,7 @@ use crate::{
     auth, client,
     db::{self, Db},
     lock, passkey, pipedef,
-    repo::Repo,
+    repo::{Repo, RepoPipedef},
     text, tls, workdir,
 };
 use axum::{
@@ -227,7 +227,7 @@ pub async fn entry(
     let parsing = boss.clone();
     spawn(async move {
         for name in parsing.pipelines() {
-            let _ = shown_pipeline(&parsing, &name, false).await;
+            let _ = shown_pipeline(&parsing, &name).await;
         }
     });
 
@@ -740,7 +740,11 @@ impl Boss {
         // The lock ends with this block, before anything below waits.
         let names: Vec<String> = {
             let mut pipedefs = lock(&self.pipedefs);
-            for (name, path) in found {
+            for RepoPipedef {
+                pipeline: name,
+                path,
+            } in found
+            {
                 if !valid_pipeline_name(&name) {
                     eprintln!("{} has {path}: {NAMES}", repo.public);
                     continue;
@@ -760,9 +764,10 @@ impl Boss {
             let ours = pipedefs.iter().filter(|(_, p)| ours(p));
             ours.map(|(name, _)| name.clone()).collect()
         };
-        // What the pages show is the default branch as of this fetch.
+        // What the pages show is the default branch as of this fetch: forgotten, then read again.
         for name in names {
-            if let Err((_, e)) = shown_pipeline(self, &name, true).await {
+            lock(&self.shown).remove(&name);
+            if let Err((_, e)) = shown_pipeline(self, &name).await {
                 eprintln!("could not read pipeline {name}: {e}");
             }
         }
