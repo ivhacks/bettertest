@@ -79,7 +79,7 @@ pub(super) fn who(
     if let Some(token) = authorization.strip_prefix("Bearer ").map(str::trim) {
         let hash = auth::token_hash(token);
         // A running task reads what its run needs; nothing more.
-        if lock(&boss.task_tokens).contains_key(&hash) {
+        if lock(&boss.task_tokens).contains(&hash) {
             return Ok((me("a running task".into(), Role::Read), None));
         }
         if let Some((id, name, role)) = db.api_token(&hash).map_err(internal)? {

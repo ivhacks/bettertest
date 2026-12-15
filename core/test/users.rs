@@ -337,7 +337,7 @@ async fn tokens_act_as_their_user_until_revoked_and_a_task_only_reads() {
         token: task_token,
         hash,
     } = auth::new_token().unwrap();
-    lock(&boss.task_tokens).insert(hash, Uuid::new_v4());
+    lock(&boss.task_tokens).insert(hash);
     let task = anyone.with_token(&task_token);
     assert_eq!(task.get("/api/pipelines").await.status, StatusCode::OK);
     let start = task.post("/api/start-run/app", json!({})).await;

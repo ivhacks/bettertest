@@ -845,7 +845,7 @@ fn boss(up: BTreeMap<String, Watched>) -> Shared {
         going: Mutex::new(HashMap::new()),
         db: Mutex::new(db),
         workers: Mutex::new(up),
-        task_tokens: Mutex::new(HashMap::new()),
+        task_tokens: Mutex::default(),
         ceremonies: Mutex::new(HashMap::new()),
         events: broadcast::channel(4096).0,
         freed: Notify::new(),

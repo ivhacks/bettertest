@@ -688,7 +688,12 @@ impl Running {
         worker: &str,
         sandbox: &Sandbox,
     ) -> Result<client::Target, String> {
-        let io = &mut BossTask::new(self, id);
+        // Starting a sandbox fetches nothing from the boss, so it needs no token.
+        let io = &mut BossTask {
+            r: self,
+            id,
+            token: None,
+        };
         client::start_sandbox(&self.boss.http, worker, sandbox, io).await
     }
 
@@ -1008,7 +1013,7 @@ impl<'a> BossTask<'a> {
     fn new(r: &'a Running, id: Uuid) -> Self {
         // Without a token (no randomness to be had) the task acts as logged out.
         let token = auth::new_token().ok().map(|auth::Token { token, hash }| {
-            lock(&r.boss.task_tokens).insert(hash, id);
+            lock(&r.boss.task_tokens).insert(hash);
             token
         });
         BossTask { r, id, token }
