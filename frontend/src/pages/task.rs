@@ -1,6 +1,6 @@
 // The task page: one task of one run, its live log, artifacts and restart buttons.
 
-use crate::{PageProps, boss_now, cancel_run, follow, load, monotonic, top, view};
+use crate::{BossClock, PageProps, cancel_run, follow, load, top, view};
 use bettertest_shared::*;
 use gloo::timers::callback::Interval;
 use gloo_net::http::Request;
@@ -8,9 +8,8 @@ use yew::prelude::*;
 
 pub struct TaskPage {
     snapshot: Option<TaskSnapshot>,
-    // The boss's clock when the snapshot arrived, and the browser's monotonic clock at that moment:
-    // a running task's time counts up from there, whatever the browser's wall clock says.
-    clock: (u64, f64),
+    // The boss's clock as of the snapshot: a running task's time counts up from there.
+    clock: BossClock,
     notice: Option<String>,
     _tick: Interval,
     _stream: Option<crate::Followed>,
@@ -35,7 +34,7 @@ impl Component for TaskPage {
         let tick = ctx.link().callback(|()| TaskMsg::Tick);
         Self {
             snapshot: None,
-            clock: (0, 0.0),
+            clock: BossClock::default(),
             notice: None,
             _tick: Interval::new(1_000, move || tick.emit(())),
             _stream: follow_task(ctx),
@@ -71,7 +70,7 @@ impl Component for TaskPage {
             }
             TaskMsg::Live(live) => match *live {
                 Live::Snapshot(snapshot) => {
-                    self.clock = (snapshot.now, monotonic());
+                    self.clock = BossClock::new(snapshot.now);
                     self.snapshot = Some(snapshot);
                     self.notice = None;
                 }
@@ -95,7 +94,7 @@ impl Component for TaskPage {
         let Some(snapshot) = &self.snapshot else {
             return html! {
                 <>
-                    { top(html! {}, html! {}, &self.notice) }
+                    { top(html! {}, html! {}, self.notice.as_deref()) }
                     <main class="follow">{ view::loading() }</main>
                 </>
             };
@@ -113,7 +112,7 @@ impl Component for TaskPage {
                 &ctx.link().callback(TaskMsg::Restart),
             ),
         };
-        let now = boss_now(self.clock);
+        let now = self.clock.now();
         let right = html! {
             <>
                 { view::task_facts(snapshot.worker.as_deref(), &snapshot.task, now) }
@@ -123,7 +122,7 @@ impl Component for TaskPage {
         };
         html! {
             <>
-                { top(view::task_crumbs(snapshot), right, &self.notice) }
+                { top(view::task_crumbs(snapshot), right, self.notice.as_deref()) }
                 { view::carried(snapshot) }
                 { view::retention_note(snapshot) }
                 { view::artifacts(&snapshot.task, &snapshot.artifacts) }

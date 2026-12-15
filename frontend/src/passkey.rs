@@ -4,9 +4,21 @@
 
 use gloo_net::http::Request;
 
+/// Adds a passkey, made by this browser's authenticator, to user `id`, or with None to the user
+/// logged in. Ok is the boss's reply, which names it.
+pub async fn add(id: Option<i64>) -> Result<String, String> {
+    ceremony(true, serde_json::json!({ "id": id })).await
+}
+
+/// Logs in with one of the passkeys the authenticator holds for this boss.
+pub async fn log_in() -> Result<String, String> {
+    ceremony(false, serde_json::json!({})).await
+}
+
 /// Asks the boss for options (POSTing `body`), has the browser's authenticator answer them, and
-/// POSTs that answer back with the ceremony's id: `create` makes a passkey, otherwise one logs in.
-pub async fn ceremony(create: bool, body: serde_json::Value) -> Result<String, String> {
+/// POSTs that answer back with the ceremony's id: `create` makes a passkey, otherwise one logs in,
+/// as the document's passkey() takes it.
+async fn ceremony(create: bool, body: serde_json::Value) -> Result<String, String> {
     let (options_url, url) = if create {
         ("/api/new-passkey-options", "/api/new-passkey")
     } else {

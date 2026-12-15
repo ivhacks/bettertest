@@ -124,7 +124,7 @@ impl Component for UsersPage {
                 return false;
             }
             UsersMsg::NewPasskey(id) => {
-                self.change(ctx, passkey::ceremony(true, json!({ "id": id })));
+                self.change(ctx, passkey::add(Some(id)));
                 return false;
             }
             UsersMsg::NewToken(id) => {
@@ -236,7 +236,7 @@ impl Component for UsersPage {
         };
         html! {
             <>
-                { top(html! {}, html! {}, &self.notice) }
+                { top(html! {}, html! {}, self.notice.as_deref()) }
                 <main>{ body }</main>
                 { for window }
                 { for secret_window }

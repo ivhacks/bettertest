@@ -1072,7 +1072,7 @@ fn header_is_one_row_of_the_mark_the_page_and_icons() {
 #[test]
 fn https_says_when_the_certificate_runs_out() {
     assert_eq!(
-        to_html(&https(&None)),
+        to_html(&https(None)),
         concat!(
             r#"<section class="https"><h2>HTTPS</h2>"#,
             r#"<p>Off. Start the boss with --cert and --key to turn it on.</p></section>"#,
@@ -1084,7 +1084,7 @@ fn https_says_when_the_certificate_runs_out() {
         days_left: 119,
     });
     assert_eq!(
-        to_html(&https(&on)),
+        to_html(&https(on.as_ref())),
         concat!(
             r#"<section class="https"><h2>HTTPS</h2>"#,
             r#"<p>On, with a certificate for ci.site.example, ci, expiring Mar  1 12:00:00 2027 GMT.</p></section>"#,
@@ -1094,7 +1094,7 @@ fn https_says_when_the_certificate_runs_out() {
         https.days_left = 1;
     }
     assert_eq!(
-        to_html(&https(&on)),
+        to_html(&https(on.as_ref())),
         concat!(
             r#"<section class="https"><h2>HTTPS</h2>"#,
             r#"<p>On, with a certificate for ci.site.example, ci, expiring Mar  1 12:00:00 2027 GMT.</p>"#,
