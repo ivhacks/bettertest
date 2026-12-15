@@ -737,14 +737,8 @@ async fn pump(
 ) -> Result<(), ()> {
     // Split raw bytes, not text: a task can print anything, including invalid UTF-8.
     let lines = |reader, event| {
-        SplitStream::new(BufReader::new(reader).split(b'\n'))
-            .map_while(Result::ok)
-            .map(move |bytes| {
-                // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so
-                // treat each redraw as its own line.
-                let text = String::from_utf8_lossy(&bytes);
-                (event, text.trim_matches('\r').replace('\r', "\n"))
-            })
+        let lines = SplitStream::new(BufReader::new(reader).split(b'\n'));
+        lines.map_while(Result::ok).map(move |bytes| (event, bytes))
     };
     let lines = lines(stdout, "stdout").merge(lines(stderr, "stderr"));
     // Boxed, or rustc cannot see that the task is Send.
@@ -752,14 +746,23 @@ async fn pump(
         Box::pin(lines.chunks_timeout(1000, LINES_WAIT));
     while let Some(chunk) = chunks.next().await {
         let mut events: Vec<(_, String)> = vec![];
-        for (event, line) in chunk {
+        for (event, bytes) in chunk {
+            let line = String::from_utf8_lossy(&bytes);
+            let line = line.trim_matches('\r');
             match events.last_mut() {
-                Some(last) if last.0 == event => last.1 += &format!("\n{line}"),
-                _ => events.push((event, line)),
+                Some((last, text)) if *last == event => {
+                    text.push('\n');
+                    text.push_str(line);
+                }
+                _ => events.push((event, line.to_string())),
             }
         }
-        for event in events {
-            tx.send(event).await.map_err(|_| ())?;
+        for (event, text) in events {
+            // SSE cannot carry a carriage return. Progress bars use them to redraw a line, so
+            // treat each redraw as its own line.
+            tx.send((event, text.replace('\r', "\n")))
+                .await
+                .map_err(|_| ())?;
         }
     }
     Ok(())

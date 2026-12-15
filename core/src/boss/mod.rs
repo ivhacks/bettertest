@@ -905,18 +905,16 @@ impl Boss {
 
     fn log(&self, task: Uuid, line: String) {
         let stream = LogStream::Bettertest;
-        self.log_lines(task, vec![LogLine { stream, line }]);
+        self.log_line(task, LogLine { stream, line });
     }
 
-    /// Like `record`: what is written is broadcast under the same lock.
-    fn log_lines(&self, task: Uuid, lines: Vec<LogLine>) {
-        let mut db = self.db();
-        if let Err(e) = db.append_log(task, &lines) {
-            eprintln!("could not record log lines of task {task}: {e}");
-            return;
-        }
-        for line in lines {
-            self.broadcast(Event::Log { task, line });
+    fn log_line(&self, task: Uuid, line: LogLine) {
+        let written = self.record(|db| {
+            db.append_log(task, &line)?;
+            Ok((Event::Log { task, line }, ()))
+        });
+        if let Err(e) = written {
+            eprintln!("could not record the log of task {task}: {e}");
         }
     }
 }

@@ -32,12 +32,11 @@ pub struct Sandboxed {
 
 /// What a task hands back to whoever started it, and what it asks them for.
 pub trait TaskIo {
-    /// Lines that arrived together, which the boss writes in one go.
-    fn log_lines(&mut self, lines: Vec<LogLine>);
+    fn log_line(&mut self, line: LogLine);
 
     fn log(&mut self, line: String) {
         let stream = LogStream::Bettertest;
-        self.log_lines(vec![LogLine { stream, line }]);
+        self.log_line(LogLine { stream, line });
     }
 
     fn tests(&mut self, _tests: Tests) {}
@@ -265,8 +264,7 @@ async fn follow_task(
             match event.as_str() {
                 "stdout" | "stderr" => {
                     let stream = LogStream::parse(&event).unwrap_or(LogStream::Stdout);
-                    let lines = data.split('\n').map(String::from);
-                    io.log_lines(lines.map(|line| LogLine { stream, line }).collect());
+                    io.log_line(LogLine { stream, line: data });
                 }
                 "artifact" => {
                     let outputs = io.outputs()?;

@@ -465,6 +465,17 @@ async fn pump_keeps_the_streams_in_order_and_sends_all_at_the_end() {
     );
 }
 
+/// SSE cannot carry a carriage return: a redraw of a progress bar is a line of its own, and a line's
+/// ending \r\n is a plain line break, in each line of an event.
+#[tokio::test]
+async fn pump_turns_carriage_returns_into_lines() {
+    let sent = pumped(async |mut stdout, _stderr| {
+        stdout.write_all(b"\r10%\r20%\r\ndone\r\n").await.unwrap();
+    })
+    .await;
+    assert_eq!(sent, [("stdout", "10%\n20%\ndone".into())]);
+}
+
 /// A last line with no newline, longer than any buffer between the task and the boss, arrives
 /// whole once the task ends.
 #[tokio::test]
@@ -1125,12 +1136,12 @@ async fn a_task_that_leaves_a_process_running_still_ends() {
     until_gone(&pid).await;
 }
 
-/// What the boss logs of a task's lines.
+/// What the boss logs of a task: what came together, an entry each.
 struct Lines(Vec<String>);
 
 impl client::TaskIo for Lines {
-    fn log_lines(&mut self, lines: Vec<bettertest_shared::LogLine>) {
-        self.0.extend(lines.into_iter().map(|l| l.line));
+    fn log_line(&mut self, line: bettertest_shared::LogLine) {
+        self.0.push(line.line);
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {
@@ -1219,13 +1230,15 @@ class T(Stage):
     let passed = client::run_task(&http, &url, PRINTS, "T", &task, &target, &mut lines).await;
     let took = started.elapsed();
     assert!(passed, "{:?}", lines.0.last());
+    // Lines that came together are one entry of the log, shown as the lines they are.
+    let lines: Vec<&str> = lines.0.iter().flat_map(|entry| entry.split('\n')).collect();
     let mut expected = vec!["first".to_string(), String::new(), "  indented ".into()];
     expected.extend(["10%".to_string(), "100%".into(), String::new()]);
     expected.push("x".repeat(8_000_000));
     expected.extend((0..100_000).map(|n| n.to_string()));
     expected.extend([String::new(), "exit code 0".into()]);
-    assert_eq!(lines.0.len(), expected.len());
-    let first_wrong = lines.0.iter().zip(&expected).position(|(a, b)| a != b);
+    assert_eq!(lines.len(), expected.len());
+    let first_wrong = lines.iter().zip(&expected).position(|(a, b)| a != b);
     assert_eq!(first_wrong, None);
     assert!(took < Duration::from_secs(20), "{took:?}");
 }

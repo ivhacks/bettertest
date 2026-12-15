@@ -51,8 +51,8 @@ struct Memo {
 }
 
 impl TaskIo for Memo {
-    fn log_lines(&mut self, lines: Vec<LogLine>) {
-        self.lines.extend(lines.into_iter().map(|l| l.line));
+    fn log_line(&mut self, line: LogLine) {
+        self.lines.push(line.line);
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {
@@ -234,6 +234,32 @@ fn multibyte_character_split_across_chunks() {
     );
 }
 
+/// The lines of an event, which the worker sent together, stay together in the log: one entry,
+/// one row of the db, rather than one for each line.
+#[tokio::test]
+async fn an_event_s_lines_are_one_entry_of_the_log() {
+    let (url, _) = serve(vec![http_reply(
+        "200 OK",
+        "event: stdout\ndata: test 1... Ok\ndata: test 2... Ok\n\nevent: stderr\ndata: warning\n\nevent: exit\ndata: 0\n\n",
+    )]);
+    let mut io = memo(false);
+    let passed = run_task(
+        &http().unwrap(),
+        &url,
+        "",
+        "T",
+        &task(),
+        &Target::None,
+        &mut io,
+    )
+    .await;
+    assert!(passed, "{:?}", io.lines);
+    assert_eq!(
+        io.lines,
+        ["test 1... Ok\ntest 2... Ok", "warning", "exit code 0"]
+    );
+}
+
 #[tokio::test]
 async fn test_counts_are_logged_and_kept() {
     let (url, _) = serve(vec![http_reply(
@@ -411,7 +437,7 @@ class Install(Stage):
 
 /// What a task printed just before its timeout ran out is in its log: it says where the task was
 /// when it was killed. The worker sends lines that came together as one event, a `data:` field
-/// each, and each is a line of the log.
+/// each, and the log keeps them together, as one entry.
 #[tokio::test]
 async fn the_last_lines_before_a_timeout_stay_in_the_log() {
     let mut task = task();
@@ -447,8 +473,7 @@ async fn the_last_lines_before_a_timeout_stay_in_the_log() {
         );
         if io.lines.len() > 1 {
             let said = [
-                "fts5aa-1.1... Ok",
-                "stuck in fts5aa-1.2",
+                "fts5aa-1.1... Ok\nstuck in fts5aa-1.2",
                 "timed out after 0.0s",
             ];
             assert_eq!(io.lines, said);

@@ -223,6 +223,8 @@ pub fn valid_artifact_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && name.chars().all(plain)
 }
 
+/// What a stream of a task said at once: a line, or several joined by '\n'. A log keeps them as
+/// they came, rather than splitting them into lines nobody reads apart.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LogLine {
     pub stream: LogStream,

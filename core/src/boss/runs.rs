@@ -1024,8 +1024,8 @@ impl Drop for BossTask<'_> {
 }
 
 impl client::TaskIo for BossTask<'_> {
-    fn log_lines(&mut self, lines: Vec<LogLine>) {
-        self.r.boss.log_lines(self.id, lines);
+    fn log_line(&mut self, line: LogLine) {
+        self.r.boss.log_line(self.id, line);
     }
 
     fn tests(&mut self, tests: Tests) {

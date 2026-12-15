@@ -1926,9 +1926,9 @@ async fn saved_settings_delete_what_they_no_longer_keep() {
         line: "built".into(),
     };
     for task in &tasks {
-        let mut db = boss.db();
+        let db = boss.db();
         db.set_task_state(*task, Pass, ended).unwrap();
-        db.append_log(*task, std::slice::from_ref(&line)).unwrap();
+        db.append_log(*task, &line).unwrap();
         let artifact = Artifact {
             name: "app.deb".into(),
             size: 3,
