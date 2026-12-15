@@ -36,10 +36,11 @@ pub(super) async fn load_pipeline(
 }
 
 /// The pipeline as its page shows it, from memory (see Shown). Only a pipedef file that changed
-/// since is read and parsed again.
+/// since is read and parsed again, or any pipeline when `fresh`: a repo just fetched.
 pub(super) async fn shown_pipeline(
     boss: &Boss,
     name: &str,
+    fresh: bool,
 ) -> Result<Result<Pipeline, String>, Failure> {
     let stamp = match boss.pipedef(name)? {
         Pipedef::File(path) => {
@@ -47,20 +48,12 @@ pub(super) async fn shown_pipeline(
         }
         Pipedef::Repo { .. } => None,
     };
-    if let Some(shown) = lock(&boss.shown).get(name)
+    if !fresh
+        && let Some(shown) = lock(&boss.shown).get(name)
         && shown.stamp == stamp
     {
         return Ok(shown.pipeline.clone());
     }
-    refresh_shown(boss, name, stamp).await
-}
-
-/// Parses pipeline `name` as its page shows it, and keeps it (see Shown), with the file's `stamp`.
-pub(super) async fn refresh_shown(
-    boss: &Boss,
-    name: &str,
-    stamp: Option<(SystemTime, u64)>,
-) -> Result<Result<Pipeline, String>, Failure> {
     let (source, pipeline) = load_pipeline(boss, name, None).await?;
     let shown = Shown {
         stamp,
@@ -102,7 +95,7 @@ pub(super) async fn events(
     let mut parsed = vec![];
     for name in &pipelines {
         // One the boss cannot read shows why in place of its grid, as a broken pipedef does.
-        let pipeline = shown_pipeline(&boss, name)
+        let pipeline = shown_pipeline(&boss, name, false)
             .await
             .unwrap_or_else(|(_, why)| Err(why));
         // Showing it enrolls the workers it names.
@@ -174,8 +167,7 @@ pub(super) async fn start_run(
 
 /// Where people see pipeline `name`, as the one who called us reached us.
 pub(super) fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<String> {
-    let origin = boss.origin(headers).ok()?;
-    Some(format!("{origin}/pipeline/{name}"))
+    (boss.origin(headers).ok()).map(|origin| format!("{origin}/pipeline/{name}"))
 }
 
 /// Starts a run of pipeline `name`, parsed from `source`, at `commit`, carrying over the `carried`
@@ -262,10 +254,8 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
     let Some(run) = read() else { return };
     let loaded = match load_pipeline(&boss, &run.pipeline, run.commit.as_ref()).await {
         Ok((source, Ok(pipeline))) if lines_up(&run, &pipeline) => {
-            match resume_from(&run, &pipeline) {
-                Some(from) => Ok((source, pipeline, from)),
-                None => Err("a task failed".into()),
-            }
+            let from = resume_from(&run, &pipeline).ok_or("a task failed".into());
+            from.map(|from| (source, pipeline, from))
         }
         Ok((_, Ok(_))) => Err("its pipedef no longer has the stages and tasks it had".into()),
         Ok((_, Err(e))) | Err((_, e)) => Err(e),
@@ -702,10 +692,8 @@ impl Running {
     /// run it is skipped instead, like the rest: a worker that is restarting cannot stop anything,
     /// and takes its sandboxes with it.
     async fn stop_sandbox(&self, worker: &str, target: &client::Target, last: Uuid) -> bool {
-        match client::stop_sandbox(&self.boss.http, worker, target).await {
-            Ok(()) => true,
-            Err(e) => self.refuse(last, e),
-        }
+        let stopped = client::stop_sandbox(&self.boss.http, worker, target).await;
+        stopped.map_or_else(|e| self.refuse(last, e), |()| true)
     }
 
     /// Runs task `id`'s body on `worker` in `target`, and records how it went.

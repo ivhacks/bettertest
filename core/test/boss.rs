@@ -1761,10 +1761,14 @@ async fn an_edited_pipedef_shows_up_on_its_page() {
     let boss = boss(BTreeMap::new());
     lock(&boss.pipedefs).insert("edited".into(), Pipedef::File(file.clone()));
     let tasks = |pipeline: Pipeline| pipeline.stages.iter().map(|s| s.tasks.len()).sum::<usize>();
-    let shown = runs::shown_pipeline(&boss, "edited").await.expect("shown");
+    let shown = runs::shown_pipeline(&boss, "edited", false)
+        .await
+        .expect("shown");
     assert_eq!(tasks(shown.expect("parses")), 1);
     std::fs::write(&file, big_pipedef(2, 3)).expect("edit pipedef");
-    let shown = runs::shown_pipeline(&boss, "edited").await.expect("shown");
+    let shown = runs::shown_pipeline(&boss, "edited", false)
+        .await
+        .expect("shown");
     assert_eq!(tasks(shown.expect("parses")), 6);
     std::fs::remove_file(&file).expect("remove pipedef");
 }
