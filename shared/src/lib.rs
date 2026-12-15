@@ -663,15 +663,16 @@ impl Run {
 }
 
 impl Pipeline {
-    /// Worker urls the pipedef names. The boss enrolls each one when the pipeline is loaded.
+    /// Worker urls the pipedef names. The boss enrolls each one when the pipeline is loaded. A
+    /// stage's sandbox needs no look: parse gives each of its tasks the stage's worker.
     pub fn workers(&self) -> Vec<&str> {
-        let stages = self.stages.iter();
-        let sandboxes = stages.clone().filter_map(|stage| stage.sandbox.as_ref());
-        let sandboxes = sandboxes.chain(self.sandboxes.values());
-        let tasks = stages.flat_map(|stage| &stage.tasks);
-        (sandboxes.filter_map(|sandbox| sandbox.worker.as_deref()))
-            .chain(tasks.filter_map(|task| task.worker.as_deref()))
-            .collect()
+        let tasks = self.stages.iter().flat_map(|stage| &stage.tasks);
+        (self
+            .sandboxes
+            .values()
+            .filter_map(|sandbox| sandbox.worker.as_deref()))
+        .chain(tasks.filter_map(|task| task.worker.as_deref()))
+        .collect()
     }
 }
 
