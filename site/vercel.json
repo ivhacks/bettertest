@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/install.sh", "destination": "https://real-live.bettertest.dev/install.sh" },
+    { "source": "/dl/:name", "destination": "https://real-live.bettertest.dev/dl/:name" }
+  ]
+}

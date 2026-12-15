@@ -8,8 +8,8 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 HTML = Path(__file__).resolve().parent / "index.html"
-X86 = 'curl -fsSL "https://real-live.bettertest.dev/install.sh?arch=x86_64" | sh'
-ARM = 'curl -fsSL "https://real-live.bettertest.dev/install.sh?arch=aarch64" | sh'
+X86 = 'curl -fsSL "https://bettertest.dev/install.sh?arch=x86_64" | sh'
+ARM = 'curl -fsSL "https://bettertest.dev/install.sh?arch=aarch64" | sh'
 
 
 def problems(page):

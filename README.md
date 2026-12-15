@@ -20,7 +20,7 @@ instantly. No YAML.
 On Linux, with python3 and curl (docker only when a task asks for a container):
 
 ```sh
-curl -fsSL "https://real-live.bettertest.dev/install.sh?arch=x86_64" | sh
+curl -fsSL "https://bettertest.dev/install.sh?arch=x86_64" | sh
 ```
 
 That downloads the binary, installs it to `~/.local/bin`, and runs boss and worker together on an
