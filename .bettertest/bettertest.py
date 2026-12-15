@@ -505,7 +505,9 @@ def page_timings(mode: str) -> None:
 
 
 # The views: each page timing as a bar, green within its limit and red over it. Each timing has a
-# limit of its own, so a line per bar read as noise (the 12/11 QA); hovering a bar names its limit.
+# limit of its own, so a line per bar read as noise (the 12/11 QA); hovering a bar names its time
+# and limit. The y axis reads the bars' heights: a label on each, shrunk to fit a phone's narrow
+# bars, came out 6px tall (the 12/13 QA).
 
 
 def timing_chart(shown) -> dict:
@@ -515,8 +517,6 @@ def timing_chart(shown) -> dict:
         "x": [what for what, _, _ in timings],
         "y": [ms for _, ms, _ in timings],
         "customdata": [limit for _, _, limit in timings],
-        "texttemplate": "%{y}",
-        "textposition": "outside",
         "marker": {
             "color": [
                 "#2ea44f" if int(ms) <= int(limit) else "#e5484d"

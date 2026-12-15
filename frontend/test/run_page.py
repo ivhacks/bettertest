@@ -20,8 +20,10 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   with the scrollbars a desktop browser draws (Playwright hides them by default) and on a phone;
 - the grid's scrollbar keeps a lane of its own: the cells are as wide whether or not the grid
   scrolls, never under it, and the last row shows whole once scrolled to the end;
-- each bar of bettertest's own timing charts, drawn by its pipedef's code, says its time once, and
-  hovering it names its time and limit;
+- hovering a bar of bettertest's own timing charts, drawn by its pipedef's code, names its time and
+  limit, each once;
+- no chart text is smaller than its axis labels, at 320, 390 and 1280px (the 12/13 QA found bar
+  labels shrunk to 6px on a phone);
 - a link to a run the page no longer holds says so, naming the run;
 - a chart labels every bar at every width, and no label runs into another (the 12/11 QA could not
   read the names of half the bars on a phone);
@@ -822,21 +824,52 @@ def charts_name_every_bar(browser, base):
 
 
 def charts_say_each_time_once(browser, base):
-    """Each bar of the pipedef's own timing charts reads "100 ms", and hovering it names its time
-    and its limit, each once: the review of #89 found "100 ms ms", the y axis's suffix and the
-    hover text's both."""
+    """Hovering a bar of the pipedef's own timing charts names its time and its limit, each once:
+    the review of #89 found "100 ms ms", the y axis's suffix and the hover text's both."""
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     settle(page, f"{base}/pipeline/selftest?run={RUN}", ".view .xtick")
     bar = page.locator(".view .barlayer .point path").first
-    label = page.locator(".view .bartext").first.text_content()
     box = bar.bounding_box()
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
     hover = page.locator(".view .hoverlayer .hovertext")
     hover.wait_for()
     text = hover.text_content()
     page.close()
-    assert label == "100 ms", f"the bar reads {label!r}"
     assert text == f"cold first paint pipeline: 100 ms, limit {LIMIT} ms", f"its hover reads {text!r}"
+
+
+# Each chart's text drawn on screen: what it says and its font size as drawn (plotly shrinks text
+# with a scale, not the font size; upright or flat alike), its x axis's labels apart.
+CHART_TEXT = """() => [...document.querySelectorAll('.view')].map(view => {
+    const drawn = [...view.querySelectorAll('svg text')].filter(t => t.textContent && t.checkVisibility())
+        .map(t => {
+            const m = t.getScreenCTM();
+            const size = parseFloat(getComputedStyle(t).fontSize) * Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
+            return {text: t.textContent, size, tick: !!t.closest('.xtick')};
+        });
+    return {name: view.querySelector('figcaption').textContent, drawn};
+})"""
+
+
+def chart_text_reads_on_a_phone(browser, base):
+    """Plotly shrinks text to fit where it goes: the 12/13 QA found a phone's bar labels drawn at 6px,
+    under axis labels of 14. No chart's text is drawn smaller than its x axis's labels."""
+    failures = []
+    for width in PHONES + [1280]:
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        settle(page, f"{base}/pipeline/selftest?run={RUN}", ".view .xtick")
+        for chart in page.evaluate(CHART_TEXT):
+            ticks = [t["size"] for t in chart["drawn"] if t["tick"]]
+            if not ticks:
+                failures.append(f"{width}px {chart['name']}: no x axis labels")
+                continue
+            for small in [t for t in chart["drawn"] if t["size"] < min(ticks) - 0.5]:
+                failures.append(
+                    f"{width}px {chart['name']}: {small['text']!r} is drawn at {small['size']:.1f}px,"
+                    f" its axis labels at {min(ticks):.1f}px"
+                )
+        page.close()
+    assert not failures, "\n".join(failures)
 
 
 def unknown_runs_say_why(browser, base):
@@ -1595,6 +1628,7 @@ def main():
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
                 (charts_name_every_bar, browser),
                 (charts_say_each_time_once, browser),
+                (chart_text_reads_on_a_phone, browser),
                 (unknown_runs_say_why, browser),
                 (task_rows_lay_out_alike, browser),
                 (views_leave_no_gap, browser),
