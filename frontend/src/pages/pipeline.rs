@@ -94,7 +94,9 @@ impl Component for PipelinePage {
         if ctx.props().run != old.run {
             self.run = ctx.props().run.clone();
             self.views.clear();
-            draw_views(ctx, self.run.as_deref());
+            if let Some(run) = &self.run {
+                draw_views(ctx, run);
+            }
             return true;
         }
         // Drawn and measured while hidden, the page shows as it is.
@@ -126,7 +128,7 @@ impl Component for PipelinePage {
                         (&event, &self.run)
                     && run.to_string() == *id
                 {
-                    draw_views(ctx, Some(id));
+                    draw_views(ctx, id);
                 }
                 self.stale |= shown;
                 // The first change shows at once (a new run, a click of Cancel Run); the rest wait.
@@ -220,9 +222,7 @@ impl Component for PipelinePage {
                     };
                     view::results(run, &self.cancel, view::views(&self.views, figure))
                 }
-                None => view::notice(&Some(format!(
-                    "run {id} is not one of the {RECENT_RUNS} newest"
-                ))),
+                None => view::notice(&format!("run {id} is not one of the {RECENT_RUNS} newest")),
             }
         });
         let body = match shown {
@@ -244,12 +244,12 @@ impl Component for PipelinePage {
                         &self.grid,
                     )
                 }
-                Err(e) => view::notice(&Some(format!("the pipedef does not parse:\n{e}"))),
+                Err(e) => view::notice(&format!("the pipedef does not parse:\n{e}")),
             },
         };
         html! {
             <>
-                { top(crumbs, actions, &self.notice) }
+                { top(crumbs, actions, self.notice.as_deref()) }
                 <main>{ body }{ results.unwrap_or_default() }</main>
                 { for tabs }
             </>
@@ -285,7 +285,9 @@ impl PipelinePage {
         self.run = ctx.props().run.clone();
         self.notice = None;
         self.views.clear();
-        draw_views(ctx, self.run.as_deref());
+        if let Some(run) = &self.run {
+            draw_views(ctx, run);
+        }
     }
 }
 
@@ -350,8 +352,8 @@ fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
         .then(|| follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice))
 }
 
-fn draw_views(ctx: &Context<PipelinePage>, run: Option<&str>) {
-    let Some(run) = run else { return };
+/// Asks the boss to draw the views of run `run`, for its results.
+fn draw_views(ctx: &Context<PipelinePage>, run: &str) {
     let request = Request::get(&format!("/api/run/{run}/views")).build();
     let run = run.to_string();
     let drawn = move |views| PipelineMsg::Views(run, views);

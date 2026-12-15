@@ -21,6 +21,20 @@ pub struct Db {
     conn: Connection,
 }
 
+/// When retention deleted a task's log and its artifacts: None for what it has not.
+#[derive(Debug, Default, PartialEq)]
+pub struct Deleted {
+    pub log: Option<u64>,
+    pub artifacts: Option<u64>,
+}
+
+/// A passkey as the db keeps it: its credential's row, whose it is, and webauthn-rs's record of it.
+pub struct StoredPasskey {
+    pub row: i64,
+    pub user: i64,
+    pub record: String,
+}
+
 pub fn open() -> Result<Db, Box<dyn Error>> {
     let path = workdir::dir("")?.join("bettertest.db");
     // sqlite gives the -wal and -shm files the same permissions as the db file, so making this
@@ -263,24 +277,27 @@ impl Db {
         tx.commit()
     }
 
-    pub fn start_task(&self, task: Uuid, worker: &str, at: u64) -> rusqlite::Result<usize> {
+    pub fn start_task(&self, task: Uuid, worker: &str, at: u64) -> rusqlite::Result<()> {
         let sql =
             "UPDATE task_runs SET state = 'running', worker = ?1, started_at = ?2 WHERE id = ?3";
         self.conn
-            .execute(sql, (worker, to_sql(at), task.to_string()))
+            .execute(sql, (worker, to_sql(at), task.to_string()))?;
+        Ok(())
     }
 
-    pub fn set_tests(&self, task: Uuid, tests: Tests) -> rusqlite::Result<usize> {
+    pub fn set_tests(&self, task: Uuid, tests: Tests) -> rusqlite::Result<()> {
         let sql = "UPDATE task_runs SET tests = ?1, tests_failed = ?2 WHERE id = ?3";
         self.conn.execute(
             sql,
             (to_sql(tests.total), to_sql(tests.failed), task.to_string()),
-        )
+        )?;
+        Ok(())
     }
 
-    pub fn set_run_state(&self, run: Uuid, state: RunState) -> rusqlite::Result<usize> {
+    pub fn set_run_state(&self, run: Uuid, state: RunState) -> rusqlite::Result<()> {
         let sql = "UPDATE pl_runs SET state = ?1 WHERE id = ?2";
-        self.conn.execute(sql, (state.as_str(), run.to_string()))
+        self.conn.execute(sql, (state.as_str(), run.to_string()))?;
+        Ok(())
     }
 
     /// In one transaction: committing each line on its own takes most of the time.
@@ -339,12 +356,13 @@ impl Db {
         self.all(sql, (pipeline, prefix), |row| text(row, 0, uuid))
     }
 
-    pub fn add_artifact(&self, task: Uuid, artifact: &Artifact) -> rusqlite::Result<usize> {
+    pub fn add_artifact(&self, task: Uuid, artifact: &Artifact) -> rusqlite::Result<()> {
         let sql = "INSERT INTO task_artifacts (task_run_id, name, size) VALUES (?1, ?2, ?3)";
         self.conn.execute(
             sql,
             (task.to_string(), &artifact.name, to_sql(artifact.size)),
-        )
+        )?;
+        Ok(())
     }
 
     /// The artifacts a task published, in the order the boss received them.
@@ -364,10 +382,10 @@ impl Db {
     }
 
     /// The newest `limit` runs of `pipeline`, newest first.
-    pub fn runs(&self, pipeline: &str, limit: i64) -> rusqlite::Result<Vec<Run>> {
+    pub fn runs(&self, pipeline: &str, limit: usize) -> rusqlite::Result<Vec<Run>> {
         self.runs_where(
             "SELECT rowid FROM pl_runs WHERE pipeline = ?1 ORDER BY rowid DESC LIMIT ?2",
-            (pipeline, limit),
+            (pipeline, to_sql(limit as u64)),
         )
     }
 
@@ -478,7 +496,7 @@ impl Db {
 
     /// Deletes the logs of up to 100 tasks that ended before `cutoff` and marks them deleted at
     /// `now`. Returns how many tasks it dealt with.
-    pub fn expire_logs(&mut self, cutoff: u64, now: u64) -> rusqlite::Result<usize> {
+    pub fn expire_logs(&self, cutoff: u64, now: u64) -> rusqlite::Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         let sql =
             "SELECT id FROM task_runs WHERE log_deleted_at IS NULL AND ended_at < ?1 LIMIT 100";
@@ -514,10 +532,13 @@ impl Db {
     }
 
     /// When retention deleted the log and the artifacts of a task, if it did.
-    pub fn deleted(&self, task: Uuid) -> rusqlite::Result<(Option<u64>, Option<u64>)> {
+    pub fn deleted(&self, task: Uuid) -> rusqlite::Result<Deleted> {
         let sql = "SELECT log_deleted_at, artifacts_deleted_at FROM task_runs WHERE id = ?1";
         let found = self.one(sql, [task.to_string()], |row| {
-            Ok((time(row, 0)?, time(row, 1)?))
+            Ok(Deleted {
+                log: time(row, 0)?,
+                artifacts: time(row, 1)?,
+            })
         })?;
         Ok(found.unwrap_or_default())
     }
@@ -562,24 +583,30 @@ impl Db {
         &self,
         user: i64,
         kind: &str,
-        data: serde_json::Value,
-    ) -> rusqlite::Result<usize> {
+        data: &serde_json::Value,
+    ) -> rusqlite::Result<()> {
         let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, ?2, ?3)";
-        self.conn.execute(sql, (user, kind, data.to_string()))
+        self.conn.execute(sql, (user, kind, data.to_string()))?;
+        Ok(())
     }
 
     /// Revokes a client certificate or a passkey: from now on it logs nobody in.
-    pub fn revoke_credential(&self, credential: i64) -> rusqlite::Result<usize> {
+    pub fn revoke_credential(&self, credential: i64) -> rusqlite::Result<()> {
         let sql = "DELETE FROM credentials WHERE id = ?1 AND kind IN ('certificate', 'passkey')";
-        self.conn.execute(sql, [credential])
+        self.conn.execute(sql, [credential])?;
+        Ok(())
     }
 
-    /// The passkey with this credential id: its row, whose it is, and webauthn-rs's record of it.
-    pub fn passkey(&self, credential: &str) -> rusqlite::Result<Option<(i64, i64, String)>> {
+    /// The passkey with this credential id.
+    pub fn passkey(&self, credential: &str) -> rusqlite::Result<Option<StoredPasskey>> {
         let sql = "SELECT id, user_id, json_extract(data, '$.passkey') FROM credentials
              WHERE kind = 'passkey' AND json_extract(data, '$.credential') = ?1";
         self.one(sql, [credential], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok(StoredPasskey {
+                row: row.get(0)?,
+                user: row.get(1)?,
+                record: row.get(2)?,
+            })
         })
     }
 
@@ -591,10 +618,11 @@ impl Db {
     }
 
     /// Replaces webauthn-rs's record of a passkey, whose signature counter moved on at a login.
-    pub fn set_passkey(&self, credential: i64, passkey: &str) -> rusqlite::Result<usize> {
+    pub fn set_passkey(&self, credential: i64, passkey: &str) -> rusqlite::Result<()> {
         let sql =
             "UPDATE credentials SET data = json_set(data, '$.passkey', json(?2)) WHERE id = ?1";
-        self.conn.execute(sql, (credential, passkey))
+        self.conn.execute(sql, (credential, passkey))?;
+        Ok(())
     }
 
     /// What a logged-out request may do.
@@ -621,15 +649,17 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn set_role(&self, user: i64, role: Role) -> rusqlite::Result<usize> {
+    pub fn set_role(&self, user: i64, role: Role) -> rusqlite::Result<()> {
         let sql = "UPDATE users SET role = ?1 WHERE id = ?2";
-        self.conn.execute(sql, (role.as_str(), user))
+        self.conn.execute(sql, (role.as_str(), user))?;
+        Ok(())
     }
 
     /// Removes a user, with their credentials and sessions. The logged-out user stays.
-    pub fn remove_user(&self, user: i64) -> rusqlite::Result<usize> {
+    pub fn remove_user(&self, user: i64) -> rusqlite::Result<()> {
         self.conn
-            .execute("DELETE FROM users WHERE id = ?1 AND id != 0", [user])
+            .execute("DELETE FROM users WHERE id = ?1 AND id != 0", [user])?;
+        Ok(())
     }
 
     /// Replaces a user's password (its Argon2id hash).
@@ -652,9 +682,10 @@ impl Db {
         self.one(sql, [name], |row| Ok((row.get(0)?, row.get(1)?)))
     }
 
-    pub fn add_api_token(&self, token_hash: &str, user: i64) -> rusqlite::Result<usize> {
+    pub fn add_api_token(&self, token_hash: &str, user: i64) -> rusqlite::Result<()> {
         let sql = "INSERT INTO api_tokens (token_hash, user_id) VALUES (?1, ?2)";
-        self.conn.execute(sql, (token_hash, user))
+        self.conn.execute(sql, (token_hash, user))?;
+        Ok(())
     }
 
     /// The id, name and role of the user an API token is for.
@@ -664,19 +695,17 @@ impl Db {
         self.one(sql, [token_hash], user)
     }
 
-    pub fn revoke_api_tokens(&self, user: i64) -> rusqlite::Result<usize> {
+    pub fn revoke_api_tokens(&self, user: i64) -> rusqlite::Result<()> {
         self.conn
-            .execute("DELETE FROM api_tokens WHERE user_id = ?1", [user])
+            .execute("DELETE FROM api_tokens WHERE user_id = ?1", [user])?;
+        Ok(())
     }
 
-    pub fn add_session(
-        &self,
-        token_hash: &str,
-        user: i64,
-        expires: u64,
-    ) -> rusqlite::Result<usize> {
+    pub fn add_session(&self, token_hash: &str, user: i64, expires: u64) -> rusqlite::Result<()> {
         let sql = "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?1, ?2, ?3)";
-        self.conn.execute(sql, (token_hash, user, to_sql(expires)))
+        self.conn
+            .execute(sql, (token_hash, user, to_sql(expires)))?;
+        Ok(())
     }
 
     /// The user of an unexpired session, as (name, role, expires).
@@ -694,15 +723,17 @@ impl Db {
         })
     }
 
-    pub fn extend_session(&self, token_hash: &str, expires: u64) -> rusqlite::Result<usize> {
+    pub fn extend_session(&self, token_hash: &str, expires: u64) -> rusqlite::Result<()> {
         let sql = "UPDATE sessions SET expires_at = ?1 WHERE token_hash = ?2";
-        self.conn.execute(sql, (to_sql(expires), token_hash))
+        self.conn.execute(sql, (to_sql(expires), token_hash))?;
+        Ok(())
     }
 
     /// Ends one session, and every one that has expired by `now`.
-    pub fn end_session(&self, token_hash: &str, now: u64) -> rusqlite::Result<usize> {
+    pub fn end_session(&self, token_hash: &str, now: u64) -> rusqlite::Result<()> {
         let sql = "DELETE FROM sessions WHERE token_hash = ?1 OR expires_at <= ?2";
-        self.conn.execute(sql, (token_hash, to_sql(now)))
+        self.conn.execute(sql, (token_hash, to_sql(now)))?;
+        Ok(())
     }
 
     pub fn workers(&self) -> rusqlite::Result<Vec<String>> {
@@ -712,9 +743,10 @@ impl Db {
     }
 
     /// Adds a worker the boss keeps a connection to. Adding one twice is fine.
-    pub fn add_worker(&self, url: &str) -> rusqlite::Result<usize> {
+    pub fn add_worker(&self, url: &str) -> rusqlite::Result<()> {
         self.conn
-            .execute("INSERT OR IGNORE INTO workers (url) VALUES (?1)", [url])
+            .execute("INSERT OR IGNORE INTO workers (url) VALUES (?1)", [url])?;
+        Ok(())
     }
 
     pub fn forget_worker(&self, url: &str) -> rusqlite::Result<()> {
@@ -725,10 +757,11 @@ impl Db {
         Ok(())
     }
 
-    pub fn heartbeat(&self, who: &str, at: u64) -> rusqlite::Result<usize> {
+    pub fn heartbeat(&self, who: &str, at: u64) -> rusqlite::Result<()> {
         let sql = "INSERT INTO heartbeats (who, at) VALUES (?1, ?2)
              ON CONFLICT (who) DO UPDATE SET at = excluded.at";
-        self.conn.execute(sql, (who, to_sql(at)))
+        self.conn.execute(sql, (who, to_sql(at)))?;
+        Ok(())
     }
 
     pub fn last_heartbeat(&self, who: &str) -> rusqlite::Result<Option<u64>> {

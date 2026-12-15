@@ -9,7 +9,7 @@ use webauthn_rs::prelude::{
 impl Boss {
     /// Keeps a passkey ceremony's state for five minutes, under a new id the browser sends back.
     pub(super) fn begin_ceremony(&self, ceremony: Ceremony) -> Result<String, Failure> {
-        let (id, _) = auth::new_token().map_err(internal)?;
+        let id = auth::new_token().map_err(internal)?.token;
         let now = now();
         let mut ceremonies = lock(&self.ceremonies);
         ceremonies.retain(|_, p| p.expires > now);
@@ -173,7 +173,7 @@ pub(super) async fn login(
 
 /// Logs the browser in as `user`: a new session, in an HttpOnly cookie.
 fn start_session(boss: &Boss, user: i64) -> Result<Response, Failure> {
-    let (token, hash) = auth::new_token().map_err(internal)?;
+    let auth::Token { token, hash } = auth::new_token().map_err(internal)?;
     boss.db()
         .add_session(&hash, user, now() + auth::SESSION_MS)
         .map_err(internal)?;
@@ -244,13 +244,13 @@ async fn hash_password(password: String) -> Result<String, Failure> {
 
 /// `name` and a number past every one in `labels`, so no two of a user's certificates or
 /// passkeys share a name, revoked or not.
-fn next_label<'a>(name: &str, labels: impl Iterator<Item = &'a String>) -> String {
+fn next_label<'a>(name: &str, labels: impl Iterator<Item = &'a str>) -> String {
     let numbers = labels.filter_map(|label| label.rsplit(' ').next()?.parse::<u32>().ok());
     format!("{name} {}", numbers.max().unwrap_or(0) + 1)
 }
 
 /// The answer to a request whose write to the db went through.
-fn no_content<T>(written: rusqlite::Result<T>) -> Result<StatusCode, Failure> {
+fn no_content(written: rusqlite::Result<()>) -> Result<StatusCode, Failure> {
     written.map(|_| StatusCode::NO_CONTENT).map_err(internal)
 }
 
@@ -329,7 +329,7 @@ pub(super) async fn new_token(
     if user.id == 0 {
         return Err(bad_request("logged out needs no token"));
     }
-    let (token, hash) = auth::new_token().map_err(internal)?;
+    let auth::Token { token, hash } = auth::new_token().map_err(internal)?;
     boss.db().add_api_token(&hash, user.id).map_err(internal)?;
     Ok(Json(NewToken { token }))
 }
@@ -352,13 +352,13 @@ pub(super) async fn new_certificate(
         return Err(conflict(why));
     }
     let owner = owner(&boss.db(), user.id, Few::Certificates)?;
-    let label = next_label(&owner.name, owner.certs.iter().map(|c| &c.label));
+    let label = next_label(&owner.name, owner.certs.iter().map(|c| c.label.as_str()));
     let (name, made_label) = (owner.name, label.clone());
     let made = tokio::task::spawn_blocking(move || tls::client_certificate(&name, &made_label));
     let made = made.await.map_err(internal)?.map_err(internal)?;
     let data = serde_json::json!({ "label": label, "fingerprint": made.fingerprint, "expires": made.expires });
     boss.db()
-        .add_credential(user.id, "certificate", data)
+        .add_credential(user.id, "certificate", &data)
         .map_err(internal)?;
     Ok(Json(NewCertificate {
         label,
@@ -486,9 +486,10 @@ pub(super) async fn new_passkey(
     if db.passkey(&credential).map_err(internal)?.is_some() {
         return Err(conflict("that passkey is added already"));
     }
-    let label = next_label(&owner.name, owner.keys.iter().map(|k| &k.label));
+    let label = next_label(&owner.name, owner.keys.iter().map(|k| k.label.as_str()));
     let data = serde_json::json!({ "label": label, "credential": credential, "passkey": record });
-    db.add_credential(user, "passkey", data).map_err(internal)?;
+    db.add_credential(user, "passkey", &data)
+        .map_err(internal)?;
     Ok(Json(serde_json::json!({ "label": label })))
 }
 
@@ -524,17 +525,19 @@ pub(super) async fn passkey_login(
         .identify_discoverable_authentication(&finish.credential)
         .map_err(|e| unauthorized(format!("the passkey says nothing of whose it is: {e}")))?;
     let found = boss.db().passkey(&auth::hex(id)).map_err(internal)?;
-    let found = found.filter(|(_, user, _)| passkey::user(handle) == *user);
-    let Some((row, user, record)) = found else {
+    let found = found.filter(|stored| passkey::user(handle) == stored.user);
+    let Some(stored) = found else {
         return Err(unauthorized("that passkey is not, or no longer, anyone's"));
     };
-    let mut key: Passkey = serde_json::from_str(&record).map_err(internal)?;
+    let mut key: Passkey = serde_json::from_str(&stored.record).map_err(internal)?;
     let result = webauthn
         .finish_discoverable_authentication_v2(&finish.credential, state, &key)
         .map_err(|e| unauthorized(format!("the passkey does not check out: {e}")))?;
     if key.update_credential(&result) == Some(true) {
         let record = serde_json::to_string(&key).map_err(internal)?;
-        boss.db().set_passkey(row, &record).map_err(internal)?;
+        boss.db()
+            .set_passkey(stored.row, &record)
+            .map_err(internal)?;
     }
-    start_session(&boss, user)
+    start_session(&boss, stored.user)
 }

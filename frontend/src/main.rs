@@ -92,7 +92,7 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let segments: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
     Some(match segments.as_slice() {
-        [""] => view::notice(&Some("no pipelines".into())),
+        [""] => view::notice("no pipelines"),
         ["pipeline", name] => {
             // `?run=<id>`: the results to show instead of the grid.
             let run = url.split_once("?run=").map(|(_, run)| run.to_string());
@@ -176,6 +176,15 @@ struct App {
     _listeners: Vec<EventListener>,
 }
 
+/// How showing a page goes into the browser's history.
+#[derive(Clone, Copy)]
+enum Entry {
+    // A new entry, which going back leaves.
+    Push,
+    // In place of the one there: the page the address bar names already, or one redirected from.
+    Replace,
+}
+
 enum AppMsg {
     Go(String),
     Pop,
@@ -223,16 +232,16 @@ impl Component for App {
             _listeners: listeners,
         };
         // Without fetching the shell a second time: it is already running.
-        app.go(here(), true);
+        app.go(here(), Entry::Replace);
         app
     }
 
     fn update(&mut self, _ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            AppMsg::Go(url) => self.go(url, false),
+            AppMsg::Go(url) => self.go(url, Entry::Push),
             AppMsg::Pop => {
                 self.url = here();
-                self.go(self.url.clone(), true);
+                self.go(self.url.clone(), Entry::Replace);
             }
             AppMsg::Warm => self.keep_all(),
         }
@@ -247,8 +256,7 @@ impl Component for App {
         let pages: Html = (self.pages.iter())
             .map(|url| {
                 let shown = *url == self.url && live;
-                let page = page(url, shown, live)
-                    .unwrap_or_else(|| view::notice(&Some("Not found".into())));
+                let page = page(url, shown, live).unwrap_or_else(|| view::notice("Not found"));
                 html! { <div class="page" key={kind(url)} hidden={!shown}>{ page }</div> }
             })
             .collect();
@@ -275,15 +283,15 @@ impl App {
 
     /// Shows `url`, or the login page to a browser that has to log in first. `/` is the grid of
     /// the pipeline shown last, or of the first.
-    fn go(&mut self, url: String, replace: bool) {
+    fn go(&mut self, url: String, entry: Entry) {
         // In the place of the page redirected from: going back would only redirect again.
-        let (mut url, replace) = redirect(&url).map_or((url, replace), |to| (to, true));
+        let (mut url, entry) = redirect(&url).map_or((url, entry), |to| (to, Entry::Replace));
         if let (Some(first), "") = (first(), kind(&url)) {
             let grid = self.pages.iter().find(|page| kind(page) == "pipeline");
             let grid = grid.and_then(|page| page.split('?').next());
             url = grid.map_or(format!("/pipeline/{first}"), String::from);
         }
-        self.show(url, replace);
+        self.show(url, entry);
         // After the page shown; a task page's once painted (see follow). Logging in loads anew.
         if kept(&self.url) {
             self.keep_all();
@@ -292,7 +300,7 @@ impl App {
 
     /// Puts the page at `url` on screen, in the place of the page of its kind; pages that are not
     /// kept go once left.
-    fn show(&mut self, url: String, replace: bool) {
+    fn show(&mut self, url: String, entry: Entry) {
         let to = kind(&url);
         // The released mark comes off every button. The page left keeps its buttons, hidden, and
         // showing it again would play the fade of the one pressed to leave it. The list is live:
@@ -305,9 +313,11 @@ impl App {
         }
         if url != self.url {
             if let Ok(history) = window().history() {
-                let _ = match replace {
-                    true => history.replace_state_with_url(&JsValue::NULL, "", Some(&url)),
-                    false => history.push_state_with_url(&JsValue::NULL, "", Some(&url)),
+                let _ = match entry {
+                    Entry::Replace => {
+                        history.replace_state_with_url(&JsValue::NULL, "", Some(&url))
+                    }
+                    Entry::Push => history.push_state_with_url(&JsValue::NULL, "", Some(&url)),
                 };
             }
             self.url = url.clone();
@@ -331,9 +341,9 @@ fn cancel_run(notice: Callback<String>) -> Callback<String> {
 
 /// The top of every page: its header, ending in who is logged in or a way to log in, then what went
 /// wrong.
-fn top(crumbs: Html, actions: Html, notice: &Option<String>) -> Html {
+fn top(crumbs: Html, actions: Html, notice: Option<&str>) -> Html {
     let account = me().map(|me| view::account(&me)).unwrap_or_default();
-    html! { <>{ view::header(crumbs, actions, account) }{ view::notice(notice) }</> }
+    html! { <>{ view::header(crumbs, actions, account) }{ for notice.map(view::notice) }</> }
 }
 
 /// A form's submit, which stays on the page and sends `msg` instead.
@@ -358,7 +368,7 @@ fn menu() -> Html {
     // A passkey for the user logged in, made by this browser's authenticator.
     let passkey = Callback::from(|_: MouseEvent| {
         spawn_local(async {
-            let said = match passkey::ceremony(true, serde_json::json!({ "id": null })).await {
+            let said = match passkey::add(None).await {
                 Ok(reply) => {
                     let reply: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
                     let label = reply["label"].as_str().unwrap_or_default();
@@ -516,10 +526,26 @@ fn monotonic() -> f64 {
     window().performance().map_or(0.0, |p| p.now())
 }
 
-/// The boss's clock now, from what it was at `then` on the browser's. Whole milliseconds are
-/// plenty, and a clock that ran backwards counts as standing still.
-fn boss_now((boss, then): (u64, f64)) -> u64 {
-    boss + (monotonic() - then).max(0.0) as u64
+/// The boss's clock as it read at a moment on the browser's monotonic clock, `then`: a page's
+/// times count up from there, whatever the browser's wall clock says.
+#[derive(Default)]
+struct BossClock {
+    boss: u64,
+    then: f64,
+}
+
+impl BossClock {
+    /// The boss's clock, which reads `boss` now.
+    fn new(boss: u64) -> Self {
+        let then = monotonic();
+        Self { boss, then }
+    }
+
+    /// What the boss's clock reads now. Whole milliseconds are plenty, and a clock that ran
+    /// backwards counts as standing still.
+    fn now(&self) -> u64 {
+        self.boss + (monotonic() - self.then).max(0.0) as u64
+    }
 }
 
 #[cfg(test)]

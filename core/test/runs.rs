@@ -59,19 +59,12 @@ async fn run_to_end(url: &str, source: &str) -> (Shared, Run) {
     fs::write(&file, &source).unwrap();
     let boss = boss(workers(&[(url, &["x86"], 0, 4)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
-    let (source, pipeline) = runs::load_pipeline(&boss, "app", None).await.unwrap();
+    let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
     let mut events = boss.events.subscribe();
-    let pipeline = pipeline.unwrap();
-    let run = begin_run(
-        &boss,
-        "app",
-        source,
-        pipeline,
-        None,
-        BTreeMap::new(),
-        &HeaderMap::new(),
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
     finished(&mut events, run.id).await;
     fs::remove_file(&file).unwrap();
     let run = boss.db().run(run.id).unwrap().unwrap();
@@ -601,16 +594,7 @@ async fn a_run_restarts_once_over_carrying_over_what_passed() {
     let url = worker_hanging_once(1, calls.clone()).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
     let mut events = boss.events.subscribe();
-    let first = begin_run(
-        &boss,
-        "app",
-        source,
-        pipeline,
-        None,
-        BTreeMap::new(),
-        &HeaderMap::new(),
-    )
-    .unwrap();
+    let first = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
     let restart = |path: String| restart(State(boss.clone()), AxumPath(path), HeaderMap::new());
     let running = async {
         loop {
@@ -712,16 +696,7 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
     let mut events = boss.events.subscribe();
     let start = |source: &str| {
         let (source, pipeline) = (source.to_string(), pipeline.clone());
-        begin_run(
-            &boss,
-            "app",
-            source,
-            pipeline,
-            None,
-            BTreeMap::new(),
-            &HeaderMap::new(),
-        )
-        .unwrap()
+        begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap()
     };
     let run = start(&source);
     let once = run.stages[0].tasks[0].id;
@@ -795,19 +770,12 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
     fs::write(&file, SHARED_STAGE.replace("WORKER", &url)).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
-    let (source, pipeline) = runs::load_pipeline(&boss, "app", None).await.unwrap();
-    let pipeline = pipeline.unwrap();
+    let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        source,
-        pipeline,
-        None,
-        BTreeMap::new(),
-        &HeaderMap::new(),
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
     fs::remove_file(&file).unwrap();
     let push = run.stages[0].tasks[0].id;
     let asked = async {
@@ -977,18 +945,11 @@ class Test(Stage):
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
     let mut events = boss.events.subscribe();
-    let (source, pipeline) = runs::load_pipeline(&boss, "app", None).await.unwrap();
-    let pipeline = pipeline.unwrap();
-    let first = begin_run(
-        &boss,
-        "app",
-        source,
-        pipeline,
-        None,
-        BTreeMap::new(),
-        &HeaderMap::new(),
-    )
-    .unwrap();
+    let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let first = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
     assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
     let path = AxumPath(format!("{}/Test", first.id));
     let Json(again) = restart(State(boss.clone()), path, HeaderMap::new())
@@ -1025,20 +986,13 @@ async fn forgetting_the_worker_a_task_waits_for_fails_the_task() {
     let file = std::env::temp_dir().join(format!("app-{}.py", Uuid::new_v4()));
     std::fs::write(&file, source).unwrap();
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
-    let (source, pipeline) = runs::load_pipeline(&boss, "app", None).await.unwrap();
-    let pipeline = pipeline.unwrap();
+    let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
     std::fs::remove_file(&file).unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        source,
-        pipeline,
-        None,
-        BTreeMap::new(),
-        &HeaderMap::new(),
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
     let task = run.stages[0].tasks[0].id;
     until_logged(&mut events, task, "waiting: ").await;
 
@@ -1099,9 +1053,12 @@ class Test(Stage):
     fs::write(&file, &source).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 8)]));
     lock(&boss.pipedefs).insert("sqlite".into(), Pipedef::File(file.clone()));
-    let (_, pipeline) = runs::load_pipeline(&boss, "sqlite", None).await.unwrap();
+    let (_, pipeline) = runs::load_pipeline(&boss, "sqlite", None)
+        .await
+        .unwrap()
+        .unwrap();
     let run = (boss.db())
-        .insert_run("sqlite", &pipeline.unwrap(), None, &BTreeMap::new())
+        .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
         .unwrap();
     let id = |stage: usize, task: usize| run.stages[stage].tasks[task].id;
     let counts = |total, failed| Tests { total, failed };

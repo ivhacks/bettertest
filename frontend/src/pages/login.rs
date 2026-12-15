@@ -51,9 +51,7 @@ impl Component for LoginPage {
                 let body = serde_json::json!({ "name": value(&self.name), "password": value(&self.password) });
                 log_in(ctx.link(), send(Request::post("/api/login").json(&body)));
             }
-            LoginMsg::Passkey => {
-                log_in(ctx.link(), passkey::ceremony(false, serde_json::json!({})))
-            }
+            LoginMsg::Passkey => log_in(ctx.link(), passkey::log_in()),
         }
         false
     }
@@ -62,7 +60,7 @@ impl Component for LoginPage {
         let onsubmit = submit(ctx.link(), || LoginMsg::Submit);
         html! {
             <>
-                { top(html! {}, html! {}, &self.notice) }
+                { top(html! {}, html! {}, self.notice.as_deref()) }
                 <main>
                     <form class="login" {onsubmit}>
                         <input ref={self.name.clone()} type="text" placeholder="name" autocomplete="username" required=true />

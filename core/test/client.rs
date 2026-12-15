@@ -9,16 +9,19 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// An event named `event` carrying `data`.
+fn sse(event: &str, data: &str) -> SseEvent {
+    let (event, data) = (event.to_string(), data.to_string());
+    SseEvent { event, data }
+}
+
 #[test]
 fn events_split_across_chunks() {
     let mut decoder = SseDecoder::default();
     assert_eq!(decoder.feed(b"event: stdout\nda"), vec![]);
     assert_eq!(
         decoder.feed(b"ta: hello\n\nevent: exit\ndata: 0\n\n"),
-        vec![
-            ("stdout".to_string(), "hello".to_string()),
-            ("exit".to_string(), "0".to_string()),
-        ]
+        vec![sse("stdout", "hello"), sse("exit", "0"),]
     );
 }
 
@@ -32,9 +35,9 @@ fn events_with_comments_several_data_lines_and_no_name() {
     assert_eq!(
         decoder.feed(stream),
         vec![
-            ("message".to_string(), String::new()),
-            ("stdout".to_string(), "one\ntwo\n three".to_string()),
-            ("message".to_string(), "plain".to_string()),
+            sse("message", ""),
+            sse("stdout", "one\ntwo\n three"),
+            sse("message", "plain"),
         ]
     );
 }
@@ -227,7 +230,7 @@ fn multibyte_character_split_across_chunks() {
     assert_eq!(decoder.feed(&bytes[..middle_of_emoji]), vec![]);
     assert_eq!(
         decoder.feed(&bytes[middle_of_emoji..]),
-        vec![("stdout".to_string(), "🤘".to_string())]
+        vec![sse("stdout", "🤘")]
     );
 }
 

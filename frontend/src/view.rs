@@ -47,8 +47,9 @@ pub fn loading() -> Html {
     html! { <p class="empty">{ "Loading…" }</p> }
 }
 
-pub fn notice(text: &Option<String>) -> Html {
-    html! { if let Some(text) = text { <pre class="notice">{ text }</pre> } }
+/// What went wrong, or what a page has to say instead of its data.
+pub fn notice(text: &str) -> Html {
+    html! { <pre class="notice">{ text }</pre> }
 }
 
 /// One tab per pipeline along the bottom, like sheets in a spreadsheet.
@@ -429,7 +430,7 @@ pub fn views(views: &[View], figure: impl Fn(&serde_json::Value) -> Html) -> Htm
         return html! {};
     }
     let shown = |view: &View| match (&view.error, &view.figure, &view.page) {
-        (Some(_), ..) => notice(&view.error),
+        (Some(error), ..) => notice(error),
         (_, Some(drawn), _) => figure(drawn),
         (_, _, Some(page)) => {
             html! { <iframe src={page.clone()} sandbox="allow-scripts" title={view.name.clone()}></iframe> }
@@ -608,7 +609,7 @@ pub struct UserActions {
 
 pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
     // Each with its label, and when it expires if it does.
-    let credential = |id: i64, label: &String, title: Option<String>| {
+    let credential = |id: i64, label: &str, title: Option<String>| {
         html! {
             <span class="cert" {title}>
                 { label }
@@ -672,18 +673,18 @@ pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
 /// Whether the boss speaks HTTPS, which `--cert` and `--key` decide when it starts, so the page only
 /// says so. A certificate that expires within 30 days says that too: renewing it takes someone with
 /// the site's certificate authority, and a restart.
-pub fn https(https: &Option<Https>) -> Html {
+pub fn https(https: Option<&Https>) -> Html {
     html! {
         <section class="https">
             <h2>{ "HTTPS" }</h2>
             if let Some(https) = https {
                 <p>{ format!("On, with a certificate for {}, expiring {}.", https.names.join(", "), https.expires) }</p>
                 if https.days_left < 30 {
-                    { notice(&Some(format!(
+                    { notice(&format!(
                         "The certificate expires in {} day{}. Restart the boss with a new one before then.",
                         https.days_left,
                         if https.days_left == 1 { "" } else { "s" }
-                    ))) }
+                    )) }
                 }
             } else {
                 <p>{ "Off. Start the boss with --cert and --key to turn it on." }</p>

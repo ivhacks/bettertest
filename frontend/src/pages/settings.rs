@@ -68,8 +68,8 @@ impl Component for SettingsPage {
             .map(|settings| view::settings(settings, &self.artifacts, &self.logs, onsubmit));
         html! {
             <>
-                { top(html! {}, html! {}, &self.notice) }
-                <main>{ for form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(&boot().and_then(|boot| boot.https)) }</main>
+                { top(html! {}, html! {}, self.notice.as_deref()) }
+                <main>{ for form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(boot().and_then(|boot| boot.https).as_ref()) }</main>
             </>
         }
     }

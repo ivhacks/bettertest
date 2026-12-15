@@ -11,6 +11,11 @@ fn db() -> Db {
     prepare(Connection::open_in_memory().unwrap()).unwrap()
 }
 
+/// When retention deleted a task's log and its artifacts.
+fn deleted(log: Option<u64>, artifacts: Option<u64>) -> Deleted {
+    Deleted { log, artifacts }
+}
+
 fn task(name: &str) -> Task {
     Task {
         name: name.into(),
@@ -165,8 +170,8 @@ fn logs_go_once_their_days_are_up() {
     assert_eq!(db.expire_logs(now - keep, now).unwrap(), 1);
     assert!(db.log(old).unwrap().is_empty());
     assert_eq!(db.log(newer).unwrap().len(), 1);
-    assert_eq!(db.deleted(old).unwrap(), (Some(now), None));
-    assert_eq!(db.deleted(newer).unwrap(), (None, None));
+    assert_eq!(db.deleted(old).unwrap(), deleted(Some(now), None));
+    assert_eq!(db.deleted(newer).unwrap(), deleted(None, None));
 
     // Done once: the next sweep has nothing left to do for it.
     assert_eq!(db.expire_logs(now - keep, now).unwrap(), 0);
@@ -212,11 +217,11 @@ fn retention_takes_a_hundred_tasks_at_a_time() {
     let lost = |db: &Db| {
         let tasks = run.stages[0].tasks.iter();
         let both = |t: &&TaskRun| {
-            db.log(t.id).unwrap().is_empty() && db.deleted(t.id).unwrap().0 == Some(now)
+            db.log(t.id).unwrap().is_empty() && db.deleted(t.id).unwrap().log == Some(now)
         };
         let marked = tasks
             .clone()
-            .filter(|t| db.deleted(t.id).unwrap().0.is_some())
+            .filter(|t| db.deleted(t.id).unwrap().log.is_some())
             .count();
         (marked, tasks.filter(both).count())
     };
@@ -241,7 +246,7 @@ fn artifacts_go_once_their_days_are_up() {
     db.forget_artifacts(&expiring, now).unwrap();
     assert!(db.artifacts(old).unwrap().is_empty());
     assert_eq!(db.artifacts(newer).unwrap().len(), 1);
-    assert_eq!(db.deleted(old).unwrap(), (None, Some(now)));
+    assert_eq!(db.deleted(old).unwrap(), deleted(None, Some(now)));
     // Gone means gone for good: nothing is left to find.
     assert!(db.expiring_artifacts(now - keep).unwrap().is_empty());
     let latest = db.latest_run_with_artifact("app", "Test", "old", "app.deb");
@@ -328,12 +333,12 @@ fn each_user_comes_with_their_own_certificates_and_passkeys() {
     let ada = db.add_user("ada", Role::Admin).unwrap();
     let bob = db.add_user("bob", Role::Read).unwrap();
     let cert = |label, fingerprint, expires| serde_json::json!({ "label": label, "fingerprint": fingerprint, "expires": expires });
-    db.add_credential(ada, "certificate", cert("ada 1", "aa", "2028-01-01"))
+    db.add_credential(ada, "certificate", &cert("ada 1", "aa", "2028-01-01"))
         .unwrap();
-    db.add_credential(ada, "certificate", cert("ada 2", "ab", "2028-02-01"))
+    db.add_credential(ada, "certificate", &cert("ada 2", "ab", "2028-02-01"))
         .unwrap();
     let passkey = serde_json::json!({ "label": "bob 1", "credential": "cred", "passkey": {} });
-    db.add_credential(bob, "passkey", passkey).unwrap();
+    db.add_credential(bob, "passkey", &passkey).unwrap();
     let users = db.users().unwrap();
     let names: Vec<&str> = users.iter().map(|u| u.name.as_str()).collect();
     assert_eq!(names, ["logged out", "ada", "bob"]);
@@ -413,10 +418,10 @@ fn a_task_run_again_is_retention_s_to_deal_with_again() {
     let cutoff = now - 30 * DAY;
     assert_eq!(db.expire_logs(cutoff, now).unwrap(), 1);
     db.forget_artifacts(&[old], now).unwrap();
-    assert_eq!(db.deleted(old).unwrap(), (Some(now), Some(now)));
+    assert_eq!(db.deleted(old).unwrap(), deleted(Some(now), Some(now)));
 
     db.rewind_task(old).unwrap();
-    assert_eq!(db.deleted(old).unwrap(), (None, None));
+    assert_eq!(db.deleted(old).unwrap(), deleted(None, None));
     db.start_task(old, "http://worker:7358", now).unwrap();
     let line = LogLine {
         stream: LogStream::Stdout,
@@ -435,7 +440,7 @@ fn a_task_run_again_is_retention_s_to_deal_with_again() {
     let later = now + 31 * DAY;
     assert_eq!(db.expire_logs(later - 30 * DAY, later).unwrap(), 2);
     assert!(db.log(old).unwrap().is_empty());
-    assert_eq!(db.deleted(old).unwrap(), (Some(later), None));
+    assert_eq!(db.deleted(old).unwrap(), deleted(Some(later), None));
 }
 
 #[test]

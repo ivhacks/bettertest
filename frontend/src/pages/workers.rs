@@ -1,6 +1,6 @@
 // The workers page: every worker the boss knows, up or down, and what runs on it.
 
-use crate::{act, boss_now, monotonic, top, view};
+use crate::{BossClock, act, top, view};
 use bettertest_shared::*;
 use gloo::timers::callback::Interval;
 use gloo_net::http::Request;
@@ -9,8 +9,8 @@ use yew::prelude::*;
 
 pub struct WorkersPage {
     snapshot: Option<WorkersSnapshot>,
-    // As on the task page: the boss's clock at the snapshot, and the browser's monotonic one then.
-    clock: (u64, f64),
+    // The boss's clock as of the snapshot, as on the task page.
+    clock: BossClock,
     notice: Option<String>,
     // The worker the forget window asks about, while it is open.
     forgetting: Option<String>,
@@ -37,7 +37,7 @@ impl Component for WorkersPage {
         crate::WORKERS.with(|cell| *cell.borrow_mut() = Some(live));
         Self {
             snapshot: None,
-            clock: (0, 0.0),
+            clock: BossClock::default(),
             notice: None,
             forgetting: None,
             _tick: Interval::new(1_000, move || tick.emit(())),
@@ -48,7 +48,7 @@ impl Component for WorkersPage {
         match msg {
             WorkersMsg::Forgetting(url) => self.forgetting = url,
             WorkersMsg::Live(Live::Snapshot(snapshot)) => {
-                self.clock = (snapshot.now, monotonic());
+                self.clock = BossClock::new(snapshot.now);
                 self.snapshot = Some(snapshot);
                 self.notice = None;
             }
@@ -86,7 +86,7 @@ impl Component for WorkersPage {
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
-        let now = boss_now(self.clock);
+        let now = self.clock.now();
         let link = ctx.link();
         let window = self.forgetting.as_ref().map(|url| {
             let cancel = link.callback(|_| WorkersMsg::Forgetting(None));
@@ -98,7 +98,7 @@ impl Component for WorkersPage {
         // Above the list, as on the users page: in the header, a phone had no room for it.
         html! {
             <>
-                { top(html! {}, html! {}, &self.notice) }
+                { top(html! {}, html! {}, self.notice.as_deref()) }
                 <main>
                     <div class="add">
                         <button class="primary" onclick={link.callback(|_| WorkersMsg::Add)}>{ "New Worker" }</button>

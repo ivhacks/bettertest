@@ -190,7 +190,7 @@ async fn a_session_in_use_lasts_and_an_old_one_does_not() {
     let iv = user_id(&boss, "iv");
     let day = 24 * 60 * 60 * 1000;
     let session = |expires: u64| {
-        let (token, hash) = auth::new_token().unwrap();
+        let auth::Token { token, hash } = auth::new_token().unwrap();
         boss.db().add_session(&hash, iv, expires).unwrap();
         let caller = anyone.with_cookie(&format!("a=1; bettertest_session={token}"));
         (caller, hash)
@@ -333,7 +333,10 @@ async fn tokens_act_as_their_user_until_revoked_and_a_task_only_reads() {
 
     // A running task's token reads what its run needs from a boss locked down to none, and
     // nothing more.
-    let (task_token, hash) = auth::new_token().unwrap();
+    let auth::Token {
+        token: task_token,
+        hash,
+    } = auth::new_token().unwrap();
     lock(&boss.task_tokens).insert(hash, Uuid::new_v4());
     let task = anyone.with_token(&task_token);
     assert_eq!(task.get("/api/pipelines").await.status, StatusCode::OK);
@@ -836,7 +839,7 @@ async fn a_checked_request_reads_the_same_with_many_users() {
             .add_credential(
                 id,
                 "certificate",
-                json!({ "label": "laptop", "fingerprint": format!("{i:064}"), "expires": "2099-01-01" }),
+                &json!({ "label": "laptop", "fingerprint": format!("{i:064}"), "expires": "2099-01-01" }),
             )
             .unwrap();
     }
@@ -851,7 +854,7 @@ async fn a_session_in_use_keeps_its_cookie_in_the_browser_too() {
     let anyone = Caller::anyone(&url);
     add_user(&anyone, "iv", "admin").await;
     let iv = user_id(&boss, "iv");
-    let (token, hash) = auth::new_token().unwrap();
+    let auth::Token { token, hash } = auth::new_token().unwrap();
     // Logged in 29 days ago, and used every day since.
     let day = 24 * 60 * 60 * 1000;
     boss.db().add_session(&hash, iv, now() + day).unwrap();
