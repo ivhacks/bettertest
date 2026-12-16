@@ -1248,6 +1248,61 @@ def a_running_tasks_log_moves_to_its_first_failure(engines, base):
     assert not failures, "\n".join(failures)
 
 
+PLAYWRIGHT = "f1a15ed0-0000-4000-8000-000000000004"
+PUBLISHED = "f1a15ed0-0000-4000-8000-000000000005"
+PLAYWRIGHT_TRACE = "data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip"
+
+
+def playwright_task(task, trace):
+    """select1's page, had it published an artifact, and kept a Playwright report and named the
+    trace to open unless `trace` is None."""
+    body = failed_task()
+    body["task"]["id"] = task
+    body.update(artifacts=[{"name": "app.deb", "size": 4096}], playwright_trace=trace)
+    return body
+
+
+# The shown task page's main: whether it follows the log, and what it holds, in order; and
+# whether the page lists artifacts.
+TASK_MAIN = """() => {
+    const page = document.querySelector('.page:not([hidden])');
+    const main = page.querySelector('main');
+    const frame = main.querySelector('iframe');
+    return {
+        follows: main.classList.contains('follow'),
+        holds: [...main.children].map((e) => e.tagName.toLowerCase() + '.' + e.className),
+        src: frame && frame.getAttribute('src'),
+        top: main.scrollTop,
+        artifacts: !!page.querySelector('.artifacts'),
+    };
+}"""
+
+
+def a_playwright_task_opens_at_its_trace(browser, base):
+    """A task with a Playwright trace shows the trace viewer at it, above its log, in one main
+    that does not follow the log's end, and no artifacts; one without shows its artifacts and its
+    log in a main that does."""
+    failures = []
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    settle(page, f"{base}/task/{PLAYWRIGHT}", "iframe.playwright")
+    got = page.evaluate(TASK_MAIN)
+    report = f"/{PLAYWRIGHT}/playwright-report"
+    want = f"{report}/trace/index.html?trace="
+    if got["follows"] or got["holds"] != ["iframe.playwright", "pre.log"] or got["top"] != 0:
+        failures.append(f"with a trace: {got}")
+    if got["artifacts"]:
+        failures.append("with a trace, the page lists artifacts")
+    src = got["src"] or ""
+    if want not in src or not src.endswith(f"{report}/{PLAYWRIGHT_TRACE}") or ":7359/" not in src:
+        failures.append(f"the trace is at {src}, not ...:7359{want}...{report}/{PLAYWRIGHT_TRACE}")
+    settle(page, f"{base}/task/{PUBLISHED}", ".artifacts")
+    got = page.evaluate(TASK_MAIN)
+    if not got["follows"] or got["holds"] != ["pre.log"] or not got["artifacts"]:
+        failures.append(f"without a trace: {got}")
+    page.close()
+    assert not failures, "\n".join(failures)
+
+
 # The first of a run's totals, and the badge style of it.
 TOTALS_HEAD = """() => {
     const totals = document.querySelector('.page:not([hidden]) main:not([hidden]) .totals');
@@ -1873,6 +1928,8 @@ def main():
     shell.TASKS[FAILED] = shell.snapshot(failed_task())
     shell.TASKS[FAILING] = shell.snapshot(failing_task())
     shell.TASK_EVENTS[FAILING] = failing_events()
+    shell.TASKS[PLAYWRIGHT] = shell.snapshot(playwright_task(PLAYWRIGHT, PLAYWRIGHT_TRACE))
+    shell.TASKS[PUBLISHED] = shell.snapshot(playwright_task(PUBLISHED, None))
     shell.RUN = RUN
     shell.VIEWS = json.dumps(VIEWS).encode()
     shell.WORKERS = shell.part("Workers", WORKERS)
@@ -1927,6 +1984,7 @@ def main():
                 (a_failed_tasks_log_opens_at_its_first_failure, engines),
                 (a_running_tasks_log_moves_to_its_first_failure, engines),
                 (a_cancelled_run_says_so, browser),
+                (a_playwright_task_opens_at_its_trace, browser),
             ]
             for test, engine in tests:
                 try:
