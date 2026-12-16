@@ -15,12 +15,6 @@ use tokio::process::Command;
 
 const PIPEDEFS: &str = ".bettertest/";
 
-/// A pipedef in a repo: the pipeline it defines, named after the file, and its path in the repo.
-pub struct RepoPipedef {
-    pub pipeline: String,
-    pub path: String,
-}
-
 pub struct Repo {
     // As given, credentials included: git fetches with it, and the forge's API takes them too.
     url: Url,
@@ -139,25 +133,20 @@ impl Repo {
         Ok(Commit { sha, branch })
     }
 
-    /// The pipedefs in commit `sha` (or `HEAD`).
-    pub async fn pipedefs(&self, sha: &str) -> Result<Vec<RepoPipedef>, String> {
+    /// The pipelines in commit `sha` (or `HEAD`): each pipedef's file name, without `.py`.
+    pub async fn pipelines(&self, sha: &str) -> Result<Vec<String>, String> {
         checked(sha)?;
         let ls_tree = ["ls-tree", "--name-only", sha, "--", PIPEDEFS];
         let listing = self.git(&ls_tree).await?;
-        let pipedef = |path: &str| {
-            let pipeline = path.strip_prefix(PIPEDEFS)?.strip_suffix(".py")?;
-            Some(RepoPipedef {
-                pipeline: pipeline.to_string(),
-                path: path.to_string(),
-            })
-        };
-        Ok(listing.lines().filter_map(pipedef).collect())
+        let pipeline = |path: &str| Some(path.strip_prefix(PIPEDEFS)?.strip_suffix(".py")?.into());
+        Ok(listing.lines().filter_map(pipeline).collect())
     }
 
-    /// The file at `path` in commit `sha` (or `HEAD`).
-    pub async fn show(&self, sha: &str, path: &str) -> Result<String, String> {
+    /// The pipedef of `pipeline` in commit `sha` (or `HEAD`).
+    pub async fn show(&self, sha: &str, pipeline: &str) -> Result<String, String> {
         checked(sha)?;
-        self.git(&["show", &format!("{sha}:{path}")]).await
+        self.git(&["show", &format!("{sha}:{PIPEDEFS}{pipeline}.py")])
+            .await
     }
 
     /// `git archive` of commit `sha` as a tar stream on stdout.
@@ -188,8 +177,9 @@ impl Repo {
         description: &str,
         link: Option<&str>,
     ) -> Result<(), String> {
-        let (url, request) = status_call(http, &self.url, sha, context, state, description, link)?;
-        client::check(url.as_str(), request.send().await).await?;
+        let request = status_call(http, &self.url, sha, context, state, description, link)?;
+        let url = request.url().to_string();
+        client::check(&url, http.execute(request).await).await?;
         Ok(())
     }
 }
@@ -209,7 +199,7 @@ fn credential(url: &Url) -> Option<&str> {
 }
 
 /// One commit-status post to Forgejo's and Gitea's status API on the repo's own host, or GitHub's
-/// on api.github.com, and its url. The credentials of `repo`, the repo's url, go in a header, never
+/// on api.github.com. The credentials of `repo`, the repo's url, go in a header, never
 /// in that url, which is what a failure logs. GitHub has no `warning` state and keeps at most 140
 /// characters of description. It rejects a status post that has no User-Agent with 403
 /// ("administrative rules"), before it even checks the token: the header is set on the request so
@@ -222,7 +212,7 @@ fn status_call(
     state: &str,
     description: &str,
     link: Option<&str>,
-) -> Result<(Url, reqwest::RequestBuilder), String> {
+) -> Result<reqwest::Request, String> {
     checked(sha)?;
     let github = repo.host_str().is_some_and(|host| {
         host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com")
@@ -244,9 +234,10 @@ fn status_call(
     if link.is_some() || !github {
         body["target_url"] = link.into();
     }
-    let request = http.post(url.clone()).json(&body);
+    let request = http.post(url).json(&body);
     if !github {
-        return Ok((url, request.basic_auth(repo.username(), repo.password())));
+        let request = request.basic_auth(repo.username(), repo.password());
+        return request.build().map_err(text);
     }
     let mut request = request
         .header("user-agent", "bettertest")
@@ -254,7 +245,7 @@ fn status_call(
     if let Some(token) = credential(repo) {
         request = request.bearer_auth(token);
     }
-    Ok((url, request))
+    request.build().map_err(text)
 }
 
 /// `text` in a file only this user can read, removed when dropped. Not 0666 like everything else in

@@ -312,13 +312,6 @@ impl Db {
         ran.map_or(Ok(vec![]), |ran| self.log_of(&ran))
     }
 
-    pub fn task_state(&self, task: Uuid) -> rusqlite::Result<Option<TaskState>> {
-        let sql = "SELECT state FROM task_runs WHERE id = ?1";
-        self.one(sql, [task.to_string()], |row| {
-            text(row, 0, TaskState::parse)
-        })
-    }
-
     /// The newest run of `pipeline` in which task `stage.task` passed and published artifact
     /// `name`.
     pub fn latest_run_with_artifact(

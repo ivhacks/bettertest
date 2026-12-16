@@ -1440,6 +1440,7 @@ async fn a_missing_artifact_lists_what_the_task_published() {
     boss.db()
         .set_task_state(task, TaskState::Pass, 1)
         .expect("pass");
+    let run = boss.db().run(run.id).expect("read").expect("run");
     let missing = || {
         let found = boss.find_artifact(&run, RunNamed::ThisRun, "Stage0", "task_0_0", "app.rpm");
         found.expect_err("not published")
