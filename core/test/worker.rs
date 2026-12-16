@@ -1501,18 +1501,18 @@ async fn children_are_every_process_the_worker_started() {
     );
 }
 
-/// A task that publishes a Playwright report: a directory, which reaches the caller whole, its
-/// links left out and open to every user, and the report's id of the test its page opens, the
-/// first that failed.
+/// A task that keeps a Playwright report: a directory, which reaches the caller whole, its links
+/// left out and open to every user, but no artifact, and the trace its page opens, of the first
+/// test that failed, its last try.
 #[tokio::test]
-async fn a_playwright_report_arrives_as_a_directory_with_the_test_to_open() {
+async fn a_playwright_report_arrives_as_a_directory_with_the_trace_to_open() {
     use bettertest_shared::{Artifact, LogLine, Stage, Task};
     use std::os::unix::fs::PermissionsExt;
 
     struct Kept {
         outputs: PathBuf,
         saved: Vec<Artifact>,
-        playwright_test: Option<String>,
+        playwright_trace: Option<String>,
         log: Vec<String>,
     }
     impl client::TaskIo for Kept {
@@ -1525,8 +1525,8 @@ async fn a_playwright_report_arrives_as_a_directory_with_the_test_to_open() {
         fn saved(&mut self, artifact: Artifact) {
             self.saved.push(artifact);
         }
-        fn playwright_test(&mut self, test: String) {
-            self.playwright_test = Some(test);
+        fn playwright_trace(&mut self, trace: String) {
+            self.playwright_trace = Some(trace);
         }
     }
 
@@ -1536,7 +1536,11 @@ from bettertest import Stage, playwright, task
 
 REPORT = {"files": [{"fileName": "counter.spec.js", "tests": [
     {"testId": "c0ffee-01", "title": "adds one", "outcome": "expected"},
-    {"testId": "c0ffee-02", "title": "adds two", "outcome": "unexpected"},
+    {"testId": "c0ffee-02", "title": "adds two", "outcome": "unexpected", "results": [
+        {"attachments": [{"name": "trace", "path": "data/a.zip"}]},
+        {"attachments": [{"name": "screenshot", "path": "data/c.png"},
+                         {"name": "trace", "path": "data/b.zip"}]},
+    ]},
     {"testId": "c0ffee-03", "title": "adds three", "outcome": "unexpected"},
 ]}]}
 
@@ -1564,7 +1568,7 @@ class T(Stage):
     let mut kept = Kept {
         outputs: outputs.clone(),
         saved: vec![],
-        playwright_test: None,
+        playwright_trace: None,
         log: vec![],
     };
     let task = Task {
@@ -1604,12 +1608,8 @@ class T(Stage):
         assert_eq!(mode(dir), 0o777, "{}", dir.display());
     }
     assert!(files.iter().all(|file| mode(file) == 0o666));
-    let size = (index.len() + "viewer".len() + "a".len() + "bb".len()) as u64;
-    let report_artifact = Artifact {
-        name: "playwright-report".into(),
-        size,
-    };
-    assert_eq!(kept.saved, [report_artifact]);
-    assert_eq!(kept.playwright_test.as_deref(), Some("c0ffee-02"));
+    assert!(index.contains("playwrightReportBase64"));
+    assert_eq!(kept.saved, []);
+    assert_eq!(kept.playwright_trace.as_deref(), Some("data/b.zip"));
     fs::remove_dir_all(outputs).unwrap();
 }

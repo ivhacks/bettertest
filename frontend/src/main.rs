@@ -127,11 +127,16 @@ fn here() -> String {
 fn artifacts_of(task: &TaskRun) -> String {
     // A task a restart carried over published nothing itself: the one that ran did.
     let id = task.carried_from.unwrap_or(task.id);
+    format!("{}/{id}", artifacts_origin())
+}
+
+/// The origin the boss serves artifacts from: its own host, another port.
+fn artifacts_origin() -> String {
     let location = window().location();
     let protocol = location.protocol().unwrap_or_default();
     let host = location.hostname().unwrap_or_default();
     let port = boot().map_or(0, |boot| boot.artifact_port);
-    format!("{protocol}//{host}:{port}/{id}")
+    format!("{protocol}//{host}:{port}")
 }
 
 fn boot() -> Option<Boot> {

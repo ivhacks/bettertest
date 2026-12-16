@@ -52,8 +52,8 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
 }
 
 /// Turns on foreign keys, and gives a new db the schema. An older db, kept through an upgrade, gets
-/// what it predates: the test counts (0.2.0's), the failed tests' names, and the table logs are
-/// packed into.
+/// what it predates: the test counts (0.2.0's), the failed tests' names, the table logs are packed
+/// into, and Playwright's traces.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     let has = |sql| conn.prepare(sql).is_ok();
@@ -76,11 +76,22 @@ pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
              task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
              packed      BLOB NOT NULL
          );
-         CREATE TABLE IF NOT EXISTS playwright_tests (
+         CREATE TABLE IF NOT EXISTS playwright_traces (
              task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
-             test        TEXT NOT NULL
+             trace       TEXT NOT NULL
          );",
     )?;
+    // Before traces, the report was an artifact and its page opened at a test. Those tasks show
+    // their report, no longer among their artifacts.
+    if has("SELECT 1 FROM playwright_tests") {
+        conn.execute_batch(
+            "BEGIN;
+             INSERT OR IGNORE INTO playwright_traces SELECT task_run_id, '' FROM playwright_tests;
+             DELETE FROM task_artifacts WHERE name = 'playwright-report';
+             DROP TABLE playwright_tests;
+             COMMIT;",
+        )?;
+    }
     Ok(Db { conn })
 }
 
@@ -382,15 +393,15 @@ impl Db {
         })
     }
 
-    pub fn set_playwright_test(&self, task: Uuid, test: &str) -> rusqlite::Result<()> {
-        let sql = "INSERT OR REPLACE INTO playwright_tests (task_run_id, test) VALUES (?1, ?2)";
-        self.conn.execute(sql, (task.to_string(), test))?;
+    pub fn set_playwright_trace(&self, task: Uuid, trace: &str) -> rusqlite::Result<()> {
+        let sql = "INSERT OR REPLACE INTO playwright_traces (task_run_id, trace) VALUES (?1, ?2)";
+        self.conn.execute(sql, (task.to_string(), trace))?;
         Ok(())
     }
 
-    /// The test a task's page opens in the Playwright report it published.
-    pub fn playwright_test(&self, task: Uuid) -> rusqlite::Result<Option<String>> {
-        let sql = "SELECT test FROM playwright_tests WHERE task_run_id = ?1";
+    /// The trace a task's page opens in the Playwright report it kept ('' for the report itself).
+    pub fn playwright_trace(&self, task: Uuid) -> rusqlite::Result<Option<String>> {
+        let sql = "SELECT trace FROM playwright_traces WHERE task_run_id = ?1";
         self.conn
             .query_row(sql, [task.to_string()], |row| row.get(0))
             .optional()
@@ -546,7 +557,7 @@ impl Db {
             let task = task.to_string();
             tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [&task])?;
             tx.execute(
-                "DELETE FROM playwright_tests WHERE task_run_id = ?1",
+                "DELETE FROM playwright_traces WHERE task_run_id = ?1",
                 [&task],
             )?;
             let sql = "UPDATE task_runs SET artifacts_deleted_at = ?1 WHERE id = ?2";
@@ -794,7 +805,7 @@ impl Db {
         let task = task.to_string();
         tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [&task])?;
         tx.execute(
-            "DELETE FROM playwright_tests WHERE task_run_id = ?1",
+            "DELETE FROM playwright_traces WHERE task_run_id = ?1",
             [&task],
         )?;
         tx.execute(

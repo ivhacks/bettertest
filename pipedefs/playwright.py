@@ -1,7 +1,6 @@
 """Browser tests with Playwright: two tests of a small page, both traced, one of them failing on
-purpose. The task publishes Playwright's HTML report with playwright(), so its page opens the
-report at the failed test, its trace a click away and the log under it, and the passing test one
-"next" further.
+purpose. The task shows Playwright's HTML report with playwright(), so its page opens the failed
+test's trace in Playwright's trace viewer, the log under it.
 
 The tests and their config are written into the container here; npm fetches @playwright/test at the
 version of the image, whose browsers it drives.

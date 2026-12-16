@@ -174,9 +174,9 @@ def e2e():
     playwright("/src/e2e/playwright-report")
 ```
 
-Clicking the task, in the grid or in its run's results, opens the report at its first failed test
-(or its first test): its errors and steps, the report's links to its other tests, and View Trace
-for Playwright's trace viewer, all in the task's page with the log under them.
+Clicking the task, in the grid or in its run's results, opens Playwright's trace viewer at its
+first failed test (or its first test): the timeline, its actions, the page as each left it, in the
+task's page with the log under it. The report is the page's, not an artifact.
 `pipedefs/playwright.py` is a whole pipeline. The boss serves artifacts on a port of their own,
 7359 (`--artifact-port`), which browsers have to reach as well, and the trace viewer needs the
 boss over HTTPS, or a browser on its own machine: browsers run the viewer's service worker nowhere
@@ -194,7 +194,7 @@ labels, and overrides a worker url the pipedef names.
 - **The grid:** one row per run and one column per task, with every pipeline as a tab. The red X
   before a running run's id cancels all of it.
 - **The task log:** live as it runs, with restart buttons for the run, the stage or the task, and
-  the task's Playwright report above it, open at its failed test.
+  the trace of the task's failed Playwright test above it.
 - **Workers:** which ones are up, how busy, and what they are running.
 - **Settings:** how long to keep logs and artifacts, and whether the boss speaks HTTPS.
 - **Users:** who may do what, and how each logs in.

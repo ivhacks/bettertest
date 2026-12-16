@@ -7,7 +7,8 @@ use crate::{
     worker::{StartSandbox, Started},
 };
 use bettertest_shared::{
-    Artifact, LogLine, LogStream, Run, Sandbox, Stage, Task, Tests, duration, valid_artifact_name,
+    Artifact, LogLine, LogStream, PLAYWRIGHT_REPORT, Run, Sandbox, Stage, Task, Tests, duration,
+    valid_artifact_name,
 };
 use reqwest::{Client, Response, header::CONTENT_TYPE, multipart::Form};
 use std::{fs, path::Path, path::PathBuf, time::Duration};
@@ -42,8 +43,8 @@ pub trait TaskIo {
     /// What the task said of its tests: how many failed, and the names of those that did.
     fn tests(&mut self, _tests: Tests, _failures: Vec<String>) {}
 
-    /// The test the task's page opens in the Playwright report it published with playwright().
-    fn playwright_test(&mut self, _test: String) {}
+    /// The trace the task's page opens in the Playwright report it kept with playwright().
+    fn playwright_trace(&mut self, _trace: String) {}
 
     /// Where the artifacts the task publishes are saved.
     fn outputs(&self) -> Result<PathBuf, String>;
@@ -281,6 +282,10 @@ async fn follow_task(
                 "artifact" => {
                     let outputs = io.outputs()?;
                     let artifact = save_artifact(http, worker, &data, &outputs).await?;
+                    // The report playwright() kept is the task page's, not an artifact.
+                    if artifact.name == PLAYWRIGHT_REPORT {
+                        continue;
+                    }
                     let kept = format!("kept artifact {} ({} bytes)", artifact.name, artifact.size);
                     io.log(kept);
                     io.saved(artifact);
@@ -292,9 +297,11 @@ async fn follow_task(
                     io.log(format!("{} tests, {} failed", tests.total, tests.failed));
                     io.tests(tests, said.failures);
                 }
-                // The report's id of a test, which goes in a url.
-                "playwright" if valid_artifact_name(&data) => io.playwright_test(data),
-                "playwright" => return Err(format!("bad Playwright test id {data:?}")),
+                // A path in the report, which goes in a url: nothing that leads out of it.
+                "playwright" if data.is_empty() || data.split('/').all(valid_artifact_name) => {
+                    io.playwright_trace(data)
+                }
+                "playwright" => return Err(format!("bad Playwright trace {data:?}")),
                 "exit" => {
                     break 'stream data.parse().map_err(|_| format!("bad exit code {data:?}"));
                 }

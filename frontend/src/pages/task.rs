@@ -2,8 +2,10 @@
 
 use crate::{BossClock, PageProps, cancel_run, follow, load, top, view};
 use bettertest_shared::*;
-use gloo::timers::callback::Interval;
+use gloo::{events::EventListener, timers::callback::Interval, utils::window};
 use gloo_net::http::Request;
+use wasm_bindgen::JsCast;
+use web_sys::MessageEvent;
 use yew::prelude::*;
 
 pub struct TaskPage {
@@ -14,6 +16,9 @@ pub struct TaskPage {
     // Whether the log has opened at the first failure it marks, which happens once.
     opened: bool,
     _tick: Interval,
+    // The trace viewer's frame says how tall it has to be for none of its panes to scroll (see
+    // core/scripts/trace.js).
+    _frame: EventListener,
     _stream: Option<crate::Followed>,
 }
 
@@ -40,6 +45,7 @@ impl Component for TaskPage {
             notice: None,
             opened: false,
             _tick: Interval::new(1_000, move || tick.emit(())),
+            _frame: EventListener::new(&window(), "message", fit_frame),
             _stream: follow_task(ctx),
         }
     }
@@ -94,10 +100,10 @@ impl Component for TaskPage {
     }
 
     // A failed task's log opens at its first failed test, as the log names it, rather than at its
-    // end. A task with a Playwright report opens at the report instead, which the log is under.
+    // end. A task with a Playwright trace opens at the trace instead, which the log is under.
     fn rendered(&mut self, _ctx: &Context<Self>, _first_render: bool) {
-        let report = (self.snapshot.as_ref()).is_some_and(|s| s.playwright_test.is_some());
-        if self.opened || report {
+        let trace = (self.snapshot.as_ref()).is_some_and(|s| s.playwright_trace.is_some());
+        if self.opened || trace {
             return;
         }
         // A task page is the only one with a log.
@@ -148,15 +154,15 @@ impl Component for TaskPage {
                 { top(view::task_crumbs(snapshot), right, self.notice.as_deref()) }
                 { view::carried(snapshot) }
                 { view::retention_note(snapshot) }
-                { view::artifacts(&files, &snapshot.artifacts) }
-                // A Playwright report fills what shows of the page, with the log under it. With
-                // none, the log follows its newest line.
-                if let Some(test) = &snapshot.playwright_test {
+                // A Playwright trace is all a task shows but its log, under it. Without one, the
+                // log follows its newest line.
+                if let Some(trace) = &snapshot.playwright_trace {
                     <main>
-                        { view::playwright_test(&files, test) }
+                        { view::playwright_trace(&files, trace) }
                         { view::log(&snapshot.lines, &snapshot.failures) }
                     </main>
                 } else {
+                    { view::artifacts(&files, &snapshot.artifacts) }
                     <main class="follow">{ view::log(&snapshot.lines, &snapshot.failures) }</main>
                 }
             </>
@@ -176,4 +182,21 @@ fn follow_task(ctx: &Context<TaskPage>) -> Option<crate::Followed> {
             Some("There is no such task."),
         )
     })
+}
+
+/// Makes the trace viewer's frame as tall as the viewer says it has to be. Only the artifacts'
+/// origin may say so: nothing else frames on a task's page.
+fn fit_frame(event: &web_sys::Event) {
+    let Some(event) = event.dyn_ref::<MessageEvent>() else {
+        return;
+    };
+    let Some(height) = event.data().as_f64() else {
+        return;
+    };
+    if event.origin() != crate::artifacts_origin() {
+        return;
+    }
+    if let Ok(Some(frame)) = gloo::utils::document().query_selector(".playwright") {
+        let _ = frame.set_attribute("style", &format!("height: {height}px"));
+    }
 }
