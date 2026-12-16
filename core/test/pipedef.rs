@@ -655,3 +655,104 @@ print(json.dumps({"asked": asked, "got": got, "text": latest.read_text(), "missi
         })
     );
 }
+
+/// What run() relays from a command's stdout (fd 1) and stderr (fd 2), as the writes it makes,
+/// given a python function `write(out, err)` that writes to those pipes and then returns. Gathering
+/// is 10 s here, so that a write it does not wait out is one that something ended early.
+fn relayed(write: &str) -> Value {
+    let script = format!(
+        r#"
+import json, os, sys, threading, time, types
+library = types.ModuleType("bettertest")
+exec(sys.stdin.read(), library.__dict__)
+library.GATHER = 10
+writes = []
+real_write = os.write
+def record(fd, data):
+    if fd in (1, 2):
+        writes.append([fd, bytes(data).decode()])
+        return len(data)
+    return real_write(fd, data)
+os.write = record
+out, err = os.pipe(), os.pipe()
+{write}
+def writer():
+    write(out[1], err[1])
+    os.close(out[1])
+    os.close(err[1])
+threading.Thread(target=writer).start()
+started = time.monotonic()
+copied = library._relay(out[0], err[0])
+took = time.monotonic() - started
+real_write(1, json.dumps({{"writes": writes, "copied": copied.decode(), "quick": took < 5}}).encode())
+"#
+    );
+    let mut python = std::process::Command::new("python3")
+        .args(["-I", "-c", &script])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3");
+    use std::io::Write;
+    let mut stdin = python.stdin.take().unwrap();
+    stdin.write_all(LIBRARY.as_bytes()).unwrap();
+    drop(stdin);
+    let out = python.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// A command that flushes every line (SQLite's tester) would cost a wakeup a line: once a line
+/// has gone on, those after it gather until the command ends, here, or the other stream speaks.
+#[test]
+fn lines_that_follow_one_go_on_together() {
+    let relayed = relayed(
+        "
+def write(out, err):
+    for line in (b'a\\n', b'b\\n', b'c\\n'):
+        os.write(out, line)
+        time.sleep(0.05)
+",
+    );
+    assert_eq!(
+        relayed,
+        serde_json::json!({
+            "writes": [[1, "a\n"], [1, "b\nc\n"]],
+            "copied": "a\nb\nc\n",
+            "quick": true,
+        })
+    );
+}
+
+/// A line of the other stream ends the gathering at once, and goes after what gathered before it.
+#[test]
+fn a_line_of_the_other_stream_goes_in_its_place() {
+    let relayed = relayed(
+        "
+def write(out, err):
+    os.write(out, b'out 1\\n')
+    time.sleep(0.05)
+    os.write(out, b'out 2\\n')
+    time.sleep(0.05)
+    os.write(err, b'err 1\\n')
+    time.sleep(0.05)
+    os.write(out, b'out 3\\n')
+    time.sleep(0.05)
+    os.write(err, b'err 2\\n')
+",
+    );
+    assert_eq!(
+        relayed,
+        serde_json::json!({
+            "writes": [
+                [1, "out 1\n"],
+                [1, "out 2\n"],
+                [2, "err 1\n"],
+                [1, "out 3\n"],
+                [2, "err 2\n"],
+            ],
+            "copied": "out 1\nout 2\nout 3\n",
+            "quick": true,
+        })
+    );
+}
