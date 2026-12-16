@@ -38,9 +38,7 @@ fn what_each_route_needs() {
     // A browser that cannot start the ui has not logged in, and still gets to say why.
     assert_eq!(needed("POST", "/api/startup-error"), None);
     assert_eq!(needed("GET", "/api/events"), Some(Role::Read));
-    assert_eq!(needed("GET", "/artifact/debian.qcow2"), Some(Role::Read));
     assert_eq!(needed("POST", "/api/start-run/app"), Some(Role::Write));
-    assert_eq!(needed("PUT", "/artifact/debian.qcow2"), Some(Role::Write));
     assert_eq!(needed("PUT", "/api/settings"), Some(Role::Admin));
     assert_eq!(needed("GET", "/api/users"), Some(Role::Admin));
     assert_eq!(needed("POST", "/api/set-role"), Some(Role::Admin));
@@ -52,7 +50,7 @@ fn a_head_request_needs_what_its_get_needs() {
     for path in [
         "/api/pipelines",
         "/api/users",
-        "/artifact/app.deb",
+        "/api/task/1/artifact/app.deb",
         "/login",
     ] {
         assert_eq!(needed("HEAD", path), needed("GET", path), "{path}");

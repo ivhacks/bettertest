@@ -403,7 +403,7 @@ pub enum Role {
     // Nothing at all: not even look.
     None,
     Read,
-    // Start and restart runs, add workers, upload artifacts.
+    // Start and restart runs, add workers.
     Write,
     // Settings and users too.
     Admin,

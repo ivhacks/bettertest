@@ -26,7 +26,7 @@ bettertest was a learning project; it is now a product we are trying to launch. 
 - **boss** — serves the UI and API, owns history, decides what runs where.
 - **worker** — a machine that runs tasks: plain compute with docker, or a hardware fixture (robot arm, PCBA rig, GPIO). Workers are test fixtures, not dev machines.
 - **sandbox** — a container or VM a task runs in. Started and stopped separately from tasks.
-- **artifact** — an immutable file stored on the boss, published by a task with `artifact()` (build outputs, screenshots) or uploaded by hand. A sandbox image is not one of these: the pipedef names the image, and the worker pulls it.
+- **artifact** — an immutable file stored on the boss, published by a task with `artifact()` (build outputs, screenshots). Nothing is uploaded to the boss by hand. A sandbox image is not one of these: the pipedef names the image, and the worker pulls it.
 
 ## Product principles
 
@@ -109,7 +109,7 @@ core/                   bettertest (the binary)
   src/boss/runs.rs      starting, running, cancelling and restarting runs; run and task pages' API
   src/boss/workers.rs   the connection to each worker, and which worker a task runs on
   src/boss/users.rs     who a request is, logins (passwords, certificates, passkeys), users page
-  src/boss/artifacts.rs uploaded artifacts and the ones tasks publish
+  src/boss/artifacts.rs the artifacts tasks publish
   src/client.rs         talking to workers; shared by boss and dispatch
   src/db.rs             sqlite: open (a new db gets schema.sql), runs/stages/tasks/log lines
   src/dispatch.rs       dispatch and parse subcommands
@@ -275,7 +275,7 @@ The boss keeps a connection to every worker it knows: each one a pipedef names b
 
 ### Users
 
-Every request acts as a user: the one whose session cookie it carries, or else **logged out** (users row 0, always there). Roles are `none` < `read` < `write` (start and restart runs, add workers, upload artifacts) < `admin` (settings and users). A request's role is the higher of its user's and logged out's, so logging in never takes anything away. Logged out starts as admin: a boss nobody locked down works as it always did, and the first admin is made by whoever opens the users page. To lock down, add an admin who can log in, then lower logged out (to `none`, everything needs a login).
+Every request acts as a user: the one whose session cookie it carries, or else **logged out** (users row 0, always there). Roles are `none` < `read` < `write` (start and restart runs, add workers) < `admin` (settings and users). A request's role is the higher of its user's and logged out's, so logging in never takes anything away. Logged out starts as admin: a boss nobody locked down works as it always did, and the first admin is made by whoever opens the users page. To lock down, add an admin who can log in, then lower logged out (to `none`, everything needs a login).
 
 - `auth::needed` maps a request to the role it needs: pages, assets, login and logout need none (the API calls a page makes are checked on their own); reads need read, other methods write; users, and changing settings, admin. Not enough is 401 when logged out (with what to do) and 403 when logged in.
 - Passwords are Argon2id through the RustCrypto `argon2` crate, with its defaults (OWASP's minimum: 19 MiB, 2 passes), kept as PHC strings; at least 8 characters, hashed and checked off the async threads (the crate compares in constant time). Login gives the same answer for an unknown name as for a wrong password.
@@ -307,7 +307,7 @@ Off by default: the boss speaks plain HTTP, and nobody deploying it meets a cert
 - Runs a boss left `running` when it stopped go on when it starts again (see Restarting the boss or a worker).
 - A worker that goes quiet is down since its last heartbeat, not since the boss gave up on it 45 s later. A running task's stream from its worker carries keep-alives too: a task whose worker says nothing for 45 s fails ("lost http://…: it has said nothing for 45s"), so a frozen or unplugged worker cannot hang a run.
 - **Retention.** The settings page (`settings` table) says how many days after a task ends its artifacts and its log are kept; empty keeps them forever, the default. The boss sweeps at startup, every hour, and when the settings are saved: in batches of 100 tasks, each its own short transaction, so running tasks keep logging. It deletes artifact files before their rows, so a failed sweep is redone rather than leaving files nothing refers to. A task records when retention dealt with it (`log_deleted_at`, `artifacts_deleted_at`), so its page and `get_artifact` say retention deleted them rather than that they never existed. Time is a parameter of the db functions, so tests check "30 days later" instantly (see the tests in `db.rs`); for end-to-end evidence, move tasks' `ended_at` back in sqlite and save the settings.
-- Everything else on disk lives under `/var/tmp/bettertest` too: `artifacts/` (uploaded), `task-artifacts/<task>/` (published by tasks, listed in `task_artifacts`), `vm-images/` (worker cache), `vms/` (per-VM scratch), `repos/` (the boss's bare git mirrors), `tasks/<id>/` (a worker's checkout, inputs and outputs of one running task), `dl/` (the musl binaries `install.sh` serves: `bettertest-x86_64` and `bettertest-aarch64`, written by deploy, mode 0644, because strangers pipe them to a shell).
+- Everything else on disk lives under `/var/tmp/bettertest` too: `task-artifacts/<task>/` (published by tasks, listed in `task_artifacts`), `vm-images/` (worker cache), `vms/` (per-VM scratch), `repos/` (the boss's bare git mirrors), `tasks/<id>/` (a worker's checkout, inputs and outputs of one running task), `dl/` (the musl binaries `install.sh` serves: `bettertest-x86_64` and `bettertest-aarch64`, written by deploy, mode 0644, because strangers pipe them to a shell).
 
 ### Worker output
 
@@ -394,8 +394,6 @@ Boss :7357 (`--boss-port`)
   GET  /api/pipeline/{pipeline}/run/{run}/artifact/{stage}/{task}/{name}
                                           {run} is `latest` or a run id (prefix ok); header
                                           bettertest-run names the run; 404 says why there is none
-  PUT  /artifact/{artifact}               upload; 409 if it exists
-  GET  /artifact/{artifact}
   GET  /install.sh?arch=x86_64|aarch64    a shell script: download that binary, install it to ~/.local/bin,
                                           run unified on an example pipeline (helloworld, labeled for the arch)
   GET  /dl/bettertest-x86_64              that musl binary, from /var/tmp/bettertest/dl (aarch64 the same way);

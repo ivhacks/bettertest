@@ -1,4 +1,4 @@
-// Artifacts: files uploaded to the boss, and files tasks published.
+// Artifacts: files tasks published.
 
 use super::*;
 
@@ -124,24 +124,10 @@ impl Boss {
     }
 }
 
-// Artifacts are files anyone can upload and anything can download: docker images for workers
-// without internet, vm disk images, build outputs. An artifact never changes once uploaded, so
-// workers can cache them by URL.
-
 /// 400 for a name that could reach outside the artifact directories.
 fn check_artifact_name(name: &str) -> Result<(), Failure> {
     let why = "artifact names are letters, digits, '.', '-' and '_', not starting with '.'";
     (valid_artifact_name(name).then_some(())).ok_or_else(|| bad_request(why))
-}
-
-fn artifact_path(name: &str) -> Result<PathBuf, Failure> {
-    check_artifact_name(name)?;
-    Ok(workdir::dir("artifacts").map_err(internal)?.join(name))
-}
-
-pub(super) async fn get_artifact(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
-    let path = artifact_path(&name)?;
-    file_response(&path, &name).await
 }
 
 // Artifacts tasks published with artifact(). Each task has a directory of its own, so names only
@@ -215,35 +201,4 @@ pub(super) async fn file_response(path: &Path, name: &str) -> Result<Response, F
         (header::CONTENT_SECURITY_POLICY, "sandbox allow-scripts"),
     ];
     Ok((headers, body).into_response())
-}
-
-pub(super) async fn put_artifact(
-    AxumPath(name): AxumPath<String>,
-    body: Body,
-) -> Result<StatusCode, Failure> {
-    let path = artifact_path(&name)?;
-    if path.exists() {
-        return Err(conflict(format!("artifact {name} already exists")));
-    }
-    // Upload beside the final name (a leading '.' keeps it out of the artifact namespace), then
-    // hard link into place: that fails rather than overwrites if someone else got there first.
-    let partial = workdir::sibling(&path, &Uuid::new_v4().simple().to_string());
-    let file = workdir::new_shared_file(&partial).map_err(internal)?;
-    let mut file = tokio::fs::File::from_std(file);
-    let mut stream = body.into_data_stream();
-    let written = async {
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| format!("upload interrupted: {e}"))?;
-            file.write_all(&chunk).await.map_err(text)?;
-        }
-        file.flush().await.map_err(text)
-    }
-    .await;
-    let linked = written.and_then(|()| fs::hard_link(&partial, &path).map_err(text));
-    let _ = fs::remove_file(&partial);
-    match linked {
-        Ok(()) => Ok(StatusCode::CREATED),
-        Err(e) if path.exists() => Err(conflict(format!("artifact {name} already exists: {e}"))),
-        Err(e) => Err(internal(e)),
-    }
 }
