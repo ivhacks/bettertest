@@ -271,7 +271,20 @@ def walk(browser, base, device, start):
         # and the shown page's grids of other pipelines, hidden, may already be in front of it.
         content = "pre.log" if "/task/" in start else "main > :not(p.loading)"
         page.wait_for_function(f"() => ({SHOWN})({content!r})")
-        # What the other pages show arrives meanwhile, while nothing else happens.
+        # What the other pages show arrives meanwhile, while nothing else happens: every kept
+        # page's data, hidden or not, and what the page opened on asks for after its own. Waited
+        # for rather than given a fixed time, which a busy machine overran (the 12/16 run).
+        kept = [shows(name) for name in PAGES]
+        page.wait_for_function("(all) => all.every((s) => document.querySelector(s))", arg=kept)
+        expected = ["/api/events?first="]
+        if "?run=" in start:
+            expected += ["/views", "plotly", "report.html"]
+        for _ in range(300):
+            if all(any(want in url for url in asked) for want in expected):
+                break
+            page.wait_for_timeout(50)
+        else:
+            failures.append(f"{who}, from {start}: never asked for all of {expected}: {asked}")
         page.wait_for_timeout(500)
         asked.clear()
         names = ["users", "workers", "settings", "pipelines"] * 2
