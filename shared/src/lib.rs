@@ -219,7 +219,8 @@ pub struct Artifact {
     pub size: u64,
 }
 
-/// The artifact playwright() publishes Playwright's HTML report as.
+/// Where playwright() keeps Playwright's HTML report among a task's files: not an artifact, but
+/// served beside them for the task's page.
 pub const PLAYWRIGHT_REPORT: &str = "playwright-report";
 
 /// Artifact names end up in file paths and URLs.
@@ -386,8 +387,9 @@ pub struct TaskSnapshot {
     pub artifacts: Vec<Artifact>,
     // The tests it failed, as it named them with tests().
     pub failures: Vec<String>,
-    // The test the page opens in the Playwright report the task published, by the report's id.
-    pub playwright_test: Option<String>,
+    // The trace the page opens in the Playwright report the task kept, by its path in the report,
+    // or '' for the report itself (the test had no trace).
+    pub playwright_trace: Option<String>,
 }
 
 /// What people can change on the settings page.
@@ -610,9 +612,9 @@ pub enum Event {
         task: Uuid,
         artifact: Artifact,
     },
-    PlaywrightTest {
+    PlaywrightTrace {
         task: Uuid,
-        test: String,
+        trace: String,
     },
     // A fetch of a repo found pipelines, or pipedefs, other than the ones the pages show.
     PipelinesChanged,
@@ -644,7 +646,7 @@ impl Event {
             | Event::TaskTests { task, .. }
             | Event::Log { task, .. }
             | Event::Artifact { task, .. }
-            | Event::PlaywrightTest { task, .. } => Some(*task),
+            | Event::PlaywrightTrace { task, .. } => Some(*task),
             _ => None,
         }
     }
@@ -734,7 +736,7 @@ impl TaskSnapshot {
                 self.task.apply(event);
                 self.failures = failures.clone();
             }
-            Event::PlaywrightTest { test, .. } => self.playwright_test = Some(test.clone()),
+            Event::PlaywrightTrace { trace, .. } => self.playwright_trace = Some(trace.clone()),
             _ => {
                 self.task.apply(event);
                 if let Event::TaskStarted { worker, .. } = event {
@@ -745,7 +747,7 @@ impl TaskSnapshot {
                     self.worker = None;
                     self.artifacts.clear();
                     self.failures.clear();
-                    self.playwright_test = None;
+                    self.playwright_trace = None;
                     if self.carried_from.take().is_some() {
                         self.lines.clear();
                     }

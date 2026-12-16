@@ -504,15 +504,15 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
     db.append_log(id, &line).unwrap();
     db.set_task_state(id, TaskState::Pass, 3000).unwrap();
     assert_eq!(db.log(id).unwrap(), [line]);
-    // And keeps the test a Playwright report opens at, another.
-    db.set_playwright_test(id, "a1-b2").unwrap();
-    assert_eq!(db.playwright_test(id).unwrap().as_deref(), Some("a1-b2"));
+    // And keeps the trace its Playwright report opens, another.
+    db.set_playwright_trace(id, "data/b2.zip").unwrap();
+    assert_eq!(db.playwright_trace(id).unwrap().as_deref(), Some("data/b2.zip"));
 }
 
-/// The test a task's page opens in its Playwright report goes with its artifacts: when retention
+/// The trace a task's page opens in its Playwright report goes with its artifacts: when retention
 /// deletes those, and when the task is rewound to run again.
 #[test]
-fn a_playwright_test_goes_with_the_artifacts() {
+fn a_playwright_trace_goes_with_the_artifacts() {
     let mut db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
@@ -526,14 +526,14 @@ fn a_playwright_test_goes_with_the_artifacts() {
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
     let [e2e, unit] = [0, 1].map(|i| run.stages[0].tasks[i].id);
-    db.set_playwright_test(e2e, "a1-b2").unwrap();
-    db.set_playwright_test(unit, "a1-c3").unwrap();
-    assert_eq!(db.playwright_test(e2e).unwrap().as_deref(), Some("a1-b2"));
+    db.set_playwright_trace(e2e, "data/b2.zip").unwrap();
+    db.set_playwright_trace(unit, "data/c3.zip").unwrap();
+    assert_eq!(db.playwright_trace(e2e).unwrap().as_deref(), Some("data/b2.zip"));
     db.forget_artifacts(&[e2e], START).unwrap();
-    assert_eq!(db.playwright_test(e2e).unwrap(), None);
-    assert_eq!(db.playwright_test(unit).unwrap().as_deref(), Some("a1-c3"));
+    assert_eq!(db.playwright_trace(e2e).unwrap(), None);
+    assert_eq!(db.playwright_trace(unit).unwrap().as_deref(), Some("data/c3.zip"));
     db.rewind_task(unit).unwrap();
-    assert_eq!(db.playwright_test(unit).unwrap(), None);
+    assert_eq!(db.playwright_trace(unit).unwrap(), None);
 }
 
 /// A db with today's schema opens again as it is, its packed logs and its lines since kept.

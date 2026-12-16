@@ -776,13 +776,17 @@ pub fn artifacts(files: &str, artifacts: &[Artifact]) -> Html {
     }
 }
 
-/// Test `test` of the Playwright report a task published, its artifacts served at `files`, as the
-/// report shows it: its steps, and its trace a click away in the viewer the report carries.
-pub fn playwright_test(files: &str, test: &str) -> Html {
-    let src = format!("{files}/{PLAYWRIGHT_REPORT}/index.html#?testId={test}");
+/// The trace of the test playwright() chose, `trace` in the report a task kept, its files served
+/// at `files`, in the trace viewer the report carries. A test with no trace ('') shows the report.
+pub fn playwright_trace(files: &str, trace: &str) -> Html {
+    let report = format!("{files}/{PLAYWRIGHT_REPORT}");
+    let src = match trace {
+        "" => format!("{report}/"),
+        trace => format!("{report}/trace/index.html?trace={report}/{trace}"),
+    };
     html! {
         // Its own origin, so the frame may run as one, service worker and all.
-        <iframe class="playwright" {src} title="Playwright report"
+        <iframe class="playwright" {src} title="Playwright trace"
             sandbox="allow-scripts allow-same-origin allow-downloads"></iframe>
     }
 }

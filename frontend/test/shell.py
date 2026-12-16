@@ -178,7 +178,7 @@ def task_body(task_id, name, pipeline):
         "lines": [{"stream": "stdout", "line": "shell-nav-marker"}],
         "artifacts": [],
         "failures": [],
-        "playwright_test": None,
+        "playwright_trace": None,
     }
 
 

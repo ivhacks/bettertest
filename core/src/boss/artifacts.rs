@@ -122,8 +122,12 @@ impl Boss {
     }
 }
 
-/// 400 for a name that could reach outside the artifact directories.
+/// 400 for a name that could reach outside the artifact directories, or the report playwright()
+/// keeps beside them, which is no artifact.
 fn check_artifact_name(name: &str) -> Result<(), Failure> {
+    if name == PLAYWRIGHT_REPORT {
+        return Err(bad_request(format!("{name} is the task page's, not an artifact")));
+    }
     let why = "artifact names are letters, digits, '.', '-' and '_', not starting with '.'";
     (valid_artifact_name(name).then_some(())).ok_or_else(|| bad_request(why))
 }
@@ -193,6 +197,10 @@ pub(super) fn artifact_router(boss: Shared) -> Router {
         .with_state(boss)
 }
 
+/// What the trace viewer runs first on a task's page: it sizes the frame, and keeps it from
+/// scrolling the page.
+const TRACE_JS: &str = include_str!("../../scripts/trace.js");
+
 /// A file of an artifact. A directory's path, ending in a slash, is its index.html; without the
 /// slash it is redirected to it, so the page's relative links find the files beside it.
 pub(super) async fn get_artifact_file(
@@ -202,7 +210,8 @@ pub(super) async fn get_artifact_file(
     AxumPath((task, path)): AxumPath<(String, String)>,
 ) -> Result<Response, Failure> {
     allowed(&boss, &headers, &peer, Role::Read)?;
-    let mut file = task_artifacts_dir(parse_id(&task)?).map_err(internal)?;
+    let dir = task_artifacts_dir(parse_id(&task)?).map_err(internal)?;
+    let mut file = dir.clone();
     let (inner, directory) = match path.strip_suffix('/') {
         Some(inner) => (inner, true),
         None => (path.as_str(), false),
@@ -221,10 +230,17 @@ pub(super) async fn get_artifact_file(
     } else if file.is_dir() {
         return Ok(Redirect::temporary(&format!("/{task}/{path}/")).into_response());
     }
-    let body = file_body(&file).await.map_err(|e| match e.kind() {
+    let missing = |e: std::io::Error| match e.kind() {
         ErrorKind::NotFound => not_found(format!("{path} in the artifacts of task {task}")),
         _ => internal(e),
-    })?;
+    };
+    // The trace viewer of the report playwright() kept, on the task's page.
+    if file == dir.join(PLAYWRIGHT_REPORT).join("trace/index.html") {
+        let page = tokio::fs::read_to_string(&file).await.map_err(missing)?;
+        let page = page.replacen("<head>", &format!("<head><script>{TRACE_JS}</script>"), 1);
+        return Ok(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response());
+    }
+    let body = file_body(&file).await.map_err(missing)?;
     let kind = mime_guess::from_path(&file).first_or_octet_stream();
     Ok(([(header::CONTENT_TYPE, kind.as_ref())], body).into_response())
 }

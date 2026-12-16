@@ -1024,14 +1024,14 @@ impl client::TaskIo for BossTask<'_> {
         }
     }
 
-    fn playwright_test(&mut self, test: String) {
+    fn playwright_trace(&mut self, trace: String) {
         let task = self.id;
         let written = self.r.boss.record(|db| {
-            db.set_playwright_test(task, &test)?;
-            Ok((Event::PlaywrightTest { task, test }, ()))
+            db.set_playwright_trace(task, &trace)?;
+            Ok((Event::PlaywrightTrace { task, trace }, ()))
         });
         if let Err(e) = written {
-            eprintln!("could not record the Playwright test of task {task}: {e}");
+            eprintln!("could not record the Playwright trace of task {task}: {e}");
         }
     }
 
@@ -1175,7 +1175,7 @@ pub(super) async fn task_events(
             lines: db.log(ran)?,
             artifacts: db.artifacts(ran)?,
             failures: db.failures(ran)?,
-            playwright_test: db.playwright_test(ran)?,
+            playwright_trace: db.playwright_trace(ran)?,
         }])
     };
     let wanted = |snapshot: &TaskSnapshot, event: &Event| match event {

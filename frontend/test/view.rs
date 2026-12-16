@@ -439,7 +439,7 @@ fn runs_show_their_commit() {
         )
     );
     let snapshot = TaskSnapshot {
-        playwright_test: None,
+        playwright_trace: None,
         now: 0,
         run,
         carried_from: None,
@@ -688,7 +688,7 @@ fn carried_over_tasks_say_where_from() {
         )
     );
     let snapshot = TaskSnapshot {
-        playwright_test: None,
+        playwright_trace: None,
         now: 0,
         run,
         carried_from: Some(Uuid::from_u128(0x6dfde7 << 104)),
@@ -723,7 +723,7 @@ fn retention_says_what_it_deleted() {
         tests: None,
     };
     let mut snapshot = TaskSnapshot {
-        playwright_test: None,
+        playwright_trace: None,
         now: 0,
         run: Run {
             id: id(1),
@@ -943,17 +943,21 @@ fn artifacts_link_to_where_the_artifact_port_serves_them() {
     assert_eq!(to_html(&super::artifacts(files, &[])), "");
 }
 
-/// A Playwright task's page frames the report at the test it opens, in the artifacts' origin.
+/// A Playwright task's page frames the trace of its test in the report's trace viewer, in the
+/// artifacts' origin, or the report itself for a test with no trace.
 #[test]
-fn a_playwright_test_shows_as_its_report_shows_it() {
+fn a_playwright_trace_shows_in_the_trace_viewer() {
     let files = "http://ci:7359/00000000-0000-0000-0000-000000000008";
-    assert_eq!(
-        to_html(&super::playwright_test(files, "d5ed79a6-1adadc57")),
-        concat!(
-            r#"<iframe src="http://ci:7359/00000000-0000-0000-0000-000000000008/playwright-report/index.html#?testId=d5ed79a6-1adadc57" "#,
-            r#"title="Playwright report" sandbox="allow-scripts allow-same-origin allow-downloads" class="playwright"></iframe>"#,
+    let frame = |src: &str| {
+        format!(
+            r#"<iframe src="{files}/playwright-report/{src}" title="Playwright trace" sandbox="allow-scripts allow-same-origin allow-downloads" class="playwright"></iframe>"#
         )
+    };
+    assert_eq!(
+        to_html(&super::playwright_trace(files, "data/f002.zip")),
+        frame(&format!("trace/index.html?trace={files}/playwright-report/data/f002.zip")),
     );
+    assert_eq!(to_html(&super::playwright_trace(files, "")), frame(""));
 }
 
 #[test]
@@ -1543,7 +1547,7 @@ fn retention_names_only_what_it_deleted() {
         tests: None,
     };
     let mut snapshot = TaskSnapshot {
-        playwright_test: None,
+        playwright_trace: None,
         now: 0,
         run: Run {
             id: id(1),
