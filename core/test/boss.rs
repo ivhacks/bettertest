@@ -973,6 +973,66 @@ async fn restarting_a_task_of_a_parallel_stage_runs_only_that_task() {
     );
 }
 
+/// The tasks of one stage in a pipeline Sandbox take turns on one slot of its worker: each takes it
+/// over from the one before, which ends only then, so no other task gets the worker in between. The
+/// last one ends once the sandbox has stopped, the end of the last stage that uses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sandbox_s_tasks_in_a_stage_hand_their_slot_on() {
+    let url = quick_worker().await;
+    let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
+    let mut events = boss.events.subscribe();
+    let sandbox = Sandbox {
+        worker: Some(url),
+        labels: vec![],
+        image: None,
+        vm: None,
+        arch: None,
+        parallel: false,
+    };
+    let in_box = |name: &str| Task {
+        sandbox: Some("box".into()),
+        labels: vec![],
+        ..task(name)
+    };
+    let stage = Stage {
+        name: "Test".into(),
+        sandbox: None,
+        tasks: vec![in_box("a"), in_box("b"), in_box("c")],
+    };
+    let pipeline = Pipeline {
+        stages: vec![stage.clone()],
+        sandboxes: [("box".to_string(), sandbox)].into(),
+    };
+    let run = boss
+        .db()
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let r = Running {
+        boss: boss.clone(),
+        run: Arc::new(run.clone()),
+        source: "".into(),
+        cancelled: watch::channel(None).1,
+        spanning: Spanning::default(),
+    };
+    assert!(run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await);
+    let name = |task| run.locate(task).map(|(_, name)| name.to_string()).unwrap();
+    let mut seen = vec![];
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::TaskStarted { task, .. } => seen.push(format!("{} starts", name(task))),
+            Event::TaskState { task, state, .. } => {
+                seen.push(format!("{} {}", name(task), state.as_str()))
+            }
+            _ => {}
+        }
+    }
+    let expected = [
+        "a starts", "b starts", "a pass", "c starts", "b pass", "c pass",
+    ];
+    assert_eq!(seen, expected);
+    assert!(lock(&r.spanning).is_empty(), "the sandbox stopped");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_counts_a_task_reports_are_kept_and_sent_live() {
     let url = worker_saying(concat!(
@@ -1440,6 +1500,7 @@ async fn a_missing_artifact_lists_what_the_task_published() {
     boss.db()
         .set_task_state(task, TaskState::Pass, 1)
         .expect("pass");
+    let run = boss.db().run(run.id).expect("read").expect("run");
     let missing = || {
         let found = boss.find_artifact(&run, RunNamed::ThisRun, "Stage0", "task_0_0", "app.rpm");
         found.expect_err("not published")

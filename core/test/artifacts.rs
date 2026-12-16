@@ -19,8 +19,10 @@ fn task_id(run: &Run, stage: &str, task: &str) -> Uuid {
 fn a_producer_that_has_not_published_yet_says_why() {
     let boss = boss(BTreeMap::new());
     let run = inserted(&boss, "app");
+    // The run as the db has it now, as the routes that find artifacts read it.
+    let fresh = || boss.db().run(run.id).unwrap().unwrap();
     let find = |this_run, task| {
-        boss.find_artifact(&run, this_run, "Test", task, "app.deb")
+        boss.find_artifact(&fresh(), this_run, "Test", task, "app.deb")
             .unwrap_err()
     };
     let short = short_id(run.id);
@@ -68,7 +70,7 @@ fn a_producer_that_has_not_published_yet_says_why() {
     };
     boss.db().add_artifact(unit, &artifact).unwrap();
     assert!(
-        boss.find_artifact(&run, RunNamed::ThisRun, "Test", "unit", "app.deb")
+        boss.find_artifact(&fresh(), RunNamed::ThisRun, "Test", "unit", "app.deb")
             .is_ok()
     );
     boss.db().forget_artifacts(&[unit], 2).unwrap();

@@ -230,6 +230,26 @@ def test_every_page_shows_before_any_request_the_first_time_too(browser, base, d
     assert not failures, "\n".join(failures)
 
 
+# The buttons on screen that fade back from white, as one just released does.
+FADING = "() => [...document.querySelectorAll('.released')].filter((e) => e.checkVisibility()).map((e) => e.outerHTML.slice(0, 60))"
+
+
+def test_going_back_fades_no_button(browser, base, device):
+    """Back to a page left by pressing an icon: the icon, there still, does not fade again."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    try:
+        page.goto(base + "/workers")
+        page.wait_for_function(f"() => ({SHOWN})({shows('workers')!r})")
+        visit(page, "settings")
+        page.go_back()
+        page.wait_for_function(f"() => location.pathname === '/workers' && ({SHOWN})({shows('workers')!r})")
+        fading = page.evaluate(FADING)
+        assert not fading, f"fades a button released before going back: {fading}"
+    finally:
+        context.close()
+
+
 def walk(browser, base, device, start):
     """Opens `start` cold, then goes round every page twice, Users, Workers, Settings, Pipelines:
     what went wrong."""
@@ -268,9 +288,7 @@ def walk(browser, base, device, start):
                 failures.append(f"{where}: on screen without its content: {seen}")
             # The icon pressed to leave this page last time stays in it, hidden. It must not fade
             # back from white again now that it shows.
-            fading = page.evaluate(
-                "() => [...document.querySelectorAll('.released')].filter((e) => e.checkVisibility()).map((e) => e.outerHTML.slice(0, 60))"
-            )
+            fading = page.evaluate(FADING)
             if fading:
                 failures.append(f"{where}: fades a button released on an earlier visit: {fading}")
         if asked:
@@ -711,6 +729,7 @@ def main():
                 tests = [
                     test_header_icons_are_one_control,
                     test_every_page_shows_before_any_request_the_first_time_too,
+                    test_going_back_fades_no_button,
                     test_pages_fit_and_fill_the_width,
                     test_logging_out_shows_it,
                     test_the_login_page_sends_someone_logged_in_on,

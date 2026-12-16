@@ -9,7 +9,7 @@ fn url(text: &str) -> Url {
 }
 
 /// A commit-status post, as status_call makes it: where, the JSON body, whether it is GitHub's
-/// (which names itself), and the request built.
+/// (which names itself), and the request.
 struct Call {
     url: Url,
     body: serde_json::Value,
@@ -26,9 +26,8 @@ fn post(
     link: Option<&str>,
 ) -> Result<Call, String> {
     let http = reqwest::Client::new();
-    let (url, request) = status_call(&http, repo, sha, context, state, description, link)?;
-    let sent = request.build().unwrap();
-    assert_eq!(sent.url(), &url);
+    let sent = status_call(&http, repo, sha, context, state, description, link)?;
+    let url = sent.url().clone();
     let body = sent.body().unwrap().as_bytes().unwrap();
     Ok(Call {
         body: serde_json::from_slice(body).unwrap(),

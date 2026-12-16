@@ -37,22 +37,20 @@ impl Boss {
             }
         };
         // A task a restart carried over published nothing itself: the run it came from did.
-        let found = run.task(stage, task);
-        let Some(id) = found.map(|t| t.carried_from.unwrap_or(t.id)) else {
+        let Some(found) = run.task(stage, task) else {
             return Err(format!("{cant}: {run_name} has no task {producer}."));
         };
-        let db = self.db();
-        let unfinished = match db.task_state(id).map_err(text)? {
-            None | Some(TaskState::Pending) => Some(format!("hasn't run yet{in_run}.{earlier}")),
-            Some(TaskState::Running) => Some(format!("is still running{in_run}.{earlier}")),
-            Some(TaskState::Skipped) => {
-                Some(format!("was skipped{in_run}, so it published nothing."))
-            }
-            Some(TaskState::Pass | TaskState::Fail) => None,
+        let id = found.carried_from.unwrap_or(found.id);
+        let unfinished = match found.state {
+            TaskState::Pending => Some(format!("hasn't run yet{in_run}.{earlier}")),
+            TaskState::Running => Some(format!("is still running{in_run}.{earlier}")),
+            TaskState::Skipped => Some(format!("was skipped{in_run}, so it published nothing.")),
+            TaskState::Pass | TaskState::Fail => None,
         };
         if let Some(why) = unfinished {
             return Err(format!("{cant} because {producer} {why}"));
         }
+        let db = self.db();
         let published = db.artifacts(id).map_err(text)?;
         if db.deleted(id).map_err(text)?.artifacts.is_some() {
             return Err(format!(

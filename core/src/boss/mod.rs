@@ -6,7 +6,7 @@ use crate::{
     auth, client,
     db::{self, Db},
     lock, passkey, pipedef,
-    repo::{Repo, RepoPipedef},
+    repo::Repo,
     text, tls, workdir,
 };
 use axum::{
@@ -115,8 +115,9 @@ struct Shown {
 #[derive(Clone)]
 enum Pipedef {
     File(PathBuf),
-    // A file in `.bettertest/` of repo number `repo`, read from whichever commit a run tests.
-    Repo { repo: usize, path: String },
+    // The pipeline's file in `.bettertest/` of the repo at this index in `Boss::repos`, read from
+    // whichever commit a run tests.
+    Repo(usize),
 }
 
 type Shared = Arc<Boss>;
@@ -738,7 +739,7 @@ impl Boss {
         if let Err(e) = repo.fetch().await {
             eprintln!("could not fetch {}: {e}", repo.public);
         }
-        let found = match repo.pipedefs("HEAD").await {
+        let found = match repo.pipelines("HEAD").await {
             Ok(found) => found,
             Err(e) => {
                 eprintln!("could not list the pipedefs of {}: {e}", repo.public);
@@ -748,27 +749,23 @@ impl Boss {
         // The lock ends with this block, before anything below waits.
         let names: Vec<String> = {
             let mut pipedefs = lock(&self.pipedefs);
-            for RepoPipedef {
-                pipeline: name,
-                path,
-            } in found
-            {
+            for name in found {
                 if !valid_pipeline_name(&name) {
-                    eprintln!("{} has {path}: {NAMES}", repo.public);
+                    eprintln!("{} has pipedef {name}: {NAMES}", repo.public);
                     continue;
                 }
                 match pipedefs.get(&name) {
-                    Some(Pipedef::Repo { repo: other, .. }) if *other == index => {}
+                    Some(Pipedef::Repo(other)) if *other == index => {}
                     Some(_) => eprintln!(
-                        "{} has {path}, but pipeline {name} exists already",
+                        "{} has pipedef {name}, but pipeline {name} exists already",
                         repo.public
                     ),
                     None => {
-                        pipedefs.insert(name, Pipedef::Repo { repo: index, path });
+                        pipedefs.insert(name, Pipedef::Repo(index));
                     }
                 }
             }
-            let ours = |p: &Pipedef| matches!(p, Pipedef::Repo { repo, .. } if *repo == index);
+            let ours = |p: &Pipedef| matches!(p, Pipedef::Repo(repo) if *repo == index);
             let ours = pipedefs.iter().filter(|(_, p)| ours(p));
             ours.map(|(name, _)| name.clone()).collect()
         };
@@ -781,18 +778,28 @@ impl Boss {
         }
     }
 
-    /// Tells the forge how a run of a pipeline in a repo is doing on its commit.
-    async fn report(&self, run: &Run, state: &str, description: &str, link: Option<&str>) {
-        let Ok(Pipedef::Repo { repo, .. }) = self.pipedef(&run.pipeline) else {
+    /// Tells the forge how `pipeline`, in a repo, is doing on `commit`.
+    async fn report(
+        &self,
+        pipeline: &str,
+        commit: Option<&Commit>,
+        state: &str,
+        description: &str,
+        link: Option<&str>,
+    ) {
+        let Ok(Pipedef::Repo(repo)) = self.pipedef(pipeline) else {
             return;
         };
-        let (Some(commit), Some(repo)) = (&run.commit, self.repos.get(repo)) else {
+        let (Some(commit), Some(repo)) = (commit, self.repos.get(repo)) else {
             return;
         };
-        let (http, sha, pipeline) = (&self.http, &commit.sha, &run.pipeline);
-        let reported = repo.report(http, sha, pipeline, state, description, link);
+        let reported = repo.report(&self.http, &commit.sha, pipeline, state, description, link);
         if let Err(e) = reported.await {
-            eprintln!("could not tell {} about run {}: {e}", repo.public, run.id);
+            let at = commit.label();
+            eprintln!(
+                "could not tell {} about {pipeline} at {at}: {e}",
+                repo.public
+            );
         }
     }
 

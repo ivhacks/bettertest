@@ -716,10 +716,10 @@ fn children() -> Vec<i32> {
         .collect()
 }
 
-async fn get_output(Path((id, name)): Path<(String, String)>) -> Result<Response, Failure> {
-    let (Ok(id), true) = (Uuid::parse_str(&id), valid_artifact_name(&name)) else {
-        return Err(bad_request("bad task id or artifact name"));
-    };
+async fn get_output(Path((id, name)): Path<(Uuid, String)>) -> Result<Response, Failure> {
+    if !valid_artifact_name(&name) {
+        return Err(bad_request("bad artifact name"));
+    }
     let path = workdir::dir("tasks").map_err(internal)?;
     let path = path.join(format!("{id}/outputs/{name}"));
     let body = (boss::file_body(&path).await)

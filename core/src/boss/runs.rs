@@ -48,7 +48,7 @@ pub(super) async fn shown_pipeline(
         Pipedef::File(path) => {
             (tokio::fs::metadata(path).await.ok()).and_then(|m| Some((m.modified().ok()?, m.len())))
         }
-        Pipedef::Repo { .. } => None,
+        Pipedef::Repo(_) => None,
     };
     if let Some(shown) = lock(&boss.shown).get(name)
         && shown.stamp == stamp
@@ -78,9 +78,9 @@ async fn load_source(
     match boss.pipedef(name)? {
         Pipedef::File(path) => (tokio::fs::read_to_string(&path).await.map(Ok))
             .map_err(|e| internal(format!("could not read {}: {e}", path.display()))),
-        Pipedef::Repo { repo, path } => {
+        Pipedef::Repo(repo) => {
             let at = commit.map_or("HEAD", |commit| commit.sha.as_str());
-            Ok(boss.repo(repo)?.show(at, &path).await)
+            Ok(boss.repo(repo)?.show(at, name).await)
         }
     }
 }
@@ -150,7 +150,7 @@ pub(super) async fn start_run(
     headers: HeaderMap,
 ) -> Result<Json<Run>, Failure> {
     let commit = match boss.pipedef(&name) {
-        Ok(Pipedef::Repo { repo, .. }) => {
+        Ok(Pipedef::Repo(repo)) => {
             boss.fetch(repo).await;
             Some(boss.repo(repo)?.head().await.map_err(internal)?)
         }
@@ -348,13 +348,20 @@ async fn end_run(boss: &Shared, run: &Run, why: &str, link: Option<&str>) {
             boss.set_task_state(run, task.id, TaskState::Skipped);
         }
     }
-    let (state, status, said) = if run.tasks().all(|t| t.state == TaskState::Pass) {
-        (RunState::Pass, "success", "passed")
-    } else {
-        (RunState::Fail, "failure", "failed")
+    let passed = run.tasks().all(|t| t.state == TaskState::Pass);
+    finish(boss, run, None, passed, link).await;
+}
+
+/// Records that `run` is over, cancelled for `reason` or else passed or failed, and tells the forge.
+async fn finish(boss: &Boss, run: &Run, reason: Option<&str>, passed: bool, link: Option<&str>) {
+    let (state, status, said) = match reason {
+        Some(reason) => (RunState::Fail, "warning", reason),
+        None if passed => (RunState::Pass, "success", "passed"),
+        None => (RunState::Fail, "failure", "failed"),
     };
     boss.set_run_state(run, state);
-    boss.report(run, status, said, link).await;
+    let commit = run.commit.as_ref();
+    boss.report(&run.pipeline, commit, status, said, link).await;
 }
 
 #[derive(Deserialize)]
@@ -391,31 +398,25 @@ pub(super) async fn push_hook(
     boss.fetch(index).await;
 
     let mut runs = vec![];
-    let found = repo.pipedefs(&push.after).await.map_err(internal)?;
-    for RepoPipedef {
-        pipeline: name,
-        path,
-    } in found
-    {
+    let found = repo.pipelines(&push.after).await.map_err(internal)?;
+    for name in found {
         // Only pipelines this repo owns: another source may have claimed the name.
-        if !matches!(boss.pipedef(&name), Ok(Pipedef::Repo { repo, .. }) if repo == index) {
+        if !matches!(boss.pipedef(&name), Ok(Pipedef::Repo(repo)) if repo == index) {
             continue;
         }
         let commit = Commit {
             sha: push.after.clone(),
             branch: branch.to_string(),
         };
-        let source = repo.show(&commit.sha, &path).await.map_err(internal)?;
         let link = link(&boss, &headers, &name);
-        let pipeline = match pipedef::parse(&source).await {
-            Ok(pipeline) => pipeline,
+        let (source, pipeline) = match load_pipeline(&boss, &name, Some(&commit)).await? {
+            Ok(loaded) => loaded,
             Err(e) => {
                 eprintln!("{name} at {}: the pipedef is broken: {e}", commit.label());
-                let (http, sha, broken) = (&boss.http, &commit.sha, "the pipedef is broken");
-                let reported = repo.report(http, sha, &name, "failure", broken, link.as_deref());
-                if let Err(e) = reported.await {
-                    eprintln!("could not tell {} about it: {e}", repo.public);
-                }
+                let broken = "the pipedef is broken";
+                let commit = Some(&commit);
+                boss.report(&name, commit, "failure", broken, link.as_deref())
+                    .await;
                 continue;
             }
         };
@@ -593,8 +594,9 @@ pub(super) fn carry_over(
 /// Stages run one at a time, in the order the pipedef defines them. Once one fails, the rest are
 /// skipped.
 async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
+    let (name, commit) = (&r.run.pipeline, r.run.commit.as_ref());
     r.boss
-        .report(&r.run, "pending", "running", link.as_deref())
+        .report(name, commit, "pending", "running", link.as_deref())
         .await;
     let mut failed = false;
     // The run was created from this pipeline, so its stages and tasks line up one to one.
@@ -634,13 +636,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         ));
         return;
     }
-    let (state, status, said) = match &reason {
-        Some(reason) => (RunState::Fail, "warning", reason.as_str()),
-        None if failed => (RunState::Fail, "failure", "failed"),
-        None => (RunState::Pass, "success", "passed"),
-    };
-    boss.set_run_state(run, state);
-    boss.report(run, status, said, link.as_deref()).await;
+    finish(boss, run, reason.as_deref(), !failed, link.as_deref()).await;
 }
 
 /// What every task of a run needs to run: the boss, the run, the pipedef's source, the run's
@@ -680,20 +676,33 @@ impl Running {
         self.end(id, false);
     }
 
-    /// Starts `sandbox` on `worker` for task `id`, whose log shows it.
-    async fn start_sandbox(
-        &self,
-        id: Uuid,
-        worker: &str,
-        sandbox: &Sandbox,
-    ) -> Result<client::Target, String> {
-        // Starting a sandbox fetches nothing from the boss, so it needs no token.
-        let io = &mut BossTask {
-            r: self,
-            id,
-            token: None,
+    /// Sandbox `name` for task `id`, on a slot of the worker it is up on, or of one `sandbox` names
+    /// where it is started (that shows in the task's log).
+    async fn bring_up(&self, id: Uuid, name: &str, sandbox: &Sandbox) -> Result<Up, String> {
+        let up_on = lock(&self.spanning).get(name).map(|up| up.worker.clone());
+        let (named, labels) = match &up_on {
+            Some(worker) => (Some(worker.as_str()), &[][..]),
+            None => (sandbox.worker.as_deref(), &sandbox.labels[..]),
         };
-        client::start_sandbox(&self.boss.http, worker, sandbox, io).await
+        let worker = self.claim(id, named, labels).await?;
+        let up = lock(&self.spanning).remove(name);
+        let target = match up {
+            Some(up) => up.target,
+            None => {
+                // Starting a sandbox fetches nothing from the boss, so it needs no token.
+                let io = &mut BossTask {
+                    r: self,
+                    id,
+                    token: None,
+                };
+                client::start_sandbox(&self.boss.http, &worker, sandbox, io).await?
+            }
+        };
+        Ok(Up {
+            worker,
+            target,
+            last: id,
+        })
     }
 
     /// Stops `target` on `worker`. Returns whether it stopped: one that will not is leaking worker
@@ -728,7 +737,7 @@ impl Running {
 /// Every task gets a sandbox of its own, and they all run at the same time, but for the tasks of
 /// each of the pipeline's sandboxes, which take turns in it (see run_in_sandbox). Those that ended
 /// already (a restart carried them over, or they ran before the run was resumed) do not run again.
-async fn run_parallel_stage(
+pub(super) async fn run_parallel_stage(
     r: &Running,
     pipeline: &Pipeline,
     index: usize,
@@ -816,7 +825,10 @@ fn sandboxes(stage: &Stage, only: Option<&str>) -> BTreeSet<String> {
 /// The tasks of one stage that run in sandbox `name` of the pipeline, one at a time, in order:
 /// each builds on what the ones before it did, in this stage or an earlier one. Starts the sandbox
 /// if no stage has yet (that shows in the log of the task that needs it first), and stops it when
-/// this is the `last` stage to use it. Once one fails, the rest are skipped.
+/// this is the `last` stage to use it (that shows in the log of the last task that ran). Once one
+/// fails, the rest are skipped. The tasks hold one slot of the worker: each takes it over from the
+/// one before, whose end is recorded only then, or once the sandbox has stopped, so no other task
+/// gets the worker in between.
 async fn run_in_sandbox(
     r: &Running,
     stage: &str,
@@ -826,54 +838,56 @@ async fn run_in_sandbox(
     last: bool,
 ) -> bool {
     let mut passed = true;
+    // The sandbox, once a task here has run in it. Only one that passed is taken over.
+    let mut ran: Option<Up> = None;
     for (task, id) in group {
         if !passed || r.is_cancelled() {
             r.skip(id);
             continue;
         }
-        let up_on = lock(&r.spanning).get(name).map(|up| up.worker.clone());
-        // A sandbox already up stays on the worker that has it. The first task uses the url the
-        // pipedef named, or is placed by labels.
-        let (named, labels) = match &up_on {
-            Some(worker) => (Some(worker.as_str()), &[][..]),
-            None => (sandbox.worker.as_deref(), &sandbox.labels[..]),
+        let up = match ran.take() {
+            Some(before) => {
+                // Under the locks start_task_on needs, which ending the task before takes again.
+                {
+                    let (db, mut workers) = (r.boss.db(), lock(&r.boss.workers));
+                    (r.boss).start_task_on(&db, &mut workers, &r.run, id, &before.worker);
+                }
+                r.end(before.last, true);
+                Ok(before)
+            }
+            None => r.bring_up(id, name, sandbox).await,
         };
-        let started = async {
-            let worker = r.claim(id, named, labels).await?;
-            let up = lock(&r.spanning).remove(name);
-            let target = match up {
-                Some(up) => up.target,
-                None => r.start_sandbox(id, &worker, sandbox).await?,
-            };
-            Ok::<_, String>((worker, target))
-        };
-        let (worker, target) = match started.await {
-            Ok(started) => started,
+        let mut up = match up {
+            Ok(up) => up,
             Err(e) => {
                 r.refuse(id, e);
                 passed = false;
                 continue;
             }
         };
-        passed = r.run_task(id, &worker, stage, &task, &target).await;
-        r.end(id, passed);
-        let up = Up {
-            worker,
-            target,
-            last: id,
-        };
+        passed = r.run_task(id, &up.worker, stage, &task, &up.target).await;
+        up.last = id;
+        ran = Some(up);
+    }
+    let ended = ran.map(|up| {
+        let id = up.last;
         lock(&r.spanning).insert(name.to_string(), up);
+        id
+    });
+    let stopped = match last.then(|| lock(&r.spanning).remove(name)).flatten() {
+        Some(up) => r.stop_sandbox(&up.worker, &up.target, up.last).await,
+        None => true,
+    };
+    // One that will not stop failed the last task already.
+    if let Some(id) = ended.filter(|_| stopped) {
+        r.end(id, passed);
     }
-    match last.then(|| lock(&r.spanning).remove(name)).flatten() {
-        Some(up) => r.stop_sandbox(&up.worker, &up.target, up.last).await && passed,
-        None => passed,
-    }
+    passed && stopped
 }
 
 /// The tasks share one sandbox. They run one at a time, in order, each building on the one before,
-/// and once one fails the rest are skipped; or, in a `parallel` stage, all at once. Starting the
-/// sandbox shows in the first task's log, stopping it in the log of the last task to end. Tasks that
-/// ended already (see run_parallel_stage) do not run again.
+/// and once one fails the rest are skipped (see run_in_sandbox); or, in a `parallel` stage, all at
+/// once. Tasks that ended already (see run_parallel_stage) do not run again.
 pub(super) async fn run_shared_stage(
     r: &Running,
     stage: &Stage,
@@ -884,66 +898,28 @@ pub(super) async fn run_shared_stage(
         .zip(&stage_run.tasks)
         .filter(|(_, task_run)| task_run.state == TaskState::Pending)
         .collect();
+    // No Sandbox of the pipeline's has a name with a space in it.
+    let name = format!("stage {}", stage.name);
+    if !sandbox.parallel {
+        let group = fresh
+            .iter()
+            .map(|(task, task_run)| ((*task).clone(), task_run.id));
+        return run_in_sandbox(r, &stage.name, &name, sandbox, group.collect(), true).await;
+    }
     let Some((_, first)) = fresh.first() else {
         return true;
     };
-    // Nothing can run when the sandbox cannot: the first task says why, and the rest are skipped.
-    let none_ran = |why: String| {
-        r.refuse(first.id, why);
-        for (_, task_run) in fresh.iter().skip(1) {
-            r.skip(task_run.id);
+    match r.bring_up(first.id, &name, sandbox).await {
+        Ok(up) => run_together(r, &stage.name, &fresh, first.id, &up.worker, &up.target).await,
+        // Nothing can run when the sandbox cannot: the first task says why, and the rest are skipped.
+        Err(e) => {
+            r.refuse(first.id, e);
+            for (_, task_run) in fresh.iter().skip(1) {
+                r.skip(task_run.id);
+            }
+            false
         }
-        false
-    };
-    let worker = match r
-        .claim(first.id, sandbox.worker.as_deref(), &sandbox.labels)
-        .await
-    {
-        Ok(worker) => worker,
-        Err(e) => return none_ran(e),
-    };
-    let target = match r.start_sandbox(first.id, &worker, sandbox).await {
-        Ok(target) => target,
-        Err(e) => return none_ran(e),
-    };
-    if sandbox.parallel {
-        return run_together(r, &stage.name, &fresh, first.id, &worker, &target).await;
     }
-
-    // The stage holds one slot of its worker from its first task to its sandbox stopping: each task
-    // takes it over from the one before, whose end is recorded only then, so no other task gets
-    // the worker in between.
-    let mut passed = true;
-    let mut ended: Option<(Uuid, bool)> = None;
-    for &(task, task_run) in &fresh {
-        if !passed || r.is_cancelled() {
-            r.skip(task_run.id);
-            continue;
-        }
-        // The first one is running already: it started the sandbox. The rest run where it does,
-        // on the slot the caller already holds.
-        if task_run.id != first.id {
-            let (db, mut workers) = (r.boss.db(), lock(&r.boss.workers));
-            r.boss
-                .start_task_on(&db, &mut workers, &r.run, task_run.id, &worker);
-        }
-        if let Some((id, passed)) = ended.take() {
-            r.end(id, passed);
-        }
-        passed = r
-            .run_task(task_run.id, &worker, &stage.name, task, &target)
-            .await;
-        ended = Some((task_run.id, passed));
-    }
-
-    // A sandbox that will not stop is leaking worker resources. The stage did not pass cleanly:
-    // the last task that ran fails for it.
-    let last = ended.map_or(first.id, |(id, _)| id);
-    let stopped = r.stop_sandbox(&worker, &target, last).await;
-    if let Some((id, passed)) = ended.filter(|_| stopped) {
-        r.end(id, passed);
-    }
-    passed && stopped
 }
 
 /// The tasks of a `parallel` stage, all at once in its sandbox, which is up on `worker` already.
@@ -1121,7 +1097,7 @@ pub(super) async fn get_source(
         .commit
         .ok_or_else(|| not_found(format!("commit: run {} tests none", run.id)))?;
     let pipeline = &run.pipeline;
-    let Ok(Pipedef::Repo { repo, .. }) = boss.pipedef(pipeline) else {
+    let Ok(Pipedef::Repo(repo)) = boss.pipedef(pipeline) else {
         return Err(not_found(format!("repo: pipeline {pipeline} is in none")));
     };
     let mut git = boss.repo(repo)?.archive(&commit.sha).map_err(internal)?;
@@ -1143,7 +1119,7 @@ pub(super) async fn get_task_log(
 ) -> Result<String, Failure> {
     let id = parse_id(&id)?;
     let db = boss.db();
-    if db.task_state(id).map_err(internal)?.is_none() {
+    if db.task(id).map_err(internal)?.is_none() {
         return Err(not_found(format!("task {id}")));
     }
     db.log(id).map(log_text).map_err(internal)

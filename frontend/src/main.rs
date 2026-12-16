@@ -242,10 +242,7 @@ impl Component for App {
     fn update(&mut self, _ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             AppMsg::Go(url) => self.go(url, Entry::Push),
-            AppMsg::Pop => {
-                self.url = here();
-                self.go(self.url.clone(), Entry::Replace);
-            }
+            AppMsg::Pop => self.go(here(), Entry::Replace),
             AppMsg::Warm => self.keep_all(),
         }
         true

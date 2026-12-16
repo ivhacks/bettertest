@@ -89,11 +89,7 @@ impl Component for PipelinePage {
             return true;
         }
         if ctx.props().run != old.run {
-            self.run = ctx.props().run.clone();
-            self.views.clear();
-            if let Some(run) = &self.run {
-                draw_views(ctx, run);
-            }
+            self.open_run(ctx);
             return true;
         }
         // Drawn and measured while hidden, the page shows as it is.
@@ -319,8 +315,13 @@ impl PipelinePage {
         // A grid kept from before was measured at this size: only a new one needs measuring.
         self.measure = !self.layouts.contains_key(id);
         self.shown = Some(id.clone());
-        self.run = ctx.props().run.clone();
         self.notice = None;
+        self.open_run(ctx);
+    }
+
+    /// Shows the results of the run the URL names, if any, or the grid.
+    fn open_run(&mut self, ctx: &Context<Self>) {
+        self.run = ctx.props().run.clone();
         self.views.clear();
         if let Some(run) = &self.run {
             draw_views(ctx, run);
