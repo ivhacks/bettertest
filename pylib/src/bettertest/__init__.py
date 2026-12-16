@@ -2,10 +2,10 @@ import enum
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
-import threading
 import urllib.parse
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -339,8 +339,9 @@ def run(command: str) -> str:
     else:
         ssh = [sandbox["ssh"], *sandbox["options"].split(), "bt@127.0.0.1", command]
         pipe = subprocess.PIPE
-        with subprocess.Popen(ssh, stdin=pipe, stdout=pipe) as process:
-            output = _pump(process.stdout.fileno(), 1) if process.stdout else b""
+        with subprocess.Popen(ssh, stdin=pipe, stdout=pipe, stderr=pipe) as process:
+            assert process.stdout and process.stderr
+            output = _relay(process.stdout.fileno(), process.stderr.fileno())
             code = process.wait()
     if code != 0:
         raise SystemExit(code)
@@ -374,10 +375,7 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         # In the order the shell opens them, or both sides wait forever.
         out = os.open(here / "out", os.O_RDONLY)
         err = os.open(here / "err", os.O_RDONLY)
-        errors = threading.Thread(target=_pump, args=(err, 2))
-        errors.start()
-        output = _pump(out, 1)
-        errors.join()
+        output = _relay(out, err)
         os.close(out)
         os.close(err)
         code = int((here / "exit").read_text())
@@ -387,15 +385,42 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         shutil.rmtree(here)
 
 
-def _pump(source: int, sink: int) -> bytes:
-    """Copies `source` to `sink` until it ends. Returns what it copied."""
+def _relay(out: int, err: int) -> bytes:
+    """Copies `out` to stdout and `err` to stderr until both end. Returns what came from `out`."""
+    sinks = {out: 1, err: 2}
+    poll = select.poll()
+    for source in sinks:
+        poll.register(source, select.POLLIN)
     copied = bytearray()
-    while chunk := os.read(source, 65536):
-        copied += chunk
-        view = memoryview(chunk)
-        while view:
-            view = view[os.write(sink, view) :]
+    while sinks:
+        ready = [source for source, _ in poll.poll()]
+        flowing = False
+        for source in ready:
+            chunk = os.read(source, 65536)
+            if not chunk:
+                poll.unregister(source)
+                del sinks[source]
+                continue
+            flowing |= len(chunk) == 65536
+            if source == out:
+                copied += chunk
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(sinks[source], view) :]
+        # A command that flushes every line (SQLite's tester) cost this process and the worker a
+        # wakeup a line. So what follows is left to gather for a moment, unless the other stream
+        # speaks, whose lines go in their place, or the command ends. Not when both spoke at once:
+        # which came first is lost already. Nor while it pours out, which gathering would hold up.
+        if len(ready) == 1 and ready[0] in sinks and not flowing:
+            poll.modify(ready[0], 0)  # Wakes only when it ends.
+            poll.poll(GATHER * 1000)
+            poll.modify(ready[0], select.POLLIN)
     return bytes(copied)
+
+
+# Seconds what follows a line of a command waits, at most, to go on with it: as long as the worker
+# gathers a task's lines into one event (LINES_WAIT).
+GATHER = 0.02
 
 
 def tests(*, total: int, failed: int) -> None:

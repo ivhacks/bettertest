@@ -529,6 +529,45 @@ class C(Stage):
     assert!(!channel.exists());
 }
 
+/// A command's stdout and stderr come through pipes of their own, and python gathers each one's
+/// lines for a moment, but a line of the other stream goes in its place: the log keeps the order
+/// the command printed them in.
+#[tokio::test]
+async fn a_command_s_stdout_and_stderr_keep_their_order() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let id = start_container(&client, &url, "debian:trixie").await;
+    let pipedef = "\
+from bettertest import Stage, run, task
+
+
+class C(Stage):
+    @task()
+    def commands():
+        run('for i in 0 1 2 3 4; do echo out $i; echo more $i; sleep 0.01; echo err $i >&2; sleep 0.01; done')
+";
+    let log = run_in_container(&client, &url, &id, pipedef).await;
+    let printed: Vec<String> = (log.split("\n\n"))
+        .filter_map(|e| {
+            e.strip_prefix("event: stdout\n")
+                .or(e.strip_prefix("event: stderr\n"))
+        })
+        .flat_map(|e| e.lines().filter_map(|l| l.strip_prefix("data: ")))
+        .skip(1) // The command itself.
+        .map(str::to_string)
+        .collect();
+    let expected: Vec<String> = (0..5)
+        .flat_map(|i| [format!("out {i}"), format!("more {i}"), format!("err {i}")])
+        .collect();
+    assert_eq!(printed, expected, "{log}");
+    assert_eq!(events(&log, "exit"), ["0"]);
+    client
+        .delete(format!("{url}/container/{id}"))
+        .send()
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn the_container_never_reads_its_commands_as_ended() {
     // Its loop would close and reopen the FIFO at the end, throwing away a name written between.
