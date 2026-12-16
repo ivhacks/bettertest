@@ -729,30 +729,27 @@ impl TaskSnapshot {
         if event.task() != Some(self.task.id) {
             return;
         }
+        self.task.apply(event);
         match event {
             Event::Log { line, .. } => self.lines.push(line.clone()),
             Event::Artifact { artifact, .. } => self.artifacts.push(artifact.clone()),
-            Event::TaskTests { failures, .. } => {
-                self.task.apply(event);
-                self.failures = failures.clone();
-            }
+            Event::TaskTests { failures, .. } => self.failures = failures.clone(),
             Event::PlaywrightTrace { trace, .. } => self.playwright_trace = Some(trace.clone()),
-            _ => {
-                self.task.apply(event);
-                if let Event::TaskStarted { worker, .. } = event {
-                    self.worker = Some(worker.clone());
-                }
-                // Put back to pending: its artifacts are gone, and a carried task's log was another's.
-                if self.task.state == TaskState::Pending {
-                    self.worker = None;
-                    self.artifacts.clear();
-                    self.failures.clear();
-                    self.playwright_trace = None;
-                    if self.carried_from.take().is_some() {
-                        self.lines.clear();
-                    }
+            Event::TaskStarted { worker, .. } => self.worker = Some(worker.clone()),
+            // Put back to pending: its artifacts are gone, and a carried task's log was another's.
+            Event::TaskState {
+                state: TaskState::Pending,
+                ..
+            } => {
+                self.worker = None;
+                self.artifacts.clear();
+                self.failures.clear();
+                self.playwright_trace = None;
+                if self.carried_from.take().is_some() {
+                    self.lines.clear();
                 }
             }
+            _ => {}
         }
     }
 }
