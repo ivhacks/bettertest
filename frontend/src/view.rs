@@ -376,18 +376,11 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
     let others = ["failed", "errored", "running", "pending", "cancelled", "skipped"].map(|o| {
         html! { if of(o) > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", count(of(o) as u64)) }</span> } }
     });
-    let (failed, total) = tests(run);
     let previous = before.map(|before| {
-        let passed = before.tasks().filter(|task| task.state == TaskState::Pass);
-        let (failed, total) = tests(before);
-        html! {
-            <p class="totals previous">
-                <span>{ "Previous run " }<a href={run_href(before)}>{ short_id(before.id) }</a></span>
-                { tally(passed.count() as u64, before.tasks().count() as u64, "task", "passed") }
-                { tally(failed, total, "test", "failed") }
-                { run_took(before) }
-            </p>
-        }
+        let lead = html! {
+            <span>{ "Previous run " }<a href={run_href(before)}>{ short_id(before.id) }</a></span>
+        };
+        html! { <p class="totals previous">{ totals(before, lead, html! {}) }</p> }
     });
     let rows = tasks.iter().map(|(stage, task)| {
         html! {
@@ -406,12 +399,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
             if run.state == RunState::Running {
                 <div class="add">{ cancel_button(run, cancel) }</div>
             }
-            <p class="totals">
-                { tally(of("passed") as u64, tasks.len() as u64, "task", "passed") }
-                { for others }
-                { tally(failed, total, "test", "failed") }
-                { run_took(run) }
-            </p>
+            <p class="totals">{ totals(run, html! {}, html! { { for others } }) }</p>
             { for previous }
             { views }
             <table class="results">
@@ -422,22 +410,30 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
     }
 }
 
-/// How many of the tests a run's tasks ran failed, and how many they ran.
-fn tests(run: &Run) -> (u64, u64) {
+/// What a run came to: `lead`, how many of its tasks passed, `others`, how many of the tests they
+/// ran failed and, once it is over, how long it took ("took 4m 59s"): from the first of its tasks
+/// starting to the last ending. Tasks a restart carried over ran before the run did.
+fn totals(run: &Run, lead: Html, others: Html) -> Html {
+    let passed = run.tasks().filter(|task| task.state == TaskState::Pass);
     let tests = run.tasks().filter_map(|task| task.tests);
-    tests.fold((0, 0), |(f, t), tests| (f + tests.failed, t + tests.total))
-}
-
-/// "took 4m 59s": from the first of a finished run's tasks starting to the last ending. Tasks a
-/// restart carried over ran before the run did.
-fn run_took(run: &Run) -> Html {
+    let (failed, total) = tests.fold((0, 0), |(f, t), tests| (f + tests.failed, t + tests.total));
     let ran = || run.tasks().filter(|task| task.carried_from.is_none());
     let started = ran().filter_map(|task| task.started).min();
     let ended = ran().filter_map(|task| task.ended).max();
     let took = started
         .zip(ended)
         .filter(|_| run.state != RunState::Running);
-    html! { if let Some((started, ended)) = took { <span>{ "took " }{ duration(ended.saturating_sub(started)) }</span> } }
+    html! {
+        <>
+            { lead }
+            { tally(passed.count() as u64, run.tasks().count() as u64, "task", "passed") }
+            { others }
+            { tally(failed, total, "test", "failed") }
+            if let Some((started, ended)) = took {
+                <span>{ "took " }{ duration(ended.saturating_sub(started)) }</span>
+            }
+        </>
+    }
 }
 
 /// What one of the pipedef's views shows of a run (views_json in the library): a Plotly figure,
