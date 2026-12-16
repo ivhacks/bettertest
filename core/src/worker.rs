@@ -597,8 +597,8 @@ async fn start_task(
         return Err(internal("python3 did not start the task"));
     };
     let [code, stdout, stderr] = channels?;
-    // The task's process group: python's fork that waits for it, the task and all it started.
-    let pgid = code.peer_cred().ok().and_then(|cred| cred.pid());
+    // The task's process group: the task, which connected its stdout, and all it started.
+    let pgid = stdout.peer_cred().ok().and_then(|cred| cred.pid());
     let kill = async move || {
         if let Some(pgid) = pgid {
             gone(-pgid).await;
@@ -612,8 +612,8 @@ async fn start_task(
         let finished = async {
             tokio::try_join!(pump(stdout, stderr, &tx), async {
                 let code = code.next_line().await;
-                // Python kills the group once it has passed on the exit code: what the task left
-                // running would hold its pipes open. With none, the fork was killed some other way.
+                // Python kills the group before it passes on the exit code: what the task left
+                // running would hold its pipes open. With none, the python that forked it died.
                 if !matches!(code, Ok(Some(_))) {
                     kill().await;
                 }
@@ -632,7 +632,7 @@ async fn start_task(
         // The task is no longer running. Free the slot before the caller hears that, so it can
         // start another task while it is still reading this stream.
         drop(slot);
-        // No exit code means a signal killed it, or the fork that waited for it.
+        // No exit code means the python that forked it died, the only one that learns how it ended.
         let code = match code {
             Ok(Some(code)) => code.parse().unwrap_or(-1),
             _ => -1,
