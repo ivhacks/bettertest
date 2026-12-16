@@ -361,6 +361,43 @@ async fn a_ping_is_answered_and_starts_nothing() {
     assert_eq!(refused, unprocessable("missing field `after`".into()));
 }
 
+/// A fetch that finds a new pipeline, or a pipedef changed, ends the browser tabs' streams, which
+/// open again to a snapshot of the pipelines as they are now. One that changes neither does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
+    use tokio_stream::StreamExt;
+    let forge = Forge::new().await;
+    let app = "from bettertest import Stage, task\n\n\nclass Test(Stage):\n    worker = \"http://w\"\n\n    \
+               @task()\n    def unit():\n        pass\n";
+    forge.commit(&[(".bettertest/app.py", app)]);
+    let mut owned = Arc::into_inner(boss(BTreeMap::new())).unwrap();
+    owned.repos = vec![Repo::new(&forge.url).unwrap()];
+    let boss = Arc::new(owned);
+    boss.fetch(0).await;
+    assert_eq!(boss.pipelines(), ["app"]);
+    let first = Query(First { first: None });
+    let tab = events(State(boss.clone()), HeaderMap::new(), first)
+        .await
+        .unwrap();
+    let mut tab = tab.into_body().into_data_stream();
+    let mut changes = boss.events.subscribe();
+
+    forge.commit(&[("README", "nothing a page shows")]);
+    boss.fetch(0).await;
+    assert!(changes.try_recv().is_err());
+    forge.commit(&[(".bettertest/docs.py", app)]);
+    boss.fetch(0).await;
+    assert_eq!(changes.try_recv(), Ok(Event::PipelinesChanged));
+    assert_eq!(boss.pipelines(), ["app", "docs"]);
+    let ended = timeout(Duration::from_secs(5), async {
+        while tab.next().await.is_some() {}
+    });
+    ended.await.expect("the tab's stream ends");
+    forge.commit(&[(".bettertest/docs.py", &app.replace("unit", "lint"))]);
+    boss.fetch(0).await;
+    assert_eq!(changes.try_recv(), Ok(Event::PipelinesChanged));
+}
+
 /// A push starts every pipeline the pushed commit has, at that commit, and tells the forge how each
 /// does. A newer commit on the branch replaces the run of the older one. Tags, deleted branches and
 /// other repos start nothing.

@@ -133,7 +133,7 @@ pub(super) async fn events(
     };
     let wanted = |part: &Part, event: &Event| match part {
         Part::Workers(_) => matches!(event, Event::Worker(_) | Event::WorkerForgotten { .. }),
-        Part::Pipeline(_) => event.run().is_some(),
+        Part::Pipeline(_) => event.run().is_some() || *event == Event::PipelinesChanged,
     };
     live(boss, &headers, snapshot, wanted)
 }

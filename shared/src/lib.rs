@@ -602,6 +602,8 @@ pub enum Event {
         task: Uuid,
         artifact: Artifact,
     },
+    // A fetch of a repo found pipelines, or pipedefs, other than the ones the pages show.
+    PipelinesChanged,
     // Everything about the worker, as it is now.
     Worker(Worker),
     WorkerForgotten {
