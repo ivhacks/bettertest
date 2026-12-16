@@ -873,27 +873,32 @@ impl Boss {
         Ok((snapshot(&db)?, self.events.subscribe()))
     }
 
-    // A db write failing mid-run is no reason to stop the run, so these log and carry on.
+    /// `record`, for a write whose failing is no reason to stop a run: it says so in the boss's log,
+    /// that it could not record `what`, and carries on.
+    fn record_or_log(
+        &self,
+        what: std::fmt::Arguments,
+        write: impl FnOnce(&mut Db) -> rusqlite::Result<Event>,
+    ) {
+        if let Err(e) = self.record(|db| Ok((write(db)?, ()))) {
+            eprintln!("could not record {what}: {e}");
+        }
+    }
 
+    /// Records the state task `task` ended in: passed, failed or skipped.
     fn set_task_state(&self, run: &Run, task: Uuid, state: TaskState) {
-        let written = self.record(|db| {
+        self.record_or_log(format_args!("task {task} as {}", state.as_str()), |db| {
             let at = now();
             db.set_task_state(task, state, at)?;
-            let event = Event::TaskState {
+            Ok(Event::TaskState {
                 pipeline: run.pipeline.clone(),
                 run: run.id,
                 task,
                 state,
                 at,
-            };
-            Ok((event, ()))
+            })
         });
-        if let Err(e) = written {
-            eprintln!("could not record task {task} as {}: {e}", state.as_str());
-        }
-        if state.is_over() {
-            self.task_ended(task);
-        }
+        self.task_ended(task);
     }
 
     /// Deletes the logs and artifacts the settings keep no longer, a batch at a time so that
@@ -937,18 +942,14 @@ impl Boss {
     }
 
     fn set_run_state(&self, run: &Run, state: RunState) {
-        let written = self.record(|db| {
+        self.record_or_log(format_args!("run {} as {}", run.id, state.as_str()), |db| {
             db.set_run_state(run.id, state)?;
-            let event = Event::RunFinished {
+            Ok(Event::RunFinished {
                 pipeline: run.pipeline.clone(),
                 run: run.id,
                 state,
-            };
-            Ok((event, ()))
+            })
         });
-        if let Err(e) = written {
-            eprintln!("could not record run {} as {}: {e}", run.id, state.as_str());
-        }
     }
 
     fn log(&self, task: Uuid, line: String) {
@@ -957,13 +958,10 @@ impl Boss {
     }
 
     fn log_line(&self, task: Uuid, line: LogLine) {
-        let written = self.record(|db| {
+        self.record_or_log(format_args!("the log of task {task}"), |db| {
             db.append_log(task, &line)?;
-            Ok((Event::Log { task, line }, ()))
+            Ok(Event::Log { task, line })
         });
-        if let Err(e) = written {
-            eprintln!("could not record the log of task {task}: {e}");
-        }
     }
 }
 

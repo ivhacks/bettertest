@@ -42,7 +42,8 @@ fn a_producer_that_has_not_published_yet_says_why() {
         let id = task_id(&run, "Test", task);
         boss.db().set_task_state(id, state, 1).unwrap();
     };
-    set("unit", TaskState::Running);
+    let unit = task_id(&run, "Test", "unit");
+    boss.db().start_task(unit, "http://w:7358", 1).unwrap();
     assert_eq!(
         find(RunNamed::ThisRun, "unit"),
         "Can't get artifact app.deb of Test.unit because Test.unit is still running. Move \
@@ -63,7 +64,6 @@ fn a_producer_that_has_not_published_yet_says_why() {
 
     // Retention got there first: said so, rather than that it never existed.
     set("unit", TaskState::Pass);
-    let unit = task_id(&run, "Test", "unit");
     let artifact = Artifact {
         name: "app.deb".into(),
         size: 3,

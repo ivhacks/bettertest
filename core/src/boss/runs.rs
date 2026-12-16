@@ -311,20 +311,16 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
     {
         eprintln!("could not delete the artifacts of task {}: {e}", task.id);
     }
-    let rewound = boss.record(|db| {
+    boss.record_or_log(format_args!("task {} as pending", task.id), |db| {
         db.rewind_task(task.id)?;
-        let event = Event::TaskState {
+        Ok(Event::TaskState {
             pipeline: run.pipeline.clone(),
             run: run.id,
             task: task.id,
             state: TaskState::Pending,
             at: now(),
-        };
-        Ok((event, ()))
+        })
     });
-    if let Err(e) = rewound {
-        eprintln!("could not put task {} back to pending: {e}", task.id);
-    }
     // After the event, which forgets a carried task's log (another run's) on pages that follow it.
     if task.started.is_some() {
         let line = format!("{why}: running this again");
@@ -1007,31 +1003,28 @@ impl client::TaskIo for BossTask<'_> {
     }
 
     fn tests(&mut self, tests: Tests, failures: Vec<String>) {
-        let written = self.r.boss.record(|db| {
-            db.set_tests(self.id, tests, &failures)?;
-            let event = Event::TaskTests {
-                pipeline: self.r.run.pipeline.clone(),
-                run: self.r.run.id,
-                task: self.id,
-                tests,
-                failures,
-            };
-            Ok((event, ()))
-        });
-        if let Err(e) = written {
-            eprintln!("could not record the tests of task {}: {e}", self.id);
-        }
+        self.r
+            .boss
+            .record_or_log(format_args!("the tests of task {}", self.id), |db| {
+                db.set_tests(self.id, tests, &failures)?;
+                Ok(Event::TaskTests {
+                    pipeline: self.r.run.pipeline.clone(),
+                    run: self.r.run.id,
+                    task: self.id,
+                    tests,
+                    failures,
+                })
+            });
     }
 
     fn playwright_trace(&mut self, trace: String) {
         let task = self.id;
-        let written = self.r.boss.record(|db| {
-            db.set_playwright_trace(task, &trace)?;
-            Ok((Event::PlaywrightTrace { task, trace }, ()))
-        });
-        if let Err(e) = written {
-            eprintln!("could not record the Playwright trace of task {task}: {e}");
-        }
+        self.r
+            .boss
+            .record_or_log(format_args!("the Playwright trace of task {task}"), |db| {
+                db.set_playwright_trace(task, &trace)?;
+                Ok(Event::PlaywrightTrace { task, trace })
+            });
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {
@@ -1040,13 +1033,12 @@ impl client::TaskIo for BossTask<'_> {
 
     fn saved(&mut self, artifact: Artifact) {
         let task = self.id;
-        let written = self.r.boss.record(|db| {
-            db.add_artifact(task, &artifact)?;
-            Ok((Event::Artifact { task, artifact }, ()))
-        });
-        if let Err(e) = written {
-            eprintln!("could not record an artifact of task {task}: {e}");
-        }
+        self.r
+            .boss
+            .record_or_log(format_args!("an artifact of task {task}"), |db| {
+                db.add_artifact(task, &artifact)?;
+                Ok(Event::Artifact { task, artifact })
+            });
     }
 
     fn boss(&self) -> Option<client::FromBoss<'_>> {
