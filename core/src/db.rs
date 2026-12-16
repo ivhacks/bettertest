@@ -75,6 +75,10 @@ pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
         "CREATE TABLE IF NOT EXISTS logs (
              task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
              packed      BLOB NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS playwright_tests (
+             task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
+             test        TEXT NOT NULL
          );",
     )?;
     Ok(Db { conn })
@@ -378,6 +382,20 @@ impl Db {
         })
     }
 
+    pub fn set_playwright_test(&self, task: Uuid, test: &str) -> rusqlite::Result<()> {
+        let sql = "INSERT OR REPLACE INTO playwright_tests (task_run_id, test) VALUES (?1, ?2)";
+        self.conn.execute(sql, (task.to_string(), test))?;
+        Ok(())
+    }
+
+    /// The test a task's page opens in the Playwright report it published.
+    pub fn playwright_test(&self, task: Uuid) -> rusqlite::Result<Option<String>> {
+        let sql = "SELECT test FROM playwright_tests WHERE task_run_id = ?1";
+        self.conn
+            .query_row(sql, [task.to_string()], |row| row.get(0))
+            .optional()
+    }
+
     pub fn run(&self, id: Uuid) -> rusqlite::Result<Option<Run>> {
         let chosen = "SELECT rowid FROM pl_runs WHERE id = ?1";
         Ok(self.runs_where(chosen, [id.to_string()])?.pop())
@@ -527,6 +545,10 @@ impl Db {
         for task in tasks {
             let task = task.to_string();
             tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [&task])?;
+            tx.execute(
+                "DELETE FROM playwright_tests WHERE task_run_id = ?1",
+                [&task],
+            )?;
             let sql = "UPDATE task_runs SET artifacts_deleted_at = ?1 WHERE id = ?2";
             tx.execute(sql, (to_sql(now), task))?;
         }
@@ -771,6 +793,10 @@ impl Db {
         let tx = self.conn.transaction()?;
         let task = task.to_string();
         tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [&task])?;
+        tx.execute(
+            "DELETE FROM playwright_tests WHERE task_run_id = ?1",
+            [&task],
+        )?;
         tx.execute(
             "UPDATE task_runs SET state = 'pending', worker = NULL, started_at = NULL,
              ended_at = NULL, carried_from = NULL, tests = NULL, tests_failed = NULL, failures = NULL,

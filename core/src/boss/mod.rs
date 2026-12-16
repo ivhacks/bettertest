@@ -66,6 +66,7 @@ fn build() -> String {
 }
 
 pub const LISTEN_PORT: u16 = 7357;
+pub const ARTIFACT_PORT: u16 = 7359;
 
 struct Boss {
     // Pipeline name (the pipedef's file name without .py) to where its pipedef is. Repos add the
@@ -98,6 +99,8 @@ struct Boss {
     // Where the web UI and API listen. Workers call back here: they take the IP from the
     // start-task connection and this port from that same form.
     port: u16,
+    // Where the files tasks published are served, in an origin of their own.
+    artifact_port: u16,
 }
 
 /// A pipeline as its page shows it, the default branch's or the file as it is now: parsed, and kept
@@ -127,12 +130,14 @@ type Shared = Arc<Boss>;
 /// carry credentials, `http://user:token@host/owner/name.git`, for fetching and for reporting
 /// commit statuses.
 /// With `tls`, the boss speaks HTTPS only. `port` is where it listens (`--boss-port`, 7357 unless
-/// told otherwise). `local_worker`, when `unified` started a worker in this process, is that
+/// told otherwise), and `artifact_port` where it serves the files tasks published (see
+/// artifact_router). `local_worker`, when `unified` started a worker in this process, is that
 /// worker's url; it is enrolled with the others.
 pub async fn entry(
     sources: Vec<String>,
     tls: Option<tls::Tls>,
     port: u16,
+    artifact_port: u16,
     local_worker: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     let mut pipedefs = vec![];
@@ -192,6 +197,7 @@ pub async fn entry(
         http: client::http()?,
         tls,
         port,
+        artifact_port,
     });
     // Unified's own worker. enroll does nothing when this url is already known, so a restart, or
     // adding the same url on the workers page, leaves one row.
@@ -232,7 +238,7 @@ pub async fn entry(
     });
 
     let listener = TcpListener::bind(("::", port)).await?;
-    let service = router(boss.clone()).into_make_service_with_connect_info::<tls::Peer>();
+    let artifacts = TcpListener::bind(("::", artifact_port)).await?;
     match &boss.tls {
         Some(tls) => {
             println!("boss web ui at https://{}:{port}", tls.name);
@@ -240,14 +246,25 @@ pub async fn entry(
                 let names = https.names.join(", ");
                 println!("certificate for {names}, expires {}", https.expires);
             }
-            axum::serve(tls::listen(listener, tls)?, service).await?;
         }
-        None => {
-            println!("boss web ui at http://[::1]:{port}");
-            axum::serve(tls::PlainListener(listener), service).await?;
-        }
+        None => println!("boss web ui at http://[::1]:{port}"),
     }
+    println!("artifacts on port {artifact_port}");
+    let tls = boss.tls.as_ref();
+    tokio::try_join!(
+        serve(listener, tls, router(boss.clone())),
+        serve(artifacts, tls, artifact_router(boss.clone())),
+    )?;
     Ok(())
+}
+
+/// Serves `app` on `listener`, over HTTPS with `tls`.
+async fn serve(listener: TcpListener, tls: Option<&tls::Tls>, app: Router) -> std::io::Result<()> {
+    let service = app.into_make_service_with_connect_info::<tls::Peer>();
+    match tls {
+        Some(tls) => axum::serve(tls::listen(listener, tls)?, service).await,
+        None => axum::serve(tls::PlainListener(listener), service).await,
+    }
 }
 
 /// Every page and API route, behind the guard that checks who may do what.
@@ -595,7 +612,12 @@ async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, F
 /// The file at `path` as a response body, streamed, with its length.
 pub(crate) async fn file_body(path: &Path) -> std::io::Result<impl IntoResponse> {
     let file = tokio::fs::File::open(path).await?;
-    let length = file.metadata().await?.len().to_string();
+    let metadata = file.metadata().await?;
+    // A directory opens too, and fails only once read, halfway through the response.
+    if metadata.is_dir() {
+        return Err(ErrorKind::IsADirectory.into());
+    }
+    let length = metadata.len().to_string();
     Ok((
         [(header::CONTENT_LENGTH, length)],
         Body::from_stream(ReaderStream::new(file)),
@@ -620,6 +642,7 @@ async fn page(
         https: boss.tls.as_ref().and_then(tls::Tls::https).filter(|_| read),
         settings: boss.db().settings().ok().filter(|_| read),
         me,
+        artifact_port: boss.artifact_port,
     };
     let html = with_boot(&index.data, &boot).into_bytes();
     let gzip = accepts(&headers, "gzip").then(|| {
@@ -770,11 +793,17 @@ impl Boss {
                     }
                 }
             }
-        let mut changed = false;
             let ours = |p: &Pipedef| matches!(p, Pipedef::Repo(repo) if *repo == index);
             let ours = pipedefs.iter().filter(|(_, p)| ours(p));
             ours.map(|(name, _)| name.clone()).collect()
         };
+        // What the pages show is the default branch as of this fetch: forgotten, then read again.
+        let mut changed = false;
+        for name in names {
+            let before = lock(&self.shown).remove(&name).map(|shown| shown.source);
+            if let Err((_, e)) = shown_pipeline(self, &name).await {
+                eprintln!("could not read pipeline {name}: {e}");
+            }
             let after = lock(&self.shown)
                 .get(&name)
                 .map(|shown| shown.source.clone());
@@ -783,12 +812,6 @@ impl Boss {
         // Open tabs show the pipelines as their streams' snapshots had them.
         if changed {
             let _ = self.record(|_| Ok((Event::PipelinesChanged, ())));
-        // What the pages show is the default branch as of this fetch: forgotten, then read again.
-        for name in names {
-            let before = lock(&self.shown).remove(&name).map(|shown| shown.source);
-            if let Err((_, e)) = shown_pipeline(self, &name).await {
-                eprintln!("could not read pipeline {name}: {e}");
-            }
         }
     }
 

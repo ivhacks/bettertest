@@ -10,8 +10,9 @@ use crate::{
 };
 use axum::{
     Json, Router,
+    body::Body,
     extract::{ConnectInfo, Multipart, Path, State, multipart::MultipartError},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
@@ -45,6 +46,7 @@ use tokio_stream::{
     Stream, StreamExt,
     wrappers::{ReceiverStream, SplitStream, WatchStream},
 };
+use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 pub const LISTEN_PORT: u16 = 7358;
@@ -121,9 +123,10 @@ impl TaskFiles {
         for entry in fs::read_dir(self.dir.join("outputs"))? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            // artifact() only ever writes files with valid names. Anything else is not ours to
-            // hand out.
-            if entry.file_type()?.is_file() && valid_artifact_name(&name) {
+            // artifact() only ever writes files and directories with valid names. Anything else is
+            // not ours to hand out.
+            let kind = entry.file_type()?;
+            if (kind.is_file() || kind.is_dir()) && valid_artifact_name(&name) {
                 names.push(name);
             }
         }
@@ -651,9 +654,12 @@ async fn start_task(
                 return;
             }
         }
-        // What the task said of its tests with tests(), as one line of json.
-        if let Ok(tests) = fs::read_to_string(files.dir.join("tests")) {
-            let _ = tx.send(("tests", tests)).await;
+        // What the task said of its tests with tests(), as one line of json, and of the test its
+        // page opens with playwright().
+        for said in ["tests", "playwright"] {
+            if let Ok(data) = fs::read_to_string(files.dir.join(said)) {
+                let _ = tx.send((said, data)).await;
+            }
         }
         let _ = tx.send(("exit", code.to_string())).await;
         // Dropping `files` removes them, so wait until the caller has what it wants.
@@ -722,6 +728,21 @@ async fn get_output(Path((id, name)): Path<(Uuid, String)>) -> Result<Response, 
     }
     let path = workdir::dir("tasks").map_err(internal)?;
     let path = path.join(format!("{id}/outputs/{name}"));
+    // A directory goes as a tar stream of what is in it.
+    if path.is_dir() {
+        let mut tar = Command::new("tar");
+        tar.arg("-c").arg("-C").arg(&path).arg(".");
+        let stdout = tar.stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
+        let stdout = stdout.ok().and_then(|mut tar| {
+            let stdout = tar.stdout.take();
+            // Not killed when dropped: it ends once its stdout is read to the end, or closed.
+            spawn(async move { tar.wait().await });
+            stdout
+        });
+        let stdout = stdout.ok_or_else(|| internal("could not run tar"))?;
+        let body = Body::from_stream(ReaderStream::new(stdout));
+        return Ok(([(header::CONTENT_TYPE, client::TAR)], body).into_response());
+    }
     let body = (boss::file_body(&path).await)
         .map_err(|e| (StatusCode::NOT_FOUND, format!("{}: {e}", path.display())))?;
     Ok(body.into_response())

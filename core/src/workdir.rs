@@ -34,6 +34,27 @@ pub fn shared_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Opens the tree at directory `path` to every user, 0777 directories and 0666 files, and removes
+/// whatever else it holds: links, which could lead out of it, and pipes or devices. Ok is the size
+/// of its files.
+pub fn share_tree(path: &Path) -> io::Result<u64> {
+    fs::set_permissions(path, Permissions::from_mode(0o777))?;
+    let mut size = 0;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            size += share_tree(&entry.path())?;
+        } else if kind.is_file() {
+            fs::set_permissions(entry.path(), Permissions::from_mode(0o666))?;
+            size += entry.metadata()?.len();
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(size)
+}
+
 /// Creates `path` as an empty 0666 file. Fails if it already exists.
 pub fn new_shared_file(path: &Path) -> io::Result<File> {
     let file = File::create_new(path)?;
@@ -54,3 +75,7 @@ pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!(".{name}.{suffix}"))
 }
+
+#[cfg(test)]
+#[path = "../test/workdir.rs"]
+mod tests;

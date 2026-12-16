@@ -759,19 +759,31 @@ pub fn forget_window(
     window("Forget Worker?", body)
 }
 
-/// Download links for the files the task published. Nothing at all when there are none.
-pub fn artifacts(task: &TaskRun, artifacts: &[Artifact]) -> Html {
+/// Links to the files and directories the task published, served at `files`. Nothing at all when
+/// there are none.
+pub fn artifacts(files: &str, artifacts: &[Artifact]) -> Html {
     if artifacts.is_empty() {
         return html! {};
     }
     html! {
         <nav class="artifacts">
             { for artifacts.iter().map(|a| html! {
-                <a href={format!("/api/task/{}/artifact/{}", task.id, a.name)} download="">
+                <a href={format!("{files}/{}", a.name)}>
                     { &a.name }<span class="size">{ size(a.size) }</span>
                 </a>
             }) }
         </nav>
+    }
+}
+
+/// Test `test` of the Playwright report a task published, its artifacts served at `files`, as the
+/// report shows it: its steps, and its trace a click away in the viewer the report carries.
+pub fn playwright_test(files: &str, test: &str) -> Html {
+    let src = format!("{files}/{PLAYWRIGHT_REPORT}/index.html#?testId={test}");
+    html! {
+        // Its own origin, so the frame may run as one, service worker and all.
+        <iframe class="playwright" {src} title="Playwright report"
+            sandbox="allow-scripts allow-same-origin allow-downloads"></iframe>
     }
 }
 

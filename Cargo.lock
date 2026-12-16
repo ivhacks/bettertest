@@ -296,6 +296,7 @@ dependencies = [
  "clap",
  "fastrand",
  "flate2",
+ "mime_guess",
  "openssl",
  "reqwest",
  "rusqlite",

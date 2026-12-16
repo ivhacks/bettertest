@@ -122,6 +122,18 @@ fn here() -> String {
     location.pathname().unwrap_or_default() + &location.search().unwrap_or_default()
 }
 
+/// Where the artifacts of `task` are: the boss's host, at the port that serves them in an origin of
+/// their own.
+fn artifacts_of(task: &TaskRun) -> String {
+    // A task a restart carried over published nothing itself: the one that ran did.
+    let id = task.carried_from.unwrap_or(task.id);
+    let location = window().location();
+    let protocol = location.protocol().unwrap_or_default();
+    let host = location.hostname().unwrap_or_default();
+    let port = boot().map_or(0, |boot| boot.artifact_port);
+    format!("{protocol}//{host}:{port}/{id}")
+}
+
 fn boot() -> Option<Boot> {
     BOOT.with(|cell| cell.borrow().clone())
 }

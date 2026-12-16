@@ -178,6 +178,7 @@ def task_body(task_id, name, pipeline):
         "lines": [{"stream": "stdout", "line": "shell-nav-marker"}],
         "artifacts": [],
         "failures": [],
+        "playwright_test": None,
     }
 
 
@@ -405,6 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             first = FIRST if me["role"] != "none" else None
             settings = {"artifact_days": None, "log_days": None} if me["role"] != "none" else None
             boot = {"build": BUILD, "me": me, "first": first, "https": None, "settings": settings}
+            boot["artifact_port"] = 7359
             boot = json.dumps(boot).encode()
             script = b'<script id="boot" type="application/json">' + boot + b"</script><header"
             self._file("index.html", lambda html: html.replace(b"<header", script, 1))

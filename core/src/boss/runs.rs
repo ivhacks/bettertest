@@ -1024,6 +1024,17 @@ impl client::TaskIo for BossTask<'_> {
         }
     }
 
+    fn playwright_test(&mut self, test: String) {
+        let task = self.id;
+        let written = self.r.boss.record(|db| {
+            db.set_playwright_test(task, &test)?;
+            Ok((Event::PlaywrightTest { task, test }, ()))
+        });
+        if let Err(e) = written {
+            eprintln!("could not record the Playwright test of task {task}: {e}");
+        }
+    }
+
     fn outputs(&self) -> Result<PathBuf, String> {
         task_artifacts_dir(self.id).map_err(text)
     }
@@ -1164,6 +1175,7 @@ pub(super) async fn task_events(
             lines: db.log(ran)?,
             artifacts: db.artifacts(ran)?,
             failures: db.failures(ran)?,
+            playwright_test: db.playwright_test(ran)?,
         }])
     };
     let wanted = |snapshot: &TaskSnapshot, event: &Event| match event {

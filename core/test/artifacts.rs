@@ -199,3 +199,74 @@ fn a_run_is_named_by_latest_or_by_its_id() {
     boss.db().add_artifact(failed, &artifact).unwrap();
     assert_eq!(resolve("app", "latest").map(|r| r.id), Ok(runs[9].id));
 }
+
+/// What the artifact port answers for `path` in the artifacts of `task`: its status, its type (or
+/// where it redirects to), and its body.
+async fn fetched(boss: &Shared, task: &str, path: &str) -> (StatusCode, String, String) {
+    let peer = ConnectInfo(tls::Peer { certificate: None });
+    let path = AxumPath((task.to_string(), path.to_string()));
+    let answer = get_artifact_file(State(boss.clone()), peer, HeaderMap::new(), path).await;
+    let response = answer.unwrap_or_else(|failure| failure.into_response());
+    let status = response.status();
+    let headers = response.headers();
+    let said = (headers.get(header::LOCATION)).or(headers.get(header::CONTENT_TYPE));
+    let said = said.map_or("", |value| value.to_str().unwrap()).to_string();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+    (
+        status,
+        said,
+        String::from_utf8(body.unwrap().to_vec()).unwrap(),
+    )
+}
+
+/// The artifact port serves a task's files at their paths, with their types: a file artifact, and
+/// the files of a directory artifact, whose own path is its index.html once it ends in a slash. Not
+/// a path out of the task's artifacts, and nothing to whoever may not read.
+#[tokio::test]
+async fn the_artifact_port_serves_files_and_directories_to_readers() {
+    let boss = boss(BTreeMap::new());
+    let task = Uuid::new_v4();
+    let dir = task_artifacts_dir(task).unwrap();
+    fs::create_dir_all(dir.join("playwright-report/trace")).unwrap();
+    fs::write(dir.join("notes.txt"), "notes").unwrap();
+    fs::write(dir.join("playwright-report/index.html"), "<p>report</p>").unwrap();
+    fs::write(dir.join("playwright-report/trace/sw.bundle.js"), "self").unwrap();
+    let id = task.to_string();
+    let ok = |kind: &str, body: &str| (StatusCode::OK, kind.to_string(), body.to_string());
+    let notes = ok("text/plain", "notes");
+    assert_eq!(fetched(&boss, &id, "notes.txt").await, notes);
+    let script = ok("text/javascript", "self");
+    assert_eq!(
+        fetched(&boss, &id, "playwright-report/trace/sw.bundle.js").await,
+        script
+    );
+    let index = ok("text/html", "<p>report</p>");
+    assert_eq!(fetched(&boss, &id, "playwright-report/").await, index);
+    // So that the page's links to the files beside it find them.
+    let redirect = format!("/{id}/playwright-report/");
+    let redirected = (StatusCode::TEMPORARY_REDIRECT, redirect, String::new());
+    assert_eq!(fetched(&boss, &id, "playwright-report").await, redirected);
+
+    let missing = fetched(&boss, &id, "playwright-report/data/a.zip").await;
+    let no = format!("no playwright-report/data/a.zip in the artifacts of task {id}");
+    assert_eq!((missing.0, missing.2), (StatusCode::NOT_FOUND, no));
+    for out in [
+        "playwright-report/../../other/notes.txt",
+        "./notes.txt",
+        "playwright-report//x",
+    ] {
+        let (status, _, why) = fetched(&boss, &id, out).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+        assert_eq!(why, format!("{out:?} is not a path in an artifact"));
+    }
+    assert_eq!(
+        fetched(&boss, "1", "notes.txt").await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    boss.db().set_role(0, Role::None).unwrap();
+    let (status, _, why) = fetched(&boss, &id, "notes.txt").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(why, "log in to do this: it needs read access");
+    fs::remove_dir_all(dir).unwrap();
+}

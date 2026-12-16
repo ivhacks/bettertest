@@ -219,6 +219,9 @@ pub struct Artifact {
     pub size: u64,
 }
 
+/// The artifact playwright() publishes Playwright's HTML report as.
+pub const PLAYWRIGHT_REPORT: &str = "playwright-report";
+
 /// Artifact names end up in file paths and URLs.
 pub fn valid_artifact_name(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
@@ -383,6 +386,8 @@ pub struct TaskSnapshot {
     pub artifacts: Vec<Artifact>,
     // The tests it failed, as it named them with tests().
     pub failures: Vec<String>,
+    // The test the page opens in the Playwright report the task published, by the report's id.
+    pub playwright_test: Option<String>,
 }
 
 /// What people can change on the settings page.
@@ -553,6 +558,9 @@ pub struct Boot {
     pub first: Option<String>,
     pub https: Option<Https>,
     pub settings: Option<Settings>,
+    // The port the boss serves the files tasks published on: an origin of their own, so what a
+    // task made never acts as whoever looks at it.
+    pub artifact_port: u16,
 }
 
 /// What a live SSE stream carries: first a snapshot of `S`, then events. The boss takes the
@@ -602,6 +610,10 @@ pub enum Event {
         task: Uuid,
         artifact: Artifact,
     },
+    PlaywrightTest {
+        task: Uuid,
+        test: String,
+    },
     // A fetch of a repo found pipelines, or pipedefs, other than the ones the pages show.
     PipelinesChanged,
     // Everything about the worker, as it is now.
@@ -631,7 +643,8 @@ impl Event {
             | Event::TaskState { task, .. }
             | Event::TaskTests { task, .. }
             | Event::Log { task, .. }
-            | Event::Artifact { task, .. } => Some(*task),
+            | Event::Artifact { task, .. }
+            | Event::PlaywrightTest { task, .. } => Some(*task),
             _ => None,
         }
     }
@@ -721,6 +734,7 @@ impl TaskSnapshot {
                 self.task.apply(event);
                 self.failures = failures.clone();
             }
+            Event::PlaywrightTest { test, .. } => self.playwright_test = Some(test.clone()),
             _ => {
                 self.task.apply(event);
                 if let Event::TaskStarted { worker, .. } = event {
@@ -731,6 +745,7 @@ impl TaskSnapshot {
                     self.worker = None;
                     self.artifacts.clear();
                     self.failures.clear();
+                    self.playwright_test = None;
                     if self.carried_from.take().is_some() {
                         self.lines.clear();
                     }

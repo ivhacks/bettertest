@@ -135,11 +135,44 @@ fn test_counts_land_on_their_task() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
+        playwright_test: None,
     };
     snapshot.apply(&event);
     assert_eq!(snapshot.failures, ["select1-1.4"]);
     assert_eq!(snapshot.task.tests, Some(tests));
     assert_eq!(snapshot.run.stages[0].tasks[0].tests, Some(tests));
+}
+
+/// A task's page opens the Playwright test its task named once it comes, and not another task's.
+#[test]
+fn a_task_s_playwright_test_comes_to_its_page() {
+    let mut snapshot = TaskSnapshot {
+        now: 0,
+        run: run(1),
+        carried_from: None,
+        log_deleted: None,
+        artifacts_deleted: None,
+        stage: "Test".into(),
+        task: run(1).stages[0].tasks[0].clone(),
+        worker: None,
+        lines: vec![],
+        artifacts: vec![],
+        failures: vec![],
+        playwright_test: None,
+    };
+    let test = "d5ed79a6b333c2ba7209-3abd79a3d4ffb739add8".to_string();
+    let other = Uuid::from_u128(999);
+    snapshot.apply(&Event::PlaywrightTest {
+        task: other,
+        test: test.clone(),
+    });
+    assert_eq!(snapshot.playwright_test, None);
+    let task = snapshot.task.id;
+    snapshot.apply(&Event::PlaywrightTest {
+        task,
+        test: test.clone(),
+    });
+    assert_eq!(snapshot.playwright_test, Some(test));
 }
 
 #[test]
@@ -233,6 +266,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
             size: 3,
         }],
         failures: vec!["select1-1.4".into()],
+        playwright_test: Some("d5ed79a6b333c2ba7209-1adadc5771b19ec02f5a".into()),
     };
     task.apply(&rewound);
     let again = LogLine {
@@ -255,6 +289,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         lines: vec![again],
         artifacts: vec![],
         failures: vec![],
+        playwright_test: None,
     };
     assert_eq!(task, fresh);
 }
@@ -308,6 +343,7 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
+        playwright_test: None,
     };
     let line = |text: &str| LogLine {
         stream: LogStream::Stderr,

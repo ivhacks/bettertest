@@ -9,7 +9,7 @@ use crate::{
 use bettertest_shared::{
     Artifact, LogLine, LogStream, Run, Sandbox, Stage, Task, Tests, duration, valid_artifact_name,
 };
-use reqwest::{Client, Response, multipart::Form};
+use reqwest::{Client, Response, header::CONTENT_TYPE, multipart::Form};
 use std::{fs, path::Path, path::PathBuf, time::Duration};
 use tokio::{io::AsyncWriteExt, sync::watch};
 use uuid::Uuid;
@@ -41,6 +41,9 @@ pub trait TaskIo {
 
     /// What the task said of its tests: how many failed, and the names of those that did.
     fn tests(&mut self, _tests: Tests, _failures: Vec<String>) {}
+
+    /// The test the task's page opens in the Playwright report it published with playwright().
+    fn playwright_test(&mut self, _test: String) {}
 
     /// Where the artifacts the task publishes are saved.
     fn outputs(&self) -> Result<PathBuf, String>;
@@ -289,6 +292,9 @@ async fn follow_task(
                     io.log(format!("{} tests, {} failed", tests.total, tests.failed));
                     io.tests(tests, said.failures);
                 }
+                // The report's id of a test, which goes in a url.
+                "playwright" if valid_artifact_name(&data) => io.playwright_test(data),
+                "playwright" => return Err(format!("bad Playwright test id {data:?}")),
                 "exit" => {
                     break 'stream data.parse().map_err(|_| format!("bad exit code {data:?}"));
                 }
@@ -328,9 +334,16 @@ async fn save_artifact(
     let response = check(&url, http.get(&url).send().await).await?;
     let failed = |e| format!("could not save artifact {name}: {e}");
     workdir::shared_dir(dir).map_err(|e| failed(e.to_string()))?;
-    let size = save(response, &url, &dir.join(name))
-        .await
-        .map_err(failed)?;
+    let tar = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_some_and(|kind| kind == TAR);
+    let saved = if tar {
+        unpack(response, &url, &dir.join(name)).await
+    } else {
+        save(response, &url, &dir.join(name)).await
+    };
+    let size = saved.map_err(failed)?;
     Ok(Artifact {
         name: name.to_string(),
         size,
@@ -353,6 +366,26 @@ pub async fn save(mut response: Response, url: &str, path: &Path) -> Result<u64,
     file.flush().await.map_err(text)?;
     fs::rename(&partial.0, path).map_err(text)?;
     Ok(size)
+}
+
+/// The type of a directory artifact on the wire: a tar stream of what is in it.
+pub const TAR: &str = "application/x-tar";
+
+/// Unpacks the tar stream of `response`, from `url`, into a new directory at `path`, through a
+/// partial one beside it, so that `path` never holds half of it. Ok is the size of its files.
+async fn unpack(response: Response, url: &str, path: &Path) -> Result<u64, String> {
+    let partial = workdir::sibling(path, &Uuid::new_v4().simple().to_string());
+    workdir::shared_dir(&partial).map_err(text)?;
+    let mut tar = tokio::process::Command::new("tar");
+    tar.arg("-x").arg("-C").arg(&partial);
+    let unpacked = crate::worker::output(&mut tar, Some((response, url))).await;
+    // Only files and directories, open to intern 2: a link could lead anywhere on the boss.
+    let shared = unpacked.and_then(|_| workdir::share_tree(&partial).map_err(text));
+    let renamed = shared.and_then(|size| fs::rename(&partial, path).map(|()| size).map_err(text));
+    if renamed.is_err() {
+        let _ = fs::remove_dir_all(&partial);
+    }
+    renamed
 }
 
 /// A reqwest error with its causes: "error sending request" alone does not say that the name did
