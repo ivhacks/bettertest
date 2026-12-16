@@ -1416,7 +1416,7 @@ async fn an_html_artifact_shows_sandboxed_and_the_rest_downloads() {
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// A task's artifact downloads under its name, and fetched by pipeline names the run it came from.
+/// A task's artifact is served with its length, and fetched by pipeline names the run it came from.
 #[tokio::test]
 async fn an_artifact_names_its_file_and_its_run() {
     let source = big_pipedef(1, 1);
@@ -1451,13 +1451,11 @@ async fn an_artifact_names_its_file_and_its_run() {
     };
 
     let path = AxumPath((task.to_string(), "app.deb".to_string()));
-    let download = artifacts::get_task_artifact(path).await.expect("download");
-    let disposition = header(&download, "content-disposition");
-    assert_eq!(
-        disposition.as_deref(),
-        Some("attachment; filename=\"app.deb\"")
-    );
-    assert_eq!(header(&download, "content-length").as_deref(), Some("3"));
+    let peer = ConnectInfo(tls::Peer { certificate: None });
+    let served = artifacts::get_artifact_file(State(boss.clone()), peer, HeaderMap::new(), path)
+        .await
+        .expect("served");
+    assert_eq!(header(&served, "content-length").as_deref(), Some("3"));
 
     let path = [name.as_str(), "latest", "Stage0", "task_0_0", "app.deb"].map(str::to_string);
     let fetched = artifacts::get_pipeline_artifact(State(boss.clone()), AxumPath(path))

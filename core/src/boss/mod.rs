@@ -302,7 +302,6 @@ fn router(boss: Shared) -> Router {
         .route("/api/run/{id}/views", get(get_views))
         .route("/api/task/{id}/log", get(get_task_log))
         .route("/api/task/{id}/events", get(task_events))
-        .route("/api/task/{id}/artifact/{name}", get(get_task_artifact))
         .route(
             "/api/run/{id}/artifact/{stage}/{task}/{name}",
             get(get_run_artifact),

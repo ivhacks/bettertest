@@ -139,20 +139,6 @@ pub(super) fn task_artifacts_dir(task: Uuid) -> std::io::Result<PathBuf> {
     Ok(workdir::dir("task-artifacts")?.join(task.to_string()))
 }
 
-/// A file task `id` published, as a download: browsers save it rather than show it.
-pub(super) async fn get_task_artifact(
-    AxumPath((id, name)): AxumPath<(String, String)>,
-) -> Result<Response, Failure> {
-    let id = parse_id(&id)?;
-    check_artifact_name(&name)?;
-    let path = task_artifacts_dir(id).map_err(internal)?.join(&name);
-    let file = file_response(&path, &name).await?;
-    // Names are plain ascii without quotes (check_artifact_name), so they fit in the header as
-    // they are.
-    let disposition = format!("attachment; filename=\"{name}\"");
-    Ok(([(header::CONTENT_DISPOSITION, disposition)], file).into_response())
-}
-
 /// Artifact `name` of task `stage.task` in run `id`, for a later task of that run. 404 says why
 /// there is none, in words for that task's log.
 pub(super) async fn get_run_artifact(
