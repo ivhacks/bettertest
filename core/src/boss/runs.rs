@@ -737,7 +737,7 @@ impl Running {
 /// Every task gets a sandbox of its own, and they all run at the same time, but for the tasks of
 /// each of the pipeline's sandboxes, which take turns in it (see run_in_sandbox). Those that ended
 /// already (a restart carried them over, or they ran before the run was resumed) do not run again.
-async fn run_parallel_stage(
+pub(super) async fn run_parallel_stage(
     r: &Running,
     pipeline: &Pipeline,
     index: usize,
@@ -847,14 +847,17 @@ async fn run_in_sandbox(
         }
         let up = match ran.take() {
             Some(before) => {
-                let (db, mut workers) = (r.boss.db(), lock(&r.boss.workers));
-                (r.boss).start_task_on(&db, &mut workers, &r.run, id, &before.worker);
+                // Under the locks start_task_on needs, which ending the task before takes again.
+                {
+                    let (db, mut workers) = (r.boss.db(), lock(&r.boss.workers));
+                    (r.boss).start_task_on(&db, &mut workers, &r.run, id, &before.worker);
+                }
                 r.end(before.last, true);
                 Ok(before)
             }
             None => r.bring_up(id, name, sandbox).await,
         };
-        let Up { worker, target, .. } = match up {
+        let mut up = match up {
             Ok(up) => up,
             Err(e) => {
                 r.refuse(id, e);
@@ -862,12 +865,8 @@ async fn run_in_sandbox(
                 continue;
             }
         };
-        passed = r.run_task(id, &worker, stage, &task, &target).await;
-        let up = Up {
-            worker,
-            target,
-            last: id,
-        };
+        passed = r.run_task(id, &up.worker, stage, &task, &up.target).await;
+        up.last = id;
         ran = Some(up);
     }
     let ended = ran.map(|up| {
