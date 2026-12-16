@@ -1500,3 +1500,116 @@ async fn children_are_every_process_the_worker_started() {
         killing.elapsed()
     );
 }
+
+/// A task that publishes a Playwright report: a directory, which reaches the caller whole, its
+/// links left out and open to every user, and the report's id of the test its page opens, the
+/// first that failed.
+#[tokio::test]
+async fn a_playwright_report_arrives_as_a_directory_with_the_test_to_open() {
+    use bettertest_shared::{Artifact, LogLine, Stage, Task};
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Kept {
+        outputs: PathBuf,
+        saved: Vec<Artifact>,
+        playwright_test: Option<String>,
+        log: Vec<String>,
+    }
+    impl client::TaskIo for Kept {
+        fn log_line(&mut self, line: LogLine) {
+            self.log.push(line.line);
+        }
+        fn outputs(&self) -> Result<PathBuf, String> {
+            Ok(self.outputs.clone())
+        }
+        fn saved(&mut self, artifact: Artifact) {
+            self.saved.push(artifact);
+        }
+        fn playwright_test(&mut self, test: String) {
+            self.playwright_test = Some(test);
+        }
+    }
+
+    let pipedef = r#"
+import base64, io, json, os, zipfile
+from bettertest import Stage, playwright, task
+
+REPORT = {"files": [{"fileName": "counter.spec.js", "tests": [
+    {"testId": "c0ffee-01", "title": "adds one", "outcome": "expected"},
+    {"testId": "c0ffee-02", "title": "adds two", "outcome": "unexpected"},
+    {"testId": "c0ffee-03", "title": "adds three", "outcome": "unexpected"},
+]}]}
+
+
+class T(Stage):
+    @task()
+    def report():
+        os.makedirs("report/data")
+        os.makedirs("report/trace")
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, "w") as z:
+            z.writestr("report.json", json.dumps(REPORT))
+        data = base64.b64encode(zipped.getvalue()).decode()
+        with open("report/index.html", "w") as f:
+            f.write(f'<template id="playwrightReportBase64">data:application/zip;base64,{data}</template>')
+        for name, text in [("trace/index.html", "viewer"), ("data/a.zip", "a"), ("data/b.zip", "bb")]:
+            with open(f"report/{name}", "w") as f:
+                f.write(text)
+        os.symlink("/etc/passwd", "report/data/passwd")
+        playwright("report")
+"#;
+    let outputs = workdir::dir("tests")
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    let mut kept = Kept {
+        outputs: outputs.clone(),
+        saved: vec![],
+        playwright_test: None,
+        log: vec![],
+    };
+    let task = Task {
+        name: "report".into(),
+        worker: None,
+        labels: vec![],
+        image: None,
+        vm: None,
+        arch: None,
+        timeout: None,
+        sandbox: None,
+    };
+    let stage = Stage {
+        name: "T".into(),
+        sandbox: None,
+        tasks: vec![task.clone()],
+    };
+    let url = worker(1).await;
+    let http = reqwest::Client::new();
+    let passed = client::execute_task(&http, &url, pipedef, &stage, &task, &mut kept).await;
+    assert!(passed, "{:?}", kept.log);
+
+    let report = outputs.join("playwright-report");
+    let index = fs::read_to_string(report.join("index.html")).unwrap();
+    let mut files = vec![];
+    for (path, text) in [
+        ("trace/index.html", "viewer"),
+        ("data/a.zip", "a"),
+        ("data/b.zip", "bb"),
+    ] {
+        assert_eq!(fs::read_to_string(report.join(path)).unwrap(), text);
+        files.push(report.join(path));
+    }
+    assert!(fs::symlink_metadata(report.join("data/passwd")).is_err());
+    let mode = |path: &PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for dir in [&report, &report.join("data"), &report.join("trace")] {
+        assert_eq!(mode(dir), 0o777, "{}", dir.display());
+    }
+    assert!(files.iter().all(|file| mode(file) == 0o666));
+    let size = (index.len() + "viewer".len() + "a".len() + "bb".len()) as u64;
+    let report_artifact = Artifact {
+        name: "playwright-report".into(),
+        size,
+    };
+    assert_eq!(kept.saved, [report_artifact]);
+    assert_eq!(kept.playwright_test.as_deref(), Some("c0ffee-02"));
+    fs::remove_dir_all(outputs).unwrap();
+}

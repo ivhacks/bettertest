@@ -86,6 +86,9 @@ _files: dict | None = None
 LATEST = "latest"
 """get_artifact(run=LATEST): the newest run in which the task passed and published the artifact."""
 
+# The artifact playwright() publishes the report as, which the task's page opens.
+PLAYWRIGHT_REPORT = "playwright-report"
+
 # Artifact names end up in file paths and URLs. The boss checks the same rule.
 _ARTIFACT_NAME = re.compile(r"[A-Za-z0-9_\-][A-Za-z0-9_.\-]*")
 
@@ -447,7 +450,8 @@ def copy(local: str | Path, remote: str) -> None:
 
 def _scp(sandbox: dict, source: str | Path, destination: str | Path) -> None:
     options = sandbox["options"].split()
-    _call([sandbox["scp"], "-S", sandbox["ssh"], *options, source, destination])
+    # -r: an artifact may be a directory.
+    _call([sandbox["scp"], "-r", "-S", sandbox["ssh"], *options, source, destination])
 
 
 def reboot() -> None:
@@ -469,10 +473,11 @@ def reboot() -> None:
 
 
 def artifact(path: str | Path, *, name: str) -> None:
-    """Publish a file this task made, like a build output or a screenshot, as `name`. Like run(),
-    `path` is inside this task's container or vm, or on the worker when the task has neither. Once
-    the task ends the boss keeps the file, shows it on the task page, and gives it to later tasks
-    that ask for it with get_artifact(). Names are unique within a task.
+    """Publish a file or a directory this task made, like a build output, a screenshot or a test
+    report, as `name`. Like run(), `path` is inside this task's container or vm, or on the worker
+    when the task has neither. Once the task ends the boss keeps it, shows it on the task page,
+    and gives a file to later tasks that ask for it with get_artifact(). A directory is served as
+    it is, each file at its path in it. Names are unique within a task.
     """
     if _files is None:
         raise RuntimeError("artifact() only works inside a task")
@@ -485,15 +490,44 @@ def artifact(path: str | Path, *, name: str) -> None:
         raise ValueError(f"this task already published an artifact named {name}")
     print(f"$ artifact {path}", flush=True)
     if _target is None:
-        shutil.copyfile(path, published)
+        if os.path.isdir(path):
+            shutil.copytree(path, published, symlinks=True)
+        else:
+            shutil.copyfile(path, published)
     elif _target["kind"] == "container":
         _call(["docker", "cp", f"{_target['id']}:{path}", published])
     else:
         _scp(_target, f"bt@127.0.0.1:{path}", published)
-    # docker cp and scp -r would bring a whole directory along. An artifact is one file.
-    if not os.path.isfile(published):
-        shutil.rmtree(published, ignore_errors=True)
-        raise ValueError(f"{path} is not a file")
+
+
+def playwright(report: str | Path) -> None:
+    """Publish Playwright's HTML report, the directory its html reporter wrote (playwright-report
+    unless the config names another), as artifact playwright-report. Like run(), `report` is
+    inside this task's container or vm, or on the worker when the task has neither. The task's
+    page then opens the report at its first failed test (or at its first test, when none failed),
+    with the report's own way to the others, and its trace a click away when the config says
+    trace: "on" (or "retain-on-failure").
+    """
+    import base64  # here, not at the top: other tasks never need them
+    import io
+    import zipfile
+
+    artifact(report, name=PLAYWRIGHT_REPORT)
+    assert _files is not None  # artifact() checked
+    index = Path(_files["dir"], "outputs", PLAYWRIGHT_REPORT, "index.html").read_text()
+    # The report's data is a zip in the page, as a data url.
+    data = re.search(r"data:application/zip;base64,([A-Za-z0-9+/=]+)", index)
+    if data is None:
+        raise ValueError(
+            f"{report} is not a Playwright HTML report: its index.html has no data"
+        )
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(data[1]))) as zipped:
+        files = json.loads(zipped.read("report.json"))["files"]
+    tests = [test for file in files for test in file["tests"]]
+    if not tests:
+        return
+    failed = [test for test in tests if test["outcome"] == "unexpected"]
+    Path(_files["dir"], "playwright").write_text((failed or tests)[0]["testId"])
 
 
 def get_artifact_this_run(task: Callable[[], None], *, name: str) -> Path:

@@ -986,3 +986,39 @@ async fn no_passkey_for_logged_out_or_a_user_who_is_not_there() {
     }
     assert!(boss.db().users().unwrap().iter().all(|u| u.keys.is_empty()));
 }
+
+/// A page of another origin on the same site, like an artifact's, gets the session cookie with
+/// what it sends: the boss takes no change from it, nor from another site. Its own pages, and curl
+/// or a forge, which send no Sec-Fetch-Site, change things as before; reads stay open.
+#[tokio::test]
+async fn only_the_boss_s_own_pages_change_anything() {
+    let (_, url) = served().await;
+    let fetched_from = |site: &str| Caller {
+        credential: Some((
+            header::HeaderName::from_static("sec-fetch-site"),
+            site.into(),
+        )),
+        ..Caller::anyone(&url)
+    };
+    let worker = json!({"url": "http://worker-host:7358"});
+    for site in ["same-site", "cross-site"] {
+        let refused = fetched_from(site)
+            .post("/api/add-worker", worker.clone())
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{site}");
+        assert_eq!(
+            refused.body,
+            "only the boss's own pages may change anything"
+        );
+        assert_eq!(
+            fetched_from(site).get("/api/workers").await.status,
+            StatusCode::OK
+        );
+    }
+    let added = fetched_from("same-origin")
+        .post("/api/add-worker", worker.clone())
+        .await;
+    assert_eq!(added.status, StatusCode::NO_CONTENT, "{}", added.body);
+    let added = Caller::anyone(&url).post("/api/add-worker", worker).await;
+    assert_eq!(added.status, StatusCode::NO_CONTENT, "{}", added.body);
+}

@@ -71,6 +71,13 @@ CREATE TABLE task_artifacts (
     PRIMARY KEY (task_run_id, name)
 );
 
+-- The test a task's page opens in the Playwright report the task published with playwright(), by
+-- the report's id for it. It goes with the artifacts.
+CREATE TABLE playwright_tests (
+    task_run_id      TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
+    test             TEXT NOT NULL
+);
+
 -- The workers the boss keeps a connection to: ones pipedefs named, and ones added on the workers
 -- page.
 CREATE TABLE workers (

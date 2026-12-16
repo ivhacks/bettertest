@@ -529,6 +529,18 @@ header .runtime {
     white-space: nowrap;
 }
 
+/* A task's Playwright report, at the test it opens: as tall as what shows of the page but for a
+   glimpse of the log under it, and never under 60% of the screen, the log a scroll away on a
+   phone. */
+.playwright {
+    display: block;
+    width: 100%;
+    height: max(100% - 8rem, 60vh);
+    margin-bottom: 16px;
+    border: none;
+    border-bottom: 1px solid var(--line);
+}
+
 /* column-reverse keeps the newest lines in view while the reader is at the bottom, and leaves
    them alone once they scroll up. Leftover space goes below a short log, not above it. */
 main.follow {

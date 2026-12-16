@@ -50,6 +50,20 @@ fn unified_ports_default() {
     assert_eq!(worker_port, 7358);
 }
 
+/// Artifacts get a port of their own, an origin apart from the boss's.
+#[test]
+fn artifact_port_defaults_to_7359_and_takes_a_flag() {
+    let Command::Boss(boss) = parse(&["bettertest", "boss", "app.py"]) else {
+        panic!("expected boss");
+    };
+    assert_eq!(boss.artifact_port, 7359);
+    let flagged = ["bettertest", "unified", "--artifact-port", "8001", "app.py"];
+    let Command::Unified { boss, .. } = parse(&flagged) else {
+        panic!("expected unified");
+    };
+    assert_eq!(boss.artifact_port, 8001);
+}
+
 #[test]
 fn boss_port_flag() {
     let Command::Boss(boss) = parse(&["bettertest", "boss", "--boss-port", "8000", "app.py"])

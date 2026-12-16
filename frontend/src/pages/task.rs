@@ -94,9 +94,10 @@ impl Component for TaskPage {
     }
 
     // A failed task's log opens at its first failed test, as the log names it, rather than at its
-    // end.
+    // end. A task with a Playwright report opens at the report instead, which the log is under.
     fn rendered(&mut self, _ctx: &Context<Self>, _first_render: bool) {
-        if self.opened {
+        let report = (self.snapshot.as_ref()).is_some_and(|s| s.playwright_test.is_some());
+        if self.opened || report {
             return;
         }
         // A task page is the only one with a log.
@@ -133,6 +134,7 @@ impl Component for TaskPage {
                 &ctx.link().callback(TaskMsg::Restart),
             ),
         };
+        let files = crate::artifacts_of(&snapshot.task);
         let now = self.clock.now();
         let right = html! {
             <>
@@ -146,8 +148,17 @@ impl Component for TaskPage {
                 { top(view::task_crumbs(snapshot), right, self.notice.as_deref()) }
                 { view::carried(snapshot) }
                 { view::retention_note(snapshot) }
-                { view::artifacts(&snapshot.task, &snapshot.artifacts) }
-                <main class="follow">{ view::log(&snapshot.lines, &snapshot.failures) }</main>
+                { view::artifacts(&files, &snapshot.artifacts) }
+                // A Playwright report fills what shows of the page, with the log under it. With
+                // none, the log follows its newest line.
+                if let Some(test) = &snapshot.playwright_test {
+                    <main>
+                        { view::playwright_test(&files, test) }
+                        { view::log(&snapshot.lines, &snapshot.failures) }
+                    </main>
+                } else {
+                    <main class="follow">{ view::log(&snapshot.lines, &snapshot.failures) }</main>
+                }
             </>
         }
     }

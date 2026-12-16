@@ -120,23 +120,43 @@ pub(super) async fn guard(
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
+    // Only the boss's own pages change things. A page in the artifacts' origin is the same site,
+    // so the browser sends it the session cookie, which keeps no other site out.
+    let fetched_from = text_header(request.headers(), SEC_FETCH_SITE);
+    let reads = matches!(request.method().as_str(), "GET" | "HEAD");
+    if !reads && matches!(fetched_from, "same-site" | "cross-site") {
+        let refused = "only the boss's own pages may change anything";
+        return (StatusCode::FORBIDDEN, refused).into_response();
+    }
     let Some(needed) = auth::needed(request.method().as_str(), request.uri().path()) else {
         return next.run(request).await;
     };
-    let me = match who(&boss, request.headers(), &peer) {
-        Ok((me, _)) => me,
-        Err(failure) => return failure.into_response(),
-    };
-    if me.role >= needed {
-        return next.run(request).await;
+    match allowed(&boss, request.headers(), &peer, needed) {
+        Ok(()) => next.run(request).await,
+        Err(refused) => refused.into_response(),
     }
-    // 401 when logging in could help, 403 when the user is logged in and still may not.
+}
+
+const SEC_FETCH_SITE: header::HeaderName = header::HeaderName::from_static("sec-fetch-site");
+
+/// Whether whoever sent `headers` over a connection from `peer` has role `needed`. Err says why
+/// not: 401 when logging in could help, 403 when the user is logged in and still may not.
+pub(super) fn allowed(
+    boss: &Boss,
+    headers: &HeaderMap,
+    peer: &tls::Peer,
+    needed: Role,
+) -> Result<(), Failure> {
+    let (me, _) = who(boss, headers, peer)?;
+    if me.role >= needed {
+        return Ok(());
+    }
     let status = if me.logged_in {
         StatusCode::FORBIDDEN
     } else {
         StatusCode::UNAUTHORIZED
     };
-    (status, me.refused(needed)).into_response()
+    Err((status, me.refused(needed)))
 }
 
 /// The session cookie again, for 30 more days, when the request came with one of `user`'s.

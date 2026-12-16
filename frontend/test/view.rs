@@ -439,6 +439,7 @@ fn runs_show_their_commit() {
         )
     );
     let snapshot = TaskSnapshot {
+        playwright_test: None,
         now: 0,
         run,
         carried_from: None,
@@ -687,6 +688,7 @@ fn carried_over_tasks_say_where_from() {
         )
     );
     let snapshot = TaskSnapshot {
+        playwright_test: None,
         now: 0,
         run,
         carried_from: Some(Uuid::from_u128(0x6dfde7 << 104)),
@@ -721,6 +723,7 @@ fn retention_says_what_it_deleted() {
         tests: None,
     };
     let mut snapshot = TaskSnapshot {
+        playwright_test: None,
         now: 0,
         run: Run {
             id: id(1),
@@ -916,36 +919,41 @@ fn a_cancelled_run_says_so() {
 }
 
 #[test]
-fn artifacts_link_to_downloads() {
-    let task = TaskRun {
-        id: id(7),
-        name: "frame".into(),
-        state: TaskState::Pass,
-        started: None,
-        ended: None,
-        carried_from: None,
-        tests: None,
-    };
+fn artifacts_link_to_where_the_artifact_port_serves_them() {
+    let files = "http://ci:7359/00000000-0000-0000-0000-000000000007";
     let artifacts = vec![
         Artifact {
             name: "frame.png".into(),
             size: 48_213,
         },
         Artifact {
-            name: "notes.txt".into(),
+            name: "playwright-report".into(),
             size: 12,
         },
     ];
     assert_eq!(
-        to_html(&super::artifacts(&task, &artifacts)),
+        to_html(&super::artifacts(files, &artifacts)),
         concat!(
             r#"<nav class="artifacts">"#,
-            r#"<a href="/api/task/00000000-0000-0000-0000-000000000007/artifact/frame.png" download="">frame.png<span class="size">48.2 KB</span></a>"#,
-            r#"<a href="/api/task/00000000-0000-0000-0000-000000000007/artifact/notes.txt" download="">notes.txt<span class="size">12 B</span></a>"#,
+            r#"<a href="http://ci:7359/00000000-0000-0000-0000-000000000007/frame.png">frame.png<span class="size">48.2 KB</span></a>"#,
+            r#"<a href="http://ci:7359/00000000-0000-0000-0000-000000000007/playwright-report">playwright-report<span class="size">12 B</span></a>"#,
             r#"</nav>"#,
         )
     );
-    assert_eq!(to_html(&super::artifacts(&task, &[])), "");
+    assert_eq!(to_html(&super::artifacts(files, &[])), "");
+}
+
+/// A Playwright task's page frames the report at the test it opens, in the artifacts' origin.
+#[test]
+fn a_playwright_test_shows_as_its_report_shows_it() {
+    let files = "http://ci:7359/00000000-0000-0000-0000-000000000008";
+    assert_eq!(
+        to_html(&super::playwright_test(files, "d5ed79a6-1adadc57")),
+        concat!(
+            r#"<iframe src="http://ci:7359/00000000-0000-0000-0000-000000000008/playwright-report/index.html#?testId=d5ed79a6-1adadc57" "#,
+            r#"title="Playwright report" sandbox="allow-scripts allow-same-origin allow-downloads" class="playwright"></iframe>"#,
+        )
+    );
 }
 
 #[test]
@@ -1535,6 +1543,7 @@ fn retention_names_only_what_it_deleted() {
         tests: None,
     };
     let mut snapshot = TaskSnapshot {
+        playwright_test: None,
         now: 0,
         run: Run {
             id: id(1),

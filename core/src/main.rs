@@ -105,6 +105,10 @@ struct BossArgs {
     /// Port the web UI and API listen on.
     #[arg(long, default_value_t = boss::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
     boss_port: u16,
+    /// Port the files tasks published are served on, an origin of their own, so a report a task
+    /// made shows as a page without acting as whoever looks at it.
+    #[arg(long, default_value_t = boss::ARTIFACT_PORT, value_parser = value_parser!(u16).range(1..))]
+    artifact_port: u16,
 
     // bettertest makes no certificates: bring one the browsers and workers that use the boss
     // already trust.
@@ -134,7 +138,14 @@ impl BossArgs {
         let tls = https
             .map(|(cert, key)| tls::load(&cert, &key))
             .transpose()?;
-        boss::entry(self.sources, tls, self.boss_port, worker).await
+        boss::entry(
+            self.sources,
+            tls,
+            self.boss_port,
+            self.artifact_port,
+            worker,
+        )
+        .await
     }
 }
 

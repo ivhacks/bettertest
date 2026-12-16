@@ -161,6 +161,27 @@ class Reboot(Stage):
 A stage can also share one container among its tasks, for tasks so small that starting a
 container each would take longer: set `labels`, `image` and `parallel = True` on the stage.
 
+`artifact()` publishes a directory too; the boss serves its files as they are, an HTML report
+included.
+
+Browser tests with Playwright show on their task's page. With `trace: "on"` in the Playwright
+config, publish the report its html reporter wrote:
+
+```python
+@task(image="mcr.microsoft.com/playwright:v1.65.1-noble", labels=[Label.x86])
+def e2e():
+    run("cd /src/e2e && npx playwright test || true")
+    playwright("/src/e2e/playwright-report")
+```
+
+Clicking the task, in the grid or in its run's results, opens the report at its first failed test
+(or its first test): its errors and steps, the report's links to its other tests, and View Trace
+for Playwright's trace viewer, all in the task's page with the log under them.
+`pipedefs/playwright.py` is a whole pipeline. The boss serves artifacts on a port of their own,
+7359 (`--artifact-port`), which browsers have to reach as well, and the trace viewer needs the
+boss over HTTPS, or a browser on its own machine: browsers run the viewer's service worker nowhere
+else.
+
 Enroll a worker once (`POST /api/add-worker`, or the form on the workers page) before the first
 run. On one machine that url is `http://[::1]:7358`. The worker advertises `x86` or `arm` itself.
 
@@ -172,7 +193,8 @@ labels, and overrides a worker url the pipedef names.
 
 - **The grid:** one row per run and one column per task, with every pipeline as a tab. The red X
   before a running run's id cancels all of it.
-- **The task log:** live as it runs, with restart buttons for the run, the stage or the task.
+- **The task log:** live as it runs, with restart buttons for the run, the stage or the task, and
+  the task's Playwright report above it, open at its failed test.
 - **Workers:** which ones are up, how busy, and what they are running.
 - **Settings:** how long to keep logs and artifacts, and whether the boss speaks HTTPS.
 - **Users:** who may do what, and how each logs in.
