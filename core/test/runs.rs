@@ -348,6 +348,19 @@ impl Drop for Forge {
     }
 }
 
+/// GitHub's first delivery to a new webhook is a ping, which says what the hook is, but no ref: it
+/// is answered, and starts nothing. A push that leaves out what it pushed is still refused.
+#[tokio::test]
+async fn a_ping_is_answered_and_starts_nothing() {
+    let boss = boss(BTreeMap::new());
+    let hook = |body: Value| push_hook(State(boss.clone()), HeaderMap::new(), Json(body));
+    let ping = json!({"zen": "Design for failure.", "hook_id": 1, "repository": {"full_name": "team/app"}});
+    assert!(hook(ping).await.unwrap().0.is_empty());
+    let pushed = json!({"ref": "refs/heads/main", "repository": {"full_name": "team/app"}});
+    let refused = hook(pushed).await.map(|_| ()).unwrap_err();
+    assert_eq!(refused, unprocessable("missing field `after`".into()));
+}
+
 /// A push starts every pipeline the pushed commit has, at that commit, and tells the forge how each
 /// does. A newer commit on the branch replaces the run of the older one. Tags, deleted branches and
 /// other repos start nothing.
@@ -378,13 +391,11 @@ async fn a_push_runs_its_commit_and_a_newer_one_replaces_it() {
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, "ci.example:7357".parse().unwrap());
     let push = |git_ref: &str, after: &str, repo: &str| {
-        let push = Push {
-            git_ref: git_ref.into(),
-            after: after.into(),
-            repository: PushedRepo {
-                full_name: repo.into(),
-            },
-        };
+        let push = serde_json::json!({
+            "ref": git_ref,
+            "after": after,
+            "repository": {"full_name": repo},
+        });
         push_hook(State(boss.clone()), headers.clone(), Json(push))
     };
     let nothing = |pushed: Result<Json<Vec<Run>>, Failure>| pushed.unwrap().0.is_empty();
