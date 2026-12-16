@@ -404,6 +404,11 @@ fn live<S: Serialize + Send + Sync + 'static>(
                 };
                 let message = match received {
                     Some(Ok(event)) if current.iter().any(|part| wanted(part, &event)) => {
+                        // Ended, the stream is opened again by the browser, to a snapshot of the
+                        // pipelines as they are now.
+                        if event == Event::PipelinesChanged {
+                            return;
+                        }
                         sse_message(&Live::<&S>::Event(event))
                     }
                     Some(Ok(_)) => continue,
@@ -765,13 +770,22 @@ impl Boss {
                     }
                 }
             }
+        let mut changed = false;
             let ours = |p: &Pipedef| matches!(p, Pipedef::Repo(repo) if *repo == index);
             let ours = pipedefs.iter().filter(|(_, p)| ours(p));
             ours.map(|(name, _)| name.clone()).collect()
         };
+            let after = lock(&self.shown)
+                .get(&name)
+                .map(|shown| shown.source.clone());
+            changed |= before != after;
+        }
+        // Open tabs show the pipelines as their streams' snapshots had them.
+        if changed {
+            let _ = self.record(|_| Ok((Event::PipelinesChanged, ())));
         // What the pages show is the default branch as of this fetch: forgotten, then read again.
         for name in names {
-            lock(&self.shown).remove(&name);
+            let before = lock(&self.shown).remove(&name).map(|shown| shown.source);
             if let Err((_, e)) = shown_pipeline(self, &name).await {
                 eprintln!("could not read pipeline {name}: {e}");
             }
