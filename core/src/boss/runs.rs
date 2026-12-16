@@ -365,25 +365,30 @@ async fn finish(boss: &Boss, run: &Run, reason: Option<&str>, passed: bool, link
 }
 
 #[derive(Deserialize)]
-pub(super) struct Push {
+struct Push {
     #[serde(rename = "ref")]
-    pub(super) git_ref: String,
-    pub(super) after: String,
-    pub(super) repository: PushedRepo,
+    git_ref: String,
+    after: String,
+    repository: PushedRepo,
 }
 
 #[derive(Deserialize)]
-pub(super) struct PushedRepo {
-    pub(super) full_name: String,
+struct PushedRepo {
+    full_name: String,
 }
 
-/// A forge's push webhook (Forgejo, Gitea): fetches the repo and starts every pipeline the pushed
-/// commit has, at that commit. Returns the runs.
+/// A forge's push webhook (Forgejo, Gitea, GitHub): fetches the repo and starts every pipeline the
+/// pushed commit has, at that commit. Returns the runs.
 pub(super) async fn push_hook(
     State(boss): State<Shared>,
     headers: HeaderMap,
-    Json(push): Json<Push>,
+    Json(hook): Json<serde_json::Value>,
 ) -> Result<Json<Vec<Run>>, Failure> {
+    // Not a push: GitHub's ping, sent when the webhook is made, says only that it works.
+    if hook.get("ref").is_none() {
+        return Ok(Json(vec![]));
+    }
+    let push: Push = serde_json::from_value(hook).map_err(|e| unprocessable(e.to_string()))?;
     // A tag, or a deleted branch, has nothing to run.
     let Some(branch) = push.git_ref.strip_prefix("refs/heads/") else {
         return Ok(Json(vec![]));
