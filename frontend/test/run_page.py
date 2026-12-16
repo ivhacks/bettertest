@@ -55,7 +55,12 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - logged out below admin, the users page shows the boss's refusal, no form, and Log In under it,
   which goes to the login page and back there;
 - where the grid has no room for task names, each cell still names its task and links its page;
-- a run none of whose tasks said what its tests did shows no tests total.
+- a run none of whose tasks said what its tests did shows no tests total;
+- a cancelled task's time reads as its own at a phone's width: under its name, starting where its
+  outcome does, nearer its own line than the next task's (the 12/16 QA took run 70e647's
+  "took 27s" for a line between rows);
+- a link to a task that does not exist says so, with the way back to the pipelines, and asks the
+  boss once rather than retrying forever (the 12/15 and 12/16 QA found "Loading…" for good).
 
 The boss is shell.py's stand-in with this pipeline and its views. Like shell.py, it runs in
 Playwright's image (see shell_nav.rs, which runs it in cargo test).
@@ -236,6 +241,27 @@ def running(run_id, state):
         },
         "stages": stages,
     }
+
+
+CANCELLED = "70e64799-13e8-417d-9591-22f6c86bd3cc"
+
+
+def cancelled():
+    """bettertest's own run 70e647 as the 12/16 QA met it: Prepare passed, then the run was
+    cancelled 27s into Build.packages, which shows as skipped with its time, like the 26 tasks that
+    never ran (without one)."""
+    pipeline = body()
+    run = pipeline["runs"][2]
+    for s, stage in enumerate(run["stages"]):
+        for task in stage["tasks"]:
+            task.update(state="skipped", started=None, ended=None, tests=None)
+            if s == 0:
+                task.update(state="pass", started=1_000, ended=2_000)
+            if (s, task["name"]) == (1, "packages"):
+                task.update(started=1_000, ended=28_000)
+    run["id"] = CANCELLED
+    pipeline.update(name="cancelled", runs=[run])
+    return pipeline
 
 
 def waiting_task():
@@ -910,6 +936,76 @@ def task_rows_lay_out_alike(browser, base):
             # with the gap a worker's take, made_in_container fell to a line of its own at 320px.
             if row["nameLeft"] < 1:
                 failures.append(f"{width}px: {row['text']!r} has its name on a line of its own")
+        page.close()
+    assert not failures, "\n".join(failures)
+
+
+# Each results row's outcome's words and its time, and the outcome of the row after it.
+TIMES = """() => [...document.querySelectorAll('.results tbody tr')].map(row => {
+    const words = e => {
+        const range = document.createRange();
+        range.selectNodeContents(e);
+        return range.getBoundingClientRect();
+    };
+    const next = row.nextElementSibling?.querySelector('.state');
+    const took = row.querySelector('td[data-label="took"]');
+    return {text: row.innerText.replace(/\\s+/g, ' '), outcome: words(row.querySelector('.state')),
+            took: took.textContent ? took.getBoundingClientRect() : null, next: next && words(next)};
+})"""
+
+
+def a_tasks_time_reads_as_its_own(browser, base):
+    failures = []
+    for width in PHONES:
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        settle(page, f"{base}/pipeline/cancelled?run={CANCELLED}", ".results")
+        rows = [row for row in page.evaluate(TIMES) if row["took"] and row["next"]]
+        skipped = [row["text"] for row in rows if row["text"].startswith("skipped")]
+        if skipped != ["skipped Build packages 27s"]:
+            failures.append(f"{width}px: the skipped tasks with a time are {skipped}")
+        for row in rows:
+            outcome, took, next = row["outcome"], row["took"], row["next"]
+            if abs(took["left"] - outcome["left"]) > 1:
+                failures.append(
+                    f"{width}px: {row['text']!r}: its time starts at {took['left']}px, its outcome at {outcome['left']}px"
+                )
+            above, below = took["top"] - outcome["bottom"], next["top"] - took["bottom"]
+            if above > below / 2:
+                failures.append(
+                    f"{width}px: {row['text']!r}: its time is {above}px under its line, {below}px over the next"
+                )
+        page.close()
+    assert not failures, "\n".join(failures)
+
+
+def missing_tasks_say_so(browser, base):
+    """The boss has no task 0000…: the page says so, in the person's words, and offers the way
+    back, which goes to the pipeline; and it asks the boss once, not every 2s."""
+    failures = []
+    gone = "00000000-0000-0000-0000-000000000000"
+    for width in [320, 1280]:
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        asked = []
+        page.on("request", lambda r: gone in r.url and asked.append(r.method))
+        settle(page, f"{base}/task/{gone}", f"{SHOWN} pre.notice")
+        notice = page.inner_text(f"{SHOWN} pre.notice")
+        if notice != "There is no such task.":
+            failures.append(f"{width}px: the notice says {notice!r}")
+        if page.locator(f"{SHOWN} main .empty").count():
+            failures.append(f"{width}px: it still says Loading…")
+        page.wait_for_timeout(4_500)
+        # The document, the stream, and the question why it failed.
+        if asked != ["GET", "GET", "HEAD"]:
+            failures.append(f"{width}px: asked the boss {asked}")
+        back = page.locator(f"{SHOWN} main > a")
+        box = back.bounding_box() if back.count() == 1 else None
+        # A finger tall where fingers tap: a phone's width.
+        short = width in PHONES and box and box["height"] < FINGER - 0.5
+        if not box or back.inner_text() != "Back to Pipelines" or short:
+            failures.append(f"{width}px: no Back to Pipelines, a finger tall on a phone: {box}")
+        else:
+            back.click()
+            page.wait_for_url(f"{base}/pipeline/{shell.FIRST}")
         page.close()
     assert not failures, "\n".join(failures)
 
@@ -1593,6 +1689,7 @@ def main():
         )
     shell.PIPELINES["selftest"] = shell.part("Pipeline", body())
     shell.PIPELINES["many_stages"] = shell.part("Pipeline", pipeline_page.body())
+    shell.PIPELINES["cancelled"] = shell.part("Pipeline", cancelled())
     shell.TASKS[WAITING] = shell.snapshot(waiting_task())
     shell.TASKS[FINISHED] = shell.snapshot(finished_task())
     shell.RUN = RUN
@@ -1644,6 +1741,8 @@ def main():
                 (forget_takes_a_finger, engines),
                 (users_form_only_for_admins, browser),
                 (hidden_task_names_are_a_tap_away, browser),
+                (a_tasks_time_reads_as_its_own, browser),
+                (missing_tasks_say_so, browser),
             ]
             for test, engine in tests:
                 try:

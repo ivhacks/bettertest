@@ -58,9 +58,9 @@ fetch https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.7/libslirp-v4
 fetch https://download.qemu.org/qemu-11.1.3.tar.xz \
     5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22 qemu
 # The arm vm's device tree library. qemu would git clone it.
-fetch https://mirrors.edge.kernel.org/pub/software/utils/dtc/dtc-1.8.1.tar.xz \
+fetch https://www.kernel.org/pub/software/utils/dtc/dtc-1.8.1.tar.xz \
     23526015a6f1550e0541a53fe7acea1b5a11e3697cdf3a3bdc076abc38f6045d qemu/subprojects/dtc
-fetch https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/e2fsprogs-1.47.4.tar.xz \
+fetch https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/e2fsprogs-1.47.4.tar.xz \
     fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b e2fsprogs
 fetch https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz \
     9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b openssh

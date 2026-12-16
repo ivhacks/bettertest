@@ -480,13 +480,10 @@ header .runtime {
 }
 
 /* Only what needs attention is a badge: a failure. */
-.state {
-    padding: 0 6px;
-}
-
 .state.fail,
 .state.failed,
 .state.errored {
+    padding: 0 6px;
     background: var(--fail);
     color: #ffffff;
 }
@@ -836,7 +833,7 @@ select {
 
     /* Every task's row alike: outcome, stage and name, then how long it took and its tests. */
     .results tr {
-        gap: 4px 16px;
+        gap: 0 16px;
     }
 
     .results tr::after {

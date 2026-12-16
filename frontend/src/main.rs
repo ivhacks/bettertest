@@ -12,7 +12,10 @@ use gloo::{
     events::{EventListener, EventListenerOptions, EventListenerPhase},
     utils::{document, window},
 };
-use gloo_net::{eventsource::futures::EventSource, http::Request};
+use gloo_net::{
+    eventsource::futures::EventSource,
+    http::{Method, Request},
+};
 use serde::de::DeserializeOwned;
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::prelude::*;
@@ -441,12 +444,14 @@ impl Drop for Followed {
 /// Follows a live stream from the boss: a snapshot first, then events, until `Followed` is
 /// dropped. Hearing nothing for `SILENCE_MS`, not even a ping, shows a notice until the next
 /// snapshot clears it, and opens the stream again: the browser would wait forever on one that
-/// silent (half open after a network change, or never answered).
+/// silent (half open after a network change, or never answered). Once the boss has no such thing,
+/// the notice is `missing`, if given, and it stops.
 fn follow<C: Component, S: DeserializeOwned + 'static>(
     link: &yew::html::Scope<C>,
     url: &str,
     live: impl Fn(Live<S>) -> C::Message + 'static,
     notice: fn(String) -> C::Message,
+    missing: Option<&'static str>,
 ) -> Followed {
     let on_live = link.callback(live);
     // The one part that depends on what the stream carries: the rest is built once for all.
@@ -456,7 +461,7 @@ fn follow<C: Component, S: DeserializeOwned + 'static>(
         on_live.emit(live);
         Ok(snapshot)
     });
-    follow_data(url.to_string(), read, link.callback(notice))
+    follow_data(url.to_string(), read, link.callback(notice), missing)
 }
 
 /// `follow` for any stream: `on_data` reads each message, and says whether it was a snapshot.
@@ -464,6 +469,7 @@ fn follow_data(
     url: String,
     on_data: Callback<String, Result<bool, String>>,
     on_notice: Callback<String>,
+    missing: Option<&'static str>,
 ) -> Followed {
     let read = async move {
         let mut heard = monotonic();
@@ -503,6 +509,14 @@ fn follow_data(
                     }
                 }
                 Err(e) => on_notice.emit(format!("could not follow {url}: {e}")),
+            }
+            // The browser does not say why a stream failed; the boss does, when asked again.
+            let ask = || Request::get(&url).method(Method::HEAD).send();
+            if let Some(missing) = missing
+                && ask().await.is_ok_and(|r| matches!(r.status(), 400 | 404))
+            {
+                on_notice.emit(missing.into());
+                return;
             }
             if monotonic() - heard > f64::from(SILENCE_MS) {
                 on_notice
