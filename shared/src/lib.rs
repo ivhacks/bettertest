@@ -160,11 +160,13 @@ impl TaskState {
     }
 }
 
-/// "3.4s", "42s", "1m 23s", "1h 02m": milliseconds, for people to read.
+/// "60ms", "3.4s", "42s", "1m 23s", "1h 02m": milliseconds, for people to read. Most of SQLite's
+/// tests take under a tenth of a second, which tenths would show as "0.0s", as if they never ran.
 pub fn duration(ms: u64) -> String {
     let seconds = ms / 1000;
     match seconds {
-        0..10 => format!("{}.{}s", seconds, ms % 1000 / 100),
+        0 => format!("{ms}ms"),
+        1..10 => format!("{}.{}s", seconds, ms % 1000 / 100),
         10..60 => format!("{seconds}s"),
         60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
         _ => format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60),

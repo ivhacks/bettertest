@@ -778,6 +778,10 @@ fn settings_show_days_or_forever() {
 
 #[test]
 fn durations_read_like_stopwatches() {
+    assert_eq!(duration(0), "0ms");
+    assert_eq!(duration(60), "60ms");
+    assert_eq!(duration(999), "999ms");
+    assert_eq!(duration(1_000), "1.0s");
     assert_eq!(duration(3_456), "3.4s");
     assert_eq!(duration(42_000), "42s");
     assert_eq!(duration(83_000), "1m 23s");
