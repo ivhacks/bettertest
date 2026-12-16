@@ -1286,3 +1286,79 @@ class Test(Stage):
         ["start c1", "good in container:c1", "stop c1"]
     );
 }
+
+/// Cancelling a run of a parallel stage whose tasks wait for slots (SQLite's 1,520 scripts on a
+/// worker that takes 8) starts none of the tasks still to come: each is skipped without ever
+/// starting, so the results tell the tasks the cancel cut short from those it skipped. Before, each
+/// one waiting took the slot the cancel freed, was recorded as started, and ended at once: a cancel
+/// of SQLite's run listed 348 tasks as started that never ran.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_run_starts_no_more_of_its_tasks() {
+    let calls: Calls = Arc::default();
+    let heard = calls.clone();
+    // Task hang prints a line and never ends; the rest pass at once.
+    let start_task = move |mut form: Multipart| async move {
+        let mut task = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            if field.name() == Some("task") {
+                task = field.text().await.unwrap();
+            }
+        }
+        lock(&heard).push(task.clone());
+        let line = Ok::<_, Infallible>("event: stdout\ndata: stuck\n\n");
+        let body = match task.as_str() {
+            "hang" => Body::from_stream(tokio_stream::StreamExt::chain(
+                tokio_stream::once(line),
+                tokio_stream::pending(),
+            )),
+            _ => Body::from("event: exit\ndata: 0\n\n"),
+        };
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let app = Router::new()
+        .route(
+            "/start-container",
+            post(|| async { Json(json!({ "id": "c1" })) }),
+        )
+        .route("/start-task", post(start_task))
+        .route(
+            "/container/{id}",
+            axum::routing::delete(|| async { StatusCode::NO_CONTENT }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let tasks = ["hang", "a", "b", "c", "d", "e"];
+    let mut source = format!(
+        "from bettertest import Stage, task\n\n\nclass Test(Stage):\n    worker = \"{url}\"\n    \
+         image = \"debian\"\n    parallel = True\n"
+    );
+    for name in tasks {
+        source += &format!("\n    @task()\n    def {name}():\n        pass\n");
+    }
+    let file = std::env::temp_dir().join(format!("cancel-{}.py", Uuid::new_v4()));
+    fs::write(&file, &source).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let (mut events, mut waits) = (boss.events.subscribe(), boss.events.subscribe());
+    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
+    until_logged(&mut events, run.stages[0].tasks[0].id, "stuck").await;
+    until_logged(&mut waits, run.stages[0].tasks[1].id, "waiting: ").await;
+
+    assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(*lock(&calls), ["hang"]);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    let started: Vec<_> = (kept.tasks())
+        .map(|t| (t.name.as_str(), t.state, t.started.is_some()))
+        .collect();
+    let mut want = vec![("hang", Skipped, true)];
+    want.extend(tasks[1..].iter().map(|&name| (name, Skipped, false)));
+    assert_eq!(started, want);
+}
