@@ -22,6 +22,8 @@ and a dozen tabs:
   second's end: redraws wait for each other, and none is dropped;
 - once the page has loaded every pipeline behind the first, a tab paints its pipeline in the next
   frame and fetches nothing;
+- a pipeline's grid stays once shown: going back to its tab shows the same rows, restyling none of
+  them (SQLite's 50 runs of 1,521 tasks took 0.7 s to draw again on every switch);
 - a failure among 1,520 tasks, each column under a pixel, is 10px wide or more at 1280px, over its
   neighbours, and takes the pointer, which its tooltip names (the 12/16 SQLite run showed one as a
   line under a pixel, and another not at all);
@@ -233,10 +235,11 @@ SWITCH = """(name) => new Promise(done => {
     const start = performance.now();
     [...document.querySelectorAll('.tab')].find(a => a.textContent === name).click();
     const drawn = () => {
-        const rows = document.querySelectorAll('.grid > :not(.head, style)');
+        // The grid on screen: every pipeline shown keeps its own, hidden behind it.
+        const rows = document.querySelectorAll('main:not([hidden]) > .grid > :not(.head, style)');
         // A row ends in its cell for a phone too narrow for its stages, then, if it failed, the name of
         // what failed.
-        const cells = document.querySelectorAll('.grid :not(.whole) > .cell');
+        const cells = document.querySelectorAll('main:not([hidden]) > .grid :not(.whole) > .cell');
         if (rows.length === %d && cells.length === %d) {
             requestAnimationFrame(() => done(performance.now() - start));
         } else if (performance.now() - start > 5000) {
@@ -365,12 +368,12 @@ SWITCH_FRAMES = """(name) => new Promise(done => {
     const look = () => {
         frames += 1;
         const current = document.querySelector('nav.tabs a.tab.current');
-        const rows = [...document.querySelectorAll('main .grid > :not(.head, style)')];
+        const rows = [...document.querySelectorAll('main:not([hidden]) > .grid > :not(.head, style)')];
         if ((current && current.textContent === name && rows.length) || frames === 120) {
             done({
                 frames,
                 current: current && current.textContent,
-                stage: document.querySelector('main .grid .stage span')?.textContent,
+                stage: document.querySelector('main:not([hidden]) > .grid .stage span')?.textContent,
                 rows: rows.length,
                 first: rows[0]?.querySelector('.run')?.textContent,
             });
@@ -569,6 +572,43 @@ def showing_the_grid_restyles_none_of_it(browser, base):
             context.close()
     finally:
         shell.FIRST = first
+    assert not failures, "\n".join(failures)
+
+
+KEPT = """() => {
+    const grid = document.querySelector('.page:not([hidden]) main:not([hidden]) > .grid');
+    const kept = grid.__kept === true;
+    grid.__kept = true;
+    return kept;
+}"""
+
+
+def a_tab_shown_before_keeps_its_grid(browser, base):
+    """big_ish, then many_stages, then big_ish again: each grid shown again is the very element it
+    was, and showing big_ish's restyles none of its 2,500 cells (many_stages' running cells pulse,
+    which restyles them)."""
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    failures = []
+    try:
+        page.goto(f"{base}/pipeline/many_stages")
+        page.wait_for_selector(".grid .cell")
+        assert page.evaluate(KEPT) is False
+        page.evaluate(SWITCH_FRAMES, "big_ish")
+        page.wait_for_timeout(300)
+        assert page.evaluate(KEPT) is False
+        for name in ("many_stages", "big_ish"):
+            browser.start_tracing(page=page, categories=["devtools.timeline"])
+            shown = page.evaluate(SWITCH_FRAMES, name)
+            styled, laid = restyled(browser.stop_tracing())
+            print(f"  back to {name}: {shown}, {styled} elements restyled, {laid} laid out")
+            if shown["current"] != name or shown["frames"] != 1:
+                failures.append(f"back to {name}: {shown}")
+            if not page.evaluate(KEPT):
+                failures.append(f"back to {name}, its grid was drawn anew")
+            if name == "big_ish" and (styled > 50 or laid > 50):
+                failures.append(f"back to {name}: {styled} elements restyled, {laid} laid out")
+    finally:
+        page.close()
     assert not failures, "\n".join(failures)
 
 
@@ -1277,6 +1317,7 @@ def main():
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,
                 loaded_tabs_switch_from_memory,
+                a_tab_shown_before_keeps_its_grid,
                 a_failure_among_a_thousand_tasks_shows,
                 tabs_never_flicker,
             ]
