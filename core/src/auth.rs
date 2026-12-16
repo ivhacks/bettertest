@@ -18,7 +18,7 @@ pub const SESSION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// logging in has to work, and the pages and their assets carry no data (the API calls they make
 /// are checked on their own).
 pub fn needed(method: &str, path: &str) -> Option<Role> {
-    let api = path.starts_with("/api/") || path.starts_with("/artifact/");
+    let api = path.starts_with("/api/");
     // Adding a passkey checks who may on its own: users add their own, admins anyone's.
     let open = [
         "/api/login",

@@ -702,6 +702,24 @@ async fn a_path_with_a_slash_after_it_is_the_page_without() {
     assert_ne!(home.status(), StatusCode::PERMANENT_REDIRECT);
 }
 
+/// The boss keeps no uploads: images come from their own source, and artifacts from tasks.
+#[tokio::test]
+async fn nothing_can_be_uploaded_to_the_boss() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let service = router(boss(BTreeMap::new())).into_make_service_with_connect_info::<tls::Peer>();
+    spawn(async move { axum::serve(tls::PlainListener(listener), service).await });
+    let url = format!(
+        "http://{addr}/artifact/upload-{}.qcow2",
+        Uuid::new_v4().simple()
+    );
+    let http = reqwest::Client::new();
+    let put = http.put(&url).body("an image").send().await.unwrap();
+    assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let get = http.get(&url).send().await.unwrap();
+    assert_eq!(get.status(), StatusCode::NOT_FOUND);
+}
+
 /// The redirect of a path with a slash after it never leaves the boss, however the path is
 /// spelled: sent raw, since a client library would tidy these up before a browser does.
 #[tokio::test]

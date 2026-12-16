@@ -182,7 +182,7 @@ labels, and overrides a worker url the pipedef names.
 Until you lock it down, everyone is the **logged out** user, which starts as admin: a fresh boss works
 with no accounts at all. To lock it down, add an admin with a password on the users page, then lower
 logged out (to `read`, or to `none` so that everything needs a login). Roles are `read`, `write` (start
-runs, add workers, upload artifacts) and `admin` (settings and users).
+runs, add workers) and `admin` (settings and users).
 
 People log in with a password, or without one:
 

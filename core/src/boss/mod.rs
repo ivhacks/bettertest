@@ -33,7 +33,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::AsyncWriteExt,
     net::TcpListener,
     spawn,
     sync::{Notify, broadcast, mpsc, watch},
@@ -294,7 +293,6 @@ fn router(boss: Shared) -> Router {
             "/api/pipeline/{name}/run/{run}/artifact/{stage}/{task}/{artifact}",
             get(get_pipeline_artifact),
         )
-        .route("/artifact/{name}", get(get_artifact).put(put_artifact))
         // The homepage's "Try now": one curl|sh, then these bytes. The files themselves are copied
         // into place at deploy (see DL_DIR); nothing here writes them.
         .route("/install.sh", get(install_sh))

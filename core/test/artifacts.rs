@@ -1,4 +1,4 @@
-// Tests of boss/artifacts.rs: uploads, and why a task gets no artifact when it asks for one. A child
+// Tests of boss/artifacts.rs: why a task gets no artifact when it asks for one. A child
 // of the boss's tests (see the #[path] in test/boss.rs), so it reaches what the boss keeps private.
 
 use super::*;
@@ -13,46 +13,6 @@ fn inserted(boss: &Boss, name: &str) -> Run {
 fn task_id(run: &Run, stage: &str, task: &str) -> Uuid {
     let stage = run.stages.iter().find(|s| s.name == stage).unwrap();
     stage.tasks.iter().find(|t| t.name == task).unwrap().id
-}
-
-#[tokio::test]
-async fn an_upload_is_there_once_and_never_replaced() {
-    let name = format!("upload-{}.qcow2", Uuid::new_v4().simple());
-    let path = AxumPath(name.clone());
-    let put = |body: &'static str| put_artifact(AxumPath(name.clone()), Body::from(body));
-    assert_eq!(put("first").await, Ok(StatusCode::CREATED));
-    let again = put("second").await.unwrap_err();
-    assert_eq!(
-        again,
-        (
-            StatusCode::CONFLICT,
-            format!("artifact {name} already exists")
-        )
-    );
-    let got = get_artifact(path).await.unwrap();
-    assert_eq!(got.headers()[header::CONTENT_LENGTH], "5");
-    let body = axum::body::to_bytes(got.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(body, "first");
-    // Nothing of either upload is left beside it.
-    let dir = workdir::dir("artifacts").unwrap();
-    let partial = |entry: std::io::Result<fs::DirEntry>| {
-        let file = entry.unwrap().file_name().to_string_lossy().into_owned();
-        file.starts_with(&format!(".{name}."))
-    };
-    assert!(!fs::read_dir(&dir).unwrap().any(partial));
-    fs::remove_file(dir.join(&name)).unwrap();
-
-    let missing = get_artifact(AxumPath(format!("never-{name}"))).await;
-    let missing = missing.map(|_| ()).unwrap_err();
-    assert_eq!(missing, not_found(format!("artifact never-{name}")));
-    // A name that could reach outside the artifacts, or hide in them, is not one.
-    let rule = "artifact names are letters, digits, '.', '-' and '_', not starting with '.'";
-    for bad in ["../bettertest.db", ".hidden", "a b", ""] {
-        let refused = put_artifact(AxumPath(bad.into()), Body::from("x")).await;
-        assert_eq!(refused, Err(bad_request(rule)), "{bad:?}");
-    }
 }
 
 #[test]
