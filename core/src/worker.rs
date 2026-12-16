@@ -10,9 +10,8 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    body::Body,
     extract::{ConnectInfo, Multipart, Path, State, multipart::MultipartError},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
@@ -46,7 +45,6 @@ use tokio_stream::{
     Stream, StreamExt,
     wrappers::{ReceiverStream, SplitStream, WatchStream},
 };
-use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 pub const LISTEN_PORT: u16 = 7358;
@@ -731,20 +729,9 @@ async fn get_output(Path((id, name)): Path<(Uuid, String)>) -> Result<Response, 
     // A directory goes as a tar stream of what is in it.
     if path.is_dir() {
         let mut tar = Command::new("tar");
-        tar.arg("-c").arg("-C").arg(&path).arg(".");
-        let stdout = tar.stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
-        let stdout = stdout.ok().and_then(|mut tar| {
-            let stdout = tar.stdout.take();
-            // Not killed when dropped: it ends once its stdout is read to the end, or closed.
-            spawn(async move { tar.wait().await });
-            stdout
-        });
-        let stdout = stdout.ok_or_else(|| internal("could not run tar"))?;
-        let body = Body::from_stream(ReaderStream::new(stdout));
-        return Ok(([(header::CONTENT_TYPE, client::TAR)], body).into_response());
+        return boss::tar_response(tar.arg("-c").arg("-C").arg(&path).arg("."));
     }
-    let body = (boss::file_body(&path).await)
-        .map_err(|e| (StatusCode::NOT_FOUND, format!("{}: {e}", path.display())))?;
+    let body = boss::file_body(&path, format!("output {name} of task {id}")).await?;
     Ok(body.into_response())
 }
 

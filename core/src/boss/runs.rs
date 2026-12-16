@@ -1116,16 +1116,7 @@ pub(super) async fn get_source(
     let Ok(Pipedef::Repo(repo)) = boss.pipedef(pipeline) else {
         return Err(not_found(format!("repo: pipeline {pipeline} is in none")));
     };
-    let mut git = repo.archive(&commit.sha).map_err(internal)?;
-    let mut archive = git.spawn().map_err(internal)?;
-    let stdout = archive.stdout.take();
-    let stdout = stdout.ok_or_else(|| internal("git archive has no stdout"))?;
-    // The stream reads stdout after this returns, so git must live on until it is done.
-    spawn(async move {
-        let _ = archive.wait().await;
-    });
-    let headers = [(header::CONTENT_TYPE, "application/x-tar")];
-    Ok((headers, Body::from_stream(ReaderStream::new(stdout))).into_response())
+    tar_response(&mut repo.archive(&commit.sha).map_err(internal)?)
 }
 
 /// A task's whole log as plain text, for curl.

@@ -1375,6 +1375,26 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
     );
 }
 
+/// A file streams with its length. A directory, which opens like a file and fails only once read,
+/// halfway through the response, is not there: 404, as is a file that is not.
+#[tokio::test]
+async fn a_file_body_is_a_file_and_nothing_else() {
+    let dir = workdir::dir(&format!("file-body-{}", Uuid::new_v4())).expect("dir");
+    std::fs::create_dir_all(dir.join("inside")).expect("dir");
+    std::fs::write(dir.join("app.deb"), "deb").expect("write");
+    let (file, inside, gone) = (dir.join("app.deb"), dir.join("inside"), dir.join("gone"));
+    let body = file_body(&file, "app.deb").await;
+    let response = body.expect("a file").into_response();
+    let length = response.headers().get(header::CONTENT_LENGTH);
+    assert_eq!(length.map(|v| v.to_str().unwrap()), Some("3"));
+    let failed = |body: Result<_, Failure>| body.map(|_| ()).unwrap_err();
+    let directory = file_body(&inside, "inside").await;
+    assert_eq!(failed(directory), not_found("inside"));
+    let missing = file_body(&gone, "gone").await;
+    assert_eq!(failed(missing), not_found("gone"));
+    std::fs::remove_dir_all(dir).expect("clean up");
+}
+
 #[tokio::test]
 async fn an_html_artifact_shows_sandboxed_and_the_rest_downloads() {
     let dir = artifacts::task_artifacts_dir(Uuid::new_v4()).expect("dir");

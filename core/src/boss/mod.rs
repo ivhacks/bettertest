@@ -29,6 +29,7 @@ use std::{
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -596,10 +597,7 @@ async fn install_sh(
 
 async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
     let path = binary_file(&name).ok_or_else(|| not_found("such binary"))?;
-    let body = file_body(&path).await.map_err(|e| match e.kind() {
-        ErrorKind::NotFound => not_found(format!("{name} in {DL_DIR}")),
-        _ => internal(e),
-    })?;
+    let body = file_body(&path, format!("{name} in {DL_DIR}")).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream"),
         (header::CACHE_CONTROL, "no-cache"),
@@ -607,17 +605,36 @@ async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, F
     Ok((headers, body).into_response())
 }
 
-/// The file at `path` as a response body, streamed, with its length.
-pub(crate) async fn file_body(path: &Path) -> std::io::Result<impl IntoResponse> {
-    let file = tokio::fs::File::open(path).await?;
-    let metadata = file.metadata().await?;
-    // A directory opens too, and fails only once read, halfway through the response.
+/// What `command` writes to its stdout, a tar stream, as a response. The command lives on until
+/// it has written all of it, or the response is dropped.
+pub(crate) fn tar_response(command: &mut tokio::process::Command) -> Result<Response, Failure> {
+    let piped = command.stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
+    let mut child = piped.map_err(internal)?;
+    let stdout = child.stdout.take().ok_or_else(|| internal("no stdout"))?;
+    // The response reads stdout after this returns, so the command must not be killed with it.
+    spawn(async move { child.wait().await });
+    let body = Body::from_stream(ReaderStream::new(stdout));
+    Ok(([(header::CONTENT_TYPE, client::TAR)], body).into_response())
+}
+
+/// The file at `path` as a response body, streamed, with its length. 404 says there is no `what`.
+pub(crate) async fn file_body(
+    path: &Path,
+    what: impl std::fmt::Display,
+) -> Result<impl IntoResponse, Failure> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => not_found(&what),
+            _ => internal(e),
+        })?;
+    let metadata = file.metadata().await.map_err(internal)?;
+    // A directory opens too, and would fail only once read, halfway through the response.
     if metadata.is_dir() {
-        return Err(ErrorKind::IsADirectory.into());
+        return Err(not_found(what));
     }
-    let length = metadata.len().to_string();
     Ok((
-        [(header::CONTENT_LENGTH, length)],
+        [(header::CONTENT_LENGTH, metadata.len().to_string())],
         Body::from_stream(ReaderStream::new(file)),
     ))
 }
