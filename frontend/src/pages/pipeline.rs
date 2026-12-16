@@ -351,9 +351,15 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
 /// The tab's stream, when the page is live: the workers, then every pipeline, the page's first.
 fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
     let url = format!("/api/events?first={}", ctx.props().id);
-    ctx.props()
-        .live
-        .then(|| follow(ctx.link(), &url, PipelineMsg::All, PipelineMsg::Notice))
+    ctx.props().live.then(|| {
+        follow(
+            ctx.link(),
+            &url,
+            PipelineMsg::All,
+            PipelineMsg::Notice,
+            None,
+        )
+    })
 }
 
 /// Asks the boss to draw the views of run `run`, for its results.

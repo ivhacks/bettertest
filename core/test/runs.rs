@@ -135,6 +135,36 @@ async fn a_shared_sandbox_runs_its_tasks_in_order_and_stops_at_the_first_failure
     );
 }
 
+/// A task page asks the boss why its stream failed, since the browser does not say: HEAD answers a
+/// task it has, 404 one it has not, and 400 for an id that is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_s_stream_says_whether_there_is_such_a_task() {
+    let (url, _) = sandbox_worker(vec![0, 0, 0], StatusCode::NO_CONTENT).await;
+    let (boss, run) = run_to_end(&url, SHARED_STAGE).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let service = router(boss).into_make_service_with_connect_info::<tls::Peer>();
+    spawn(async move { axum::serve(tls::PlainListener(listener), service).await });
+    let client = reqwest::Client::new();
+    let mut answers = vec![];
+    for id in [
+        run.stages[0].tasks[0].id.to_string(),
+        Uuid::nil().to_string(),
+        "nonsense".into(),
+    ] {
+        let url = format!("{base}/api/task/{id}/events");
+        answers.push(client.head(url).send().await.unwrap().status());
+    }
+    assert_eq!(
+        answers,
+        [
+            StatusCode::OK,
+            StatusCode::NOT_FOUND,
+            StatusCode::BAD_REQUEST
+        ]
+    );
+}
+
 /// A sandbox that does not stop is a leak, not a pass: the last task that ran fails for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_sandbox_that_will_not_stop_fails_its_last_task() {

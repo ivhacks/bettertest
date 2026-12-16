@@ -332,6 +332,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"{}")
 
+    def do_HEAD(self):
+        """A task's stream, as the boss answers HEAD: its status alone, 404 for a task it has not."""
+        task = urlparse(self.path).path.split("/")[3]
+        self.send_response(200 if task in TASKS else 404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
         if isinstance(self.connection, ssl.SSLSocket):
             RESUMED.append(self.connection.session_reused)

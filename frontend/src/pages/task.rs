@@ -92,10 +92,15 @@ impl Component for TaskPage {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let Some(snapshot) = &self.snapshot else {
+            // Under why there is no task to show (there is no such task, or no boss), the way on.
+            let body = match self.notice {
+                Some(_) => html! { <a href="/">{ "Back to Pipelines" }</a> },
+                None => view::loading(),
+            };
             return html! {
                 <>
                     { top(html! {}, html! {}, self.notice.as_deref()) }
-                    <main class="follow">{ view::loading() }</main>
+                    <main>{ body }</main>
                 </>
             };
         };
@@ -135,7 +140,13 @@ impl Component for TaskPage {
 fn follow_task(ctx: &Context<TaskPage>) -> Option<crate::Followed> {
     let url = format!("/api/task/{}/events", ctx.props().id);
     let live = |live| TaskMsg::Live(Box::new(live));
-    ctx.props()
-        .shown
-        .then(|| follow(ctx.link(), &url, live, TaskMsg::Notice))
+    ctx.props().shown.then(|| {
+        follow(
+            ctx.link(),
+            &url,
+            live,
+            TaskMsg::Notice,
+            Some("There is no such task."),
+        )
+    })
 }
