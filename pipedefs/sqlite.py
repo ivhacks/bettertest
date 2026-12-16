@@ -1598,9 +1598,12 @@ def script(path: str):
         )
         # As testrunner.tcl reads it: "0 errors out of 1234 tests on host ..."
         summary = re.findall(r"^(\d+) errors? out of (\d+) tests", output, re.MULTILINE)
+        # Then "!Failures on these tests: select1-1.4 select1-1.5", when some failed.
+        named = re.findall(r"^!Failures on these tests: (.*)$", output, re.MULTILINE)
         if summary:
             failed, total = summary[-1]
-            tests(total=int(total), failed=int(failed))
+            failures = named[-1].split() if named else []
+            tests(total=int(total), failed=int(failed), failures=failures)
         code = int(output.rsplit(" ", 1)[-1])
         if code != 0:
             raise SystemExit(code)

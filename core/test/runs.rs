@@ -1097,10 +1097,10 @@ class Test(Stage):
         db.start_task(id(0, 0), &url, 1).unwrap();
         db.set_task_state(id(0, 0), Pass, 2).unwrap();
         db.start_task(id(1, 0), &url, 3).unwrap();
-        db.set_tests(id(1, 0), counts(1234, 0)).unwrap();
+        db.set_tests(id(1, 0), counts(1234, 0), &[]).unwrap();
         db.set_task_state(id(1, 0), Pass, 4).unwrap();
         db.start_task(id(1, 1), &url, 3).unwrap();
-        db.set_tests(id(1, 1), counts(99, 2)).unwrap();
+        db.set_tests(id(1, 1), counts(99, 2), &[]).unwrap();
     }
     let mut events = boss.events.subscribe();
     spawn(resume(

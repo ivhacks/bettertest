@@ -177,6 +177,7 @@ def task_body(task_id, name, pipeline):
         "task": task_run(task_id, name),
         "lines": [{"stream": "stdout", "line": "shell-nav-marker"}],
         "artifacts": [],
+        "failures": [],
     }
 
 
@@ -278,6 +279,8 @@ RELEASED = threading.Event()
 RELEASED.set()
 # Paths whose next stream opens and then says nothing, not even a ping, as a dead connection does.
 SILENT = set()
+# For a task: the events its stream sends after the snapshot, each a message's body.
+TASK_EVENTS = {}
 TASKS = {
     TASK: snapshot(task_body(TASK, "unit", "app")),
     OTHER: snapshot(task_body(OTHER, "spell", "docs")),
@@ -372,7 +375,8 @@ class Handler(BaseHTTPRequestHandler):
             if body is None:
                 self.send_error(404)
                 return
-            self._sse(body)
+            # A running task's events come one at a time, each in a render of its own.
+            self._sse(body, later=TASK_EVENTS.get(task, ()), gap=0.3)
             return
         if path == f"/api/run/{RUN}/views":
             self._json(VIEWS)
@@ -436,7 +440,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _sse(self, *now, later=()):
+    def _sse(self, *now, later=(), gap=0):
         # A snapshot, then silence the client can hold. A closed stream would reconnect.
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -457,6 +461,7 @@ class Handler(BaseHTTPRequestHandler):
             if later:
                 RELEASED.wait()
             for body in later:
+                threading.Event().wait(gap)
                 self.wfile.write(b"event: message\ndata: " + body + b"\n\n")
                 self.wfile.flush()
             while True:

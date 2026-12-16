@@ -60,7 +60,10 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   outcome does, nearer its own line than the next task's (the 12/16 QA took run 70e647's
   "took 27s" for a line between rows);
 - a link to a task that does not exist says so, with the way back to the pipelines, and asks the
-  boss once rather than retrying forever (the 12/15 and 12/16 QA found "Loading…" for good).
+  boss once rather than retrying forever (the 12/15 and 12/16 QA found "Loading…" for good);
+- a failed task's log opens at the first line naming a test it failed, at 320 and 1280px, in
+  Chromium and WebKit, each failed test's first line marked across the log, and a running task's
+  page goes there once its failures come, and stays as its last lines come.
 
 The boss is shell.py's stand-in with this pipeline and its views. Like shell.py, it runs in
 Playwright's image (see shell_nav.rs, which runs it in cargo test).
@@ -282,6 +285,7 @@ def waiting_task():
             }
         ],
         "artifacts": [],
+        "failures": [],
     }
 
 
@@ -1110,7 +1114,135 @@ def finished_task():
                 "size": 912,
             },
         ],
+        "failures": [],
     }
+
+
+FAILED = "f1a15ed0-0000-4000-8000-000000000002"
+
+
+def failed_task():
+    """A script of SQLite's tests that failed two of them, as select1 does once its expected results
+    are wrong: the failures come a screen into its log, a screen of passing tests after them, then
+    the summary naming them, which the pipedef gave tests() as well."""
+    run = running(UNDER_WAY, lambda s, t: "pass")
+    run["state"] = "fail"
+    task = run["stages"][4]["tasks"][2]
+    task.update(id=FAILED, state="fail", started=1_000, ended=1_060, tests={"total": 199, "failed": 2})
+    passing = lambda part: "\n".join(f"select1-{part}.{n}... Ok" for n in range(150))
+    failing = (
+        "select1-1.4...\n! select1-1.4 expected: [12]\n! select1-1.4 got:      [11]\n"
+        "select1-1.5...\n! select1-1.5 expected: [23]\n! select1-1.5 got:      [22]"
+    )
+    summary = "2 errors out of 199 tests on 1d30d80087e7 Linux 64-bit\n!Failures on these tests: select1-1.4 select1-1.5"
+    return {
+        "now": 10_000_000,
+        "run": run,
+        "carried_from": None,
+        "log_deleted": None,
+        "artifacts_deleted": None,
+        "stage": "Check",
+        "task": task,
+        "worker": "http://[::1]:7358",
+        "lines": [
+            {"stream": "bettertest", "line": "$ /build/testfixture t/select1.test"},
+            {"stream": "stdout", "line": passing(0) + "\n" + failing + "\n" + passing(2)},
+            {"stream": "stdout", "line": summary},
+            {"stream": "bettertest", "line": "199 tests, 2 failed"},
+            {"stream": "bettertest", "line": "exit code 1"},
+        ],
+        "artifacts": [],
+        "failures": ["select1-1.4", "select1-1.5"],
+    }
+
+
+FAILING = "f1a15ed0-0000-4000-8000-000000000003"
+
+
+def failing_task():
+    """select1 as its page shows it while it runs, before it fails: its log so far, no failures yet.
+    Then, as events: the line its tests make, its failures, its exit code and its end (see
+    failing_events)."""
+    body = failed_task()
+    body["task"].update(id=FAILING, state="running", ended=None, tests=None)
+    body["run"]["state"] = "running"
+    body.update(lines=body["lines"][:3], failures=[])
+    return body
+
+
+def failing_events():
+    body = failed_task()
+    where = {"pipeline": body["run"]["pipeline"], "run": body["run"]["id"], "task": FAILING}
+    line = lambda text: {"Event": {"Log": {"task": FAILING, "line": {"stream": "bettertest", "line": text}}}}
+    events = [
+        line("199 tests, 2 failed"),
+        {"Event": {"TaskTests": {**where, "tests": {"total": 199, "failed": 2}, "failures": body["failures"]}}},
+        line("exit code 1"),
+        {"Event": {"TaskState": {**where, "state": "fail", "at": 1_060}}},
+    ]
+    return [json.dumps(event).encode() for event in events]
+
+
+# Where a failed task's log opened: the lines it marks, where the first is in the log's pane, and
+# whether the log's end shows.
+LOG_OPENED = """() => {
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
+    const pane = main.getBoundingClientRect();
+    const marked = [...main.querySelectorAll('.log .failure')];
+    const first = marked[0].getBoundingClientRect();
+    const blocks = main.querySelectorAll('.log > div');
+    return {
+        marked: marked.map(m => m.textContent),
+        top: first.top - pane.top,
+        width: first.width,
+        log: main.querySelector('.log').getBoundingClientRect().width,
+        ground: getComputedStyle(marked[0]).backgroundColor,
+        end: blocks[blocks.length - 1].getBoundingClientRect().top < pane.bottom,
+    };
+}"""
+
+
+def a_failed_tasks_log_opens_at_its_first_failure(engines, base):
+    """The 12/16 QA found select1's page opening at the log's end, its summary naming the failed
+    tests, their own lines 210 lines up, found with Ctrl+F. The first line naming each failed test
+    is marked, across the log, and the page opens with the first at the top."""
+    failures = []
+    for engine, browser in engines:
+        for width in [320, 1280]:
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/task/{FAILED}", ".log .failure")
+            got = page.evaluate(LOG_OPENED)
+            page.close()
+            where = f"{engine} at {width}px"
+            if got["marked"] != ["select1-1.4...", "select1-1.5..."]:
+                failures.append(f"{where}: the marked lines are {got['marked']}")
+            if abs(got["top"]) > 1:
+                failures.append(f"{where}: the first failure is {got['top']}px from the log's top")
+            if got["end"]:
+                failures.append(f"{where}: the log opened at its end")
+            if abs(got["width"] - got["log"]) > 1 or got["ground"] == "rgba(0, 0, 0, 0)":
+                failures.append(f"{where}: a marked line is {got['width']}px of {got['log']}px on {got['ground']}")
+    assert not failures, "\n".join(failures)
+
+
+def a_running_tasks_log_moves_to_its_first_failure(engines, base):
+    """Watched as it runs, select1's page goes to its first failure once its failures come, and
+    stays there as its last lines come: before each block of lines had a key, a line that came
+    moved the others, and the log went back to its end."""
+    failures = []
+    for engine, browser in engines:
+        for width in [320, 1280]:
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/task/{FAILING}", ".log")
+            # The page's own text, so "fail" shows only once it failed.
+            page.wait_for_function("() => document.querySelector('.page:not([hidden]) header .state.fail')")
+            page.wait_for_timeout(300)
+            got = page.evaluate(LOG_OPENED)
+            page.close()
+            where = f"{engine} at {width}px"
+            if got["marked"] != ["select1-1.4...", "select1-1.5..."] or abs(got["top"]) > 1 or got["end"]:
+                failures.append(f"{where}: the log stands at {got}")
+    assert not failures, "\n".join(failures)
 
 
 # What on the task page does not fit: anything past the right edge of the window or of the header's
@@ -1701,6 +1833,9 @@ def main():
     shell.PIPELINES["cancelled"] = shell.part("Pipeline", cancelled())
     shell.TASKS[WAITING] = shell.snapshot(waiting_task())
     shell.TASKS[FINISHED] = shell.snapshot(finished_task())
+    shell.TASKS[FAILED] = shell.snapshot(failed_task())
+    shell.TASKS[FAILING] = shell.snapshot(failing_task())
+    shell.TASK_EVENTS[FAILING] = failing_events()
     shell.RUN = RUN
     shell.VIEWS = json.dumps(VIEWS).encode()
     shell.WORKERS = shell.part("Workers", WORKERS)
@@ -1752,6 +1887,8 @@ def main():
                 (hidden_task_names_are_a_tap_away, browser),
                 (a_tasks_time_reads_as_its_own, browser),
                 (missing_tasks_say_so, browser),
+                (a_failed_tasks_log_opens_at_its_first_failure, engines),
+                (a_running_tasks_log_moves_to_its_first_failure, engines),
             ]
             for test, engine in tests:
                 try:

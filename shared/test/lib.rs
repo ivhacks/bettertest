@@ -111,6 +111,7 @@ fn test_counts_land_on_their_task() {
         run: Uuid::from_u128(1),
         task: Uuid::from_u128(101),
         tests,
+        failures: vec!["select1-1.4".into()],
     };
     assert_eq!(event.run(), Some(("app", Uuid::from_u128(1))));
     let mut snapshot = PipelineSnapshot {
@@ -133,8 +134,10 @@ fn test_counts_land_on_their_task() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
+        failures: vec![],
     };
     snapshot.apply(&event);
+    assert_eq!(snapshot.failures, ["select1-1.4"]);
     assert_eq!(snapshot.task.tests, Some(tests));
     assert_eq!(snapshot.run.stages[0].tasks[0].tests, Some(tests));
 }
@@ -229,6 +232,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
             name: "app.deb".into(),
             size: 3,
         }],
+        failures: vec!["select1-1.4".into()],
     };
     task.apply(&rewound);
     let again = LogLine {
@@ -250,6 +254,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         worker: None,
         lines: vec![again],
         artifacts: vec![],
+        failures: vec![],
     };
     assert_eq!(task, fresh);
 }
@@ -302,6 +307,7 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
+        failures: vec![],
     };
     let line = |text: &str| LogLine {
         stream: LogStream::Stderr,

@@ -45,14 +45,13 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         .unwrap();
     let id = run.stages[0].tasks[0].id;
     db.start_task(id, "http://worker:7358", START).unwrap();
-    db.set_tests(
-        id,
-        Tests {
-            total: 3,
-            failed: 1,
-        },
-    )
-    .unwrap();
+    let failures = ["t-1.2".to_string(), "t-3".to_string()];
+    let tests = Tests {
+        total: 3,
+        failed: 1,
+    };
+    db.set_tests(id, tests, &failures).unwrap();
+    assert_eq!(db.failures(id).unwrap(), failures);
     let artifact = Artifact {
         name: "app.deb".into(),
         size: 7,
@@ -77,6 +76,10 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         tests: None,
     };
     assert_eq!(*task, fresh);
+    assert!(
+        db.failures(id).unwrap().is_empty(),
+        "its failures go with its counts"
+    );
     assert_eq!(
         db.task(id).unwrap().unwrap().2,
         None,
@@ -312,7 +315,7 @@ fn test_counts_stay_with_their_task_and_carry_over() {
         total: 1_031_284,
         failed: 3,
     };
-    db.set_tests(quick, tests).unwrap();
+    db.set_tests(quick, tests, &[]).unwrap();
     let run = db.run(run.id).unwrap().unwrap();
     assert_eq!(run.stages[0].tasks[0].tests, Some(tests));
     assert_eq!(run.stages[0].tasks[1].tests, None);
@@ -487,7 +490,9 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
         total: 1234,
         failed: 0,
     };
-    db.set_tests(id, tests).unwrap();
+    db.set_tests(id, tests, &["select1-1.4".to_string()])
+        .unwrap();
+    assert_eq!(db.failures(id).unwrap(), ["select1-1.4"]);
     let runs = db.runs("sqlite", 50).unwrap();
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].stages[0].tasks[0].tests, Some(tests));

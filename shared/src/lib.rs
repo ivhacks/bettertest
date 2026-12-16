@@ -381,6 +381,8 @@ pub struct TaskSnapshot {
     pub worker: Option<String>,
     pub lines: Vec<LogLine>,
     pub artifacts: Vec<Artifact>,
+    // The tests it failed, as it named them with tests().
+    pub failures: Vec<String>,
 }
 
 /// What people can change on the settings page.
@@ -590,6 +592,7 @@ pub enum Event {
         run: Uuid,
         task: Uuid,
         tests: Tests,
+        failures: Vec<String>,
     },
     Log {
         task: Uuid,
@@ -712,6 +715,10 @@ impl TaskSnapshot {
         match event {
             Event::Log { line, .. } => self.lines.push(line.clone()),
             Event::Artifact { artifact, .. } => self.artifacts.push(artifact.clone()),
+            Event::TaskTests { failures, .. } => {
+                self.task.apply(event);
+                self.failures = failures.clone();
+            }
             _ => {
                 self.task.apply(event);
                 if let Event::TaskStarted { worker, .. } = event {
@@ -721,6 +728,7 @@ impl TaskSnapshot {
                 if self.task.state == TaskState::Pending {
                     self.worker = None;
                     self.artifacts.clear();
+                    self.failures.clear();
                     if self.carried_from.take().is_some() {
                         self.lines.clear();
                     }

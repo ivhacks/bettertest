@@ -11,6 +11,8 @@ pub struct TaskPage {
     // The boss's clock as of the snapshot: a running task's time counts up from there.
     clock: BossClock,
     notice: Option<String>,
+    // Whether the log has opened at the first failure it marks, which happens once.
+    opened: bool,
     _tick: Interval,
     _stream: Option<crate::Followed>,
 }
@@ -36,6 +38,7 @@ impl Component for TaskPage {
             snapshot: None,
             clock: BossClock::default(),
             notice: None,
+            opened: false,
             _tick: Interval::new(1_000, move || tick.emit(())),
             _stream: follow_task(ctx),
         }
@@ -90,6 +93,19 @@ impl Component for TaskPage {
         true
     }
 
+    // A failed task's log opens at its first failed test, as the log names it, rather than at its
+    // end.
+    fn rendered(&mut self, _ctx: &Context<Self>, _first_render: bool) {
+        if self.opened {
+            return;
+        }
+        // A task page is the only one with a log.
+        if let Ok(Some(first)) = gloo::utils::document().query_selector(".log .failure") {
+            first.scroll_into_view();
+            self.opened = true;
+        }
+    }
+
     fn view(&self, ctx: &Context<Self>) -> Html {
         let Some(snapshot) = &self.snapshot else {
             // Under why there is no task to show (there is no such task, or no boss), the way on.
@@ -131,7 +147,7 @@ impl Component for TaskPage {
                 { view::carried(snapshot) }
                 { view::retention_note(snapshot) }
                 { view::artifacts(&snapshot.task, &snapshot.artifacts) }
-                <main class="follow">{ view::log(&snapshot.lines) }</main>
+                <main class="follow">{ view::log(&snapshot.lines, &snapshot.failures) }</main>
             </>
         }
     }

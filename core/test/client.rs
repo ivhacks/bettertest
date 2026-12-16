@@ -45,7 +45,7 @@ fn events_with_comments_several_data_lines_and_no_name() {
 struct Memo {
     lines: Vec<String>,
     wait: bool,
-    tests: Vec<Tests>,
+    tests: Vec<(Tests, Vec<String>)>,
     run: Run,
     cancel: tokio::sync::watch::Sender<Option<String>>,
 }
@@ -61,8 +61,8 @@ impl TaskIo for Memo {
 
     fn saved(&mut self, _: Artifact) {}
 
-    fn tests(&mut self, tests: Tests) {
-        self.tests.push(tests);
+    fn tests(&mut self, tests: Tests, failures: Vec<String>) {
+        self.tests.push((tests, failures));
     }
 
     // A task of a run, when the test plays the boss: the boss waits on a busy worker.
@@ -264,7 +264,7 @@ async fn an_event_s_lines_are_one_entry_of_the_log() {
 async fn test_counts_are_logged_and_kept() {
     let (url, _) = serve(vec![http_reply(
         "200 OK",
-        "event: stdout\ndata: 2 errors out of 1234 tests\n\nevent: tests\ndata: {\"total\":1234,\"failed\":2}\n\nevent: exit\ndata: 1\n\n",
+        "event: stdout\ndata: 2 errors out of 1234 tests\n\nevent: tests\ndata: {\"total\":1234,\"failed\":2,\"failures\":[\"a-1\",\"b-2\"]}\n\nevent: exit\ndata: 1\n\n",
     )]);
     let mut io = memo(false);
     let passed = run_task(
@@ -280,10 +280,13 @@ async fn test_counts_are_logged_and_kept() {
     assert!(!passed);
     assert_eq!(
         io.tests,
-        [Tests {
-            total: 1234,
-            failed: 2
-        }]
+        [(
+            Tests {
+                total: 1234,
+                failed: 2
+            },
+            vec!["a-1".to_string(), "b-2".to_string()]
+        )]
     );
     assert_eq!(
         io.lines[..2],
