@@ -490,7 +490,13 @@ def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
         page.locator("#account button", has_text="Log Out").click()
         page.wait_for_url("**/login")
         icon(page, "Users").click()
-        page.wait_for_function(f"() => ({SHOWN})({shows('users')!r})", timeout=10_000)
+        try:
+            page.wait_for_function(f"() => ({SHOWN})({shows('users')!r})", timeout=10_000)
+        except Exception as e:
+            # What was on screen instead: once (12/16, WebKit, the full suite) this never showed.
+            started = page.evaluate("document.body.hasAttribute('data-started')")
+            said = page.locator("body").inner_text()[:300]
+            raise AssertionError(f"at {page.url}, started {started}, showing {said!r}") from e
         assert page.locator("table.users").count() == 0
         assert len(asked) == 1, f"asked for the users once logged out: {asked}"
     finally:
