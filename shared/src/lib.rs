@@ -650,6 +650,11 @@ impl Run {
         }
     }
 
+    /// Every task of every stage, in order.
+    pub fn tasks(&self) -> impl Iterator<Item = &TaskRun> {
+        self.stages.iter().flat_map(|stage| &stage.tasks)
+    }
+
     pub fn task(&self, stage: &str, task: &str) -> Option<&TaskRun> {
         let stage = self.stages.iter().find(|s| s.name == stage)?;
         stage.tasks.iter().find(|t| t.name == task)
