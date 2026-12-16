@@ -362,7 +362,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
         (TaskState::Fail, Some(tests)) if tests.failed > 0 => "failed",
         (TaskState::Fail, _) => "errored",
         (TaskState::Pass, _) => "passed",
-        (TaskState::Skipped, _) if task.started.is_some() => "cancelled",
+        (TaskState::Skipped, _) if cut_short(task) => "cancelled",
         (state, _) => state.as_str(),
     };
     let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
@@ -410,10 +410,15 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
     }
 }
 
-/// What a run came to: `lead`, how many of its tasks passed, `others`, how many of the tests they
-/// ran failed and, once it is over, how long it took ("took 4m 59s"): from the first of its tasks
-/// starting to the last ending. Tasks a restart carried over ran before the run did.
+/// What a run came to: `lead`, whether it was cancelled, how many of its tasks passed, `others`, how
+/// many of the tests they ran failed and, once it is over, how long it took ("took 4m 59s"): from
+/// the first of its tasks starting to the last ending. Tasks a restart carried over ran before the
+/// run did.
 fn totals(run: &Run, lead: Html, others: Html) -> Html {
+    // A cancel cuts the tasks running short. With none running, it leaves a failed run with no
+    // failed task, which a failure always has.
+    let cancelled = run.state == RunState::Fail
+        && (run.tasks().any(cut_short) || run.tasks().all(|task| task.state != TaskState::Fail));
     let passed = run.tasks().filter(|task| task.state == TaskState::Pass);
     let tests = run.tasks().filter_map(|task| task.tests);
     let (failed, total) = tests.fold((0, 0), |(f, t), tests| (f + tests.failed, t + tests.total));
@@ -426,6 +431,9 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
     html! {
         <>
             { lead }
+            if cancelled {
+                <span class="state run-cancelled">{ "run cancelled" }</span>
+            }
             { tally(passed.count() as u64, run.tasks().count() as u64, "task", "passed") }
             { others }
             { tally(failed, total, "test", "failed") }
@@ -434,6 +442,11 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
             }
         </>
     }
+}
+
+/// A task a cancel cut short: it started, and never passed or failed.
+fn cut_short(task: &TaskRun) -> bool {
+    task.state == TaskState::Skipped && task.started.is_some()
 }
 
 /// What one of the pipedef's views shows of a run (views_json in the library): a Plotly figure,

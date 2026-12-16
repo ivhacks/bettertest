@@ -845,6 +845,76 @@ fn a_failed_test_s_first_line_is_marked() {
     assert_eq!(to_html(&log(&lines, &unnamed)), to_html(&log(&lines, &[])));
 }
 
+/// A run that was cancelled says so at the head of its line, and the run before it, compared
+/// against, says it too, whether or not a task had failed before the cancel. A run that failed for
+/// a task, and so skipped the rest, was not cancelled.
+#[test]
+fn a_cancelled_run_says_so() {
+    let task = |n: u128, name: &str, state, started: Option<u64>| TaskRun {
+        id: id(n),
+        name: name.into(),
+        state,
+        started,
+        ended: started.map(|at| at + 2_000),
+        carried_from: None,
+        tests: None,
+    };
+    let cancelled = Run {
+        id: id(1),
+        pipeline: "sqlite".into(),
+        state: RunState::Fail,
+        stages: vec![StageRun {
+            name: "Test".into(),
+            tasks: vec![
+                task(2, "quick", TaskState::Pass, Some(1_000)),
+                task(3, "walthread", TaskState::Skipped, Some(1_000)),
+                task(4, "round1", TaskState::Skipped, None),
+            ],
+        }],
+        commit: None,
+    };
+    let html = to_html(&results(
+        &cancelled,
+        Some(&cancelled),
+        &Callback::noop(),
+        html! {},
+    ));
+    let totals = html.split("<table").next();
+    let link = r#"<a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001">000000</a>"#;
+    assert_eq!(
+        totals,
+        Some(
+            [
+                r#"<p class="totals"><span class="state run-cancelled">run cancelled</span>"#,
+                r#"<span>1 of 3 tasks passed</span><span class="state cancelled">1 cancelled</span>"#,
+                r#"<span class="state skipped">1 skipped</span><span>took 2.0s</span></p>"#,
+                r#"<p class="totals previous"><span>Previous run "#,
+                link,
+                r#"</span><span class="state run-cancelled">run cancelled</span>"#,
+                r#"<span>1 of 3 tasks passed</span><span>took 2.0s</span></p>"#,
+            ]
+            .concat()
+            .as_str()
+        )
+    );
+    // A task failed, then the run was cancelled: it cut another short.
+    let mut failed = cancelled.clone();
+    failed.stages[0].tasks[0].state = TaskState::Fail;
+    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}));
+    assert!(
+        html.starts_with(r#"<p class="totals"><span class="state run-cancelled">"#),
+        "{html}"
+    );
+    // A task failed, and the run stopped there: nothing was cut short.
+    failed.stages[0].tasks[1].state = TaskState::Fail;
+    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}));
+    assert!(!html.contains("run cancelled"), "{html}");
+    let mut running = cancelled;
+    running.state = RunState::Running;
+    let html = to_html(&results(&running, None, &Callback::noop(), html! {}));
+    assert!(!html.contains("run cancelled"), "{html}");
+}
+
 #[test]
 fn artifacts_link_to_downloads() {
     let task = TaskRun {
@@ -1246,7 +1316,8 @@ fn results_put_failures_first_then_the_slowest() {
     // "19 tests, 0 failed"), passed tasks first, as how far the run got.
     let expected = [
         concat!(
-            r#"<p class="totals"><span>2 of 7 tasks passed</span><span class="state failed">1 failed</span>"#,
+            r#"<p class="totals"><span class="state run-cancelled">run cancelled</span>"#,
+            r#"<span>2 of 7 tasks passed</span><span class="state failed">1 failed</span>"#,
             r#"<span class="state errored">2 errored</span><span class="state cancelled">1 cancelled</span>"#,
             r#"<span class="state skipped">1 skipped</span><span>2 of 1,032,528 tests failed</span>"#,
             r#"<span>took 1m 30s</span></p><p class="totals previous"><span>Previous run "#,
@@ -1444,7 +1515,7 @@ fn a_running_run_can_be_cancelled() {
         to_html(&commit(&run)),
         r#"<span class="commit">main @ 3fe66e3</span>"#
     );
-    run.state = RunState::Fail;
+    run.state = RunState::Pass;
     assert_eq!(
         to_html(&results(&run, None, &cancel, html! {})),
         format!("{totals}{table}")

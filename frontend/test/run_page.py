@@ -63,7 +63,9 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   boss once rather than retrying forever (the 12/15 and 12/16 QA found "Loading…" for good);
 - a failed task's log opens at the first line naming a test it failed, at 320 and 1280px, in
   Chromium and WebKit, each failed test's first line marked across the log, and a running task's
-  page goes there once its failures come, and stays as its last lines come.
+  page goes there once its failures come, and stays as its last lines come;
+- a cancelled run's totals start with "run cancelled", a badge without a failure's red, at 320 and
+  1280px; a run that failed for a task does not say it.
 
 The boss is shell.py's stand-in with this pipeline and its views. Like shell.py, it runs in
 Playwright's image (see shell_nav.rs, which runs it in cargo test).
@@ -262,7 +264,8 @@ def cancelled():
                 task.update(state="pass", started=1_000, ended=2_000)
             if (s, task["name"]) == (1, "packages"):
                 task.update(started=1_000, ended=28_000)
-    run["id"] = CANCELLED
+    # A cancelled run is over, and did not pass.
+    run.update(id=CANCELLED, state="fail")
     pipeline.update(name="cancelled", runs=[run])
     return pipeline
 
@@ -1245,6 +1248,40 @@ def a_running_tasks_log_moves_to_its_first_failure(engines, base):
     assert not failures, "\n".join(failures)
 
 
+# The first of a run's totals, and the badge style of it.
+TOTALS_HEAD = """() => {
+    const totals = document.querySelector('.page:not([hidden]) main:not([hidden]) .totals');
+    const first = totals.firstElementChild;
+    const style = getComputedStyle(first);
+    return {
+        text: first.textContent,
+        outline: style.outlineStyle,
+        ground: style.backgroundColor,
+        top: first.getBoundingClientRect().top - totals.getBoundingClientRect().top,
+        cancelled: document.querySelectorAll('.page:not([hidden]) main:not([hidden]) .run-cancelled').length,
+    };
+}"""
+
+
+def a_cancelled_run_says_so(browser, base):
+    """Run 70e647 was cancelled, and its results said so only of its tasks ("1 cancelled"). Its
+    totals start with "run cancelled", a badge, but not a failure's red; a run that failed for a
+    task says nothing of the kind."""
+    failures = []
+    for width in [320, 1280]:
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        settle(page, f"{base}/pipeline/cancelled?run={CANCELLED}", ".results")
+        got = page.evaluate(TOTALS_HEAD)
+        if (got["text"], got["outline"], got["ground"], got["top"]) != ("run cancelled", "solid", "rgba(0, 0, 0, 0)", 0):
+            failures.append(f"{width}px: the totals start with {got}")
+        settle(page, f"{base}/pipeline/selftest?run={RUN[:-1]}3", ".results")
+        got = page.evaluate(TOTALS_HEAD)
+        if got["cancelled"]:
+            failures.append(f"{width}px: a failed run says it was cancelled: {got}")
+        page.close()
+    assert not failures, "\n".join(failures)
+
+
 # What on the task page does not fit: anything past the right edge of the window or of the header's
 # path (which clips), anything cut off within itself, and main or the page scrolling sideways.
 TASK_PAGE_MISFITS = """() => {
@@ -1889,6 +1926,7 @@ def main():
                 (missing_tasks_say_so, browser),
                 (a_failed_tasks_log_opens_at_its_first_failure, engines),
                 (a_running_tasks_log_moves_to_its_first_failure, engines),
+                (a_cancelled_run_says_so, browser),
             ]
             for test, engine in tests:
                 try:

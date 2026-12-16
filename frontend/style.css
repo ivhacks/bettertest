@@ -496,6 +496,13 @@ header .runtime {
     color: #ffffff;
 }
 
+/* A run cancelled before it was over: not a failure, so no red. */
+.state.run-cancelled {
+    padding: 0 6px;
+    outline: 1px solid;
+    outline-offset: -1px;
+}
+
 /* A failed test's first line in its task's log, where the log opens. */
 .log .failure {
     display: block;
