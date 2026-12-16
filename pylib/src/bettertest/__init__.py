@@ -353,16 +353,17 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
     quicker than a docker exec: names a directory beside `commands` holding the command and fifos
     for its stdout, stderr and exit code. Returns the exit code and what it printed on stdout."""
     name = os.urandom(8).hex()
-    here = Path(commands).parent / name
+    here = f"{os.path.dirname(commands)}/{name}"
     os.mkdir(here)
     try:
         # Whoever runs the next worker clears out what a killed task left here.
         os.chmod(here, 0o777)
-        (here / "command").write_text(command)
+        with open(f"{here}/command", "w") as f:
+            f.write(command)
         # The container's user is likely another one, and umask would lock it out.
         for fifo in ("out", "err", "exit", "alive"):
-            os.mkfifo(here / fifo)
-            os.chmod(here / fifo, 0o666)
+            os.mkfifo(f"{here}/{fifo}")
+            os.chmod(f"{here}/{fifo}", 0o666)
         try:
             # Without O_NONBLOCK, opening it waits forever for a container that is gone.
             fifo = os.open(commands, os.O_WRONLY | os.O_NONBLOCK)
@@ -371,14 +372,15 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         os.write(fifo, f"{name}\n".encode())
         os.close(fifo)
         # Held open while the command runs: if this task dies, so does the command (see run()).
-        alive = os.open(here / "alive", os.O_WRONLY)
+        alive = os.open(f"{here}/alive", os.O_WRONLY)
         # In the order the shell opens them, or both sides wait forever.
-        out = os.open(here / "out", os.O_RDONLY)
-        err = os.open(here / "err", os.O_RDONLY)
+        out = os.open(f"{here}/out", os.O_RDONLY)
+        err = os.open(f"{here}/err", os.O_RDONLY)
         output = _relay(out, err)
         os.close(out)
         os.close(err)
-        code = int((here / "exit").read_text())
+        with open(f"{here}/exit") as f:
+            code = int(f.read())
         os.close(alive)
         return code, output
     finally:

@@ -502,7 +502,7 @@ class C(Stage):
     @task()
     def commands():
         run('echo out; echo err >&2; cd /tmp && touch here')
-        run('ls /tmp/here && false')
+        run('ls /tmp/here && exit 3')
         run('echo never')
 ";
     let log = run_in_container(&client, &url, &id, pipedef).await;
@@ -512,12 +512,13 @@ class C(Stage):
         [
             "$ echo out; echo err >&2; cd /tmp && touch here",
             "out",
-            "$ ls /tmp/here && false",
+            "$ ls /tmp/here && exit 3",
             "/tmp/here",
         ]
     );
     assert_eq!(events(&log, "stderr"), ["err"]);
-    assert_eq!(events(&log, "exit"), ["1"]);
+    // The command's own exit code: exit ends it, not the shell that ran it.
+    assert_eq!(events(&log, "exit"), ["3"]);
     let channel = channel(&id).unwrap();
     assert!(channel.join("commands").exists());
     let deleted = client
@@ -941,7 +942,8 @@ async fn pipelines_taking_turns_on_a_worker_each_run_their_pipedef_once() {
 }
 
 /// A python that died (the OOM killer, a pkill) is started again for the next task, rather than
-/// failing it, even while a task it forked still runs.
+/// failing it. A task it forked that still ran fails, since only that python could say how it
+/// ended.
 #[tokio::test]
 async fn a_task_runs_though_the_python_of_its_pipedef_was_killed() {
     let url = worker(2).await;
@@ -977,6 +979,9 @@ class T(Stage):
         .await
         .unwrap();
     until_gone(python).await;
+    // Only that python could learn how the task it forked ended: the task fails.
+    let log = until_event(&mut waiting, "exit").await;
+    assert_eq!(events(&log, "exit"), ["-1"], "{log}");
     let log = said(&url, pipedef, "pid").await;
     assert_eq!(events(&log, "exit"), ["0"], "{log}");
     let pid = events(&log, "stdout");
@@ -1006,7 +1011,9 @@ async fn every_task_of_a_pipedef_whose_top_level_raises_fails_saying_why() {
     }
 }
 
-/// A task's exit code reaches the caller, and one a signal killed exits -1.
+/// A task's exit code reaches the caller, and one a signal killed exits -1. The python the task is a
+/// fork of reports it, as its parent, so a task that ends without python's exit or by another
+/// program's still says how it ended.
 #[tokio::test]
 async fn a_task_s_exit_code_reaches_the_caller() {
     let url = worker(1).await;
@@ -1022,11 +1029,90 @@ class T(Stage):
     @task()
     def killed():
         os.kill(os.getpid(), signal.SIGKILL)
+
+    @task()
+    def five():
+        os._exit(5)
+
+    @task()
+    def raised():
+        raise ValueError('no')
+
+    @task()
+    def replaced():
+        os.execvp('sh', ['sh', '-c', 'exit 6'])
 ";
-    for (task, code) in [("three", "3"), ("killed", "-1")] {
+    for (task, code) in [
+        ("three", "3"),
+        ("killed", "-1"),
+        ("five", "5"),
+        ("raised", "1"),
+        ("replaced", "6"),
+    ] {
         let log = said(&url, pipedef, task).await;
-        assert_eq!(events(&log, "exit"), [code], "{log}");
+        assert_eq!(events(&log, "exit"), [code], "{task}: {log}");
     }
+}
+
+/// A task holds its stdout and stderr, and nothing of the tasks around it: the python it is a fork
+/// of holds the connection of each running task's exit code, and one a task kept open would hide
+/// from the worker that python dying.
+#[tokio::test]
+async fn a_task_holds_no_connection_of_another_task() {
+    let url = worker(2).await;
+    let pipedef = "
+import os, time
+from bettertest import Stage, task
+
+class T(Stage):
+    @task()
+    def wait():
+        print('waiting', flush=True)
+        time.sleep(30)
+
+    @task()
+    def sockets():
+        sockets = []
+        for fd in sorted(os.listdir('/proc/self/fd'), key=int):
+            # The one listdir read the directory through is closed already.
+            if os.path.exists(f'/proc/self/fd/{fd}') and os.readlink(f'/proc/self/fd/{fd}').startswith('socket:'):
+                sockets.append(int(fd))
+        print(sockets)
+";
+    let client = reqwest::Client::new();
+    let request = client.post(format!("{url}/start-task"));
+    let mut waiting = request
+        .multipart(form(pipedef, "wait"))
+        .send()
+        .await
+        .unwrap();
+    until_event(&mut waiting, "stdout").await;
+    let log = said(&url, pipedef, "sockets").await;
+    assert_eq!(events(&log, "stdout"), ["[1, 2]"], "{log}");
+}
+
+/// A changed pipedef starts a new python, and the old one, though it reads no more requests, still
+/// reports how the tasks it forked end.
+#[tokio::test]
+async fn a_task_of_a_pipedef_that_changed_meanwhile_still_ends_with_its_code() {
+    let url = worker(2).await;
+    let pipedef = |version: u32| {
+        format!(
+            "import sys, time\nfrom bettertest import Stage, task\n\nVERSION = {version}\n\nclass T(Stage):\n    @task()\n    def slow():\n        print('started', flush=True)\n        time.sleep(1)\n        sys.exit(4)\n\n    @task()\n    def quick():\n        pass\n"
+        )
+    };
+    let client = reqwest::Client::new();
+    let request = client.post(format!("{url}/start-task"));
+    let mut slow = request
+        .multipart(form(&pipedef(1), "slow"))
+        .send()
+        .await
+        .unwrap();
+    until_event(&mut slow, "stdout").await;
+    let log = said(&url, &pipedef(2), "quick").await;
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    let log = until_event(&mut slow, "exit").await;
+    assert_eq!(events(&log, "exit"), ["4"], "{log}");
 }
 
 /// A task that returns ends without python's exit, which freed every object the pipedef made,

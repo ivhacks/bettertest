@@ -3,6 +3,7 @@
 # draw its views. A pipedef's `from bettertest import ...` works because the library is planted
 # first.
 import atexit
+import contextlib
 import json
 import os
 import signal
@@ -43,35 +44,56 @@ if command != "start":
     answer = library.dump_json if command == "parse" else library.views_json
     print(answer(pipedef.__dict__), file=sys.__stdout__)
 else:
-    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    # Each task is a fork of this python. Only a parent learns how its child ended, so this one
+    # tells the worker, on a connection of the task's, once the task's process group is gone: what
+    # the task left running would hold its stdout open. (A fork in between that waited for the
+    # task took a third of a task's CPU.)
+    reporting = {}  # pid: the task's connection for its exit code
+    forking = threading.Condition()
+
+    def report():
+        while True:
+            with forking:
+                forking.wait_for(lambda: reporting)
+            pid, status = os.waitpid(-1, 0)
+            with contextlib.suppress(OSError):
+                os.killpg(pid, signal.SIGKILL)
+            with forking:
+                channel = reporting.pop(pid)
+                forking.notify_all()
+            with channel, contextlib.suppress(OSError):  # The worker hung up.
+                channel.sendall(f"{max(-1, os.waitstatus_to_exitcode(status))}\n".encode())
+
+    threading.Thread(target=report, daemon=True).start()
     for line in sys.stdin:
-        if os.fork() == 0:
-            break
+        payload = json.loads(line)
+        channel = socket.socket(socket.AF_UNIX)
+        channel.connect(os.path.join(payload["files"]["dir"], "s"))
+        # Held until the task is in `reporting`: report() could find it ended before that.
+        with forking:
+            task = os.fork()
+            if task == 0:
+                break
+            reporting[task] = channel
+            forking.notify_all()
     else:
+        # Its tasks still need it to report how they end.
+        with forking:
+            forking.wait_for(lambda: not reporting)
         sys.exit()
-    # A process group, killed once over, that tells the worker the task's exit code (only a parent
-    # learns it), and passes on its stdout and stderr: a connection to the worker each.
-    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    # A process group, killed once over, whose stdout and stderr are a connection to the worker
+    # each. The connections of exit codes are its python's.
+    for kept in [channel, *reporting.values()]:
+        kept.close()
     os.setpgid(0, 0)
     # Other tasks' requests come there, and held open it would hide python dying from the worker.
     os.dup2(nobody, 0)
     sys.stdin = open(os.devnull)
-    payload = json.loads(line)
     os.chdir(payload["files"]["dir"])
-    channels = [socket.socket(socket.AF_UNIX) for _ in range(3)]
-    for channel in channels:
-        channel.connect("s")
-    task = os.fork()
-    if task:
-        code = max(-1, os.waitstatus_to_exitcode(os.waitpid(task, 0)[1]))
-        channels[0].sendall(f"{code}\n".encode())
-        # What the task left running would hold its stdout open: the group goes with it, this
-        # process too.
-        os.killpg(0, signal.SIGKILL)
-    for fd, channel in enumerate(channels):
-        if fd:
+    for fd in (1, 2):
+        with socket.socket(socket.AF_UNIX) as channel:
+            channel.connect("s")
             os.dup2(channel.fileno(), fd)
-        channel.close()
     os.chdir("src")
     if broken:
         raise broken
