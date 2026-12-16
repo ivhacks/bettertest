@@ -425,14 +425,14 @@ def _relay(out: int, err: int) -> bytes:
 GATHER = 0.02
 
 
-def tests(*, total: int, failed: int) -> None:
+def tests(*, total: int, failed: int, failures: Sequence[str] = ()) -> None:
     """Say how many tests this task ran, and how many of them failed. The run's page adds them up
-    over every task."""
+    over every task. `failures` names the tests that failed, as the log does: the task's page opens
+    its log at the first line naming one, and marks the first line naming each of the first ten."""
     if _files is None:
         raise RuntimeError("tests() only works inside a task")
-    Path(_files["dir"], "tests").write_text(
-        json.dumps({"total": total, "failed": failed})
-    )
+    said = {"total": total, "failed": failed, "failures": list(failures[:10])}
+    Path(_files["dir"], "tests").write_text(json.dumps(said))
 
 
 def copy(local: str | Path, remote: str) -> None:

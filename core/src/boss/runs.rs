@@ -1002,17 +1002,18 @@ impl client::TaskIo for BossTask<'_> {
         self.r.boss.log_line(self.id, line);
     }
 
-    fn tests(&mut self, tests: Tests) {
-        let event = Event::TaskTests {
-            pipeline: self.r.run.pipeline.clone(),
-            run: self.r.run.id,
-            task: self.id,
-            tests,
-        };
-        let written = self
-            .r
-            .boss
-            .record(|db| Ok((event, db.set_tests(self.id, tests)?)));
+    fn tests(&mut self, tests: Tests, failures: Vec<String>) {
+        let written = self.r.boss.record(|db| {
+            db.set_tests(self.id, tests, &failures)?;
+            let event = Event::TaskTests {
+                pipeline: self.r.run.pipeline.clone(),
+                run: self.r.run.id,
+                task: self.id,
+                tests,
+                failures,
+            };
+            Ok((event, ()))
+        });
         if let Err(e) = written {
             eprintln!("could not record the tests of task {}: {e}", self.id);
         }
@@ -1157,6 +1158,7 @@ pub(super) async fn task_events(
             worker,
             lines: db.log(ran)?,
             artifacts: db.artifacts(ran)?,
+            failures: db.failures(ran)?,
         }])
     };
     let wanted = |snapshot: &TaskSnapshot, event: &Event| match event {

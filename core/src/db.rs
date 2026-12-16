@@ -52,19 +52,24 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
 }
 
 /// Turns on foreign keys, and gives a new db the schema. An older db, kept through an upgrade, gets
-/// what it predates: the test counts (0.2.0's), and the table logs are packed into.
+/// what it predates: the test counts (0.2.0's), the failed tests' names, and the table logs are
+/// packed into.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     let has = |sql| conn.prepare(sql).is_ok();
     if !has("SELECT 1 FROM task_runs") {
         conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
-    } else if !has("SELECT tests FROM task_runs") {
+    }
+    if !has("SELECT tests FROM task_runs") {
         conn.execute_batch(
             "BEGIN;
              ALTER TABLE task_runs ADD tests INTEGER;
              ALTER TABLE task_runs ADD tests_failed INTEGER;
              COMMIT;",
         )?;
+    }
+    if !has("SELECT failures FROM task_runs") {
+        conn.execute("ALTER TABLE task_runs ADD failures TEXT", [])?;
     }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS logs (
@@ -287,12 +292,26 @@ impl Db {
         self.write(sql, (worker, to_sql(at), task.to_string()))
     }
 
-    pub fn set_tests(&self, task: Uuid, tests: Tests) -> rusqlite::Result<()> {
-        let sql = "UPDATE task_runs SET tests = ?1, tests_failed = ?2 WHERE id = ?3";
+    pub fn set_tests(&self, task: Uuid, tests: Tests, failures: &[String]) -> rusqlite::Result<()> {
+        let sql = "UPDATE task_runs SET tests = ?1, tests_failed = ?2, failures = ?3 WHERE id = ?4";
+        let failures = failures.join("\n");
         self.write(
             sql,
-            (to_sql(tests.total), to_sql(tests.failed), task.to_string()),
+            (
+                to_sql(tests.total),
+                to_sql(tests.failed),
+                failures,
+                task.to_string(),
+            ),
         )
+    }
+
+    /// The tests task `task` failed, as it named them with tests().
+    pub fn failures(&self, task: Uuid) -> rusqlite::Result<Vec<String>> {
+        let sql = "SELECT failures FROM task_runs WHERE id = ?1";
+        let found: Option<Option<String>> = self.one(sql, [task.to_string()], |row| row.get(0))?;
+        let names = found.flatten().unwrap_or_default();
+        Ok(names.lines().map(String::from).collect())
     }
 
     pub fn set_run_state(&self, run: Uuid, state: RunState) -> rusqlite::Result<()> {
@@ -754,7 +773,7 @@ impl Db {
         tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [&task])?;
         tx.execute(
             "UPDATE task_runs SET state = 'pending', worker = NULL, started_at = NULL,
-             ended_at = NULL, carried_from = NULL, tests = NULL, tests_failed = NULL,
+             ended_at = NULL, carried_from = NULL, tests = NULL, tests_failed = NULL, failures = NULL,
              log_deleted_at = NULL, artifacts_deleted_at = NULL WHERE id = ?1",
             [&task],
         )?;

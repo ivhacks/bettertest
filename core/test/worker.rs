@@ -757,7 +757,7 @@ class C(Stage):
     def commands():
         out = run('echo 2 errors; echo out of 9 tests')
         assert out == '2 errors\\nout of 9 tests\\n', repr(out)
-        tests(total=9, failed=2)
+        tests(total=9, failed=2, failures=[f't-{n}' for n in range(12)])
 ";
     let log = run_in_container(&client, &url, &id, pipedef).await;
     client
@@ -766,7 +766,9 @@ class C(Stage):
         .await
         .unwrap();
     assert_eq!(events(&log, "exit"), ["0"], "{log}");
-    assert_eq!(events(&log, "tests"), [r#"{"total": 9, "failed": 2}"#]);
+    // The first ten names are kept.
+    let said = r#"{"total": 9, "failed": 2, "failures": ["t-0", "t-1", "t-2", "t-3", "t-4", "t-5", "t-6", "t-7", "t-8", "t-9"]}"#;
+    assert_eq!(events(&log, "tests"), [said]);
     // Before exit, so the caller has the counts when it records how the task ended.
     assert!(log.find("event: tests") < log.find("event: exit"));
 }
@@ -1370,7 +1372,8 @@ class T(Stage):
 
 /// The sqlite pipedef's script tasks, run against a stand-in testfixture that prints what the real
 /// one does (test/tester.tcl's finalize_testing): the summary line gives the test counts, and the
-/// exit code alone says whether the script passed, as under testrunner.tcl.
+/// exit code alone says whether the script passed, as under testrunner.tcl. The failed tests are
+/// those its last line names.
 #[tokio::test]
 async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
     let url = worker(1).await;
@@ -1382,7 +1385,7 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
             "select1-1.1... Ok\nSQLite 2026-10-16 14:45:20 555e07ef\n\
              0 errors out of 1234 tests on host Linux 64-bit\nAll memory allocations freed - no leaks",
             "exit 0",
-            Some(r#"{"total": 1234, "failed": 0}"#),
+            Some(r#"{"total": 1234, "failed": 0, "failures": []}"#),
             "0",
         ),
         // Tests failed.
@@ -1390,7 +1393,7 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
             "select1-1.2...\nExpected: [1]\n     Got: [2]\nSQLite 2026-10-16 14:45:20 555e07ef\n\
              3 errors out of 1234 tests on host Linux 64-bit\n!Failures on these tests: select1-1.2",
             "exit 1",
-            Some(r#"{"total": 1234, "failed": 3}"#),
+            Some(r#"{"total": 1234, "failed": 3, "failures": ["select1-1.2"]}"#),
             "1",
         ),
         // Every test passed, then the script leaked: it fails, with no failed test (an error).
@@ -1398,7 +1401,7 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
             "SQLite 2026-10-16 14:45:20 555e07ef\n0 errors out of 1234 tests on host Linux 64-bit\n\
              Unfreed memory: 96 bytes in 2 allocations",
             "exit 1",
-            Some(r#"{"total": 1234, "failed": 0}"#),
+            Some(r#"{"total": 1234, "failed": 0, "failures": []}"#),
             "1",
         ),
         // Crashed before its summary: no test counts, and the signal's exit code.

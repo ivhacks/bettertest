@@ -1036,7 +1036,7 @@ async fn a_sandbox_s_tasks_in_a_stage_hand_their_slot_on() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_counts_a_task_reports_are_kept_and_sent_live() {
     let url = worker_saying(concat!(
-        "event: tests\ndata: {\"total\": 1234, \"failed\": 2}\n\n",
+        "event: tests\ndata: {\"total\": 1234, \"failed\": 2, \"failures\": [\"fts3-1.2\"]}\n\n",
         "event: exit\ndata: 1\n\n",
     ))
     .await;
@@ -1078,11 +1078,19 @@ async fn test_counts_a_task_reports_are_kept_and_sent_live() {
     let fts = run.stages[0].tasks[0].id;
     let mut sent = vec![];
     while let Ok(event) = events.try_recv() {
-        if let Event::TaskTests { task, tests, .. } = event {
-            sent.push((task, tests));
+        if let Event::TaskTests {
+            task,
+            tests,
+            failures,
+            ..
+        } = event
+        {
+            sent.push((task, tests, failures));
         }
     }
-    assert_eq!(sent, [(fts, tests)]);
+    let failures = vec!["fts3-1.2".to_string()];
+    assert_eq!(sent, [(fts, tests, failures.clone())]);
+    assert_eq!(boss.db().failures(fts).unwrap(), failures);
     let kept = boss.db().run(run.id).unwrap().unwrap();
     assert_eq!(kept.stages[0].tasks[0].tests, Some(tests));
     assert_eq!(kept.stages[0].tasks[0].state, Fail);
@@ -1699,7 +1707,7 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
                 total: 1000 + t as u64,
                 failed: 0,
             };
-            db.set_tests(task.id, tests).expect("tests");
+            db.set_tests(task.id, tests, &[]).expect("tests");
             db.set_task_state(task.id, TaskState::Pass, at + 1234 + t as u64)
                 .expect("pass");
         }

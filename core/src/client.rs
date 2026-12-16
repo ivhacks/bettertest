@@ -39,7 +39,8 @@ pub trait TaskIo {
         self.log_line(LogLine { stream, line });
     }
 
-    fn tests(&mut self, _tests: Tests) {}
+    /// What the task said of its tests: how many failed, and the names of those that did.
+    fn tests(&mut self, _tests: Tests, _failures: Vec<String>) {}
 
     /// Where the artifacts the task publishes are saved.
     fn outputs(&self) -> Result<PathBuf, String>;
@@ -231,6 +232,14 @@ pub async fn run_task(
     passed
 }
 
+/// What a task said of its tests with tests(), as the worker sends it on.
+#[derive(serde::Deserialize)]
+struct Said {
+    #[serde(flatten)]
+    tests: Tests,
+    failures: Vec<String>,
+}
+
 /// Streams the task body's output into the log, saves the artifacts it published, and returns its
 /// exit code.
 async fn follow_task(
@@ -274,11 +283,11 @@ async fn follow_task(
                     io.saved(artifact);
                 }
                 "tests" => {
-                    let tests: Tests = serde_json::from_str(&data)
+                    let said: Said = serde_json::from_str(&data)
                         .map_err(|e| format!("bad tests {data:?}: {e}"))?;
-                    let said = format!("{} tests, {} failed", tests.total, tests.failed);
-                    io.log(said);
-                    io.tests(tests);
+                    let tests = said.tests;
+                    io.log(format!("{} tests, {} failed", tests.total, tests.failed));
+                    io.tests(tests, said.failures);
                 }
                 "exit" => {
                     break 'stream data.parse().map_err(|_| format!("bad exit code {data:?}"));

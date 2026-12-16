@@ -457,6 +457,7 @@ fn runs_show_their_commit() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
+        failures: vec![],
     };
     // The path is pipeline, run, stage and task: the commit is a fact beside the worker, and a
     // pass, the usual end, goes unsaid (the 12/7 QA found the path in three lines at 390px).
@@ -696,6 +697,7 @@ fn carried_over_tasks_say_where_from() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
+        failures: vec![],
     };
     assert_eq!(
         to_html(&carried(&snapshot)),
@@ -735,6 +737,7 @@ fn retention_says_what_it_deleted() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
+        failures: vec![],
     };
     assert_eq!(to_html(&retention_note(&snapshot)), "");
     snapshot.log_deleted = Some(9_000);
@@ -801,9 +804,45 @@ fn log_lines_keep_their_stream() {
         },
     ];
     assert_eq!(
-        to_html(&log(&lines)),
+        to_html(&log(&lines, &[])),
         r#"<pre class="log"><div class="bettertest">starting container debian</div><div class="stderr">oops</div></pre>"#
     );
+}
+
+/// The first line naming each test the task failed is marked, the page opens at the first, and
+/// the lines around it keep their block and their line breaks.
+#[test]
+fn a_failed_test_s_first_line_is_marked() {
+    let line = |stream, text: &str| LogLine {
+        stream,
+        line: text.into(),
+    };
+    let lines = vec![
+        line(LogStream::Bettertest, "$ testfixture select1.test"),
+        line(
+            LogStream::Stdout,
+            "select1-1.3... Ok\nselect1-1.4...\n! select1-1.4 expected: [12]\nselect1-1.5...\nselect1-1.6... Ok",
+        ),
+        line(LogStream::Stderr, "! select1-1.5 got: [22]"),
+        line(
+            LogStream::Stdout,
+            "!Failures on these tests: select1-1.4 select1-1.5",
+        ),
+    ];
+    let failures = ["select1-1.4".to_string(), "select1-1.5".to_string()];
+    assert_eq!(
+        to_html(&log(&lines, &failures)),
+        concat!(
+            r#"<pre class="log"><div class="bettertest">$ testfixture select1.test</div>"#,
+            r#"<div class="stdout">select1-1.3... Ok<span class="failure">select1-1.4...</span>"#,
+            r#"! select1-1.4 expected: [12]<span class="failure">select1-1.5...</span>"#,
+            r#"select1-1.6... Ok</div><div class="stderr">! select1-1.5 got: [22]</div>"#,
+            r#"<div class="stdout">!Failures on these tests: select1-1.4 select1-1.5</div></pre>"#,
+        )
+    );
+    // A name the log never mentions marks nothing.
+    let unnamed = ["select1-9.9".to_string()];
+    assert_eq!(to_html(&log(&lines, &unnamed)), to_html(&log(&lines, &[])));
 }
 
 #[test]
@@ -1441,6 +1480,7 @@ fn retention_names_only_what_it_deleted() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
+        failures: vec![],
     };
     let note = |what: &str| {
         format!(

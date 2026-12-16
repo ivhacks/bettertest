@@ -838,14 +838,40 @@ fn size(bytes: u64) -> String {
     shown
 }
 
-pub fn log(lines: &[LogLine]) -> Html {
+/// A task's log. The first line naming each of `failures`, the tests the task failed, is marked:
+/// the page opens there. Each block of lines has a key, its place in the log, so one that comes is
+/// added after the others and moves none of them: a reader scrolled up to a failure stays there.
+pub fn log(lines: &[LogLine], failures: &[String]) -> Html {
+    let mut unseen: Vec<&str> = failures.iter().map(String::as_str).collect();
     html! {
         <pre class="log">
-            { for lines.iter().map(|l| html! {
-                <div class={l.stream.as_str()}>{ &l.line }</div>
+            { for lines.iter().enumerate().map(|(i, l)| html! {
+                <div key={i} class={l.stream.as_str()}>{ marked(&l.line, &mut unseen) }</div>
             }) }
         </pre>
     }
+}
+
+/// `text`, its first line naming any of `unseen` marked as a failure, as is the first line naming
+/// any of those left, and so on. The names it finds are no longer unseen.
+fn marked(text: &str, unseen: &mut Vec<&str>) -> Html {
+    if !unseen.iter().any(|name| text.contains(name)) {
+        return html! { <>{ text }</> };
+    }
+    let lines: Vec<(bool, &str)> = (text.split('\n'))
+        .map(|line| {
+            let before = unseen.len();
+            unseen.retain(|name| !line.contains(name));
+            (unseen.len() < before, line)
+        })
+        .collect();
+    // A marked line is a block (see style.css), which breaks the lines around it. Those between
+    // marked lines stay together.
+    let pieces = lines.chunk_by(|a, b| !a.0 && !b.0).map(|chunk| match chunk {
+        [(true, line)] => html! { <span class="failure">{ *line }</span> },
+        _ => html! { <>{ chunk.iter().map(|(_, line)| *line).collect::<Vec<_>>().join("\n") }</> },
+    });
+    html! { <>{ for pieces }</> }
 }
 
 #[cfg(test)]

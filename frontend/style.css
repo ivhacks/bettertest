@@ -496,6 +496,12 @@ header .runtime {
     color: #ffffff;
 }
 
+/* A failed test's first line in its task's log, where the log opens. */
+.log .failure {
+    display: block;
+    background: color-mix(in srgb, var(--fail) 35%, transparent);
+}
+
 .note,
 .artifacts {
     margin: 0;

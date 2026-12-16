@@ -36,6 +36,8 @@ CREATE TABLE task_runs (
     -- How many tests it ran and how many failed, if it said with tests().
     tests            INTEGER,
     tests_failed     INTEGER,
+    -- The tests it failed, a name a line, if it named them with tests().
+    failures         TEXT,
     -- When retention deleted its log and its artifacts, so its page can say why they are gone.
     -- log_deleted_at is set on every task retention has dealt with, log or not.
     log_deleted_at   INTEGER,
