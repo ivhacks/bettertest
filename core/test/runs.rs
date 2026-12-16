@@ -371,9 +371,9 @@ async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
                @task()\n    def unit():\n        pass\n";
     forge.commit(&[(".bettertest/app.py", app)]);
     let mut owned = Arc::into_inner(boss(BTreeMap::new())).unwrap();
-    owned.repos = vec![Repo::new(&forge.url).unwrap()];
+    owned.repos = vec![Arc::new(Repo::new(&forge.url).unwrap())];
     let boss = Arc::new(owned);
-    boss.fetch(0).await;
+    boss.fetch(&boss.repos[0]).await;
     assert_eq!(boss.pipelines(), ["app"]);
     let first = Query(First { first: None });
     let tab = events(State(boss.clone()), HeaderMap::new(), first)
@@ -383,10 +383,10 @@ async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
     let mut changes = boss.events.subscribe();
 
     forge.commit(&[("README", "nothing a page shows")]);
-    boss.fetch(0).await;
+    boss.fetch(&boss.repos[0]).await;
     assert!(changes.try_recv().is_err());
     forge.commit(&[(".bettertest/docs.py", app)]);
-    boss.fetch(0).await;
+    boss.fetch(&boss.repos[0]).await;
     assert_eq!(changes.try_recv(), Ok(Event::PipelinesChanged));
     assert_eq!(boss.pipelines(), ["app", "docs"]);
     let ended = timeout(Duration::from_secs(5), async {
@@ -394,7 +394,7 @@ async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
     });
     ended.await.expect("the tab's stream ends");
     forge.commit(&[(".bettertest/docs.py", &app.replace("unit", "lint"))]);
-    boss.fetch(0).await;
+    boss.fetch(&boss.repos[0]).await;
     assert_eq!(changes.try_recv(), Ok(Event::PipelinesChanged));
 }
 
@@ -420,9 +420,9 @@ async fn a_push_runs_its_commit_and_a_newer_one_replaces_it() {
         .unwrap()
         .join(crate::worker::cache_key(&repo.public));
     let mut owned = Arc::into_inner(boss(workers(&[(&worker, &["x86"], 0, 4)]))).unwrap();
-    owned.repos = vec![repo];
+    owned.repos = vec![Arc::new(repo)];
     let boss = Arc::new(owned);
-    boss.fetch(0).await;
+    boss.fetch(&boss.repos[0]).await;
     assert_eq!(boss.pipelines(), ["app", "broken"]);
 
     let mut headers = HeaderMap::new();

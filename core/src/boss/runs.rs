@@ -80,7 +80,7 @@ async fn load_source(
             .map_err(|e| internal(format!("could not read {}: {e}", path.display()))),
         Pipedef::Repo(repo) => {
             let at = commit.map_or("HEAD", |commit| commit.sha.as_str());
-            Ok(boss.repo(repo)?.show(at, name).await)
+            Ok(repo.show(at, name).await)
         }
     }
 }
@@ -151,8 +151,8 @@ pub(super) async fn start_run(
 ) -> Result<Json<Run>, Failure> {
     let commit = match boss.pipedef(&name) {
         Ok(Pipedef::Repo(repo)) => {
-            boss.fetch(repo).await;
-            Some(boss.repo(repo)?.head().await.map_err(internal)?)
+            boss.fetch(&repo).await;
+            Some(repo.head().await.map_err(internal)?)
         }
         _ => None,
     };
@@ -397,16 +397,15 @@ pub(super) async fn push_hook(
         return Ok(Json(vec![]));
     }
     let pushed = &push.repository.full_name;
-    let same = |(_, r): &(usize, &Repo)| r.full_name.eq_ignore_ascii_case(pushed);
-    let found = boss.repos.iter().enumerate().find(same);
-    let (index, repo) = found.ok_or_else(|| not_found(format!("repo {pushed}")))?;
-    boss.fetch(index).await;
+    let found = (boss.repos.iter()).find(|repo| repo.full_name.eq_ignore_ascii_case(pushed));
+    let repo = found.ok_or_else(|| not_found(format!("repo {pushed}")))?;
+    boss.fetch(repo).await;
 
     let mut runs = vec![];
     let found = repo.pipelines(&push.after).await.map_err(internal)?;
     for name in found {
         // Only pipelines this repo owns: another source may have claimed the name.
-        if !matches!(boss.pipedef(&name), Ok(Pipedef::Repo(repo)) if repo == index) {
+        if !matches!(boss.pipedef(&name), Ok(Pipedef::Repo(owner)) if Arc::ptr_eq(&owner, repo)) {
             continue;
         }
         let commit = Commit {
@@ -1117,7 +1116,7 @@ pub(super) async fn get_source(
     let Ok(Pipedef::Repo(repo)) = boss.pipedef(pipeline) else {
         return Err(not_found(format!("repo: pipeline {pipeline} is in none")));
     };
-    let mut git = boss.repo(repo)?.archive(&commit.sha).map_err(internal)?;
+    let mut git = repo.archive(&commit.sha).map_err(internal)?;
     let mut archive = git.spawn().map_err(internal)?;
     let stdout = archive.stdout.take();
     let stdout = stdout.ok_or_else(|| internal("git archive has no stdout"))?;

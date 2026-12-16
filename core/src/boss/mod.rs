@@ -74,7 +74,7 @@ struct Boss {
     pipedefs: Mutex<BTreeMap<String, Pipedef>>,
     // By pipeline name, the pipeline as its page shows it.
     shown: Mutex<HashMap<String, Shown>>,
-    repos: Vec<Repo>,
+    repos: Vec<Arc<Repo>>,
     // Runs not finished yet, so a newer commit on the same branch can cancel them.
     going: Mutex<HashMap<Uuid, Going>>,
     db: Mutex<Db>,
@@ -118,9 +118,8 @@ struct Shown {
 #[derive(Clone)]
 enum Pipedef {
     File(PathBuf),
-    // The pipeline's file in `.bettertest/` of the repo at this index in `Boss::repos`, read from
-    // whichever commit a run tests.
-    Repo(usize),
+    // The pipeline's file in `.bettertest/` of this repo, read from whichever commit a run tests.
+    Repo(Arc<Repo>),
 }
 
 type Shared = Arc<Boss>;
@@ -144,7 +143,7 @@ pub async fn entry(
     let mut repos = vec![];
     for source in sources {
         if source.starts_with("http://") || source.starts_with("https://") {
-            repos.push(Repo::new(&source)?);
+            repos.push(Arc::new(Repo::new(&source)?));
             continue;
         }
         let path = PathBuf::from(source);
@@ -215,8 +214,8 @@ pub async fn entry(
             }
         }
     });
-    for index in 0..boss.repos.len() {
-        boss.fetch(index).await;
+    for repo in &boss.repos {
+        boss.fetch(repo).await;
     }
     let resuming = interrupted.len();
     if resuming > 0 {
@@ -751,18 +750,9 @@ impl Boss {
         origin.ok_or_else(|| bad_request("need a plain Host header"))
     }
 
-    fn repo(&self, index: usize) -> Result<&Repo, Failure> {
-        self.repos
-            .get(index)
-            .ok_or_else(|| internal("no such repo"))
-    }
-
-    /// Fetches repo number `index` and adds the pipelines its default branch has. A fetch that
-    /// fails leaves the mirror as it was, which is still worth reading.
-    async fn fetch(&self, index: usize) {
-        let Some(repo) = self.repos.get(index) else {
-            return;
-        };
+    /// Fetches `repo` and adds the pipelines its default branch has. A fetch that fails leaves the
+    /// mirror as it was, which is still worth reading.
+    async fn fetch(&self, repo: &Arc<Repo>) {
         if let Err(e) = repo.fetch().await {
             eprintln!("could not fetch {}: {e}", repo.public);
         }
@@ -782,17 +772,17 @@ impl Boss {
                     continue;
                 }
                 match pipedefs.get(&name) {
-                    Some(Pipedef::Repo(other)) if *other == index => {}
+                    Some(Pipedef::Repo(other)) if Arc::ptr_eq(other, repo) => {}
                     Some(_) => eprintln!(
                         "{} has pipedef {name}, but pipeline {name} exists already",
                         repo.public
                     ),
                     None => {
-                        pipedefs.insert(name, Pipedef::Repo(index));
+                        pipedefs.insert(name, Pipedef::Repo(repo.clone()));
                     }
                 }
             }
-            let ours = |p: &Pipedef| matches!(p, Pipedef::Repo(repo) if *repo == index);
+            let ours = |p: &Pipedef| matches!(p, Pipedef::Repo(other) if Arc::ptr_eq(other, repo));
             let ours = pipedefs.iter().filter(|(_, p)| ours(p));
             ours.map(|(name, _)| name.clone()).collect()
         };
@@ -826,7 +816,7 @@ impl Boss {
         let Ok(Pipedef::Repo(repo)) = self.pipedef(pipeline) else {
             return;
         };
-        let (Some(commit), Some(repo)) = (commit, self.repos.get(repo)) else {
+        let Some(commit) = commit else {
             return;
         };
         let reported = repo.report(&self.http, &commit.sha, pipeline, state, description, link);
