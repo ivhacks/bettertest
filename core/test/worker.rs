@@ -171,7 +171,11 @@ async fn a_bad_start_task_form_is_refused_saying_why() {
         .text("stage", "T");
     assert_eq!(refused(no_task).await, "task is missing");
     let no_boss = form().text("pipeline", "p").text("run", "not a uuid");
-    assert_eq!(refused(no_boss).await, "bad pipeline, run or boss name");
+    assert_eq!(refused(no_boss).await, "bad run or boss name");
+    let bad_name = form()
+        .text("run", "01234567-89ab-cdef-0123-456789abcdef")
+        .text("boss_name", "evil.example/x?");
+    assert_eq!(refused(bad_name).await, "bad run or boss name");
 }
 
 #[tokio::test]

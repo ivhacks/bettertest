@@ -672,23 +672,23 @@ async fn start_task(
 /// The boss a task of a run fetches its commit and artifacts from, which called from `address`.
 /// None for a task of no run: dispatch is not a boss.
 fn boss_url(req: &StartTask, address: SocketAddr) -> Result<Option<String>, Failure> {
-    let run = req.run.as_deref().map(Uuid::parse_str);
-    Ok(match (&req.pipeline, run, &req.boss_name) {
-        (Some(_), Some(Ok(_)), None) => Some(format!("http://{address}")),
+    let Some(run) = &req.run else {
+        return Ok(None);
+    };
+    // Nothing in the run or the name that could turn the url into another one.
+    let plain = |name: &str| {
+        !name.is_empty()
+            && (name.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+    };
+    if Uuid::parse_str(run).is_err() || !req.boss_name.as_deref().is_none_or(plain) {
+        return Err(bad_request("bad run or boss name"));
+    }
+    Ok(Some(match &req.boss_name {
+        None => format!("http://{address}"),
         // Over HTTPS, the certificate is for a name the boss may have no DNS record for. The task
         // connects to the address the boss called from, and checks the certificate against the name.
-        // Nothing in the name that could turn the url into another one.
-        (Some(_), Some(Ok(_)), Some(name))
-            if !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.')) =>
-        {
-            Some(format!("https://{name}:{}", address.port()))
-        }
-        (None, None, None) => None,
-        _ => return Err(bad_request("bad pipeline, run or boss name")),
-    })
+        Some(name) => format!("https://{name}:{}", address.port()),
+    }))
 }
 
 /// Kills process `pid`, or, negative, a process group, and waits until it is gone, GOODBYE at most.
