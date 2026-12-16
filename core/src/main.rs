@@ -105,8 +105,16 @@ struct BossArgs {
     /// Port the web UI and API listen on.
     #[arg(long, default_value_t = boss::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
     boss_port: u16,
-    #[command(flatten)]
-    https: Https,
+
+    // bettertest makes no certificates: bring one the browsers and workers that use the boss
+    // already trust.
+    /// The boss's certificate, PEM, intermediates after it. Turns on HTTPS.
+    #[arg(long, requires = "key")]
+    cert: Option<PathBuf>,
+
+    /// The certificate's private key, PEM.
+    #[arg(long, requires = "cert")]
+    key: Option<PathBuf>,
 }
 
 impl BossArgs {
@@ -122,25 +130,12 @@ impl BossArgs {
                 return Err(format!("{} lists no sources", file.display()).into());
             }
         }
-        let https = self.https.cert.zip(self.https.key);
+        let https = self.cert.zip(self.key);
         let tls = https
             .map(|(cert, key)| tls::load(&cert, &key))
             .transpose()?;
         boss::entry(self.sources, tls, self.boss_port, worker).await
     }
-}
-
-/// HTTPS, off unless both are given. bettertest makes no certificates: bring one the browsers and
-/// workers that use the boss already trust.
-#[derive(clap::Args)]
-struct Https {
-    /// The boss's certificate, PEM, intermediates after it. Turns on HTTPS.
-    #[arg(long, requires = "key")]
-    cert: Option<PathBuf>,
-
-    /// The certificate's private key, PEM.
-    #[arg(long, requires = "cert")]
-    key: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {

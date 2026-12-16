@@ -28,8 +28,6 @@ pub struct PipelinePage {
     // A new size, font, pipeline or pipedef may move a column; nothing else does.
     measure: bool,
     grid: NodeRef,
-    // Made once: a new callback would differ from the old one, and render every row again.
-    cancel: Callback<String>,
     // The run whose results show instead of the grid.
     run: Option<String>,
     _resize: EventListener,
@@ -73,7 +71,6 @@ impl Component for PipelinePage {
             views: vec![],
             measure: true,
             grid: NodeRef::default(),
-            cancel: cancel_run(link.callback(PipelineMsg::Notice)),
             run: ctx.props().run.clone(),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
@@ -221,7 +218,8 @@ impl Component for PipelinePage {
                     let figure = |figure: &serde_json::Value| {
                         html! { <Figure figure={figure.to_string()} /> }
                     };
-                    view::results(run, &self.cancel, view::views(&self.views, figure))
+                    let cancel = cancel_run(ctx.link().callback(PipelineMsg::Notice));
+                    view::results(run, &cancel, view::views(&self.views, figure))
                 }
                 None => view::notice(&format!("run {id} is not one of the {RECENT_RUNS} newest")),
             };
