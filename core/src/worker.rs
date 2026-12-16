@@ -309,7 +309,7 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
 /// FIFO never reads as ended: reopening it would lose a name written in between. A second tini gives
 /// the command a process group, killed once its task dies (see run()).
 const SERVE_COMMANDS: &str = r#"while read -r name; do
-    ( /sbin/docker-init -s -- sh -c 'sh $0/command < $0/alive > $0/out 2> $0/err
+    ( /sbin/docker-init -s -- sh -c '(. $0/command) < $0/alive > $0/out 2> $0/err
         echo $? > $0/exit' /.bettertest/$name & )
 done 0<> /.bettertest/commands"#;
 

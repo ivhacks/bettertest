@@ -502,7 +502,7 @@ class C(Stage):
     @task()
     def commands():
         run('echo out; echo err >&2; cd /tmp && touch here')
-        run('ls /tmp/here && false')
+        run('ls /tmp/here && exit 3')
         run('echo never')
 ";
     let log = run_in_container(&client, &url, &id, pipedef).await;
@@ -512,12 +512,13 @@ class C(Stage):
         [
             "$ echo out; echo err >&2; cd /tmp && touch here",
             "out",
-            "$ ls /tmp/here && false",
+            "$ ls /tmp/here && exit 3",
             "/tmp/here",
         ]
     );
     assert_eq!(events(&log, "stderr"), ["err"]);
-    assert_eq!(events(&log, "exit"), ["1"]);
+    // The command's own exit code: exit ends it, not the shell that ran it.
+    assert_eq!(events(&log, "exit"), ["3"]);
     let channel = channel(&id).unwrap();
     assert!(channel.join("commands").exists());
     let deleted = client
