@@ -23,6 +23,10 @@ impl Running {
         };
         let mut said = false;
         loop {
+            // A cancelled run starts nothing more, though a slot be free: its cancel freed some.
+            if let Some(reason) = self.cancelled.borrow().clone() {
+                return Err(reason);
+            }
             // Listening before looking, so a slot freed in between is not missed.
             let freed = boss.freed.notified();
             tokio::pin!(freed);

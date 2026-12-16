@@ -248,8 +248,8 @@ CANCELLED = "70e64799-13e8-417d-9591-22f6c86bd3cc"
 
 def cancelled():
     """bettertest's own run 70e647 as the 12/16 QA met it: Prepare passed, then the run was
-    cancelled 27s into Build.packages, which shows as skipped with its time, like the 26 tasks that
-    never ran (without one)."""
+    cancelled 27s into Build.packages, which shows as cancelled with its time; the 26 tasks that
+    never ran show as skipped, without one."""
     pipeline = body()
     run = pipeline["runs"][2]
     for s, stage in enumerate(run["stages"]):
@@ -684,9 +684,15 @@ TOTALS = """() => {
     return {
         scroll: main.scrollWidth, room: main.clientWidth,
         totals: [...document.querySelectorAll('.totals > *')].map(t => {
-            const text = document.createRange();
-            text.selectNodeContents(t);
-            const lines = new Set([...text.getClientRects()].map(r => Math.round(r.top)));
+            // The lines its words are on: a link a finger can take stands taller than they do.
+            const words = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+            const tops = [];
+            while (words.nextNode()) {
+                const text = document.createRange();
+                text.selectNodeContents(words.currentNode);
+                tops.push(...[...text.getClientRects()].map(r => Math.round(r.bottom)));
+            }
+            const lines = new Set(tops);
             return {text: t.textContent, lines: lines.size, cut: t.scrollWidth > t.clientWidth,
                     past: t.getBoundingClientRect().right - edge};
         }),
@@ -709,8 +715,10 @@ def totals_stay_whole(scrollbars, base):
             where = f"{width}px{' touch' if touch else ''}"
             texts = [t["text"] for t in found["totals"]]
             # None of its tasks has said what its tests did, so no "0 of 0 tests failed" (the 12/8
-            # QA found it on a run of tasks that run no tests).
-            if texts != ["7 of 31 tasks passed", "1 running", "23 pending"]:
+            # QA found it on a run of tasks that run no tests); running, it took no time yet. Then
+            # the run before it, to compare with.
+            before = ["Previous run 5e1f7e", "31 of 31 tasks passed", "0 of 10 tests failed", "took 9m 08s"]
+            if texts != ["7 of 31 tasks passed", "1 running", "23 pending", *before]:
                 failures.append(
                     f"{where}: totals {texts}, so this checks the wrong run"
                 )
@@ -960,9 +968,10 @@ def a_tasks_time_reads_as_its_own(browser, base):
         page = browser.new_page(viewport={"width": width, "height": 800})
         settle(page, f"{base}/pipeline/cancelled?run={CANCELLED}", ".results")
         rows = [row for row in page.evaluate(TIMES) if row["took"] and row["next"]]
-        skipped = [row["text"] for row in rows if row["text"].startswith("skipped")]
-        if skipped != ["skipped Build packages 27s"]:
-            failures.append(f"{width}px: the skipped tasks with a time are {skipped}")
+        # The one the cancel cut short; the tasks it skipped never ran, and took no time.
+        timed = [row["text"] for row in rows if row["text"].startswith(("cancelled", "skipped"))]
+        if timed != ["cancelled Build packages 27s"]:
+            failures.append(f"{width}px: the cancelled and skipped tasks with a time are {timed}")
         for row in rows:
             outcome, took, next = row["outcome"], row["took"], row["next"]
             if abs(took["left"] - outcome["left"]) > 1:

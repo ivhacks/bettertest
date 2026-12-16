@@ -22,6 +22,11 @@ and a dozen tabs:
   second's end: redraws wait for each other, and none is dropped;
 - once the page has loaded every pipeline behind the first, a tab paints its pipeline in the next
   frame and fetches nothing;
+- a pipeline's grid stays once shown: going back to its tab shows the same rows, restyling none of
+  them (SQLite's 50 runs of 1,521 tasks took 0.7 s to draw again on every switch);
+- a failure among 1,520 tasks, each column under a pixel, is 10px wide or more at 1280px, over its
+  neighbours, and takes the pointer, which its tooltip names (the 12/16 SQLite run showed one as a
+  line under a pixel, and another not at all);
 - switching tabs, and going back and forward, never paints an intermediate frame: the grid does
   not empty, "Loading…" never shows, and the other pipeline is not shown half-drawn. The first
   switch is to a pipeline the stand-in holds back, so the wait is real. Chromium (on a CPU slowed
@@ -230,10 +235,11 @@ SWITCH = """(name) => new Promise(done => {
     const start = performance.now();
     [...document.querySelectorAll('.tab')].find(a => a.textContent === name).click();
     const drawn = () => {
-        const rows = document.querySelectorAll('.grid > :not(.head, style)');
+        // The grid on screen: every pipeline shown keeps its own, hidden behind it.
+        const rows = document.querySelectorAll('main:not([hidden]) > .grid > :not(.head, style)');
         // A row ends in its cell for a phone too narrow for its stages, then, if it failed, the name of
         // what failed.
-        const cells = document.querySelectorAll('.grid :not(.whole) > .cell');
+        const cells = document.querySelectorAll('main:not([hidden]) > .grid :not(.whole) > .cell');
         if (rows.length === %d && cells.length === %d) {
             requestAnimationFrame(() => done(performance.now() - start));
         } else if (performance.now() - start > 5000) {
@@ -362,12 +368,12 @@ SWITCH_FRAMES = """(name) => new Promise(done => {
     const look = () => {
         frames += 1;
         const current = document.querySelector('nav.tabs a.tab.current');
-        const rows = [...document.querySelectorAll('main .grid > :not(.head, style)')];
+        const rows = [...document.querySelectorAll('main:not([hidden]) > .grid > :not(.head, style)')];
         if ((current && current.textContent === name && rows.length) || frames === 120) {
             done({
                 frames,
                 current: current && current.textContent,
-                stage: document.querySelector('main .grid .stage span')?.textContent,
+                stage: document.querySelector('main:not([hidden]) > .grid .stage span')?.textContent,
                 rows: rows.length,
                 first: rows[0]?.querySelector('.run')?.textContent,
             });
@@ -566,6 +572,123 @@ def showing_the_grid_restyles_none_of_it(browser, base):
             context.close()
     finally:
         shell.FIRST = first
+    assert not failures, "\n".join(failures)
+
+
+KEPT = """() => {
+    const grid = document.querySelector('.page:not([hidden]) main:not([hidden]) > .grid');
+    const kept = grid.__kept === true;
+    grid.__kept = true;
+    return kept;
+}"""
+
+
+def a_tab_shown_before_keeps_its_grid(browser, base):
+    """big_ish, then many_stages, then big_ish again: each grid shown again is the very element it
+    was, and showing big_ish's restyles none of its 2,500 cells (many_stages' running cells pulse,
+    which restyles them)."""
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    failures = []
+    try:
+        page.goto(f"{base}/pipeline/many_stages")
+        page.wait_for_selector(".grid .cell")
+        assert page.evaluate(KEPT) is False
+        page.evaluate(SWITCH_FRAMES, "big_ish")
+        page.wait_for_timeout(300)
+        assert page.evaluate(KEPT) is False
+        for name in ("many_stages", "big_ish"):
+            browser.start_tracing(page=page, categories=["devtools.timeline"])
+            shown = page.evaluate(SWITCH_FRAMES, name)
+            styled, laid = restyled(browser.stop_tracing())
+            print(f"  back to {name}: {shown}, {styled} elements restyled, {laid} laid out")
+            if shown["current"] != name or shown["frames"] != 1:
+                failures.append(f"back to {name}: {shown}")
+            if not page.evaluate(KEPT):
+                failures.append(f"back to {name}, its grid was drawn anew")
+            if name == "big_ish" and (styled > 50 or laid > 50):
+                failures.append(f"back to {name}: {styled} elements restyled, {laid} laid out")
+    finally:
+        page.close()
+    assert not failures, "\n".join(failures)
+
+
+def sqlite_like():
+    """SQLite's pipeline as the 12/16 run had it: Build, then 1,520 scripts in Test. Three runs; the
+    newest failed two scripts, the one before passed."""
+    task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+            "timeout": None, "sandbox": None}
+    tests = [f"script{t}" for t in range(1520)]
+    stages = [
+        {"name": "Build", "sandbox": None, "tasks": [{"name": "testfixture", **task}]},
+        {"name": "Test", "sandbox": None, "tasks": [{"name": name, **task} for name in tests]},
+    ]
+
+    def one_run(r, failed):
+        def state(name):
+            return "fail" if name in failed else "pass"
+
+        return {
+            "id": f"{r:08x}-2222-4000-8000-000000000000",
+            "pipeline": "sqlite_like",
+            "state": "fail" if failed else "pass",
+            "commit": None,
+            "stages": [
+                {"name": "Build", "tasks": [
+                    {"id": f"{r:08x}-0000-4000-8000-{0:012x}", "name": "testfixture", "state": "pass",
+                     "started": 1_000, "ended": 2_000}]},
+                {"name": "Test", "tasks": [
+                    {"id": f"{r:08x}-0000-4000-8000-{t + 1:012x}", "name": name, "state": state(name),
+                     "started": 2_000, "ended": 2_060} for t, name in enumerate(tests)]},
+            ],
+        }
+
+    return {
+        "name": "sqlite_like",
+        "pipelines": ["sqlite_like"],
+        "pipeline": {"Ok": {"stages": stages, "sandboxes": {}}},
+        "runs": [one_run(3, {"script7", "script900"}), one_run(2, set()), one_run(1, {"script1519"})],
+    }
+
+
+FAILED_CELLS = """() => [...document.querySelectorAll('.page:not([hidden]) main:not([hidden]) .grid :not(.whole) > a.cell.fail')]
+    .map(cell => {
+        const box = cell.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return {title: cell.title, width: box.width, color: getComputedStyle(cell).backgroundColor,
+                hit: hit === cell, x: box.left + box.width / 2, y: box.top + box.height / 2};
+    })"""
+
+
+def a_failure_among_a_thousand_tasks_shows(browser, base):
+    global_pipelines = shell.PIPELINES
+    shell.PIPELINES = {"sqlite_like": shell.part("Pipeline", sqlite_like())}
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    failures = []
+    try:
+        page.goto(f"{base}/pipeline/sqlite_like")
+        page.wait_for_selector(".grid a.cell.fail")
+        page.evaluate("document.fonts.ready")
+        page.wait_for_timeout(200)
+        column = page.evaluate("document.querySelector('.grid .task:not(.first) ~ .task').getBoundingClientRect().width")
+        if column >= 1:
+            failures.append(f"Test's columns are {column}px: the stage is not as dense as SQLite's")
+        cells = page.evaluate(FAILED_CELLS)
+        titles = [cell["title"] for cell in cells]
+        if titles != ["script7: fail in 60ms", "script900: fail in 60ms", "script1519: fail in 60ms"]:
+            failures.append(f"failed cells: {titles}")
+        for cell in cells:
+            if cell["width"] < 10:
+                failures.append(f"{cell['title']} is {cell['width']:.2f}px wide")
+            if not cell["hit"]:
+                failures.append(f"{cell['title']} does not take the pointer at its middle")
+        if cells:
+            page.mouse.move(cells[0]["x"], cells[0]["y"])
+            hovered = page.evaluate("document.querySelector('a.cell:hover')?.title")
+            if hovered != cells[0]["title"]:
+                failures.append(f"hovering {cells[0]['title']} hovers {hovered}")
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
     assert not failures, "\n".join(failures)
 
 
@@ -1194,6 +1317,8 @@ def main():
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,
                 loaded_tabs_switch_from_memory,
+                a_tab_shown_before_keeps_its_grid,
+                a_failure_among_a_thousand_tasks_shows,
                 tabs_never_flicker,
             ]
             for test in tests:

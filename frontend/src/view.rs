@@ -352,15 +352,17 @@ fn run_href(run: &Run) -> String {
     format!("/pipeline/{}?run={}", run.pipeline, run.id)
 }
 
-/// What the tasks of a run came to: how many of them passed, failed and so on, and how many tests
-/// they ran, then every task, failures first and the slowest next. A task that failed without
-/// failing a test errored: it crashed, timed out, or never said what its tests did.
+/// What the tasks of a run came to: how many of them passed, failed and so on, how many tests they
+/// ran and how long the run took, beside the same of the run `before` it, then every task, failures
+/// first and the slowest next. A task that failed without failing a test errored: it crashed, timed
+/// out, or never said what its tests did. One cut short by a cancel was cancelled.
 /// Cancel Run heads a running run's: the header has no room for it at 320px.
-pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
+pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views: Html) -> Html {
     let outcome = |task: &TaskRun| match (task.state, task.tests) {
         (TaskState::Fail, Some(tests)) if tests.failed > 0 => "failed",
         (TaskState::Fail, _) => "errored",
         (TaskState::Pass, _) => "passed",
+        (TaskState::Skipped, _) if task.started.is_some() => "cancelled",
         (state, _) => state.as_str(),
     };
     let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
@@ -371,11 +373,22 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
     tasks.sort_by_key(|(_, t)| (t.state, outcome(t) == "errored", std::cmp::Reverse(took(t))));
     let of = |o: &str| tasks.iter().filter(|(_, task)| outcome(task) == o).count();
     // Passed tasks lead, as how far the run got; the rest say what needs a look.
-    let others = ["failed", "errored", "running", "pending", "skipped"].map(|o| {
-        html! { if of(o) > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", of(o)) }</span> } }
+    let others = ["failed", "errored", "running", "pending", "cancelled", "skipped"].map(|o| {
+        html! { if of(o) > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", count(of(o) as u64)) }</span> } }
     });
-    let tests = tasks.iter().filter_map(|(_, task)| task.tests);
-    let (total, failed) = tests.fold((0, 0), |(t, f), tests| (t + tests.total, f + tests.failed));
+    let (failed, total) = tests(run);
+    let previous = before.map(|before| {
+        let passed = before.tasks().filter(|task| task.state == TaskState::Pass);
+        let (failed, total) = tests(before);
+        html! {
+            <p class="totals previous">
+                <span>{ "Previous run " }<a href={run_href(before)}>{ short_id(before.id) }</a></span>
+                { tally(passed.count() as u64, before.tasks().count() as u64, "task", "passed") }
+                { tally(failed, total, "test", "failed") }
+                { run_took(before) }
+            </p>
+        }
+    });
     let rows = tasks.iter().map(|(stage, task)| {
         html! {
             <tr>
@@ -397,7 +410,9 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
                 { tally(of("passed") as u64, tasks.len() as u64, "task", "passed") }
                 { for others }
                 { tally(failed, total, "test", "failed") }
+                { run_took(run) }
             </p>
+            { for previous }
             { views }
             <table class="results">
                 { head(&["", "Stage", "Task", "Took", "Tests", "Failed"]) }
@@ -405,6 +420,24 @@ pub fn results(run: &Run, cancel: &Callback<String>, views: Html) -> Html {
             </table>
         </>
     }
+}
+
+/// How many of the tests a run's tasks ran failed, and how many they ran.
+fn tests(run: &Run) -> (u64, u64) {
+    let tests = run.tasks().filter_map(|task| task.tests);
+    tests.fold((0, 0), |(f, t), tests| (f + tests.failed, t + tests.total))
+}
+
+/// "took 4m 59s": from the first of a finished run's tasks starting to the last ending. Tasks a
+/// restart carried over ran before the run did.
+fn run_took(run: &Run) -> Html {
+    let ran = || run.tasks().filter(|task| task.carried_from.is_none());
+    let started = ran().filter_map(|task| task.started).min();
+    let ended = ran().filter_map(|task| task.ended).max();
+    let took = started
+        .zip(ended)
+        .filter(|_| run.state != RunState::Running);
+    html! { if let Some((started, ended)) = took { <span>{ "took " }{ duration(ended.saturating_sub(started)) }</span> } }
 }
 
 /// What one of the pipedef's views shows of a run (views_json in the library): a Plotly figure,

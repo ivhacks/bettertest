@@ -211,45 +211,58 @@ impl Component for PipelinePage {
         // The grid stays behind a run's results, drawn and scrolled, so going back to it only shows
         // it. Each run's results scroll in a main of their own, which opens at the top.
         let results = shown.zip(self.run.as_ref()).map(|(snapshot, id)| {
-            let results = match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
+            let mut runs = snapshot
+                .runs
+                .iter()
+                .skip_while(|run| run.id.to_string() != *id);
+            let results = match runs.next() {
                 Some(run) => {
+                    // The newest run older than this one that is over, to compare it with.
+                    let before = runs
+                        .map(|run| &**run)
+                        .find(|run| run.state != RunState::Running);
                     crumbs = view::run_crumb(run);
                     actions = view::commit(run);
                     let figure = |figure: &serde_json::Value| {
                         html! { <Figure figure={figure.to_string()} /> }
                     };
                     let cancel = cancel_run(ctx.link().callback(PipelineMsg::Notice));
-                    view::results(run, &cancel, view::views(&self.views, figure))
+                    view::results(run, before, &cancel, view::views(&self.views, figure))
                 }
                 None => view::notice(&format!("run {id} is not one of the {RECENT_RUNS} newest")),
             };
             html! { <main key={id.as_str()}>{ results }</main> }
         });
-        let body = match shown {
-            None => view::loading(),
-            Some(snapshot) => match &snapshot.pipeline {
-                Ok(pipeline) => {
-                    let layout = self.layouts.get(&snapshot.name);
-                    let measured = layout.map(|_| &snapshot.runs);
-                    let rows = measured.into_iter().flatten().map(|run| {
-                        html! {
-                            <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} />
-                        }
-                    });
-                    view::grid(
-                        pipeline,
-                        layout.unwrap_or(&view::GridLayout::default()),
-                        html! { { for rows } },
-                        &self.grid,
-                    )
-                }
-                Err(e) => view::notice(&format!("the pipedef does not parse:\n{e}")),
-            },
+        // Each pipeline laid out so far keeps its grid, hidden but the one on screen, so going back
+        // to its tab only shows it: drawing 50 rows of SQLite's 1,521 tasks again took 0.7 s.
+        let grids: Html = match shown {
+            None => html! { <main>{ view::loading() }</main> },
+            Some(on_screen) => {
+                let names: std::collections::BTreeSet<&String> =
+                    self.layouts.keys().chain([&on_screen.name]).collect();
+                (names
+                    .into_iter()
+                    .filter_map(|name| self.pipelines.get(name)))
+                .map(|snapshot| {
+                    let shown = snapshot.name == on_screen.name;
+                    let node = if shown {
+                        self.grid.clone()
+                    } else {
+                        NodeRef::default()
+                    };
+                    html! {
+                        <main key={snapshot.name.as_str()} hidden={!shown || results.is_some()}>
+                            { self.draw_grid(snapshot, &node) }
+                        </main>
+                    }
+                })
+                .collect()
+            }
         };
         html! {
             <>
                 { top(crumbs, actions, self.notice.as_deref()) }
-                <main hidden={results.is_some()}>{ body }</main>
+                { grids }
                 // One child, there or not: Yew matches unkeyed children by place, counting from the
                 // end, and would take the grid's main for the results' and make it anew.
                 { results.unwrap_or_default() }
@@ -260,6 +273,27 @@ impl Component for PipelinePage {
 }
 
 impl PipelinePage {
+    /// The grid of `snapshot`'s pipeline, its rows once it is measured.
+    fn draw_grid(&self, snapshot: &PipelineSnapshot, node: &NodeRef) -> Html {
+        let pipeline = match &snapshot.pipeline {
+            Ok(pipeline) => pipeline,
+            Err(e) => return view::notice(&format!("the pipedef does not parse:\n{e}")),
+        };
+        let layout = self.layouts.get(&snapshot.name);
+        let measured = layout.map(|_| &snapshot.runs);
+        let rows = measured.into_iter().flatten().map(|run| {
+            html! {
+                <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} />
+            }
+        });
+        view::grid(
+            pipeline,
+            layout.unwrap_or(&view::GridLayout::default()),
+            html! { { for rows } },
+            node,
+        )
+    }
+
     /// Holds `snapshot` in place of what the page had of its pipeline.
     fn keep(&mut self, snapshot: PipelineSnapshot) {
         let name = snapshot.name.clone();
@@ -282,8 +316,9 @@ impl PipelinePage {
         if self.shown.as_ref() == Some(id) || !self.pipelines.contains_key(id) {
             return;
         }
+        // A grid kept from before was measured at this size: only a new one needs measuring.
+        self.measure = !self.layouts.contains_key(id);
         self.shown = Some(id.clone());
-        self.measure = true;
         self.run = ctx.props().run.clone();
         self.notice = None;
         self.views.clear();

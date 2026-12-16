@@ -469,12 +469,12 @@ async fn the_last_lines_before_a_timeout_stay_in_the_log() {
         assert!(!passed);
         assert_eq!(
             io.lines.last().map(String::as_str),
-            Some("timed out after 0.0s")
+            Some("timed out after 15ms")
         );
         if io.lines.len() > 1 {
             let said = [
                 "fts5aa-1.1... Ok\nstuck in fts5aa-1.2",
-                "timed out after 0.0s",
+                "timed out after 15ms",
             ];
             assert_eq!(io.lines, said);
             return;

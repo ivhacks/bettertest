@@ -432,6 +432,14 @@ span[role="cell"] {
     --fill: var(--fail);
 }
 
+/* A failure is at least 10px wide past its gap, over its neighbours, so a stage of 1,500 tasks,
+   each under a pixel, still shows it, and a pointer can find it. */
+.grid .cell.fail {
+    position: relative;
+    z-index: 1;
+    margin-inline: min(0px, 50% - 6px);
+}
+
 .cell.running {
     --fill: var(--running);
     animation: pulse 1.2s ease-in-out infinite;
@@ -601,6 +609,11 @@ input:focus {
     margin: 0 0 24px;
 }
 
+/* A link a finger can take stands taller than the words beside it, which keep to its line. */
+.totals {
+    align-items: baseline;
+}
+
 .view {
     flex: 1 1 360px;
     min-width: 0;
@@ -637,11 +650,13 @@ input:focus {
 }
 
 .state.pending,
+.state.cancelled,
 .state.skipped,
 .workers .problem,
 .workers .since,
 .empty,
 .note,
+.previous,
 .menu .me,
 .log .bettertest {
     color: var(--muted);
@@ -881,6 +896,7 @@ select {
     .tab,
     .artifacts a,
     .results a,
+    .previous a,
     .grid .run a,
     .workers .tasks a,
     button,
@@ -895,6 +911,7 @@ select {
     .tab,
     .artifacts a,
     .results a,
+    .previous a,
     .grid .run a {
         display: inline-flex;
         align-items: center;
@@ -928,14 +945,10 @@ select {
         padding-block: 6px;
     }
 
-    /* A failure stands full height, at least 10px wide past its gap, and takes taps 44px across,
-       over its neighbours: its column may be a few pixels. */
+    /* A failure stands full height and takes taps 44px across, over its neighbours. */
     .grid .cell.fail {
-        position: relative;
-        z-index: 1;
         height: 44px;
         padding-block: 0;
-        margin-inline: min(0px, 50% - 6px);
     }
 
     .cell.fail::after {

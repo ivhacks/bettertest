@@ -294,8 +294,7 @@ fn lines_up(run: &Run, pipeline: &Pipeline) -> bool {
 /// one that starts a sandbox of the pipeline's it needs (see restart_start). None once a task has
 /// failed, or every one has passed: then the run is over.
 pub(super) fn resume_from(run: &Run, pipeline: &Pipeline) -> Option<usize> {
-    let mut tasks = run.stages.iter().flat_map(|s| &s.tasks);
-    if tasks.any(|t| t.state == TaskState::Fail) {
+    if run.tasks().any(|t| t.state == TaskState::Fail) {
         return None;
     }
     let not_passed = |s: &StageRun| s.tasks.iter().any(|t| t.state != TaskState::Pass);
@@ -337,8 +336,7 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
 /// a failed run shows where it failed; the tasks still to come are skipped. The run passed if every
 /// task did.
 async fn end_run(boss: &Shared, run: &Run, why: &str, link: Option<&str>) {
-    let tasks = || run.stages.iter().flat_map(|s| &s.tasks);
-    for task in tasks() {
+    for task in run.tasks() {
         // Started here, and neither passed nor failed: running, or skipped once a worker restarted.
         let cut_short = matches!(task.state, TaskState::Running | TaskState::Skipped)
             && task.started.is_some()
@@ -350,7 +348,7 @@ async fn end_run(boss: &Shared, run: &Run, why: &str, link: Option<&str>) {
             boss.set_task_state(run, task.id, TaskState::Skipped);
         }
     }
-    let (state, status, said) = if tasks().all(|t| t.state == TaskState::Pass) {
+    let (state, status, said) = if run.tasks().all(|t| t.state == TaskState::Pass) {
         (RunState::Pass, "success", "passed")
     } else {
         (RunState::Fail, "failure", "failed")
@@ -1164,8 +1162,7 @@ pub(super) async fn task_events(
         let Some(run) = db.run(run)? else {
             return Ok(vec![]);
         };
-        let mut tasks = run.stages.iter().flat_map(|s| &s.tasks);
-        let Some(task) = tasks.find(|t| t.id == id).cloned() else {
+        let Some(task) = run.tasks().find(|t| t.id == id).cloned() else {
             return Ok(vec![]);
         };
         // A task a restart carried over shows the log and artifacts of the run that ran it.
