@@ -1162,10 +1162,39 @@ fn results_put_failures_first_then_the_slowest() {
             },
             StageRun {
                 name: "Report".into(),
-                tasks: vec![task(7, "summary", TaskState::Skipped, 0, None)],
+                tasks: vec![
+                    task(7, "summary", TaskState::Skipped, 0, None),
+                    // Cut short by a cancel: it started, and never passed or failed.
+                    TaskRun {
+                        started: Some(1_000_000),
+                        ended: Some(1_003_000),
+                        ..task(8, "upload", TaskState::Skipped, 0, None)
+                    },
+                ],
             },
         ],
         commit: None,
+    };
+    // The run before it, to compare with: its time leaves out a task a restart carried over, which
+    // ran an hour before.
+    let before = Run {
+        id: id(0xe2d36a << 104),
+        state: RunState::Pass,
+        stages: vec![StageRun {
+            name: "Test".into(),
+            tasks: vec![
+                TaskRun {
+                    carried_from: Some(id(9)),
+                    ..task(10, "quick", TaskState::Pass, 4000, Some((1_031_276, 0)))
+                },
+                TaskRun {
+                    started: Some(4_000_000),
+                    ended: Some(4_295_000),
+                    ..task(11, "fts", TaskState::Pass, 0, Some((1234, 0)))
+                },
+            ],
+        }],
+        ..run.clone()
     };
     let row = |o: &str, stage: &str, n: u128, name: &str, took: &str, tests: &str, failed: &str| {
         format!(
@@ -1178,22 +1207,27 @@ fn results_put_failures_first_then_the_slowest() {
     // "19 tests, 0 failed"), passed tasks first, as how far the run got.
     let expected = [
         concat!(
-            r#"<p class="totals"><span>2 of 6 tasks passed</span><span class="state failed">1 failed</span>"#,
-            r#"<span class="state errored">2 errored</span><span class="state skipped">1 skipped</span>"#,
-            r#"<span>2 of 1,032,528 tests failed</span></p><table class="results">"#,
+            r#"<p class="totals"><span>2 of 7 tasks passed</span><span class="state failed">1 failed</span>"#,
+            r#"<span class="state errored">2 errored</span><span class="state cancelled">1 cancelled</span>"#,
+            r#"<span class="state skipped">1 skipped</span><span>2 of 1,032,528 tests failed</span>"#,
+            r#"<span>took 1m 30s</span></p><p class="totals previous"><span>Previous run "#,
+            r#"<a href="/pipeline/sqlite?run=e2d36a00-0000-0000-0000-000000000000">e2d36a</a></span>"#,
+            r#"<span>2 of 2 tasks passed</span><span>0 of 1,032,510 tests failed</span>"#,
+            r#"<span>took 4m 55s</span></p><table class="results">"#,
             r#"<thead><tr><th></th><th>Stage</th><th>Task</th><th>Took</th><th>Tests</th><th>Failed</th></tr></thead><tbody>"#,
         )
         .to_string(),
         row("failed", "Test", 5, "fts", "1.0s", "1,234", "2"),
         row("errored", "Test", 6, "busy", "7.0s", "10", "0"),
         row("errored", "Test", 4, "crash", "5.0s", "", ""),
+        row("cancelled", "Report", 8, "upload", "3.0s", "", ""),
         row("skipped", "Report", 7, "summary", "", "", ""),
         row("passed", "Build", 2, "testfixture", "1m 30s", "", ""),
         row("passed", "Test", 3, "quick", "2.0s", "1,031,284", "0"),
         "</tbody></table>".to_string(),
     ];
     assert_eq!(
-        to_html(&results(&run, &Callback::noop(), html! {})),
+        to_html(&results(&run, Some(&before), &Callback::noop(), html! {})),
         expected.concat()
     );
 }
@@ -1296,13 +1330,14 @@ fn results_of_one_task_and_one_test() {
         }],
         commit: None,
     };
-    let html = to_html(&results(&run, &Callback::noop(), html! {}));
+    let html = to_html(&results(&run, None, &Callback::noop(), html! {}));
     let totals = html.split("<table").next();
     assert_eq!(
         totals,
-        Some(
-            r#"<p class="totals"><span>1 of 1 task passed</span><span>0 of 1 test failed</span></p>"#
-        )
+        Some(concat!(
+            r#"<p class="totals"><span>1 of 1 task passed</span><span>0 of 1 test failed</span>"#,
+            r#"<span>took 1.0s</span></p>"#
+        ))
     );
 }
 
@@ -1359,7 +1394,7 @@ fn a_running_run_can_be_cancelled() {
         r#"<th>Tests</th><th>Failed</th></tr></thead><tbody></tbody></table>"#,
     );
     assert_eq!(
-        to_html(&results(&run, &cancel, html! {})),
+        to_html(&results(&run, None, &cancel, html! {})),
         format!(r#"<div class="add"><button>Cancel Run</button></div>{totals}{table}"#)
     );
     assert_eq!(
@@ -1372,7 +1407,7 @@ fn a_running_run_can_be_cancelled() {
     );
     run.state = RunState::Fail;
     assert_eq!(
-        to_html(&results(&run, &cancel, html! {})),
+        to_html(&results(&run, None, &cancel, html! {})),
         format!("{totals}{table}")
     );
     assert!(cancelled.borrow().is_empty());

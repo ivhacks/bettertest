@@ -211,15 +211,18 @@ impl Component for PipelinePage {
         // The grid stays behind a run's results, drawn and scrolled, so going back to it only shows
         // it. Each run's results scroll in a main of their own, which opens at the top.
         let results = shown.zip(self.run.as_ref()).map(|(snapshot, id)| {
-            let results = match snapshot.runs.iter().find(|run| run.id.to_string() == *id) {
+            let mut runs = snapshot.runs.iter().skip_while(|run| run.id.to_string() != *id);
+            let results = match runs.next() {
                 Some(run) => {
+                    // The newest run older than this one that is over, to compare it with.
+                    let before = runs.map(|run| &**run).find(|run| run.state != RunState::Running);
                     crumbs = view::run_crumb(run);
                     actions = view::commit(run);
                     let figure = |figure: &serde_json::Value| {
                         html! { <Figure figure={figure.to_string()} /> }
                     };
                     let cancel = cancel_run(ctx.link().callback(PipelineMsg::Notice));
-                    view::results(run, &cancel, view::views(&self.views, figure))
+                    view::results(run, before, &cancel, view::views(&self.views, figure))
                 }
                 None => view::notice(&format!("run {id} is not one of the {RECENT_RUNS} newest")),
             };

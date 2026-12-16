@@ -601,6 +601,11 @@ input:focus {
     margin: 0 0 24px;
 }
 
+/* A link a finger can take stands taller than the words beside it, which keep to its line. */
+.totals {
+    align-items: baseline;
+}
+
 .view {
     flex: 1 1 360px;
     min-width: 0;
@@ -637,11 +642,13 @@ input:focus {
 }
 
 .state.pending,
+.state.cancelled,
 .state.skipped,
 .workers .problem,
 .workers .since,
 .empty,
 .note,
+.previous,
 .menu .me,
 .log .bettertest {
     color: var(--muted);
@@ -881,6 +888,7 @@ select {
     .tab,
     .artifacts a,
     .results a,
+    .previous a,
     .grid .run a,
     .workers .tasks a,
     button,
@@ -895,6 +903,7 @@ select {
     .tab,
     .artifacts a,
     .results a,
+    .previous a,
     .grid .run a {
         display: inline-flex;
         align-items: center;
