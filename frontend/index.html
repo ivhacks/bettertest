@@ -126,8 +126,8 @@
       var parts = location.pathname.split("/").filter(Boolean);
       var path = parts.join("/"), name = null;
       var boot = JSON.parse(document.getElementById("boot")?.textContent || "{}");
-      // Secrets are for someone logged in: their icon too, as the app draws it.
-      if (boot.me?.logged_in) document.querySelector('header [href="/login"]').insertAdjacentHTML("beforebegin", '<a class="icon" href="/secrets" title="Secrets" aria-label="Secrets"><svg aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg></a>');
+      // Secrets are for an admin, logged out too on a boss nobody locked down: their icon too, as the app draws it.
+      if (boot.me?.logged_in || boot.me?.role === "admin") document.querySelector('header [href="/login"]').insertAdjacentHTML("beforebegin", '<a class="icon" href="/secrets" title="Secrets" aria-label="Secrets"><svg aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg></a>');
       if (!parts.length) {
         name = boot.first || "";
       } else if (parts[0] === "pipeline" && parts.length === 2) name = decode(parts[1]);

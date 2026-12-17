@@ -1,4 +1,4 @@
-// The secrets page: the values tasks get by naming them, for a logged-in admin to set and remove. It
+// The secrets page: the values tasks get by naming them, for an admin to set and remove. It
 // never shows a value: the boss hands them only to the tasks that declare them.
 
 use crate::{change, load, send, submit, taken, top, view};
@@ -38,10 +38,10 @@ impl Component for SecretsPage {
     type Message = SecretsMsg;
     type Properties = ();
 
-    // Read as the tab opens and after each change, like the users. Only a logged-in admin gets
-    // them; anyone else hears why not as the boss would say it.
+    // Read as the tab opens and after each change, like the users. Only an admin gets
+    // them, logged out too while logged out is admin; anyone else hears why not as the boss says it.
     fn create(ctx: &Context<Self>) -> Self {
-        let me = crate::me().filter(|me| !me.logged_in || me.role < Role::Admin);
+        let me = crate::me().filter(|me| me.role < Role::Admin);
         let refused = me.map(|me| me.refused(Role::Admin));
         if refused.is_none() {
             ctx.link().send_message(SecretsMsg::Load);

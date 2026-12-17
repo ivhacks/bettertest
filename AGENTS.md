@@ -311,7 +311,7 @@ Every request acts as a user: the one whose session cookie it carries, or else *
 
 ### Secrets
 
-Values tasks need and nobody should read: API keys, tokens. The boss keeps them in the `secrets` table (name, value, in plain text: the db is 0666 for intern 2, so whoever may read the machine's `/var/tmp` may read them; key files beside it would be the same). The Secrets page (`/secrets`, its icon in the header only once logged in) lists their names and sets and removes them; no route, page or `Boot` carries a value back. Its API needs a logged-in admin, whatever logged out may do (`auth::needs_login`): logged out gets 401, a logged-in non-admin 403, a running task's token 403.
+Values tasks need and nobody should read: API keys, tokens. The boss keeps them in the `secrets` table (name, value, in plain text: the db is 0666 for intern 2, so whoever may read the machine's `/var/tmp` may read them; key files beside it would be the same). The Secrets page (`/secrets`, its lock icon in the header for anyone logged in, and for logged out while it is admin) lists their names and sets and removes them; no route, page or `Boot` carries a value back. Its API needs admin, logged out too while logged out is admin, on a boss nobody locked down: once locked down, logged out gets 401, a logged-in non-admin 403, a running task's token 403.
 
 - A task gets only the secrets it declares, its stage's and its own (`Task::secrets`). When it starts, the boss looks them up (`TaskIo::secrets`): one it does not have fails the task, its log naming each missing ("the boss has no secret X, Y: add it on the Secrets page"). Dispatch has no boss, so a task with secrets fails there, saying so. Otherwise `start-task` carries them, name to value, as JSON in a `secrets` field.
 - The worker writes them as YAML, `"NAME": "value"` a line, every key and value double-quoted, `"` and `\` escaped, and anything outside YAML's printable set, its line separators and the byte order mark as `\uXXXX`: any string reads back as it was, and each line is JSON too, for a sandbox without a YAML parser (`json.loads("{" + ",".join(lines) + "}")`). It writes nothing of them to disk: they go under `/dev/shm/bettertest-secrets` (tmpfs; 1733, so another user's worker can add to it but nobody can list it), and never into a log.
@@ -381,7 +381,7 @@ After the first visit the shell stays. Hashed JS, wasm, and CSS, and the version
 
 How a pipeline uses API keys and tokens. How the boss and worker keep them is under Architecture > Secrets.
 
-- **Add one:** log in as an admin, open the Secrets page (the lock icon in the header, \`/secrets\`), and enter a name and a value. Entering an existing name replaces its value. The page lists names only, and no page or route ever reads a value back. API (logged-in admin; logged out gets 401, a non-admin 403): \`GET /api/secrets\` (names), \`POST /api/set-secret {"name", "value"}\`, \`POST /api/remove-secret {"name"}\`. Names match \`[A-Za-z_][A-Za-z0-9_]*\`.
+- **Add one:** open the Secrets page (the lock icon in the header, \`/secrets\`), and enter a name and a value (logged in as an admin, or logged out while logged out is admin). Entering an existing name replaces its value. The page lists names only, and no page or route ever reads a value back. API (admin, logged out too while logged out is admin; once locked down, logged out gets 401, a non-admin 403): \`GET /api/secrets\` (names), \`POST /api/set-secret {"name", "value"}\`, \`POST /api/remove-secret {"name"}\`. Names match \`[A-Za-z_][A-Za-z0-9_]*\`.
 - **Declare them:** a task gets only the secrets it names, plus its stage's:
 
   \`\`\`python
@@ -446,7 +446,7 @@ Boss :7357 (`--boss-port`)
   POST /api/passkey-login-options         {"ceremony", "publicKey"}: WebAuthn request options, for anyone
   POST /api/passkey-login                 {"ceremony", "credential"}: what navigator.credentials.get() signed; sets the session cookie
   POST /api/revoke-tokens                 {"id"}: removes all of the user's API tokens
-  GET  /api/secrets                       the secrets' names, never their values (a logged-in admin)
+  GET  /api/secrets                       the secrets' names, never their values (an admin)
   POST /api/set-secret                    {"name", "value"}: adds a secret, or gives it a new value
   POST /api/remove-secret                 {"name"}
   POST /api/set-role | set-password | remove-user   {"id", "role" | "password"}; 409 if it would lock everyone out

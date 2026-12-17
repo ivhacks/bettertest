@@ -625,18 +625,22 @@ pub fn settings(
     }
 }
 
-/// The header's last icons: for the logged-out user a person, a link to log in; for anyone else
-/// Secrets, which are for someone logged in, then the person, the button that opens their `menu`.
+/// The header's last icons: Secrets, for anyone logged in and for logged out while it is admin (a
+/// boss nobody locked down), then the person: a link to log in when logged out, else the button
+/// that opens their `menu`.
 pub fn account(me: &Me) -> Html {
     let person = html! { <><circle cx="12" cy="8" r="3.5" /><path d="M5 20c1.3-3.3 3.7-5 7-5s5.7 1.7 7 5" /></> };
-    if !me.logged_in {
-        return icon("Log In", Some("/login"), person);
-    }
     let lock = html! { <><rect x="5.5" y="10.5" width="13" height="9" /><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3" /></> };
+    let secrets =
+        (me.logged_in || me.role == Role::Admin).then(|| icon("Secrets", Some("/secrets"), lock));
+    let person = match me.logged_in {
+        true => icon(&format!("Account, {}", me.name), None, person),
+        false => icon("Log In", Some("/login"), person),
+    };
     html! {
         <>
-            { icon("Secrets", Some("/secrets"), lock) }
-            { icon(&format!("Account, {}", me.name), None, person) }
+            { secrets }
+            { person }
         </>
     }
 }

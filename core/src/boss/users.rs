@@ -137,17 +137,9 @@ pub(super) async fn guard(
     let Some(needed) = auth::needed(request.method().as_str(), path) else {
         return next.run(request).await;
     };
-    let (me, user) = match who(&boss, request.headers(), &peer) {
+    let (me, _) = match who(&boss, request.headers(), &peer) {
         Ok(found) => found,
         Err(refused) => return refused.into_response(),
-    };
-    // Neither logged out nor a running task is a user who logged in, whatever their role.
-    let me = match auth::needs_login(path) && user.is_none() {
-        true => Me {
-            role: Role::None,
-            ..me
-        },
-        false => me,
     };
     match refusal(&me, needed) {
         None => next.run(request).await,

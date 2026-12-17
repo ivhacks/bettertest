@@ -1503,7 +1503,7 @@ HEADER_ROW = """() => {
 }"""
 
 
-ICONS = ["Pipelines", "Workers", "Settings", "Users", "Log In"]
+ICONS = ["Pipelines", "Workers", "Settings", "Users", "Secrets", "Log In"]
 
 
 def buttons_sit_beside_the_icons_where_they_fit(browser, base):
@@ -1541,13 +1541,25 @@ def buttons_sit_beside_the_icons_where_they_fit(browser, base):
                         failures.append(
                             f"{where}: an icon moved from {before} on /settings"
                         )
-                if got["header"][3] > 10 + FINGER + 10 + 1:
-                    failures.append(f"{where}: the header takes more than one row")
                 button, first = got["button"], got["icons"][0]
+                # Six icons and New Run do not fit one 320px row, as for a logged-in admin before:
+                # New Run goes on a line of its own below them, and nothing else may wrap.
+                below = (
+                    width == 320
+                    and path != "/workers"
+                    and button is not None
+                    and button[1] >= first[1] + first[3]
+                )
+                rows = 10 + FINGER + 10 + 1 + (10 + FINGER if below else 0)
+                if got["header"][3] > rows:
+                    failures.append(f"{where}: the header takes more than {2 if below else 1} rows")
                 if path == "/workers":
                     if button is not None:
                         failures.append(f"{where}: the header has a button")
                     workers[width, touch] = page.evaluate(MAIN_BUTTON)
+                elif below:
+                    if button[0] != 16:
+                        failures.append(f"{where}: New Run below the icons starts at {button[0]}, not 16")
                 elif (
                     abs(button[1] + button[3] / 2 - (first[1] + first[3] / 2)) > 1
                     or button[0] + button[2] > first[0]

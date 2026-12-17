@@ -7,22 +7,20 @@ use super::*;
 use axum::extract::Multipart;
 use serde_json::json;
 
+/// On a boss nobody locked down, logged out is admin and uses the secrets logged out. Once an admin
+/// locks it down, logged out no longer may, and a logged-in admin still does.
 #[tokio::test]
-async fn secrets_are_for_a_logged_in_admin_and_no_one_reads_a_value_back() {
+async fn secrets_are_for_an_admin_logged_out_too_until_the_boss_is_locked_down() {
     let (_, url) = served().await;
     let anyone = Caller::anyone(&url);
     let secret = json!({"name": "API_KEY", "value": "s3cret-value"});
-    // Logged out is admin on a boss nobody locked down, and still may not.
-    for answer in [
-        anyone.get("/api/secrets").await,
-        anyone.post("/api/set-secret", secret.clone()).await,
-        anyone
-            .post("/api/remove-secret", json!({"name": "API_KEY"}))
-            .await,
-    ] {
-        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{}", answer.body);
-        assert_eq!(answer.body, "log in to do this: it needs admin access");
-    }
+    let set = anyone.post("/api/set-secret", secret.clone()).await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+    let listed = anyone.get("/api/secrets").await;
+    assert_eq!(
+        (listed.status, listed.body.as_str()),
+        (StatusCode::OK, r#"["API_KEY"]"#)
+    );
 
     assert_eq!(
         add_user(&anyone, "root", "admin").await.status,
@@ -33,7 +31,7 @@ async fn secrets_are_for_a_logged_in_admin_and_no_one_reads_a_value_back() {
         StatusCode::CREATED
     );
     let admin = anyone.log_in("root", "correct horse").await;
-    let set = admin.post("/api/set-secret", secret).await;
+    let set = admin.post("/api/set-secret", secret.clone()).await;
     assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
     let changed = json!({"name": "API_KEY", "value": "n3w-value"});
     assert_eq!(
@@ -69,6 +67,18 @@ async fn secrets_are_for_a_logged_in_admin_and_no_one_reads_a_value_back() {
     let dev = anyone.log_in("dev", "correct horse").await;
     let refused = dev.get("/api/secrets").await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+
+    // Locked down, logged out (read) may not, and hears to log in.
+    for answer in [
+        anyone.get("/api/secrets").await,
+        anyone.post("/api/set-secret", secret).await,
+        anyone
+            .post("/api/remove-secret", json!({"name": "API_KEY"}))
+            .await,
+    ] {
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{}", answer.body);
+        assert_eq!(answer.body, "log in to do this: it needs admin access");
+    }
 
     let removed = admin
         .post("/api/remove-secret", json!({"name": "API_KEY"}))
