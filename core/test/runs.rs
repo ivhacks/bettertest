@@ -105,9 +105,11 @@ class Deploy(Stage):
         pass
 ";
 
+/// A shared sandbox's tasks run one at a time, in order. A failed one fails the stage, but the ones
+/// after it still run, each ending with its own result.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_shared_sandbox_runs_its_tasks_in_order_and_stops_at_the_first_failure() {
-    let (url, calls) = sandbox_worker(vec![0, 1], StatusCode::NO_CONTENT).await;
+async fn a_shared_sandbox_runs_every_task_in_order_after_a_failure() {
+    let (url, calls) = sandbox_worker(vec![0, 1, 0], StatusCode::NO_CONTENT).await;
     let (boss, run) = run_to_end(&url, SHARED_STAGE).await;
     assert_eq!(run.state, RunState::Fail);
     assert_eq!(
@@ -115,7 +117,7 @@ async fn a_shared_sandbox_runs_its_tasks_in_order_and_stops_at_the_first_failure
         named(&[
             ("Deploy.push", Pass),
             ("Deploy.smoke", Fail),
-            ("Deploy.check", Skipped)
+            ("Deploy.check", Pass)
         ])
     );
     assert_eq!(
@@ -124,6 +126,7 @@ async fn a_shared_sandbox_runs_its_tasks_in_order_and_stops_at_the_first_failure
             "start c1",
             "push in container:c1",
             "smoke in container:c1",
+            "check in container:c1",
             "stop c1"
         ]
     );
@@ -132,6 +135,103 @@ async fn a_shared_sandbox_runs_its_tasks_in_order_and_stops_at_the_first_failure
     assert_eq!(
         push[..2],
         ["starting container debian", "started container c1"]
+    );
+}
+
+/// The first task failing stops none of the rest either, and the last one passing does not pass
+/// the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_sandbox_whose_first_task_fails_still_runs_the_rest() {
+    let (url, calls) = sandbox_worker(vec![1, 0, 0], StatusCode::NO_CONTENT).await;
+    let (_, run) = run_to_end(&url, SHARED_STAGE).await;
+    assert_eq!(run.state, RunState::Fail);
+    assert_eq!(
+        states(&run),
+        named(&[
+            ("Deploy.push", Fail),
+            ("Deploy.smoke", Pass),
+            ("Deploy.check", Pass)
+        ])
+    );
+    assert_eq!(
+        *lock(&calls),
+        [
+            "start c1",
+            "push in container:c1",
+            "smoke in container:c1",
+            "check in container:c1",
+            "stop c1"
+        ]
+    );
+}
+
+/// A cancel still stops a shared sandbox's tasks: the one running is hung up on, the rest are
+/// skipped without starting, and the sandbox is stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_shared_sandbox_s_task_skips_the_rest() {
+    let calls: Calls = Arc::default();
+    let (heard, heard_stop) = (calls.clone(), calls.clone());
+    // Task push prints a line and never ends; the rest pass at once.
+    let start_task = move |mut form: Multipart| async move {
+        let mut task = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            if field.name() == Some("task") {
+                task = field.text().await.unwrap();
+            }
+        }
+        lock(&heard).push(task.clone());
+        let line = Ok::<_, Infallible>("event: stdout\ndata: stuck\n\n");
+        let body = match task.as_str() {
+            "push" => Body::from_stream(tokio_stream::StreamExt::chain(
+                tokio_stream::once(line),
+                tokio_stream::pending(),
+            )),
+            _ => Body::from("event: exit\ndata: 0\n\n"),
+        };
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let delete = move || async move {
+        lock(&heard_stop).push("stop".into());
+        StatusCode::NO_CONTENT
+    };
+    let app = Router::new()
+        .route(
+            "/start-container",
+            post(|| async { Json(json!({ "id": "c1" })) }),
+        )
+        .route("/start-task", post(start_task))
+        .route("/container/{id}", axum::routing::delete(delete));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let file = std::env::temp_dir().join(format!("cancel-shared-{}.py", Uuid::new_v4()));
+    fs::write(&file, SHARED_STAGE.replace("WORKER", &url)).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut events = boss.events.subscribe();
+    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
+    until_logged(&mut events, run.stages[0].tasks[0].id, "stuck").await;
+
+    assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(*lock(&calls), ["push", "stop"]);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    let started: Vec<_> = (kept.tasks())
+        .map(|t| (t.name.as_str(), t.state, t.started.is_some()))
+        .collect();
+    assert_eq!(
+        started,
+        [
+            ("push", Skipped, true),
+            ("smoke", Skipped, false),
+            ("check", Skipped, false)
+        ]
     );
 }
 

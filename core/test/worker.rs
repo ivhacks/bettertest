@@ -1788,10 +1788,14 @@ class C(Stage):
         .into_iter()
         .filter(|line| !line.starts_with('$'))
         .collect();
-    assert_eq!(
-        printed,
-        ["/run/secrets/bettertest.yaml", "0", "2", "read-only"]
-    );
+    let [path, user, lines, read_only] = &printed[..] else {
+        panic!("{log}");
+    };
+    // The task's own file, named by its id.
+    let name = path.strip_prefix("/run/secrets/").unwrap();
+    let task = name.strip_suffix(".yaml").unwrap();
+    assert!(task.parse::<Uuid>().is_ok(), "{path}");
+    assert_eq!([user, lines, read_only], ["0", "2", "read-only"]);
     assert!(
         events(&log, "stderr")
             .concat()
@@ -1803,7 +1807,7 @@ class C(Stage):
     assert!(
         !std::path::Path::new(SECRETS_DIR)
             .join(&id)
-            .join("bettertest.yaml")
+            .join(name)
             .exists()
     );
 
@@ -1829,6 +1833,53 @@ class C(Stage):
         .unwrap();
     assert!(deleted.status().is_success(), "{}", deleted.status());
     assert!(!std::path::Path::new(SECRETS_DIR).join(&id).exists());
+}
+
+/// The tasks of a parallel stage share one container at once, each with its own secrets: each finds
+/// its own file at BETTERTEST_SECRETS while the other's is there too, and each goes once its task
+/// is over.
+#[tokio::test]
+async fn tasks_at_once_in_one_container_each_read_their_own_secrets() {
+    let url = worker(2).await;
+    let client = reqwest::Client::new();
+    let id = start_container(&client, &url, "debian:trixie").await;
+    // Each waits until both files are there, so both tasks run at once when they print theirs.
+    let pipedef = "\
+from bettertest import Stage, run, task
+
+
+class C(Stage):
+    @task()
+    def commands():
+        run('while [ $(ls /run/secrets | wc -l) -lt 2 ]; do sleep 0.1; done; cat $BETTERTEST_SECRETS')
+";
+    let target = format!("container:{id}");
+    let start = |value: &str| {
+        let form = reqwest::multipart::Form::new()
+            .text("pipedef", pipedef)
+            .text("stage", "C")
+            .text("task", "commands")
+            .text("target", target.clone())
+            .text("secrets", serde_json::json!({"KEY": value}).to_string());
+        run_form(&client, &url, form)
+    };
+    let (a, b) = tokio::join!(start("a"), start("b"));
+    for (log, value) in [(a, "a"), (b, "b")] {
+        assert_eq!(events(&log, "exit"), ["0"], "{log}");
+        let printed: Vec<String> = events(&log, "stdout")
+            .into_iter()
+            .filter(|line| !line.starts_with('$'))
+            .collect();
+        assert_eq!(printed, [format!("\"KEY\": \"{value}\"")], "{log}");
+    }
+    let left = fs::read_dir(std::path::Path::new(SECRETS_DIR).join(&id)).unwrap();
+    assert_eq!(left.count(), 0);
+    let deleted = client
+        .delete(format!("{url}/container/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert!(deleted.status().is_success(), "{}", deleted.status());
 }
 
 /// A task without a sandbox reads its secrets on the worker, from a file only the worker's user

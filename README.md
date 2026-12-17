@@ -192,9 +192,9 @@ else.
 
 Secrets (API keys, tokens) live on the boss, on its Secrets page, which a logged-in admin sees.
 A task names the ones it needs, `@task(secrets=["API_KEY"])`, or a stage for all its tasks
-(`secrets = [...]` in its class), and gets only those: a read-only YAML file, `NAME: "value"` a
-line, at `/run/secrets/bettertest.yaml` in its container or vm (on the worker, for a task with no
-sandbox), which `BETTERTEST_SECRETS` names and which goes once the task ends. Every line is JSON
+(`secrets = [...]` in its class), and gets only those: a read-only YAML file of its own,
+`NAME: "value"` a line, at `/run/secrets/<task id>.yaml` in its container or vm (on the worker,
+for a task with no sandbox), which `BETTERTEST_SECRETS` names and which goes once the task ends. Every line is JSON
 too, so a sandbox without PyYAML reads it with the standard library:
 
 ```python

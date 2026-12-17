@@ -150,8 +150,8 @@ def task(
     rather than being skipped with the rest. If any of them failed or was skipped, it is skipped.
 
     `secrets` names secrets the boss keeps (its Secrets page) that the task gets, besides its
-    stage's (see Stage). Their values are in a read-only YAML file, `NAME: "value"` a line, at
-    /run/secrets/bettertest.yaml in its container or vm, or on the worker for a task without a
+    stage's (see Stage). Their values are in a read-only YAML file of the task's own, `NAME: "value"`
+    a line, under /run/secrets in its container or vm, or on the worker for a task without a
     sandbox; BETTERTEST_SECRETS names it for the task body and run()'s commands. The boss masks the
     values in the task's log. A secret the boss does not have fails the task, naming it.
     """
@@ -198,7 +198,7 @@ class Stage:
     `parallel = True` as well, and they share the sandbox but run at the same time: for small
     tasks, where starting a sandbox each would take longer than the tasks. A `worker` or `labels`
     without a sandbox is where the stage's tasks run unless they say otherwise. `secrets` names
-    secrets every task of the stage gets (see task()); a `parallel` stage gets none.
+    secrets every task of the stage gets (see task()).
     """
 
     worker: str | None = None
@@ -323,11 +323,6 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                 if worker is None and not labels:
                     raise ValueError(f"{name}.{task_name} needs a worker or labels")
             secrets = _secrets(f"{name}.{task_name}", [*stage.secrets, *own["secrets"]])
-            if secrets and stage.parallel:
-                raise ValueError(
-                    f"{name}.{task_name}: the tasks of a parallel stage share one sandbox, and"
-                    " get no secrets: run them one at a time, or each in its own sandbox"
-                )
             tasks.append(
                 {
                     **own,
