@@ -849,10 +849,11 @@ fn sandboxes(stage: &Stage, only: Option<&str>) -> BTreeSet<String> {
 /// The tasks of one stage that run in sandbox `name` of the pipeline, one at a time, in order:
 /// each builds on what the ones before it did, in this stage or an earlier one. Starts the sandbox
 /// if no stage has yet (that shows in the log of the task that needs it first), and stops it when
-/// this is the `last` stage to use it (that shows in the log of the last task that ran). Once one
-/// fails, the rest are skipped. The tasks hold one slot of the worker: each takes it over from the
-/// one before, whose end is recorded only then, or once the sandbox has stopped, so no other task
-/// gets the worker in between.
+/// this is the `last` stage to use it (that shows in the log of the last task that ran). One that
+/// fails fails the stage, but the rest still run; one that cannot get the sandbox, or a cancel,
+/// skips the rest. The tasks hold one slot of the worker: each takes it over from the one before,
+/// whose end is recorded only then, or once the sandbox has stopped, so no other task gets the
+/// worker in between.
 async fn run_in_sandbox(
     r: &Running,
     stage: &str,
@@ -862,21 +863,24 @@ async fn run_in_sandbox(
     last: bool,
 ) -> bool {
     let mut passed = true;
-    // The sandbox, once a task here has run in it. Only one that passed is taken over.
-    let mut ran: Option<Up> = None;
+    // Whether the sandbox would not come up: then none of the rest can run either.
+    let mut down = false;
+    // The sandbox, once a task here has run in it, and whether that task passed. A failed task
+    // stops none after it: they still run, in what it left.
+    let mut ran: Option<(Up, bool)> = None;
     for (task, id) in group {
-        if !passed || r.is_cancelled() {
+        if down || r.is_cancelled() {
             r.skip(id);
             continue;
         }
         let up = match ran.take() {
-            Some(before) => {
+            Some((before, before_passed)) => {
                 // Under the locks start_task_on needs, which ending the task before takes again.
                 {
                     let (db, mut workers) = (r.boss.db(), lock(&r.boss.workers));
                     (r.boss).start_task_on(&db, &mut workers, &r.run, id, &before.worker);
                 }
-                r.end(before.last, true);
+                r.end(before.last, before_passed);
                 Ok(before)
             }
             None => r.bring_up(id, name, sandbox).await,
@@ -886,32 +890,35 @@ async fn run_in_sandbox(
             Err(e) => {
                 r.refuse(id, e);
                 passed = false;
+                down = true;
                 continue;
             }
         };
-        passed = r.run_task(id, &up.worker, stage, &task, &up.target).await;
+        let task_passed = r.run_task(id, &up.worker, stage, &task, &up.target).await;
+        passed &= task_passed;
         up.last = id;
-        ran = Some(up);
+        ran = Some((up, task_passed));
     }
-    let ended = ran.map(|up| {
+    let ended = ran.map(|(up, task_passed)| {
         let id = up.last;
         lock(&r.spanning).insert(name.to_string(), up);
-        id
+        (id, task_passed)
     });
     let stopped = match last.then(|| lock(&r.spanning).remove(name)).flatten() {
         Some(up) => r.stop_sandbox(&up.worker, &up.target, up.last).await,
         None => true,
     };
     // One that will not stop failed the last task already.
-    if let Some(id) = ended.filter(|_| stopped) {
-        r.end(id, passed);
+    if let Some((id, task_passed)) = ended.filter(|_| stopped) {
+        r.end(id, task_passed);
     }
     passed && stopped
 }
 
 /// The tasks share one sandbox. They run one at a time, in order, each building on the one before,
-/// and once one fails the rest are skipped (see run_in_sandbox); or, in a `parallel` stage, all at
-/// once. Tasks that ended already (see run_parallel_stage) do not run again.
+/// and a failed one fails the stage but stops none after it (see run_in_sandbox); or, in a
+/// `parallel` stage, all at once. Tasks that ended already (see run_parallel_stage) do not run
+/// again.
 pub(super) async fn run_shared_stage(
     r: &Running,
     stage: &Stage,

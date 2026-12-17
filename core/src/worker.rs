@@ -390,8 +390,11 @@ const SECRETS_DIR: &str = if cfg!(test) {
     "/dev/shm/bettertest-secrets"
 };
 
-/// Where a task's commands find its secrets, in its container or vm.
-const SECRETS_FILE: &str = "/run/secrets/bettertest.yaml";
+/// Where task `task`'s commands find its secrets, in its container or vm: a file of its own, since
+/// a parallel stage's tasks share the sandbox at once.
+fn sandbox_secrets(task: Uuid) -> String {
+    format!("/run/secrets/{task}.yaml")
+}
 
 /// SECRETS_DIR, made if it is not there yet.
 fn secrets_dir() -> io::Result<PathBuf> {
@@ -450,8 +453,8 @@ struct SecretsFile(Option<SecretsPlace>);
 enum SecretsPlace {
     // On this worker: a task's own, or in the directory a container sees.
     Worker(PathBuf),
-    // In a vm, which the worker reaches over ssh.
-    Vm(Arc<vm::Vms>, String),
+    // In a vm, which the worker reaches over ssh: the vm's id, and the file's path in it.
+    Vm(Arc<vm::Vms>, String, String),
 }
 
 impl SecretsPlace {
@@ -460,8 +463,8 @@ impl SecretsPlace {
             SecretsPlace::Worker(path) => {
                 let _ = fs::remove_file(path);
             }
-            SecretsPlace::Vm(vms, id) => {
-                let removed = vms.as_root(&id, &format!("rm -f {SECRETS_FILE}"), "").await;
+            SecretsPlace::Vm(vms, id, path) => {
+                let removed = vms.as_root(&id, &format!("rm -f {path}"), "").await;
                 if let Err(e) = removed {
                     eprintln!("could not remove the secrets of a task in vm {id}: {e}");
                 }
@@ -484,22 +487,21 @@ impl SecretsFile {
             Some(("vm", id)) => {
                 // Root's, and read-only for everyone else, in /run, which does not outlive the
                 // vm's next boot.
-                let script = format!(
-                    "mkdir -p /run/secrets && rm -f {SECRETS_FILE} && umask 0222 \
-                     && cat > {SECRETS_FILE}"
-                );
+                let path = sandbox_secrets(task);
+                let script =
+                    format!("mkdir -p /run/secrets && rm -f {path} && umask 0222 && cat > {path}");
                 shared.vms.as_root(id, &script, &yaml).await?;
-                let place = SecretsPlace::Vm(shared.vms.clone(), id.to_string());
-                (SECRETS_FILE.to_string(), place)
+                let place = SecretsPlace::Vm(shared.vms.clone(), id.to_string(), path.clone());
+                (path, place)
             }
             // Read by the container's user, whoever that is: no one else can list its directory.
             Some(("container", id)) => {
                 let file = secrets_dir()
                     .map_err(text)?
                     .join(id)
-                    .join("bettertest.yaml");
+                    .join(format!("{task}.yaml"));
                 workdir::write_readonly(&file, &yaml, 0o444).map_err(text)?;
-                (SECRETS_FILE.to_string(), SecretsPlace::Worker(file))
+                (sandbox_secrets(task), SecretsPlace::Worker(file))
             }
             _ => {
                 let file = secrets_dir().map_err(text)?.join(format!("{task}.yaml"));
