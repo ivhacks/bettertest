@@ -659,7 +659,7 @@ async fn a_reboot_that_drops_the_ssh_session_counts_once_the_vm_is_back() {
     // connection, as the race goes; either way ssh's words are in the error.
     let err = vms.reboot("vm").await.unwrap_err();
     let said = err
-        .strip_prefix("vm vm did not come back within 2s\nssh exit status: 255\n")
+        .strip_prefix("vm vm did not come back within 2s\nssh exit status: 255: ")
         .and_then(|rest| rest.strip_suffix("\nlast lines of the vm console:\n"));
     let closed = [
         "Connection to 127.0.0.1 closed by remote host.",

@@ -19,7 +19,7 @@ use axum::{
     routing::{delete, get, post},
     serve::ListenerExt,
 };
-use bettertest_shared::{Arch, WorkerInfo, valid_artifact_name, valid_secret_name};
+use bettertest_shared::{Arch, WorkerInfo, valid_artifact_name};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -95,8 +95,8 @@ struct StartTask {
     // The port the boss listens on, so this worker can call it at the IP of the start-task
     // connection. Absent for dispatch (no boss) and then unused.
     boss_port: Option<u16>,
-    // The secrets the task declared, as JSON, name to value. Absent when it declared none.
-    secrets: Option<String>,
+    // The secrets the task declared, name to value. Absent when it declared none.
+    secrets: Option<BTreeMap<String, String>>,
 }
 
 /// A task's files on this worker: `src/` is where it runs, holding the commit its run tests,
@@ -423,7 +423,8 @@ impl SecretsPlace {
                 let _ = fs::remove_file(path);
             }
             SecretsPlace::Vm(vms, id) => {
-                if let Err(e) = vms.remove_secrets(&id).await {
+                let removed = vms.as_root(&id, &format!("rm -f {SECRETS_FILE}"), "").await;
+                if let Err(e) = removed {
                     eprintln!("could not remove the secrets of a task in vm {id}: {e}");
                 }
             }
@@ -443,7 +444,13 @@ impl SecretsFile {
         let yaml = secrets_yaml(secrets);
         let (path, place) = match target.and_then(|t| t.split_once(':')) {
             Some(("vm", id)) => {
-                shared.vms.put_secrets(id, &yaml).await?;
+                // Root's, and read-only for everyone else, in /run, which does not outlive the
+                // vm's next boot.
+                let script = format!(
+                    "mkdir -p /run/secrets && rm -f {SECRETS_FILE} && umask 0222 \
+                     && cat > {SECRETS_FILE}"
+                );
+                shared.vms.as_root(id, &script, &yaml).await?;
                 let place = SecretsPlace::Vm(shared.vms.clone(), id.to_string());
                 (SECRETS_FILE.to_string(), place)
             }
@@ -658,7 +665,10 @@ async fn start_task(
             "commit" => req.commit = Some(text),
             "boss_token" => req.boss_token = Some(text),
             "boss_name" => req.boss_name = Some(text),
-            "secrets" => req.secrets = Some(text),
+            "secrets" => match serde_json::from_str(&text) {
+                Ok(secrets) => req.secrets = Some(secrets),
+                Err(e) => return Err(bad_request(format!("bad secrets: {e}"))),
+            },
             "boss_port" => match text.parse::<u16>() {
                 Ok(port) if port != 0 => req.boss_port = Some(port),
                 _ => return Err(bad_request(format!("bad boss_port {text:?}"))),
@@ -670,20 +680,6 @@ async fn start_task(
     let pipedef = pipedef.ok_or_else(|| missing("pipedef"))?;
     let stage = stage.ok_or_else(|| missing("stage"))?;
     let task = task.ok_or_else(|| missing("task"))?;
-    let secrets: Option<BTreeMap<String, String>> = match &req.secrets {
-        None => None,
-        Some(json) => {
-            Some(serde_json::from_str(json).map_err(|e| bad_request(format!("bad secrets: {e}")))?)
-        }
-    };
-    if let Some(bad) = secrets
-        .iter()
-        .flatten()
-        .map(|(name, _)| name)
-        .find(|name| !valid_secret_name(name))
-    {
-        return Err(bad_request(format!("bad secret name {bad:?}")));
-    }
     let files = TaskFiles::create().map_err(internal)?;
 
     // Where run() in python sends commands: the task's sandbox, as `start-task` names it
@@ -734,7 +730,7 @@ async fn start_task(
             .map_err(|e| internal(format!("could not unpack {url}: {e}")))?;
     }
 
-    let (secrets_path, secrets) = match &secrets {
+    let (secrets_path, secrets) = match &req.secrets {
         Some(secrets) => {
             let target = req.target.as_deref();
             let written = SecretsFile::write(&shared, target, files.id, secrets).await;
