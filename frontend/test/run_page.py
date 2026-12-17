@@ -1946,9 +1946,18 @@ def cut_short_task():
 
 CUT_SHORT = cut_short_task()["task"]["id"]
 
-# Each cell of the grid's first run: its tag, its link and its tooltip.
-GRID_CELLS = """() => [...document.querySelector('.grid > :not(.head) .run').parentElement
-    .querySelectorAll('.cell')].map(c => [c.tagName.toLowerCase(), c.getAttribute('href'), c.title])"""
+# Stage `stage`'s link in the grid's first run, pointed at its task `task`: the task it opens and
+# its tooltip.
+POINTED = """([stage, task]) => {
+    const link = document.querySelector(`.grid > :not(.head) [data-stage="${stage}"]`);
+    const box = link.getBoundingClientRect();
+    const tasks = Number(getComputedStyle(link).getPropertyValue('--tasks'));
+    return [box.left + box.width * (task + 0.5) / tasks, box.top + box.height / 2];
+}"""
+LINK = """(stage) => {
+    const link = document.querySelector(`.grid > :not(.head) [data-stage="${stage}"]`);
+    return [link.getAttribute('href'), link.getAttribute('title')];
+}"""
 
 
 def a_cut_short_task_says_cancelled(engines, base):
@@ -1967,15 +1976,17 @@ def a_cut_short_task_says_cancelled(engines, base):
             page.close()
         page = browser.new_page(viewport={"width": 1280, "height": 800})
         settle(page, f"{base}/pipeline/cancelled", ".grid a.cell")
-        cells = page.evaluate(GRID_CELLS)
-        packages = cells[4]
-        if packages != ["a", f"/task/{CUT_SHORT}", "packages: cancelled in 27s"]:
+        # Build's link, pointed at nothing, opens the task most in need of a look.
+        packages = page.evaluate(LINK, 1)
+        if packages != [f"/task/{CUT_SHORT}", "packages: cancelled in 27s"]:
             failures.append(f"{name}: the cut-short task's cell is {packages}")
-        if cells[5] != ["span", None, ""]:
-            failures.append(f"{name}: a task that never ran has the cell {cells[5]}")
-        link = page.locator(f'.grid a[href="/task/{CUT_SHORT}"]')
-        if link.count():
-            link.click()
+        page.mouse.move(*page.evaluate(POINTED, [1, 1]))
+        never = page.evaluate(LINK, 1)
+        if never != [None, None]:
+            failures.append(f"{name}: a task that never ran has the cell {never}")
+        page.mouse.move(*page.evaluate(POINTED, [1, 0]))
+        if page.evaluate(LINK, 1) == packages:
+            page.mouse.click(*page.evaluate(POINTED, [1, 0]))
             page.wait_for_selector(f"{SHOWN} .log .bettertest")
             last = page.inner_text(f"{SHOWN} .log .bettertest")
             if last != "cancelled: master @ b81c6f4 replaced it":

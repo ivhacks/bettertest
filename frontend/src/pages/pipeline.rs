@@ -444,8 +444,8 @@ impl Component for Figure {
 }
 
 /// One run's row of the grid. A live event changes one run, so only its row renders again: with
-/// thousands of tasks, rendering every row for every event kept the browser busy. It is HTML
-/// that run_row builds, set in one go as the row is made.
+/// thousands of tasks, rendering every row for every event kept the browser busy. Its cells are
+/// HTML that run_row builds, set in one go as the row is made.
 struct RunRow;
 
 #[derive(Properties)]
@@ -472,6 +472,77 @@ impl Component for RunRow {
     /// Only a changed run renders: the row's cells are this run's now.
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
-        Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run).into())
+        let (pipeline, run) = (props.pipeline.clone(), props.run.clone());
+        let point = Callback::from(move |event: PointerEvent| point(&event, &pipeline, &run));
+        html! {
+            <div role="row" onpointermove={point.clone()} onpointerdown={point}>
+                { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run).into()) }
+            </div>
+        }
+    }
+}
+
+/// Points the stage's link under the pointer at the task under it: the link opens that task,
+/// names it, and lights up its cell (`--at`). A failure takes the pointer as far either side of
+/// its middle as it is drawn, or a finger's reach, so one among thousands of columns a pixel or
+/// less wide can be hit. On a phone the link is one column (style.css), and stands for its stage's
+/// task most in need of a look.
+fn point(event: &PointerEvent, pipeline: &Pipeline, run: &Run) {
+    let Some(link) = event
+        .target()
+        .and_then(|t| t.dyn_into::<HtmlElement>().ok())
+    else {
+        return;
+    };
+    let stage = link
+        .get_attribute("data-stage")
+        .and_then(|s| s.parse::<usize>().ok());
+    let Some(stage) = stage.and_then(|s| pipeline.stages.get(s)) else {
+        return;
+    };
+    let columns = window().get_computed_style(&link).ok().flatten();
+    let columns = columns.and_then(|style| style.get_property_value("--tasks").ok());
+    if columns.as_deref().map(str::trim) != Some(&stage.tasks.len().to_string()) {
+        return;
+    }
+    let task_runs = run.stages.iter().find(|s| s.name == stage.name);
+    let pointed = |t: usize| {
+        let task = stage.tasks.get(t)?;
+        Some((task, task_runs?.tasks.iter().find(|r| r.name == task.name)?))
+    };
+    let half = view::FAILED_HALF;
+    let width = f64::from(link.client_width());
+    let column = width / stage.tasks.len() as f64;
+    // The browser's offset in whole pixels, cut down: the middle of the pixel is nearer.
+    let x = f64::from(event.offset_x()) + 0.5;
+    let reach = if event.pointer_type() == "touch" {
+        22.0
+    } else {
+        half
+    };
+    // A failure is drawn inside the link.
+    let off = |t: usize| (((t as f64 + 0.5) * column).max(half).min(width - half) - x).abs();
+    let near =
+        ((x - 2.0 * reach) / column).max(0.0) as usize..=((x + 2.0 * reach) / column) as usize;
+    let failed = near
+        .filter(|&t| pointed(t).is_some_and(|(_, r)| r.state == TaskState::Fail))
+        .filter(|&t| off(t) <= reach.max(column / 2.0))
+        .min_by(|&a, &b| off(a).total_cmp(&off(b)));
+    let t = failed.unwrap_or((x / column) as usize);
+    let style = link.style();
+    let _ = style.set_property("--at", &t.to_string());
+    let _ = style.set_property(
+        "--half",
+        &format!("{}px", if failed.is_some() { half } else { 0.0 }),
+    );
+    match pointed(t).and_then(|(task, task_run)| view::cell_link(task, task_run)) {
+        Some((href, title)) => {
+            let _ = link.set_attribute("href", &href);
+            link.set_title(&title);
+        }
+        None => {
+            let _ = link.remove_attribute("href");
+            let _ = link.remove_attribute("title");
+        }
     }
 }

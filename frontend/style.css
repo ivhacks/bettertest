@@ -28,6 +28,7 @@
     --pass: #2ea44f;
     --fail: #e5484d;
     --running: #ff6e00;
+    --skipped: color-mix(in srgb, var(--surface) 40%, transparent);
     --fade: 420ms;
     --font: "Archivo", system-ui, sans-serif;
     --mono: "Martian Mono", ui-monospace, monospace;
@@ -244,8 +245,8 @@ button.small {
 
 button:hover,
 button:focus-visible,
-a.cell:hover,
-a.cell:focus-visible {
+.whole a:hover,
+.whole a:focus-visible {
     outline: none;
     background-color: color-mix(in srgb, var(--fill), #ffffff 22%);
 }
@@ -261,7 +262,7 @@ button:active,
 button:active::before,
 .icon:active,
 .icon:active::before,
-a.cell:active {
+.whole a:active {
     background-color: #ffffff;
     color: #000000;
 }
@@ -432,25 +433,66 @@ span[role="cell"] {
     --fill: var(--fail);
 }
 
-/* A failure is at least 10px wide past its gap, over its neighbours, so a stage of 1,500 tasks,
-   each under a pixel, still shows it, and a pointer can find it. */
-.grid .cell.fail {
-    position: relative;
-    z-index: 1;
-    margin-inline: min(0px, 50% - 6px);
-}
-
 .cell.running {
     --fill: var(--running);
+}
+
+.whole .running,
+.grid span > [style*="--live"]::after {
     animation: pulse 1.2s ease-in-out infinite;
 }
 
-.cell.running.released {
+.whole .running.released {
     animation: released var(--fade) ease-out, pulse 1.2s ease-in-out infinite;
 }
 
 .cell.skipped {
-    opacity: 0.4;
+    --fill: var(--skipped);
+}
+
+/* A run's stage is one link, its tasks' cells drawn across it (`run_row`): over the cells, failures
+   (10px wide at least, over their neighbours, the row's full height on a touch screen), the gaps
+   between tasks and the gap before the stage, a tenth of a column at most. */
+.grid span > .cell {
+    --gap: 2px;
+    grid-column: span var(--tasks);
+    position: relative;
+    padding-left: 0;
+    background:
+        linear-gradient(var(--background) 0 0) 0 0 / min(10px, 10% / var(--tasks)) 100% no-repeat border-box,
+        repeating-linear-gradient(90deg, var(--background) 0 var(--gap), transparent 0 calc(100% / var(--tasks))) border-box,
+        var(--fails, none) border-box,
+        var(--cells) content-box;
+}
+
+/* Running tasks, pulsing, in a stage that has any. */
+.grid span > .cell::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    padding: inherit;
+    background: var(--live, none) content-box;
+}
+
+/* The cell of the task the link is pointed at, which lights up and presses like a button. */
+.grid span > .cell::before {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset-block: 0;
+    left: max(var(--at) * 100% / var(--tasks), min(10px, 10% / var(--tasks)) - var(--gap));
+    right: calc(100% - (var(--at) + 1) * 100% / var(--tasks));
+    margin-inline: min(0px, 50% / var(--tasks) - var(--half, 0px));
+    border-left: var(--gap) solid transparent;
+    background-clip: padding-box;
+}
+
+.grid span > a.cell[href]:hover::before {
+    background-color: color-mix(in srgb, #ffffff 22%, transparent);
+}
+
+.grid span > a.cell[href]:active::before {
+    background-color: #ffffff;
 }
 
 /* What failed in a run, under its row, where no hover shows a cell's name (see below). */
@@ -459,11 +501,6 @@ span[role="cell"] {
     grid-column: 2 / -1;
     color: var(--fail);
     overflow-wrap: anywhere;
-}
-
-/* A restart's carried-over result: the same color, faded, so what ran again stands out. */
-.cell.carried {
-    opacity: 0.55;
 }
 
 @keyframes pulse {
@@ -893,10 +930,10 @@ select {
         order: 1;
     }
 
-    /* One cell stands for a stage's tasks (`most` in view.rs). Stages share the width, 2px apart,
-       a finger each at least (a pixel spare, so all fit one line where they can, five at 320px);
-       the rest wrap onto more lines under the run's id, their names alike, or a run is one cell
-       (see `grid`). */
+    /* One cell stands for a stage's tasks, the one most in need of a look (`run_row`). Stages share
+       the width, 2px apart, a finger each at least (a pixel spare, so all fit one line where they
+       can, five at 320px); the rest wrap onto more lines under the run's id, their names alike, or
+       a run is one cell (see `grid`). */
     .grid {
         grid-template-columns: 56px repeat(auto-fill, minmax(max(46px, (100% - 57px) / var(--stages)), 1fr)) !important;
         font-size: 17px;
@@ -907,13 +944,38 @@ select {
         grid-area: auto / 1 / span var(--stages);
     }
 
-    .grid .head + .head,
-    .grid > div > span:not(.most) {
+    .grid .head + .head {
         display: none;
     }
 
-    .grid .most > .cell {
-        padding-left: 2px !important;
+    .grid span > .cell {
+        --tasks: 1 !important;
+        padding-left: 2px;
+        background: var(--fill) content-box;
+    }
+
+    .grid span > .cell::before {
+        left: 0;
+        right: 0;
+    }
+
+    .grid span > .cell::after {
+        content: none;
+    }
+
+    .grid span > .running {
+        animation: pulse 1.2s ease-in-out infinite;
+    }
+
+    /* A restart's carried-over result: the same color, faded, so what ran again stands out. */
+    .grid .carried {
+        opacity: 0.55;
+    }
+
+    /* A failure stands full height. */
+    .grid .cell.fail {
+        height: 44px;
+        padding-block: 0;
     }
 
     .grid .stage {
@@ -971,17 +1033,5 @@ select {
     .grid .cell {
         height: 32px;
         padding-block: 6px;
-    }
-
-    /* A failure stands full height and takes taps 44px across, over its neighbours. */
-    .grid .cell.fail {
-        height: 44px;
-        padding-block: 0;
-    }
-
-    .cell.fail::after {
-        content: "";
-        position: absolute;
-        inset: 0 min(0px, 50% - 22px);
     }
 }
