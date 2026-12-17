@@ -197,7 +197,8 @@ pub(super) async fn get_artifact_file(
     headers: HeaderMap,
     AxumPath((task, path)): AxumPath<(String, String)>,
 ) -> Result<Response, Failure> {
-    allowed(&boss, &headers, &peer, Role::Read)?;
+    let (me, _) = who(&boss, &headers, &peer)?;
+    refusal(&me, Role::Read).map_or(Ok(()), Err)?;
     let dir = task_artifacts_dir(parse_id(&task)?).map_err(internal)?;
     let mut file = dir.clone();
     let (inner, directory) = match path.strip_suffix('/') {
