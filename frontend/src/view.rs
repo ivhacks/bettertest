@@ -840,6 +840,7 @@ pub fn playwright_trace(files: &str, trace: &str) -> Html {
 /// One row per worker the boss knows, connected or not, with what runs on it now. `now` is the
 /// boss's clock, for how long each has been up or down.
 /// `sweep` is for an admin, the one who may sweep a worker: None shows no Sweep button.
+/// Every row keeps to one line, whatever its cells hold: what does not fit ends in an ellipsis.
 pub fn workers(
     workers: &[Worker],
     now: u64,
@@ -851,14 +852,61 @@ pub fn workers(
             <p class="empty">{ "No workers yet. A pipedef that names one adds it." }</p>
         };
     }
+    // A class a column, for its width (style.css), which a phone narrows to nothing for some.
+    let columns = [
+        "worker", "address", "arch", "labels", "version", "busy", "memory", "disk", "since",
+        "tasks", "buttons",
+    ];
     html! {
         <table class="workers">
-            { head(&["Worker", "Host", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "For", "Running", ""]) }
+            <colgroup>{ for columns.iter().map(|class| html! { <col class={*class} /> }) }</colgroup>
+            <thead>
+                <tr>
+                    { column("Worker", SERVER) }
+                    { column("IP", ETHERNET) }
+                    { column("Arch", CHIP) }
+                    { column("Labels", TAG) }
+                    { column("Version", CODE) }
+                    { column("Busy", GAUGE) }
+                    { column("Memory", RAM) }
+                    { column("Disk", DRIVE) }
+                    <th aria-label="Uptime"></th>
+                    { column("Running", PLAY) }
+                    <th></th>
+                </tr>
+            </thead>
             <tbody>
                 { for workers.iter().map(|w| worker_row(w, now, forget, sweep)) }
             </tbody>
         </table>
     }
+}
+
+// The workers table's icons. OpenBridge's own (@oicl/openbridge-webcomponents 2.1.1), as it draws
+// them: a rack server, an ethernet port, code, a gauge, play and a bin.
+const SERVER: &str = "M7.5 5.4998C7.08333 5.4998 6.72917 5.64563 6.4375 5.9373C6.14583 6.22897 6 6.58314 6 6.9998C6 7.41647 6.14583 7.77064 6.4375 8.0623C6.72917 8.35397 7.08333 8.4998 7.5 8.4998C7.91667 8.4998 8.27083 8.35397 8.5625 8.0623C8.85417 7.77064 9 7.41647 9 6.9998C9 6.58314 8.85417 6.22897 8.5625 5.9373C8.27083 5.64563 7.91667 5.4998 7.5 5.4998ZM7.5 15.4998C7.08333 15.4998 6.72917 15.6456 6.4375 15.9373C6.14583 16.229 6 16.5831 6 16.9998C6 17.4165 6.14583 17.7706 6.4375 18.0623C6.72917 18.354 7.08333 18.4998 7.5 18.4998C7.91667 18.4998 8.27083 18.354 8.5625 18.0623C8.85417 17.7706 9 17.4165 9 16.9998C9 16.5831 8.85417 16.229 8.5625 15.9373C8.27083 15.6456 7.91667 15.4998 7.5 15.4998ZM4 2.4998H20C20.2833 2.4998 20.5208 2.59563 20.7125 2.7873C20.9042 2.97897 21 3.21647 21 3.4998V10.4998C21 10.7831 20.9042 11.0206 20.7125 11.2123C20.5208 11.404 20.2833 11.4998 20 11.4998H4C3.71667 11.4998 3.47917 11.404 3.2875 11.2123C3.09583 11.0206 3 10.7831 3 10.4998V3.4998C3 3.21647 3.09583 2.97897 3.2875 2.7873C3.47917 2.59563 3.71667 2.4998 4 2.4998ZM5 4.4998V9.4998H19V4.4998H5ZM4 12.4998H20C20.2833 12.4998 20.5208 12.5956 20.7125 12.7873C20.9042 12.979 21 13.2165 21 13.4998V20.4998C21 20.7831 20.9042 21.0206 20.7125 21.2123C20.5208 21.404 20.2833 21.4998 20 21.4998H4C3.71667 21.4998 3.47917 21.404 3.2875 21.2123C3.09583 21.0206 3 20.7831 3 20.4998V13.4998C3 13.2165 3.09583 12.979 3.2875 12.7873C3.47917 12.5956 3.71667 12.4998 4 12.4998ZM5 14.4998V19.4998H19V14.4998H5Z";
+const ETHERNET: &str = "M17 18L15.6 16.6L20.15 12L15.6 7.4L17 6L23 12L17 18ZM7 18L1 12L7 6L8.4 7.4L3.85 12L8.4 16.6L7 18ZM8 13C7.71667 13 7.47917 12.9042 7.2875 12.7125C7.09583 12.5208 7 12.2833 7 12C7 11.7167 7.09583 11.4792 7.2875 11.2875C7.47917 11.0958 7.71667 11 8 11C8.28333 11 8.52083 11.0958 8.7125 11.2875C8.90417 11.4792 9 11.7167 9 12C9 12.2833 8.90417 12.5208 8.7125 12.7125C8.52083 12.9042 8.28333 13 8 13ZM12 13C11.7167 13 11.4792 12.9042 11.2875 12.7125C11.0958 12.5208 11 12.2833 11 12C11 11.7167 11.0958 11.4792 11.2875 11.2875C11.4792 11.0958 11.7167 11 12 11C12.2833 11 12.5208 11.0958 12.7125 11.2875C12.9042 11.4792 13 11.7167 13 12C13 12.2833 12.9042 12.5208 12.7125 12.7125C12.5208 12.9042 12.2833 13 12 13ZM16 13C15.7167 13 15.4792 12.9042 15.2875 12.7125C15.0958 12.5208 15 12.2833 15 12C15 11.7167 15.0958 11.4792 15.2875 11.2875C15.4792 11.0958 15.7167 11 16 11C16.2833 11 16.5208 11.0958 16.7125 11.2875C16.9042 11.4792 17 11.7167 17 12C17 12.2833 16.9042 12.5208 16.7125 12.7125C16.5208 12.9042 16.2833 13 16 13Z";
+const CODE: &str = "M8 18L2 12L8 6L9.425 7.425L4.825 12.025L9.4 16.6L8 18ZM16 18L14.575 16.575L19.175 11.975L14.6 7.4L16 6L22 12L16 18Z";
+const GAUGE: &str = "M12 6C7.58172 6 4 9.58172 4 14C4 15.4597 4.38939 16.8247 5.0704 18.001H18.9296C19.6106 16.8247 20 15.4597 20 14C20 12.5344 19.6059 11.1608 18.9179 9.97954C19.3078 9.36537 19.7118 8.72919 20.0944 8.1267C21.293 9.77579 22 11.8053 22 14C22 14.0041 22 14.0081 22 14.0122C22 14.0163 22 14.0203 22 14.0244C22 16.2647 21.2633 18.3329 20.019 20H20.0007L20 20.001H4L3.99927 20H3.98099C2.73667 18.3329 2 16.2647 2 14.0244C2 14.0198 2 14.0153 2.00001 14.0107C2 14.0071 2 14.0036 2 14C2 8.47715 6.47715 4 12 4C14.196 4 16.2266 4.70783 17.8762 5.90778C17.2669 6.29419 16.6384 6.69276 16.0225 7.08332C14.8407 6.39456 13.4664 6 12 6ZM13.4136 15.4141C12.6326 16.1952 11.3662 16.1952 10.5852 15.4141C9.80413 14.6331 9.80413 13.3668 10.5852 12.5857C11.1969 11.974 16.0551 8.85071 18.133 7.52507C18.3579 7.38163 18.6177 7.64147 18.4743 7.86632C17.1486 9.94426 14.0253 14.8024 13.4136 15.4141Z";
+const PLAY: &str = "M8 19.5V4.5L20 12L8 19.5Z";
+const BIN: &str = "M7 21C6.45 21 5.97917 20.8042 5.5875 20.4125C5.19583 20.0208 5 19.55 5 19V6H4C3.44772 6 3 5.55228 3 5C3 4.44772 3.44772 4 4 4H9V3.5C9 2.94772 9.44772 2.5 10 2.5H14C14.5523 2.5 15 2.94772 15 3.5V4H20C20.5523 4 21 4.44772 21 5C21 5.55228 20.5523 6 20 6H19V19C19 19.55 18.8042 20.0208 18.4125 20.4125C18.0208 20.8042 17.55 21 17 21H7ZM17 6H7V19H17V6ZM9 10C9 9.44772 9.44772 9 10 9C10.5523 9 11 9.44772 11 10V16C11 16.5523 10.5523 17 10 17C9.44772 17 9 16.5523 9 16V10ZM13 10C13 9.44772 13.4477 9 14 9C14.5523 9 15 9.44772 15 10V16C15 16.5523 14.5523 17 14 17C13.4477 17 13 16.5523 13 16V10Z";
+// OpenBridge has no chip, tag, memory stick, hard drive or broom: these are drawn in its manner,
+// filled shapes with 2px edges, so they sit beside its own.
+const CHIP: &str = "M6 5h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm1 2v10h10V7H7Zm2 2h6v6H9V9ZM8 2h2v3H8V2Zm3 0h2v3h-2V2Zm3 0h2v3h-2V2ZM8 19h2v3H8v-3Zm3 0h2v3h-2v-3Zm3 0h2v3h-2v-3ZM2 8h3v2H2V8Zm0 3h3v2H2v-2Zm0 3h3v2H2v-2Zm17-6h3v2h-3V8Zm0 3h3v2h-3v-2Zm0 3h3v2h-3v-2Z";
+const TAG: &str = "M8 5h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H8l-6-7 6-7Zm.92 2-4.29 5 4.29 5H19V7H8.92ZM9 10.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z";
+const RAM: &str = "M3 6h18a1 1 0 0 1 1 1v9H2V7a1 1 0 0 1 1-1Zm1 2v6h16V8H4Zm2 1.5h3v3H6v-3Zm4.5 0h3v3h-3v-3Zm4.5 0h3v3h-3v-3ZM4 16h2v3H4v-3Zm4 0h2v3H8v-3Zm6 0h2v3h-2v-3Zm4 0h2v3h-2v-3Z";
+const DRIVE: &str = "M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm1 2v7h14V6H5Zm0 9v3h14v-3H5Zm11 .5a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z";
+const BROOM: &str = "M20 2.6 21.4 4 15.4 10 14 8.6ZM11.8 7.2 16.8 12.2 15.4 13.6 10.4 8.6ZM9.7 9.3 11.1 10.8 5.1 15.3 2.6 12.9ZM11.7 11.3 12.7 12.3 7.9 18.2 5.8 16.1ZM13.2 12.9 14.7 14.3 11.1 21.4 8.7 18.9Z";
+
+/// A 24px icon, `path` filled in the color of the text around it. What it stands for is named by
+/// whatever holds it.
+fn glyph(path: &'static str) -> Html {
+    html! { <svg viewBox="0 0 24 24" aria-hidden="true"><path d={path} /></svg> }
+}
+
+/// A column's heading: its icon, named for those who hover over it and for screen readers.
+fn column(name: &'static str, path: &'static str) -> Html {
+    html! { <th title={name} aria-label={name}>{ glyph(path) }</th> }
 }
 
 fn worker_row(
@@ -874,62 +922,104 @@ fn worker_row(
         .filter(|_| stats.is_some_and(|s| s.sweep == SweepState::Idle))
         .map(|sweep| {
             let url = worker.url.clone();
-            html! { <button onclick={sweep.reform(move |_| url.clone())}>{ "Sweep" }</button> }
+            html! {
+                <button class="glyph" title="Sweep" aria-label="Sweep" onclick={sweep.reform(move |_| url.clone())}>
+                    { glyph(BROOM) }
+                </button>
+            }
         });
+    // Its own name for itself, once it has said it; until then, where the boss reaches it.
+    let name = match &worker.info {
+        Some(info) if !info.hostname.is_empty() => &info.hostname,
+        _ => &worker.url,
+    };
     let about = match &worker.info {
-        Some(info) => html! {
-            <>
-                <td data-label="host">{ &info.hostname }</td>
-                <td data-label="arch">{ info.arch.as_str() }</td>
-                <td data-label="labels">{ info.labels.join(", ") }</td>
-                <td data-label="version">{ &info.version }</td>
-                <td data-label="busy">{ format!("{}/{}", worker.tasks.len(), info.capacity) }</td>
-                { stats.map_or_else(|| html! { <><td></td><td></td></> }, |s| machine(s, now)) }
-            </>
-        },
+        Some(info) => {
+            let labels = info.labels.join(", ");
+            html! {
+                <>
+                    <td>{ info.arch.as_str() }</td>
+                    <td title={labels.clone()}>{ labels }</td>
+                    <td>{ &info.version }</td>
+                    <td>{ format!("{}/{}", worker.tasks.len(), info.capacity) }</td>
+                    { stats.map_or_else(|| html! { <><td></td><td></td></> }, |s| machine(s, now)) }
+                </>
+            }
+        }
         None => {
             let problem = worker.problem.as_deref().unwrap_or("connecting");
-            html! { <td colspan="7" class="problem">{ problem }</td> }
+            html! { <td colspan="6" class="problem" title={problem.to_string()}>{ problem }</td> }
         }
     };
     let state = if worker.info.is_some() { "up" } else { "down" };
+    let running = (worker.tasks.iter())
+        .map(|t| format!("{} {} {}.{}", t.pipeline, short_id(t.run), t.stage, t.task))
+        .collect::<Vec<_>>();
     html! {
         <tr class={state}>
-            <td class="url">{ &worker.url }</td>
+            <td class="worker" title={worker.url.clone()}>{ name }</td>
+            <td class="address">{ address(&worker.url) }</td>
             { about }
             <td class="since">{ format!("{state} {}", duration(now.saturating_sub(worker.since))) }</td>
-            <td class="tasks">
-                { for worker.tasks.iter().map(|t| html! {
-                    <a href={format!("/task/{}", t.id)}>
-                        { format!("{} {} {}.{}", t.pipeline, short_id(t.run), t.stage, t.task) }
-                    </a>
+            <td class="tasks" title={(!running.is_empty()).then(|| running.join(", "))}>
+                { for worker.tasks.iter().zip(&running).map(|(t, text)| html! {
+                    <a href={format!("/task/{}", t.id)}>{ text }</a>
                 }) }
             </td>
-            <td class="buttons">{ for sweep }<button {onclick}>{ "Forget" }</button></td>
+            <td class="buttons">
+                { for sweep }
+                <button class="glyph" title="Forget" aria-label="Forget" {onclick}>{ glyph(BIN) }</button>
+            </td>
         </tr>
     }
 }
 
-/// A worker's memory and disk cells: what is free of each, and how its sweeping goes.
+/// The host of a worker's url, the address the boss reaches it at: `::1` of `http://[::1]:7358`,
+/// `ci-1` of `http://ci-1:7358`.
+fn address(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => host.split(':').next().unwrap_or(host),
+    }
+}
+
+/// A worker's memory and disk cells: what is free of each, and how its sweeping goes, said short
+/// on the row and whole in the disk cell's title.
 fn machine(stats: &WorkerStats, now: u64) -> Html {
     let free = |available, total| format!("{} of {} free", size(available), size(total));
+    let disk = free(stats.disk_available, stats.disk_total);
     let sweep = match (stats.sweep, &stats.swept) {
-        (SweepState::Waiting, _) => Some("sweeping once its runs end".to_string()),
-        (SweepState::Sweeping, _) => Some("sweeping".to_string()),
-        (SweepState::Idle, Some(Sweep { at, freed })) => Some(format!(
-            "swept {} ago, {} freed",
-            duration(now.saturating_sub(*at)),
-            size(*freed)
+        (SweepState::Waiting, _) => Some((
+            "waiting to sweep".to_string(),
+            "sweeping once its runs end".to_string(),
         )),
+        (SweepState::Sweeping, _) => Some(("sweeping".to_string(), "sweeping".to_string())),
+        (SweepState::Idle, Some(Sweep { at, freed })) => {
+            let ago = duration(now.saturating_sub(*at));
+            Some((
+                format!("swept {ago} ago"),
+                format!("swept {ago} ago, {} freed", size(*freed)),
+            ))
+        }
         (SweepState::Idle, None) => None,
+    };
+    let title = match &sweep {
+        Some((_, whole)) => format!("{disk}, {whole}"),
+        None => disk.clone(),
     };
     html! {
         <>
-            <td data-label="memory">{ free(stats.memory_available, stats.memory_total) }</td>
-            <td data-label="disk">
-                { free(stats.disk_available, stats.disk_total) }
-                if stats.disk_low() { <>{ " " }<span class="state low">{ "low" }</span></> }
-                { for sweep.map(|text| html! { <span class="swept">{ text }</span> }) }
+            <td>{ free(stats.memory_available, stats.memory_total) }</td>
+            // A low disk's badge first, where cutting the line short never reaches it.
+            <td {title}>
+                if stats.disk_low() { <><span class="state low">{ "low" }</span>{ " " }</> }
+                { disk }
+                { for sweep.map(|(short, _)| html! { <>{ " " }<span class="swept">{ short }</span></> }) }
             </td>
         </>
     }

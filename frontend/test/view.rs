@@ -1065,40 +1065,83 @@ fn workers_show_what_runs_where() {
             }),
         },
     ];
-    let head = concat!(
-        r#"<table class="workers"><thead><tr><th>Worker</th><th>Host</th><th>Arch</th><th>Labels</th>"#,
-        r#"<th>Version</th><th>Busy</th><th>Memory</th><th>Disk</th><th>For</th><th>Running</th><th></th></tr></thead><tbody>"#,
-        r#"<tr class="down"><td class="url">http://worker-b:7358</td>"#,
-        r#"<td colspan="7" class="problem">could not reach http://worker-b:7358/events</td>"#,
-        r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td class="buttons"><button>Forget</button></td></tr>"#,
-        r#"<tr class="up"><td class="url">http://worker-a:7358</td>"#,
-        r#"<td data-label="host">rack-1</td><td data-label="arch">x86_64</td><td data-label="labels">x86</td><td data-label="version">0.1.0</td><td data-label="busy">1/2</td>"#,
-        r#"<td data-label="memory">3.8 GB of 8.0 GB free</td>"#,
+    // Each heading an icon, named; uptime and the buttons have none.
+    let column = |name: &str, path: &str| {
+        format!(
+            r#"<th title="{name}" aria-label="{name}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{path}"></path></svg></th>"#
+        )
+    };
+    let head = [
+        r#"<table class="workers"><colgroup><col class="worker"></col><col class="address"></col><col class="arch"></col>"#.to_string(),
+        r#"<col class="labels"></col><col class="version"></col><col class="busy"></col><col class="memory"></col><col class="disk"></col>"#.to_string(),
+        r#"<col class="since"></col><col class="tasks"></col><col class="buttons"></col></colgroup><thead><tr>"#.to_string(),
+        column("Worker", super::SERVER),
+        column("IP", super::ETHERNET),
+        column("Arch", super::CHIP),
+        column("Labels", super::TAG),
+        column("Version", super::CODE),
+        column("Busy", super::GAUGE),
+        column("Memory", super::RAM),
+        column("Disk", super::DRIVE),
+        r#"<th aria-label="Uptime"></th>"#.to_string(),
+        column("Running", super::PLAY),
+        r#"<th></th></tr></thead><tbody>"#.to_string(),
+    ]
+    .concat();
+    let button = |name: &str, path: &str| {
+        format!(
+            r#"<button title="{name}" aria-label="{name}" class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{path}"></path></svg></button>"#
+        )
+    };
+    let forget = button("Forget", super::BIN);
+    let sweep_button = button("Sweep", super::BROOM);
+    // Down, a worker is its url; up, the name it gives itself. Its IP is where the boss reaches it.
+    let rows = concat!(
+        r#"<tr class="down"><td title="http://worker-b:7358" class="worker">http://worker-b:7358</td><td class="address">worker-b</td>"#,
+        r#"<td colspan="6" title="could not reach http://worker-b:7358/events" class="problem">could not reach http://worker-b:7358/events</td>"#,
+        r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td class="buttons">"#,
+    );
+    let up = concat!(
+        r#"</td></tr><tr class="up"><td title="http://worker-a:7358" class="worker">rack-1</td><td class="address">worker-a</td>"#,
+        r#"<td>x86_64</td><td title="x86">x86</td><td>0.1.0</td><td>1/2</td>"#,
+        r#"<td>3.8 GB of 8.0 GB free</td>"#,
     );
     let tail = concat!(
         r#"<td class="since">up 1m 23s</td>"#,
-        r#"<td class="tasks"><a href="/task/00000000-0000-0000-0000-000000000003">app 000000 Test.unit</a></td>"#,
+        r#"<td title="app 000000 Test.unit" class="tasks"><a href="/task/00000000-0000-0000-0000-000000000003">app 000000 Test.unit</a></td>"#,
+        r#"<td class="buttons">"#,
     );
-    // Not an admin: no Sweep.
+    let end = "</td></tr></tbody></table>";
+    // Not an admin: no Sweep. The disk cell says how the last sweep went short; its title, whole.
+    let swept = r#"<td title="41.2 GB of 250.0 GB free, swept 1m 23s ago, 3.2 GB freed">41.2 GB of 250.0 GB free <span class="swept">swept 1m 23s ago</span></td>"#;
     assert_eq!(
-        to_html(&super::workers(&workers, 1_083_000, &Callback::noop(), None)),
-        [
-            head,
-            r#"<td data-label="disk">41.2 GB of 250.0 GB free<span class="swept">swept 1m 23s ago, 3.2 GB freed</span></td>"#,
-            tail,
-            r#"<td class="buttons"><button>Forget</button></td></tr></tbody></table>"#,
-        ]
-        .concat()
+        to_html(&super::workers(
+            &workers,
+            1_083_000,
+            &Callback::noop(),
+            None
+        )),
+        [&head, rows, &forget, up, swept, tail, &forget, end].concat()
     );
     // An admin sweeps a worker that is up and not sweeping already.
     let sweep = Callback::noop();
     assert_eq!(
-        to_html(&super::workers(&workers, 1_083_000, &Callback::noop(), Some(&sweep))),
+        to_html(&super::workers(
+            &workers,
+            1_083_000,
+            &Callback::noop(),
+            Some(&sweep)
+        )),
         [
-            head,
-            r#"<td data-label="disk">41.2 GB of 250.0 GB free<span class="swept">swept 1m 23s ago, 3.2 GB freed</span></td>"#,
+            &head,
+            rows,
+            &forget,
+            up,
+            swept,
             tail,
-            r#"<td class="buttons"><button>Sweep</button><button>Forget</button></td></tr></tbody></table>"#,
+            &sweep_button,
+            &forget,
+            end
         ]
         .concat()
     );
@@ -1109,10 +1152,14 @@ fn workers_show_what_runs_where() {
     assert_eq!(
         to_html(&super::workers(&low, 1_083_000, &Callback::noop(), Some(&sweep))),
         [
-            head,
-            r#"<td data-label="disk">9.0 GB of 250.0 GB free <span class="state low">low</span><span class="swept">sweeping</span></td>"#,
+            &head,
+            rows,
+            &forget,
+            up,
+            r#"<td title="9.0 GB of 250.0 GB free, sweeping"><span class="state low">low</span> 9.0 GB of 250.0 GB free <span class="swept">sweeping</span></td>"#,
             tail,
-            r#"<td class="buttons"><button>Forget</button></td></tr></tbody></table>"#,
+            &forget,
+            end,
         ]
         .concat()
     );
@@ -1121,17 +1168,48 @@ fn workers_show_what_runs_where() {
     assert_eq!(
         to_html(&super::workers(&low, 1_083_000, &Callback::noop(), Some(&sweep))),
         [
-            head,
-            r#"<td data-label="disk">9.0 GB of 250.0 GB free <span class="state low">low</span><span class="swept">sweeping once its runs end</span></td>"#,
+            &head,
+            rows,
+            &forget,
+            up,
+            r#"<td title="9.0 GB of 250.0 GB free, sweeping once its runs end"><span class="state low">low</span> 9.0 GB of 250.0 GB free <span class="swept">waiting to sweep</span></td>"#,
             tail,
-            r#"<td class="buttons"><button>Forget</button></td></tr></tbody></table>"#,
+            &forget,
+            end,
         ]
         .concat()
+    );
+    // A worker up that gave no hostname is still its url.
+    let mut nameless = workers.clone();
+    nameless[1].info.as_mut().unwrap().hostname = String::new();
+    let up = up.replace(">rack-1<", ">http://worker-a:7358<");
+    assert_eq!(
+        to_html(&super::workers(
+            &nameless,
+            1_083_000,
+            &Callback::noop(),
+            None
+        )),
+        [&head, rows, &forget, &up, swept, tail, &forget, end].concat()
     );
     assert_eq!(
         to_html(&super::workers(&[], 0, &Callback::noop(), None)),
         r#"<p class="empty">No workers yet. A pipedef that names one adds it.</p>"#
     );
+}
+
+#[test]
+fn a_workers_ip_is_the_host_of_its_url() {
+    for (url, ip) in [
+        ("http://[::1]:7358", "::1"),
+        ("http://100.64.1.7:7358", "100.64.1.7"),
+        ("http://worker-host:7358", "worker-host"),
+        ("https://[fd00::2]:7358/", "fd00::2"),
+        ("http://worker-host", "worker-host"),
+        ("http://user:pass@10.0.0.3:7358/x", "10.0.0.3"),
+    ] {
+        assert_eq!(super::address(url), ip, "{url}");
+    }
 }
 
 #[test]
