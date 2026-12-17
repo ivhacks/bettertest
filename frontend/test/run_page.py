@@ -1946,7 +1946,8 @@ def cut_short_task():
 
 CUT_SHORT = cut_short_task()["task"]["id"]
 
-# Each cell of the grid's first run: its tag, its link and its tooltip.
+# Each cell of the grid's first run, which stands for the tasks alike beside each other: its tag,
+# its link and its tooltip.
 GRID_CELLS = """() => [...document.querySelector('.grid > :not(.head) .run').parentElement
     .querySelectorAll('.cell')].map(c => [c.tagName.toLowerCase(), c.getAttribute('href'), c.title])"""
 
@@ -1967,12 +1968,14 @@ def a_cut_short_task_says_cancelled(engines, base):
             page.close()
         page = browser.new_page(viewport={"width": 1280, "height": 800})
         settle(page, f"{base}/pipeline/cancelled", ".grid a.cell")
+        # Build.packages's cell, then the one of the tasks after it.
         cells = page.evaluate(GRID_CELLS)
-        packages = cells[4]
+        at = next((n for n, cell in enumerate(cells) if cell[2].startswith("packages: ")), len(cells) - 2)
+        packages = cells[at]
         if packages != ["a", f"/task/{CUT_SHORT}", "packages: cancelled in 27s"]:
             failures.append(f"{name}: the cut-short task's cell is {packages}")
-        if cells[5] != ["span", None, ""]:
-            failures.append(f"{name}: a task that never ran has the cell {cells[5]}")
+        if cells[at + 1] != ["span", None, ""]:
+            failures.append(f"{name}: a task that never ran has the cell {cells[at + 1]}")
         link = page.locator(f'.grid a[href="/task/{CUT_SHORT}"]')
         if link.count():
             link.click()

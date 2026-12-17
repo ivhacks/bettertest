@@ -339,9 +339,9 @@ span[role="cell"] {
 }
 
 /* Tasks sit 2px apart and stages 10px, or a tenth of a column if that is less, so no number of
-   stages pushes the grid past the screen: padding the cell's color stays out of. A stage too
-   narrow for gaps runs its tasks together into one rectangle. */
-.cell,
+   stages pushes the grid past the screen: padding the cell's color stays out of, and in a row the
+   cells' own stripes (see .cell). A stage too narrow for gaps runs its tasks together into one
+   rectangle. */
 .task {
     padding-left: 2px;
 }
@@ -359,7 +359,7 @@ span[role="cell"] {
 }
 
 .first {
-    padding-left: min(10px, 10%);
+    padding-left: min(10px, 10% / var(--span, 1));
 }
 
 /* A line under each stage, its tasks' width, past the gap before it: a margin, not padding. */
@@ -418,10 +418,16 @@ span[role="cell"] {
 }
 
 /* A cell is a link that lights up and presses like a button. A skipped task has no link, so its
-   cell stays still. */
+   cell stays still. It stands for tasks alike side by side (`run_row`), across their columns, with
+   a stripe of ground before each. */
 .cell {
     --fill: var(--surface);
-    background: var(--fill) content-box;
+    --span: 1;
+    --gap: 2px;
+    grid-column: span var(--span);
+    background:
+        repeating-linear-gradient(90deg, var(--background) 0 var(--gap), transparent 0 calc(100% / var(--span))) border-box,
+        var(--fill) content-box;
 }
 
 .cell.pass {
@@ -893,10 +899,10 @@ select {
         order: 1;
     }
 
-    /* One cell stands for a stage's tasks (`most` in view.rs). Stages share the width, 2px apart,
-       a finger each at least (a pixel spare, so all fit one line where they can, five at 320px);
-       the rest wrap onto more lines under the run's id, their names alike, or a run is one cell
-       (see `grid`). */
+    /* One cell stands for a stage's tasks (`most` in view.rs), one column wide. Stages share the
+       width, 2px apart, a finger each at least (a pixel spare, so all fit one line where they can,
+       five at 320px); the rest wrap onto more lines under the run's id, their names alike, or a run
+       is one cell (see `grid`). */
     .grid {
         grid-template-columns: 56px repeat(auto-fill, minmax(max(46px, (100% - 57px) / var(--stages)), 1fr)) !important;
         font-size: 17px;
@@ -908,12 +914,14 @@ select {
     }
 
     .grid .head + .head,
-    .grid > div > span:not(.most) {
+    .grid > div > span > :not(.most) {
         display: none;
     }
 
-    .grid .most > .cell {
-        padding-left: 2px !important;
+    .grid .most {
+        --span: 1 !important;
+        --gap: 2px !important;
+        padding-left: 0 !important;
     }
 
     .grid .stage {

@@ -444,8 +444,8 @@ impl Component for Figure {
 }
 
 /// One run's row of the grid. A live event changes one run, so only its row renders again: with
-/// thousands of tasks, rendering every row for every event kept the browser busy. It is HTML
-/// that run_row builds, set in one go as the row is made.
+/// thousands of tasks, rendering every row for every event kept the browser busy. Its cells are
+/// HTML that run_row builds, set in one go as the row is made.
 struct RunRow;
 
 #[derive(Properties)]
@@ -472,6 +472,43 @@ impl Component for RunRow {
     /// Only a changed run renders: the row's cells are this run's now.
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
-        Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run).into())
+        let (pipeline, run) = (props.pipeline.clone(), props.run.clone());
+        let point = Callback::from(move |event: PointerEvent| point(&event, &pipeline, &run));
+        html! {
+            <div role="row" onpointermove={point.clone()} onpointerdown={point}>
+                { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run).into()) }
+            </div>
+        }
+    }
+}
+
+/// Points a cell that stands for several tasks alike at the one under the pointer: the cell opens
+/// that task and names it in its tooltip.
+fn point(event: &PointerEvent, pipeline: &Pipeline, run: &Run) {
+    let Some(cell) = event
+        .target()
+        .and_then(|t| t.dyn_into::<HtmlElement>().ok())
+    else {
+        return;
+    };
+    let number = |name: &str| cell.get_attribute(name)?.parse::<usize>().ok();
+    let (Some(s), Some(first), Some(span)) = (
+        number("data-stage"),
+        number("data-task"),
+        number("data-span"),
+    ) else {
+        return;
+    };
+    let across = f64::from(event.offset_x()) / f64::from(cell.client_width().max(1));
+    let t = first + ((across * span as f64) as usize).min(span.saturating_sub(1));
+    let Some(stage) = pipeline.stages.get(s) else {
+        return;
+    };
+    let task_run = (stage.tasks.get(t))
+        .zip(run.stages.iter().find(|r| r.name == stage.name))
+        .and_then(|(task, stage_run)| stage_run.tasks.iter().find(|r| r.name == task.name));
+    if let Some((href, title)) = task_run.and_then(view::cell_link) {
+        let _ = cell.set_attribute("href", &href);
+        cell.set_title(&title);
     }
 }

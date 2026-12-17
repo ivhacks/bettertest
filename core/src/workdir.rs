@@ -7,7 +7,7 @@
 use std::{
     fs::{self, File, Permissions},
     io::{self, ErrorKind},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -60,6 +60,19 @@ pub fn new_shared_file(path: &Path) -> io::Result<File> {
     let file = File::create_new(path)?;
     file.set_permissions(Permissions::from_mode(0o666))?;
     Ok(file)
+}
+
+/// Writes `text` into a new file at `path` that has `mode`, replacing any there.
+pub fn write_readonly(path: &Path, text: &str, mode: u32) -> io::Result<()> {
+    let _ = fs::remove_file(path);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    // umask may have taken some of that away.
+    file.set_permissions(Permissions::from_mode(mode))
 }
 
 /// A file removed when this is dropped: a temporary one goes, whatever happens before then.

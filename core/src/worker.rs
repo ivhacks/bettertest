@@ -27,7 +27,7 @@ use std::{
     error::Error,
     fs, io,
     net::SocketAddr,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::PathBuf,
     pin::Pin,
     process::Stdio,
@@ -460,12 +460,12 @@ impl SecretsFile {
                     .map_err(text)?
                     .join(id)
                     .join("bettertest.yaml");
-                write_readonly(&file, &yaml, 0o444).map_err(text)?;
+                workdir::write_readonly(&file, &yaml, 0o444).map_err(text)?;
                 (SECRETS_FILE.to_string(), SecretsPlace::Worker(file))
             }
             _ => {
                 let file = secrets_dir().map_err(text)?.join(format!("{task}.yaml"));
-                write_readonly(&file, &yaml, 0o400).map_err(text)?;
+                workdir::write_readonly(&file, &yaml, 0o400).map_err(text)?;
                 (file.display().to_string(), SecretsPlace::Worker(file))
             }
         };
@@ -488,19 +488,6 @@ impl Drop for SecretsFile {
             runtime.spawn(place.remove());
         }
     }
-}
-
-/// Writes `text` into a new file at `path` that has `mode`, replacing any there.
-fn write_readonly(path: &std::path::Path, text: &str, mode: u32) -> io::Result<()> {
-    let _ = fs::remove_file(path);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(path)?;
-    io::Write::write_all(&mut file, text.as_bytes())?;
-    // umask may have taken some of that away.
-    file.set_permissions(fs::Permissions::from_mode(mode))
 }
 
 async fn remove_leftover_containers() -> Result<(), String> {

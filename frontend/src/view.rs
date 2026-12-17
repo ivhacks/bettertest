@@ -130,7 +130,7 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html, node: &NodeRef
     html! {
         <div class="grid" ref={node} role="table" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
             <style>
-                { dense_rule(pipeline, layout) }
+                { dense_rule(layout) }
                 // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px
                 // and a pixel spare), a run is one cell. A pipeline yet to run keeps its stage names.
                 { format!("@container (width<{}px){{.grid:has(.whole) .head,.grid>div>span{{display:none}}.grid .whole{{display:contents}}.whole a{{grid-column:2/-1}}}}", 57 + 46 * pipeline.stages.len()) }
@@ -173,10 +173,12 @@ impl Tilt {
     }
 }
 
-/// One run's row of the grid, as HTML. A row is the run's id, then a cell per task of the pipedef
-/// as it is now. Built as text and handed over in one piece, which a browser takes in far quicker
-/// than a node at a time: a page of 50 runs of 200 tasks is 10 000 cells. Nothing here depends on
-/// how the names are laid out, so measuring them never draws the rows again.
+/// One run's row of the grid, as HTML, for `RunRow`: the run's id, then a cell for each task of
+/// the pipedef as it is now. A task the run predates shows an empty cell. Tasks alike side by side
+/// are one cell across their columns, which a pointer points at the one under it (`RunRow`): as an
+/// element each, SQLite's 76,000 cells took 100 ms to paint. Built as text and handed over in one
+/// piece, which a browser takes in far quicker than a node at a time. Nothing here depends on how
+/// the names are laid out, so measuring them never draws the rows again.
 pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     use std::fmt::Write;
     // By (stage, task): a stage can have thousands of tasks, too many to search for each cell.
@@ -184,9 +186,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         .flat_map(|s| (s.tasks.iter()).map(move |t| ((s.name.as_str(), t.name.as_str()), t)))
         .collect();
     // Writing to a String cannot fail, so the results of write! are ignored.
-    let mut row = String::from(r#"<div role="row">"#);
-    let _ = write!(
-        row,
+    let mut row = format!(
         r#"<div class="run {}" role="rowheader""#,
         run.state.as_str()
     );
@@ -200,59 +200,70 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     let id = short_id(run.id);
     let _ = write!(row, r#"><a href="{href}">{id}</a></div>"#);
     let mut failed = vec![];
-    use TaskState::*;
-    for stage in &pipeline.stages {
-        let get = |task: &Task| {
-            task_runs
-                .get(&(stage.name.as_str(), task.name.as_str()))
-                .copied()
-        };
+    for (s, stage) in pipeline.stages.iter().enumerate() {
+        let stage_runs: Vec<Option<&TaskRun>> = (stage.tasks.iter())
+            .map(|task| {
+                task_runs
+                    .get(&(stage.name.as_str(), task.name.as_str()))
+                    .copied()
+            })
+            .collect();
+        for task_run in stage_runs.iter().flatten() {
+            if task_run.state == TaskState::Fail {
+                failed.push(format!("{}.{}", stage.name, task_run.name));
+            }
+        }
         // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all,
         // the task most in need of a look (see style.css), then one that has not run.
-        let pick = stage.tasks.iter().enumerate().min_by_key(|(_, task)| {
-            let state = get(task).map(|t| t.state);
-            (state.is_none(), state)
-        });
-        for (t, task) in stage.tasks.iter().enumerate() {
+        let most = (stage_runs.iter().enumerate())
+            .min_by_key(|(_, task_run)| (task_run.is_none(), task_run.map(|t| t.state)))
+            .map(|(t, _)| t);
+        // A link cannot be a table's cell (ARIA), so the stage's sit in one that makes no box.
+        let n = stage.tasks.len();
+        let _ = write!(row, r#"<span role="cell" aria-colspan="{n}">"#);
+        // The task a phone shows is a cell of its own, so that it opens that one.
+        let looks = |(t, task_run): (usize, Option<&TaskRun>)| {
+            (
+                most == Some(t),
+                task_run.map(|t| (state_name(t), t.carried_from.is_some())),
+            )
+        };
+        let stage_runs: Vec<_> = stage_runs.into_iter().enumerate().collect();
+        let mut t = 0;
+        for alike in stage_runs.chunk_by(|a, b| looks(*a) == looks(*b)) {
+            let task_run = alike.first().and_then(|(_, task_run)| *task_run);
+            let state = task_run.map_or("", |task_run| task_run.state.as_str());
+            let carried = match task_run.is_some_and(|task_run| task_run.carried_from.is_some()) {
+                true => " carried",
+                false => "",
+            };
             let first = if t == 0 { " first" } else { "" };
-            // A link cannot be a table's cell (ARIA), so each sits in one that makes no box.
-            let most = pick
-                .filter(|(p, _)| *p == t)
-                .map_or("", |_| r#" class="most""#);
-            let _ = write!(row, r#"<span role="cell"{most}>"#);
-            let Some(task_run) = get(task) else {
-                let _ = write!(row, r#"<span class="cell{first}"></span></span>"#);
-                continue;
-            };
-            let state = task_run.state.as_str();
-            if task_run.state == Fail {
-                failed.push(format!("{}.{}", stage.name, task.name));
-            }
-            let carried = task_run.carried_from.is_some();
-            let carried_class = if carried { " carried" } else { "" };
+            let most = if most == Some(t) { " most" } else { "" };
+            let span = alike.len();
+            let attributes =
+                format!(r#"class="cell {state}{carried}{first}{most}" style="--span: {span}""#);
             // A skipped task never ran: it has no page worth opening.
-            let tag = if state_name(task_run) == "skipped" {
-                "span"
-            } else {
-                "a"
-            };
-            let _ = write!(row, r#"<{tag} class="cell {state}{carried_class}{first}""#);
-            if tag == "a" {
-                // The cell says whose it is: a dense stage hides its tasks' names. A running
-                // task's time would go stale in a tooltip, so only finished ones say.
-                let _ = write!(row, r#" href="/task/{}" title=""#, task_run.id);
-                escape(&mut row, &task.name);
-                let _ = write!(row, ": {}", state_name(task_run));
-                if let (true, Some(ms)) = (task_run.state.is_over(), task_run.runtime(0)) {
-                    let _ = write!(row, " in {}", duration(ms));
+            match task_run.and_then(cell_link) {
+                None => {
+                    let _ = write!(row, "<span {attributes}></span>");
                 }
-                if carried {
-                    row.push_str(", carried over");
+                Some((href, title)) => {
+                    let _ = write!(row, "<a {attributes}");
+                    // Which of them the pointer is on, it tells the link.
+                    if span > 1 {
+                        let _ = write!(
+                            row,
+                            r#" data-stage="{s}" data-task="{t}" data-span="{span}""#
+                        );
+                    }
+                    let _ = write!(row, r#" href="{href}" title=""#);
+                    escape(&mut row, &title);
+                    row.push_str(r#"" draggable="false"></a>"#);
                 }
-                row.push_str(r#"" draggable="false""#);
             }
-            let _ = write!(row, "></{tag}></span>");
+            t += span;
         }
+        row.push_str("</span>");
     }
     let worst = task_runs
         .values()
@@ -269,8 +280,25 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
         escape(&mut row, &failed.join(", "));
         row.push_str("</div>");
     }
-    row.push_str("</div>");
     row
+}
+
+/// Where a task's cell leads and what it says when pointed at, for a task that has a page: a
+/// skipped one never ran. The cell names its task, which a dense stage's header hides. A running
+/// task's time would go stale in a tooltip, so only a finished one says it.
+pub fn cell_link(task_run: &TaskRun) -> Option<(String, String)> {
+    let state = state_name(task_run);
+    if state == "skipped" {
+        return None;
+    }
+    let mut title = format!("{}: {state}", task_run.name);
+    if let (true, Some(ms)) = (task_run.state.is_over(), task_run.runtime(0)) {
+        title += &format!(" in {}", duration(ms));
+    }
+    if task_run.carried_from.is_some() {
+        title += ", carried over";
+    }
+    Some((format!("/task/{}", task_run.id), title))
 }
 
 /// Appends `text` to `html` as it can stand there, in an attribute or between tags.
@@ -286,29 +314,20 @@ fn escape(html: &mut String, text: &str) {
     }
 }
 
-/// The rule packing the tasks of each dense stage together in the rows (the header's task names
-/// carry a `dense` class instead): every cell of the stage but its first, which keeps the gap
-/// before the stage. The rows' cells carry no classes that depend on the layout, so a new layout
-/// changes this rule, not the rows.
-fn dense_rule(pipeline: &Pipeline, layout: &GridLayout) -> String {
-    // Each row's first child is the run's id, so the first task is child 2.
-    let mut column = 2;
-    let mut selectors = vec![];
-    for (s, stage) in pipeline.stages.iter().enumerate() {
-        let tasks = stage.tasks.len();
-        if layout.dense.get(s) == Some(&true) && tasks > 1 {
-            selectors.push(format!(
-                ".grid :nth-child(n+{}):nth-child(-n+{})>.cell",
-                column + 1,
-                column + tasks - 1
-            ));
-        }
-        column += tasks;
-    }
+/// The rule packing the tasks of each dense stage together in the rows, with no gaps between
+/// them (the header's task names carry a `dense` class instead). The rows carry nothing that
+/// depends on the layout, so a new layout changes this rule, not the rows.
+fn dense_rule(layout: &GridLayout) -> String {
+    // Each row's first child is the run's id, so the first stage is child 2.
+    let selectors: Vec<String> = (2..)
+        .zip(&layout.dense)
+        .filter(|(_, dense)| **dense)
+        .map(|(child, _)| format!(".grid>div>:nth-child({child})>.cell"))
+        .collect();
     if selectors.is_empty() {
         String::new()
     } else {
-        format!("{}{{padding-left:0}}", selectors.join(","))
+        format!("{}{{--gap:0px}}", selectors.join(","))
     }
 }
 

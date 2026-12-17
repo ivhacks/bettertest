@@ -27,6 +27,9 @@ and a dozen tabs:
 - a failure among 1,520 tasks, each column under a pixel, is 10px wide or more at 1280px, over its
   neighbours, and takes the pointer, which its tooltip names (the 12/16 SQLite run showed one as a
   line under a pixel, and another not at all);
+- SQLite's grid, 50 runs of 1,521 tasks, shows again from its tab in under twice the time big_ish's
+  does on the same machine, its rows a few elements a stage (each cell an element, it took 3.6
+  times as long);
 - switching tabs, and going back and forward, never paints an intermediate frame: the grid does
   not empty, "Loading…" never shows, and the other pipeline is not shown half-drawn. The first
   switch is to a pipeline the stand-in holds back, so the wait is real. Chromium (on a CPU slowed
@@ -49,6 +52,8 @@ STAGES = 41
 FAILS_AT = 30
 WIDTHS = [320, 375, 390, 768, 1024, 1440]
 MUTED = "rgb(138, 138, 138)"
+# How many runs the boss puts in a pipeline's snapshot.
+RECENT_RUNS = 50
 WHITE = "rgb(255, 255, 255)"
 
 
@@ -241,7 +246,8 @@ SWITCH = """(name) => new Promise(done => {
         const rows = document.querySelectorAll('main:not([hidden]) > .grid > :not(.head, style)');
         // A row ends in its cell for a phone too narrow for its stages, then, if it failed, the name of
         // what failed.
-        const cells = document.querySelectorAll('main:not([hidden]) > .grid :not(.whole) > .cell');
+        // A stage's cell each, whose links stand for its tasks.
+        const cells = document.querySelectorAll('main:not([hidden]) > .grid [aria-colspan]');
         if (rows.length === %d && cells.length === %d) {
             requestAnimationFrame(() => done(performance.now() - start));
         } else if (performance.now() - start > 5000) {
@@ -251,7 +257,7 @@ SWITCH = """(name) => new Promise(done => {
         }
     };
     drawn();
-})""" % (BIG_RUNS, BIG_RUNS * BIG_STAGES * BIG_TASKS)
+})""" % (BIG_RUNS, BIG_RUNS * BIG_STAGES)
 
 
 def switching_pipelines_draws_at_once(browser, base):
@@ -291,7 +297,13 @@ LIVE = """([run, ids]) => new Promise(done => {
     const pass = (task) => window.__btStream.dispatchEvent(new MessageEvent('message', {
         data: JSON.stringify({Event: {TaskState: {pipeline: 'many_stages', run, task, state: 'pass', at: 3000}}}),
     }));
-    const passed = (task) => document.querySelector(`a[href="/task/${task}"]`).classList.contains('pass');
+    // How many of the stage's two tasks still run: the columns its running cells span. A task that
+    // passes joins the cell of passed ones beside it.
+    const running = () => [...[...document.querySelectorAll('.grid [role=row]')]
+        .find(row => row.querySelector(`.run a[href$="${run}"]`))
+        .querySelectorAll('[aria-colspan]')[5].querySelectorAll('.cell.running')]
+        .reduce((n, cell) => n + Number(cell.style.getPropertyValue('--span')), 0);
+    const passed = (task) => running() === (task === ids[0] ? 1 : 0);
     const start = performance.now();
     const seen = {};
     pass(ids[0]);
@@ -417,7 +429,11 @@ def scrolled_down(page, links):
 
 
 def open_link(page, href, shows):
-    """Clicks the link to `href` and waits for `shows` to show."""
+    """Clicks the link to `href` and waits for `shows` to show. A cell that stands for tasks alike
+    opens the one under the pointer, so the task is the one it links once pointed at."""
+    link = page.locator(f"main a[href='{href}']:visible").first.element_handle()
+    link.hover()
+    href = link.get_attribute("href")
     if href.startswith("/task/"):
         # The task page's own snapshot: a log long enough to scroll.
         task = href.removeprefix("/task/")
@@ -425,7 +441,7 @@ def open_link(page, href, shows):
             **shell.task_body(task, "job", "big_ish"),
             "lines": [{"stream": "stdout", "line": f"line {n}"} for n in range(200)],
         })
-    page.locator(f"main a[href='{href}']:visible").first.click()
+    link.click()
     page.wait_for_function(f"() => [...document.querySelectorAll('{shows}')].some(e => e.checkVisibility())")
     page.wait_for_timeout(100)
 
@@ -614,9 +630,9 @@ def a_tab_shown_before_keeps_its_grid(browser, base):
     assert not failures, "\n".join(failures)
 
 
-def sqlite_like():
+def sqlite_like(runs=3):
     """SQLite's pipeline as the 12/16 run had it: Build, then 1,520 scripts in Test. Three runs; the
-    newest failed two scripts, the one before passed."""
+    newest failed two scripts, the one before passed. Older ones, up to `runs`, failed one each."""
     task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     tests = [f"script{t}" for t in range(1520)]
@@ -648,7 +664,8 @@ def sqlite_like():
         "name": "sqlite_like",
         "pipelines": ["sqlite_like"],
         "pipeline": {"Ok": {"stages": stages, "sandboxes": {}}},
-        "runs": [one_run(3, {"script7", "script900"}), one_run(2, set()), one_run(1, {"script1519"})],
+        "runs": [one_run(3, {"script7", "script900"}), one_run(2, set()), one_run(1, {"script1519"})]
+        + [one_run(r, {f"script{r * 37 % 1520}"}) for r in range(4, runs + 1)],
     }
 
 
@@ -691,6 +708,73 @@ def a_failure_among_a_thousand_tasks_shows(browser, base):
     finally:
         page.close()
         shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
+
+
+# Clicks pipeline `name`'s tab and resolves, in ms, once its grid has painted: the frame after the
+# one that shows it.
+SHOW = """(name) => new Promise(done => {
+    const start = performance.now();
+    [...document.querySelectorAll('.page:not([hidden]) nav.tabs a.tab')].find(a => a.textContent === name).click();
+    const look = () => {
+        const current = document.querySelector('.page:not([hidden]) nav.tabs a.tab.current');
+        const rows = document.querySelectorAll('main:not([hidden]) > .grid > :not(.head, style)');
+        if (current && current.textContent === name && rows.length) {
+            requestAnimationFrame(() => requestAnimationFrame(() => done(performance.now() - start)));
+        } else {
+            requestAnimationFrame(look);
+        }
+    };
+    requestAnimationFrame(look);
+})"""
+# Showing SQLite's grid again may take at most this many times as long as showing big_ish's. Each
+# cell an element, 76,000 of them took 3.6 times as long (110 ms against 30 at 1280px, nearly all of
+# it painting them); a cell a stretch of tasks alike, 1.0 (both a frame and a bit).
+SQLITE_SHOW_RATIO = 2.0
+
+
+def sqlite_s_grid_shows_as_quickly_as_a_small_one(browser, base):
+    """SQLite's grid, 50 runs of 1,521 tasks (76,050 cells), shows again from its tab about as quickly
+    as big_ish's 2,500 cells: the quickest of 7 shows of each, taking turns on one page, so a busy
+    or slow machine slows both alike. Its rows hold a cell a stretch of tasks alike, not one a task
+    (155,000 elements, painted on every show)."""
+    global_pipelines = shell.PIPELINES
+    names = ["big_ish", "sqlite_like"]
+    shell.PIPELINES = {
+        "big_ish": shell.part("Pipeline", {**big_ish(), "pipelines": names}),
+        "sqlite_like": shell.part("Pipeline", {**sqlite_like(RECENT_RUNS), "pipelines": names}),
+    }
+    context = browser.new_context(viewport={"width": 1280, "height": 800})
+    context.add_init_script(LOADED)
+    page = context.new_page()
+    try:
+        page.goto(f"{base}/pipeline/big_ish")
+        page.wait_for_function("() => window.__btLoaded === true", timeout=60_000)
+        page.evaluate("document.fonts.ready")
+        # The first show lays the grid out; the ones timed only show it.
+        page.evaluate(SHOW, "sqlite_like")
+        elements = page.evaluate("document.querySelectorAll('main:not([hidden]) > .grid > :not(.head, style) *').length")
+        times = {name: [] for name in names}
+        for _ in range(7):
+            for name in names:
+                page.wait_for_timeout(100)
+                times[name].append(page.evaluate(SHOW, name))
+    finally:
+        context.close()
+        shell.PIPELINES = global_pipelines
+    sqlite, small = min(times["sqlite_like"]), min(times["big_ish"])
+    print(f"  SQLite's grid shows in {sqlite:.1f} ms, big_ish's in {small:.1f}: {sqlite / small:.2f} times; "
+          f"its rows hold {elements} elements")
+    failures = []
+    if sqlite / small >= SQLITE_SHOW_RATIO:
+        failures.append(
+            f"SQLite's grid took {sqlite / small:.2f} times as long as big_ish's to show "
+            f"({sorted(times['sqlite_like'])} ms against {sorted(times['big_ish'])})"
+        )
+    # A row: the run's id and its link; Build's cell and its link; Test's cell and the stretches
+    # around and between its failures (at most two), the run's one cell and its link, and what failed.
+    if elements > RECENT_RUNS * (2 + 2 + 1 + 5 + 2 + 1):
+        failures.append(f"SQLite's rows hold {elements} elements")
     assert not failures, "\n".join(failures)
 
 
@@ -888,18 +972,24 @@ def roles_in(page):
     }
 
 
+# How many columns the stage cells of each run's row span.
+SPANS = """() => [...document.querySelectorAll('.page:not([hidden]) .grid > [role=row]:not(.head)')]
+    .map(row => [...row.querySelectorAll('[aria-colspan]')].reduce((n, c) => n + Number(c.ariaColSpan), 0))"""
+
+
 def the_grid_reads_as_a_table(browser, webkit, base):
     """The grid is divs laid out as a CSS grid; their ARIA roles make it the table it was: a row of
     stage names and one of task names, each a column header, then a row per run, its id the row's
-    header and each task a cell, its link inside. Counted against the data, in Chromium and WebKit,
+    header and each stage a cell spanning its tasks' columns, their links inside. Counted against
+    the data, in Chromium and WebKit,
     where every stage shows, where a phone shows a cell a stage (and what failed, under each row),
     and where it shows one a run."""
     many = sum(tasks_in(s) for s in range(STAGES))
     big = BIG_STAGES * BIG_TASKS
     # (pipeline, width, rows, column headers, row headers, cells, the run cells' names)
     cases = [
-        ("many_stages", 1280, 2 + 3, 2 + STAGES + many, 3, 3 * many, []),
-        ("big_ish", 1280, 2 + BIG_RUNS, 2 + BIG_STAGES + big, BIG_RUNS, BIG_RUNS * big, []),
+        ("many_stages", 1280, 2 + 3, 2 + STAGES + many, 3, 3 * STAGES, []),
+        ("big_ish", 1280, 2 + BIG_RUNS, 2 + BIG_STAGES + big, BIG_RUNS, BIG_RUNS * BIG_STAGES, []),
         # One row of headers, the run's id and a stage each; every big_ish run failed somewhere.
         ("big_ish", 390, 1 + BIG_RUNS, 1 + BIG_STAGES, BIG_RUNS, BIG_RUNS * (BIG_STAGES + 1), []),
         # No headers; each run one cell, then what failed in the failed run.
@@ -915,6 +1005,11 @@ def the_grid_reads_as_a_table(browser, webkit, base):
             got = roles_in(page)
             if got != want:
                 failures.append(f"{engine} {pipeline} {width}px: {got}, not {want}")
+            # Each row's stage cells span every task's column.
+            spans = page.evaluate(SPANS)
+            tasks = page.locator(".page:not([hidden]) .grid .task").count()
+            if width == 1280 and spans != [tasks] * runs:
+                failures.append(f"{engine} {pipeline} {width}px: rows span {spans} columns")
             named = page.locator(".grid .whole").get_by_role("link")
             names = [named.nth(n).evaluate("a => a.getAttribute('aria-label')") for n in range(named.count())]
             if names != wholes:
@@ -951,8 +1046,11 @@ def cells_answer_like_buttons(browser, base):
     color = run_ids.first.evaluate("e => getComputedStyle(e).color")
     assert color == MUTED, f"run id is {color}, not muted {MUTED}"
 
+    # The tasks skipped alike side by side share cells, which cover them all.
     skipped = page.locator(".cell.skipped")
-    assert skipped.count() == sum(tasks_in(s) for s in range(FAILS_AT + 1, STAGES))
+    covered = skipped.evaluate_all("cells => cells.reduce((n, c) => n + Number(c.style.getPropertyValue('--span')), 0)")
+    want = sum(tasks_in(s) for s in range(FAILS_AT + 1, STAGES))
+    assert covered == want, f"skipped cells cover {covered} tasks, not {want}"
     assert page.locator("a.cell.skipped").count() == 0, "a skipped cell is a link"
     cell = skipped.first
     cursor = cell.evaluate("e => getComputedStyle(e).cursor")
@@ -983,6 +1081,15 @@ def cells_answer_like_buttons(browser, base):
         # A running cell, its own link now, keeps pulsing as it fades.
         want = "released, pulse" if state == "running" else "released"
         assert fade == want, f"a released {state} cell does not fade back ({fade})"
+
+    # A cell that stands for tasks alike names, and opens, the one under the pointer.
+    alike = page.locator(".grid a.cell[data-span]").first
+    first, span = int(alike.get_attribute("data-task")), int(alike.get_attribute("data-span"))
+    box = alike.bounding_box()
+    for t in range(span):
+        page.mouse.move(box["x"] + box["width"] * (t + 0.5) / span, box["y"] + box["height"] / 2)
+        title = alike.get_attribute("title")
+        assert title.startswith(f"check_{first + t}: "), f"the pointer on task {t} of {span} names {title}"
     page.close()
 
 
@@ -1064,7 +1171,8 @@ def expect(name, stages, runs):
         "stages": [stage for stage, _tasks in stages],
         "tasks": tasks,
         "rows": runs,
-        "cells": runs * len(tasks),
+        # A stage's cell each, whose links stand for its tasks.
+        "cells": runs * len(stages),
     }
 
 
@@ -1100,7 +1208,7 @@ WATCH = r"""(target) => {
             stages: grid ? [...grid.querySelectorAll(".stage span")].map((e) => e.textContent) : [],
             tasks: grid ? [...grid.querySelectorAll(".task span")].map((e) => e.textContent) : [],
             rows: grid ? grid.querySelectorAll(":scope > :not(.head, style)").length : 0,
-            cells: grid ? grid.querySelectorAll(":not(.whole) > .cell, .failed").length : 0,
+            cells: grid ? grid.querySelectorAll("[aria-colspan], .failed").length : 0,
             tabs: tabs.map((t) => t.textContent),
             current: current.length === 1 ? current[0] : current.join(","),
             header: rect(document.querySelector("header")),
@@ -1323,6 +1431,7 @@ def main():
                 loaded_tabs_switch_from_memory,
                 a_tab_shown_before_keeps_its_grid,
                 a_failure_among_a_thousand_tasks_shows,
+                sqlite_s_grid_shows_as_quickly_as_a_small_one,
                 tabs_never_flicker,
             ]
             for test in tests:
