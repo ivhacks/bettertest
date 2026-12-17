@@ -276,11 +276,12 @@ impl PipelinePage {
             Err(e) => return view::notice(&format!("the pipedef does not parse:\n{e}")),
         };
         let layout = self.layouts.get(&snapshot.name);
-        let measured = layout.map(|_| &snapshot.runs);
-        let rows = measured.into_iter().flatten().map(|run| {
-            html! {
-                <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} />
-            }
+        let rows = layout.into_iter().flat_map(|layout| {
+            snapshot.runs.iter().map(|run| {
+                html! {
+                    <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} dense={layout.dense.clone()} />
+                }
+            })
         });
         view::grid(
             pipeline,
@@ -452,12 +453,17 @@ struct RunRow;
 struct RunRowProps {
     pipeline: Arc<Pipeline>,
     run: Arc<Run>,
+    // By stage: whether its tasks run together, so tasks alike side by side share a cell.
+    dense: Vec<bool>,
 }
 
 impl PartialEq for RunRowProps {
     fn eq(&self, other: &Self) -> bool {
         // The snapshot replaces a run that changes, so the pointer says whether it did.
-        Arc::ptr_eq(&self.pipeline, &other.pipeline) && Arc::ptr_eq(&self.run, &other.run)
+        // A new tilt alone draws no row again; a stage packed or unpacked does.
+        Arc::ptr_eq(&self.pipeline, &other.pipeline)
+            && Arc::ptr_eq(&self.run, &other.run)
+            && self.dense == other.dense
     }
 }
 
@@ -476,13 +482,13 @@ impl Component for RunRow {
         let point = Callback::from(move |event: PointerEvent| point(&event, &pipeline, &run));
         html! {
             <div role="row" onpointermove={point.clone()} onpointerdown={point}>
-                { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run).into()) }
+                { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run, &props.dense).into()) }
             </div>
         }
     }
 }
 
-/// Points a cell that stands for several tasks alike at the one under the pointer: the cell opens
+/// Points a cell that stands for several tasks alike in a dense stage at the one under the pointer: the cell opens
 /// that task and names it in its tooltip.
 fn point(event: &PointerEvent, pipeline: &Pipeline, run: &Run) {
     let Some(cell) = event
@@ -492,13 +498,17 @@ fn point(event: &PointerEvent, pipeline: &Pipeline, run: &Run) {
         return;
     };
     let number = |name: &str| cell.get_attribute(name)?.parse::<usize>().ok();
-    let (Some(s), Some(first), Some(span)) = (
-        number("data-stage"),
-        number("data-task"),
-        number("data-span"),
-    ) else {
+    let (Some(s), Some(first)) = (number("data-stage"), number("data-task")) else {
         return;
     };
+    // The columns it covers on screen: on a phone one, for the task the cell opens there (`most`).
+    let style = gloo::utils::window()
+        .get_computed_style(&cell)
+        .ok()
+        .flatten();
+    let span = (style.and_then(|style| style.get_property_value("--span").ok()))
+        .and_then(|span| span.trim().parse::<usize>().ok())
+        .unwrap_or(1);
     let across = f64::from(event.offset_x()) / f64::from(cell.client_width().max(1));
     let t = first + ((across * span as f64) as usize).min(span.saturating_sub(1));
     let Some(stage) = pipeline.stages.get(s) else {

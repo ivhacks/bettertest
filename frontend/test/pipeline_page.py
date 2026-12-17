@@ -9,6 +9,8 @@ and a dozen tabs:
 - a skipped task's cell is no link and does not answer the pointer;
 - every other run cell lights up when hovered, turns white when pressed and fades back once
   released, like a button (brand guide, "Hover, press, release");
+- in a stage with gaps between its tasks, each task is a cell of its own, and hovering or pressing
+  one lights it alone, however alike its neighbours;
 - run ids are muted text, not link-colored;
 - a pipeline of six stages with no runs yet shows its stage names at 320px, where runs would be one
   cell each; at 1280px a long stage name tilts by the angle that keeps it inside the grid's right
@@ -297,12 +299,12 @@ LIVE = """([run, ids]) => new Promise(done => {
     const pass = (task) => window.__btStream.dispatchEvent(new MessageEvent('message', {
         data: JSON.stringify({Event: {TaskState: {pipeline: 'many_stages', run, task, state: 'pass', at: 3000}}}),
     }));
-    // How many of the stage's two tasks still run: the columns its running cells span. A task that
-    // passes joins the cell of passed ones beside it.
+    // How many of the stage's two tasks still run: the columns its running cells span (one each,
+    // where the stage is not dense).
     const running = () => [...[...document.querySelectorAll('.grid [role=row]')]
         .find(row => row.querySelector(`.run a[href$="${run}"]`))
         .querySelectorAll('[aria-colspan]')[5].querySelectorAll('.cell.running')]
-        .reduce((n, cell) => n + Number(cell.style.getPropertyValue('--span')), 0);
+        .reduce((n, cell) => n + Number(cell.style.getPropertyValue('--span') || 1), 0);
     const passed = (task) => running() === (task === ids[0] ? 1 : 0);
     const start = performance.now();
     const seen = {};
@@ -1046,9 +1048,9 @@ def cells_answer_like_buttons(browser, base):
     color = run_ids.first.evaluate("e => getComputedStyle(e).color")
     assert color == MUTED, f"run id is {color}, not muted {MUTED}"
 
-    # The tasks skipped alike side by side share cells, which cover them all.
+    # The skipped tasks' cells cover them all.
     skipped = page.locator(".cell.skipped")
-    covered = skipped.evaluate_all("cells => cells.reduce((n, c) => n + Number(c.style.getPropertyValue('--span')), 0)")
+    covered = skipped.evaluate_all("cells => cells.reduce((n, c) => n + Number(c.style.getPropertyValue('--span') || 1), 0)")
     want = sum(tasks_in(s) for s in range(FAILS_AT + 1, STAGES))
     assert covered == want, f"skipped cells cover {covered} tasks, not {want}"
     assert page.locator("a.cell.skipped").count() == 0, "a skipped cell is a link"
@@ -1082,15 +1084,75 @@ def cells_answer_like_buttons(browser, base):
         want = "released, pulse" if state == "running" else "released"
         assert fade == want, f"a released {state} cell does not fade back ({fade})"
 
-    # A cell that stands for tasks alike names, and opens, the one under the pointer.
-    alike = page.locator(".grid a.cell[data-span]").first
-    first, span = int(alike.get_attribute("data-task")), int(alike.get_attribute("data-span"))
+    # A cell that stands for tasks alike in a dense stage (stage 7's 150) names, and opens, the one
+    # under the pointer.
+    alike = page.locator(".grid a.cell[data-task]").first
+    first = int(alike.get_attribute("data-task"))
+    span = int(alike.evaluate("e => e.style.getPropertyValue('--span')"))
     box = alike.bounding_box()
     for t in range(span):
         page.mouse.move(box["x"] + box["width"] * (t + 0.5) / span, box["y"] + box["height"] / 2)
         title = alike.get_attribute("title")
         assert title.startswith(f"check_{first + t}: "), f"the pointer on task {t} of {span} names {title}"
     page.close()
+
+
+# Each cell of a stage's row by its task, with its background, and which cell an `a.cell:hover` or
+# `:active` matches.
+STAGE_CELLS = """([run, stage]) => {
+    const row = [...document.querySelectorAll('.grid [role=row]')]
+        .find(row => row.querySelector(`.run a[href$="${run}"]`));
+    return [...row.querySelectorAll('[aria-colspan]')[stage].children].map(cell => ({
+        title: cell.title,
+        span: cell.style.getPropertyValue('--span') || null,
+        color: getComputedStyle(cell).backgroundColor,
+    }));
+}"""
+
+
+def hovering_a_task_highlights_only_that_task(browser, base):
+    """In a stage with gaps between its tasks (big_ish's Step0 at 1920px, its ten tasks 30px
+    wide or more), every task is a cell of its own: hovering or pressing one lights it alone, and
+    moving off leaves it as it was. Before, tasks alike side by side were one cell in every stage,
+    so hovering any but the first of a passed stage lit all the rest."""
+    page = browser.new_page(viewport={"width": 1920, "height": 800}, color_scheme="dark")
+    failures = []
+    try:
+        settle(page, base + "/pipeline/big_ish", ".grid .cell")
+        page.mouse.move(0, 0)
+        if page.locator(".grid .task.dense").count():
+            failures.append("big_ish has a dense stage at 1920px")
+        run, stage = f"{0:08x}-1111-4000-8000-000000000000", 0
+        where = [run, stage]
+        rest = page.evaluate(STAGE_CELLS, where)
+        titles = [cell["title"].split(":")[0] for cell in rest]
+        if titles != [f"job_0_{t}" for t in range(BIG_TASKS)] or any(cell["span"] for cell in rest):
+            failures.append(f"Step0's {BIG_TASKS} tasks are cells {rest}")
+        resting = [cell["color"] for cell in rest]
+        row = page.locator(".grid [role=row]", has=page.locator(f'.run a[href$="{run}"]'))
+        links = row.locator("[aria-colspan]").nth(stage).locator("a.cell")
+        for t in range(min(BIG_TASKS, links.count())):
+            links.nth(t).hover()
+            hovered = [cell["color"] for cell in page.evaluate(STAGE_CELLS, where)]
+            lit = [i for i, (now, was) in enumerate(zip(hovered, resting)) if now != was]
+            if lit != [t]:
+                failures.append(f"hovering job_0_{t} lights {lit}")
+            page.mouse.down()
+            pressed = [cell["color"] for cell in page.evaluate(STAGE_CELLS, where)]
+            white = [i for i, color in enumerate(pressed) if color == WHITE]
+            moved = [i for i, (now, was) in enumerate(zip(pressed, resting)) if i != t and now != was]
+            if white != [t] or moved:
+                failures.append(f"pressing job_0_{t} turns {white} white and changes {moved}")
+            # Off the cell before letting go, so the press opens nothing; then it fades back.
+            page.mouse.move(0, 0)
+            page.mouse.up()
+            page.wait_for_timeout(600)
+            after = [cell["color"] for cell in page.evaluate(STAGE_CELLS, where)]
+            if after != resting:
+                failures.append(f"off job_0_{t}, the cells are {after}, not {resting}")
+    finally:
+        page.close()
+    assert not failures, "\n".join(failures)
 
 
 # Two pipelines a switch can be told apart by, even half-drawn: different stage names, task names
@@ -1426,6 +1488,7 @@ def main():
                 the_grid_reads_as_a_table_in_both,
                 showing_the_grid_restyles_none_of_it,
                 cells_answer_like_buttons,
+                hovering_a_task_highlights_only_that_task,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,
                 loaded_tabs_switch_from_memory,
