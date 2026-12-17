@@ -77,6 +77,10 @@ class Sandbox:
 #   None when the task has no sandbox
 _target: dict | None = None
 
+# Where this task's secrets are, as its commands see the file, set by the glue script. None for a
+# task that declares none.
+_secrets_file: str | None = None
+
 # This task's files, set by the glue script. None while parsing.
 #   dir: the task's, with outputs/ (artifact() copies there, and the boss gets it all) and inputs/
 #   (where get_artifact() and get_artifact_this_run() save what they fetch).
@@ -121,6 +125,7 @@ def task(
     labels: Sequence[Labels] = (),
     sandbox: Sandbox | None = None,
     needs: Sequence[Callable[[], None]] = (),
+    secrets: Sequence[str] = (),
 ):
     """Mark a Stage method as a task.
 
@@ -143,6 +148,12 @@ def task(
     `needs` lists tasks of earlier stages, like Build.backend, that this task needs. It still runs
     in its own stage, but once an earlier stage has failed it runs if every task it needs passed,
     rather than being skipped with the rest. If any of them failed or was skipped, it is skipped.
+
+    `secrets` names secrets the boss keeps (its Secrets page) that the task gets, besides its
+    stage's (see Stage). Their values are in a read-only YAML file, `NAME: "value"` a line, at
+    /run/secrets/bettertest.yaml in its container or vm, or on the worker for a task without a
+    sandbox; BETTERTEST_SECRETS names it for the task body and run()'s commands. The boss masks the
+    values in the task's log. A secret the boss does not have fails the task, naming it.
     """
     _one_place("a task", worker, labels, image, vm, arch)
     if sandbox is not None and (labels or (worker, image, vm, arch) != (None,) * 4):
@@ -167,6 +178,7 @@ def task(
             "timeout": timeout,
             "sandbox": sandbox,
             "needs": tuple(needs),
+            "secrets": tuple(secrets),
         }
         return staticmethod(fn)
 
@@ -185,7 +197,8 @@ class Stage:
     and run one at a time, in order, so each task can build on what the one before it did. Set
     `parallel = True` as well, and they share the sandbox but run at the same time: for small
     tasks, where starting a sandbox each would take longer than the tasks. A `worker` or `labels`
-    without a sandbox is where the stage's tasks run unless they say otherwise.
+    without a sandbox is where the stage's tasks run unless they say otherwise. `secrets` names
+    secrets every task of the stage gets (see task()); a `parallel` stage gets none.
     """
 
     worker: str | None = None
@@ -194,6 +207,7 @@ class Stage:
     vm: str | None = None
     arch: Arch | None = None
     parallel: bool = False
+    secrets: Sequence[str] = ()
 
 
 def _sandbox_json(
@@ -288,7 +302,7 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             if shared and any(
                 v not in (None, ())
                 for k, v in own.items()
-                if k not in ("timeout", "needs")
+                if k not in ("timeout", "needs", "secrets")
             ):
                 raise ValueError(
                     f"{name}.{task_name} runs in its stage's sandbox: use @task()"
@@ -308,10 +322,17 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                 worker, labels = stage.worker, stage_labels
                 if worker is None and not labels:
                     raise ValueError(f"{name}.{task_name} needs a worker or labels")
+            secrets = _secrets(f"{name}.{task_name}", [*stage.secrets, *own["secrets"]])
+            if secrets and stage.parallel:
+                raise ValueError(
+                    f"{name}.{task_name}: the tasks of a parallel stage share one sandbox, and"
+                    " get no secrets: run them one at a time, or each in its own sandbox"
+                )
             tasks.append(
                 {
                     **own,
                     "name": task_name,
+                    "secrets": secrets,
                     "worker": worker,
                     "labels": labels,
                     "sandbox": sandbox_name,
@@ -324,6 +345,21 @@ def dump_json(pipedef: dict[str, Any]) -> str:
     if unused:
         raise ValueError(f"no task runs in Sandbox {', '.join(unused)}")
     return json.dumps({"stages": stages, "sandboxes": used})
+
+
+# What a secret's name is: the boss checks the same rule.
+_SECRET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _secrets(owner: str, names: Sequence[str]) -> list[str]:
+    """The secrets `owner` gets, each once, in the order they are named."""
+    for name in names:
+        if not isinstance(name, str) or not _SECRET_NAME.fullmatch(name):
+            raise ValueError(
+                f"{owner}: {name!r} is not a secret's name, which is letters, digits and '_',"
+                " not starting with a digit"
+            )
+    return list(dict.fromkeys(names))
 
 
 def _needs(
@@ -368,6 +404,8 @@ def run(command: str) -> str:
     # `alive` fifo), and a hung command would outlive it. A background list's stdin is /dev/null,
     # hence fd 3.
     watch = "exec 3<&0; { read -r _ <&3; kill -KILL 0; } &"
+    if _secrets_file is not None:
+        command = f"export BETTERTEST_SECRETS={_secrets_file}\n{command}"
     command = f"{watch} ({command}\n) </dev/null 3<&-; c=$?; kill $!; exit $c"
     if sandbox["kind"] == "container":
         code, output = _in_container(sandbox["commands"], command)

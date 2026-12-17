@@ -11,7 +11,7 @@ use bettertest_shared::{
     valid_artifact_name,
 };
 use reqwest::{Client, Response, header::CONTENT_TYPE, multipart::Form};
-use std::{fs, path::Path, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, time::Duration};
 use tokio::{io::AsyncWriteExt, sync::watch};
 use uuid::Uuid;
 
@@ -45,6 +45,18 @@ pub trait TaskIo {
 
     /// The trace the task's page opens in the Playwright report it kept with playwright().
     fn playwright_trace(&mut self, _trace: String) {}
+
+    /// The value of each secret of `names`, which the task declared. Err says why it cannot have
+    /// them, and the task fails.
+    fn secrets(&mut self, names: &[String]) -> Result<BTreeMap<String, String>, String> {
+        if names.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        Err(format!(
+            "secrets come from a boss, and dispatch has none: run {} in a run of the pipeline",
+            names.join(", ")
+        ))
+    }
 
     /// Where the artifacts the task publishes are saved.
     fn outputs(&self) -> Result<PathBuf, String>;
@@ -174,6 +186,16 @@ pub async fn run_task(
         .and_then(|t| Duration::try_from_secs_f64(t).ok())
         .unwrap_or(Duration::MAX);
     let url = format!("{worker}/start-task");
+    let secrets = match io.secrets(&task.secrets) {
+        Ok(secrets) => secrets,
+        Err(e) => {
+            io.log(e);
+            return false;
+        }
+    };
+    // A map of strings always serializes.
+    let secrets =
+        (!secrets.is_empty()).then(|| serde_json::to_string(&secrets).unwrap_or_default());
     let started = async {
         let mut said = false;
         loop {
@@ -183,6 +205,9 @@ pub async fn run_task(
                 .text("task", task.name.clone());
             if let Some(Sandboxed { kind, id }) = target {
                 form = form.text("target", format!("{kind}:{id}"));
+            }
+            if let Some(secrets) = &secrets {
+                form = form.text("secrets", secrets.clone());
             }
             if let Some(boss) = io.boss() {
                 form = form

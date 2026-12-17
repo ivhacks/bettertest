@@ -118,6 +118,8 @@ def body():
         "arch": None,
         "timeout": None,
         "sandbox": None,
+        "needs": [],
+        "secrets": [],
     }
     stages = [
         {
@@ -200,7 +202,7 @@ BIG_STAGES, BIG_TASKS, BIG_RUNS = 5, 10, 50
 
 def big_ish():
     task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
-            "timeout": None, "sandbox": None}
+            "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     stages = [
         {"name": f"Step{s}", "sandbox": None,
          "tasks": [{"name": f"job_{s}_{t}", **task} for t in range(BIG_TASKS)]}
@@ -616,7 +618,7 @@ def sqlite_like():
     """SQLite's pipeline as the 12/16 run had it: Build, then 1,520 scripts in Test. Three runs; the
     newest failed two scripts, the one before passed."""
     task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
-            "timeout": None, "sandbox": None}
+            "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     tests = [f"script{t}" for t in range(1520)]
     stages = [
         {"name": "Build", "sandbox": None, "tasks": [{"name": "testfixture", **task}]},
@@ -748,7 +750,7 @@ EDGE_STAGES = ["Build", "Test", "Lint", "Pack", "Publish_" + "every_package_" * 
 
 def edge_names(name="edge_names", stages=EDGE_STAGES):
     task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
-            "timeout": None, "sandbox": None}
+            "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     return {
         "name": name,
         "pipelines": ["many_stages", "big_ish", name],
@@ -1006,6 +1008,8 @@ def flicker_pipeline(name, stages, runs):
         "arch": None,
         "timeout": None,
         "sandbox": None,
+        "needs": [],
+        "secrets": [],
     }
     pipe_stages = [
         {

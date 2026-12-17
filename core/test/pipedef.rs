@@ -760,3 +760,48 @@ def write(out, err):
         })
     );
 }
+
+/// A task gets its stage's secrets and its own, each once; a name that could not be a key of the
+/// file is refused, and so are secrets in a parallel stage, whose tasks share one file at once.
+#[test]
+fn a_task_s_secrets_are_its_stage_s_and_its_own() {
+    let source = r#"
+from bettertest import Labels, Stage, task
+
+class Label(Labels):
+    x86 = "x86"
+
+class Deploy(Stage):
+    labels = [Label.x86]
+    secrets = ["TOKEN", "KEY"]
+
+    @task(secrets=["KEY", "CLIENT_ID"])
+    def upload():
+        pass
+
+    @task()
+    def check():
+        pass
+"#;
+    let pipeline = run(parse(source)).expect("pipedef");
+    let tasks = &pipeline.stages[0].tasks;
+    assert_eq!(tasks[0].secrets, ["TOKEN", "KEY", "CLIENT_ID"]);
+    assert_eq!(tasks[1].secrets, ["TOKEN", "KEY"]);
+
+    let bad = source.replace(r#"secrets=["KEY", "CLIENT_ID"]"#, r#"secrets=["2FA"]"#);
+    let err = run(parse(&bad)).expect_err("a bad name");
+    assert!(
+        err.contains("Deploy.upload: '2FA' is not a secret's name"),
+        "{err}"
+    );
+
+    let parallel = source.replace(
+        "    labels = [Label.x86]\n",
+        "    labels = [Label.x86]\n    image = \"debian:trixie\"\n    parallel = True\n",
+    );
+    let err = run(parse(&parallel)).expect_err("secrets in a parallel stage");
+    assert!(
+        err.contains("the tasks of a parallel stage share one sandbox"),
+        "{err}"
+    );
+}

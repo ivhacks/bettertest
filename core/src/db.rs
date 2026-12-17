@@ -53,7 +53,7 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
 
 /// Turns on foreign keys, and gives a new db the schema. An older db, kept through an upgrade, gets
 /// what it predates: the test counts (0.2.0's), the failed tests' names, the table logs are packed
-/// into, and Playwright's traces.
+/// into, Playwright's traces, and secrets.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     let has = |sql: &str| conn.prepare(sql).is_ok();
@@ -77,6 +77,10 @@ pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
          CREATE TABLE IF NOT EXISTS playwright_traces (
              task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
              trace       TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS secrets (
+             name        TEXT PRIMARY KEY,
+             value       TEXT NOT NULL
          );",
     )?;
     // Before traces, the report was an artifact and its page opened at a test. Those tasks show
@@ -749,6 +753,35 @@ impl Db {
     pub fn end_session(&self, token_hash: &str, now: u64) -> rusqlite::Result<()> {
         let sql = "DELETE FROM sessions WHERE token_hash = ?1 OR expires_at <= ?2";
         self.write(sql, (token_hash, to_sql(now)))
+    }
+
+    /// The names of the secrets, sorted. Never their values: those go only to the tasks that
+    /// declare them (see secrets_named).
+    pub fn secret_names(&self) -> rusqlite::Result<Vec<String>> {
+        let sql = "SELECT name FROM secrets ORDER BY name";
+        self.all(sql, [], |row| row.get(0))
+    }
+
+    /// The value of each of `names` there is a secret for.
+    pub fn secrets_named(&self, names: &[String]) -> rusqlite::Result<BTreeMap<String, String>> {
+        let mut found = BTreeMap::new();
+        for name in names {
+            let sql = "SELECT value FROM secrets WHERE name = ?1";
+            if let Some(value) = self.one(sql, [name], |row| row.get(0))? {
+                found.insert(name.clone(), value);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Adds secret `name`, or replaces its value.
+    pub fn set_secret(&self, name: &str, value: &str) -> rusqlite::Result<()> {
+        let sql = "INSERT OR REPLACE INTO secrets (name, value) VALUES (?1, ?2)";
+        self.write(sql, (name, value))
+    }
+
+    pub fn remove_secret(&self, name: &str) -> rusqlite::Result<()> {
+        self.write("DELETE FROM secrets WHERE name = ?1", [name])
     }
 
     pub fn workers(&self) -> rusqlite::Result<Vec<String>> {

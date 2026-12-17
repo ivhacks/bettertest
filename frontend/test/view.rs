@@ -46,6 +46,7 @@ fn task(name: &str) -> Task {
         timeout: None,
         sandbox: None,
         needs: vec![],
+        secrets: vec![],
     }
 }
 
@@ -1089,13 +1090,29 @@ fn users_show_how_each_can_log_in() {
     );
 }
 
+// A secret is its name and what can be done to it: its value never reaches the page.
+#[test]
+fn secrets_are_names_with_actions() {
+    let names = ["API_KEY".to_string(), "TOKEN".to_string()];
+    assert_eq!(
+        to_html(&secrets(&names, &Callback::noop(), &Callback::noop())),
+        concat!(
+            r#"<table class="users"><thead><tr><th>Secret</th><th></th></tr></thead><tbody>"#,
+            r#"<tr><td class="name"><code>API_KEY</code></td><td class="actions"><button class="small">Set Value</button><button class="small">Remove</button></td></tr>"#,
+            r#"<tr><td class="name"><code>TOKEN</code></td><td class="actions"><button class="small">Set Value</button><button class="small">Remove</button></td></tr>"#,
+            r#"</tbody></table>"#,
+        )
+    );
+}
+
 const PERSON: &str = concat!(
     r#"<svg aria-hidden="true">"#,
     r#"<circle cx="12" cy="8" r="3.5"></circle><path d="M5 20c1.3-3.3 3.7-5 7-5s5.7 1.7 7 5"></path></svg>"#,
 );
 
 // The account is one of the header's icons, as the page links are: the same class, title and label,
-// a button only because it opens a menu rather than a page.
+// a button only because it opens a menu rather than a page. Secrets, for someone logged in, come
+// before it.
 #[test]
 fn account_is_a_person_icon() {
     let me = Me {
@@ -1106,6 +1123,8 @@ fn account_is_a_person_icon() {
     assert_eq!(
         to_html(&account(&me)),
         [
+            r#"<a href="/secrets" title="Secrets" aria-label="Secrets" class="icon"><svg aria-hidden="true">"#,
+            r#"<rect x="5.5" y="10.5" width="13" height="9"></rect><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"></path></svg></a>"#,
             r#"<button popovertarget="account" title="Account, iv" aria-label="Account, iv" class="icon">"#,
             PERSON,
             r#"</button>"#,

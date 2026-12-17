@@ -105,6 +105,7 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },
         ["settings"] => html! { <pages::settings::SettingsPage /> },
         ["users"] => html! { <pages::users::UsersPage /> },
+        ["secrets"] => html! { <pages::secrets::SecretsPage /> },
         ["login"] => html! { <pages::login::LoginPage /> },
         _ => return None,
     })
@@ -216,7 +217,7 @@ enum AppMsg {
 fn kept(url: &str) -> bool {
     matches!(
         kind(url),
-        "" | "pipeline" | "workers" | "settings" | "users"
+        "" | "pipeline" | "workers" | "settings" | "users" | "secrets"
     )
 }
 
@@ -291,7 +292,12 @@ impl App {
     /// pipelines.
     fn keep_all(&mut self) {
         let grid = format!("/pipeline/{}", first().unwrap_or_default());
-        for url in [grid.as_str(), "/workers", "/settings", "/users"].map(String::from) {
+        // Secrets are for someone logged in.
+        let secrets = me().is_some_and(|me| me.logged_in).then_some("/secrets");
+        let urls = [grid.as_str(), "/workers", "/settings", "/users"]
+            .into_iter()
+            .chain(secrets);
+        for url in urls.map(String::from) {
             if !self.pages.iter().any(|page| kind(page) == kind(&url)) {
                 self.pages.push(url);
             }

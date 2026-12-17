@@ -19,14 +19,15 @@ use axum::{
     routing::{delete, get, post},
     serve::ListenerExt,
 };
-use bettertest_shared::{Arch, WorkerInfo, valid_artifact_name};
+use bettertest_shared::{Arch, WorkerInfo, valid_artifact_name, valid_secret_name};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     convert::Infallible,
     error::Error,
     fs, io,
     net::SocketAddr,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::PathBuf,
     pin::Pin,
     process::Stdio,
@@ -94,6 +95,8 @@ struct StartTask {
     // The port the boss listens on, so this worker can call it at the IP of the start-task
     // connection. Absent for dispatch (no boss) and then unused.
     boss_port: Option<u16>,
+    // The secrets the task declared, as JSON, name to value. Absent when it declared none.
+    secrets: Option<String>,
 }
 
 /// A task's files on this worker: `src/` is where it runs, holding the commit its run tests,
@@ -180,6 +183,11 @@ pub async fn entry(
         if let Err(e) = workdir::dir(name).and_then(fs::remove_dir_all) {
             eprintln!("could not remove leftover {name}: {e}");
         }
+    }
+    // Only this user's: another's worker may be running, and its are not ours to read or remove.
+    for leftover in fs::read_dir(SECRETS_DIR).into_iter().flatten().flatten() {
+        let path = leftover.path();
+        let _ = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
     }
     // Now rather than when the first vm starts. Without them, vms fail and say why.
     if let Err(e) = tools::path("") {
@@ -288,9 +296,13 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
     // Every container sees the worker's caches; cache() in python links a task's own in.
     let caches = workdir::dir("caches").map_err(internal)?;
     let caches = format!("{}:/.bettertest-caches:z", caches.display());
+    // Where a task that declares secrets finds them (see SecretsFile), read-only.
+    let secrets = container_secrets(&id).map_err(internal)?;
+    let secrets_mount = format!("{}:/run/secrets:ro,z", secrets.display());
     let mut run = Command::new("docker");
     run.args(["run", "--detach", "--init", "--label", CONTAINER_LABEL])
         .args(["--name", &id, "--volume", &mount, "--volume", &caches])
+        .args(["--volume", &secrets_mount])
         .args(["--entrypoint", "/bin/sh", &image, "-c", SERVE_COMMANDS]);
     let mut mkfifo = Command::new("mkfifo");
     mkfifo.args(["-m", "666"]).arg(channel.join("commands"));
@@ -302,6 +314,7 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
     };
     if let Err(e) = started.await {
         let _ = fs::remove_dir_all(&channel);
+        let _ = fs::remove_dir(&secrets);
         return Err(internal(e));
     }
     Ok(Json(Started { id }))
@@ -327,7 +340,160 @@ async fn delete_container(Path(id): Path<Uuid>) -> Result<(), Failure> {
     docker(&["rm", "--force", "--volumes", &id])
         .await
         .map_err(internal)?;
+    let _ = fs::remove_dir_all(PathBuf::from(SECRETS_DIR).join(&id));
     fs::remove_dir_all(channel(&id).map_err(internal)?).map_err(internal)
+}
+
+/// Where the worker keeps the secrets of the tasks running now: tmpfs, so a value never reaches a
+/// disk, and none outlives a reboot. Others may add to it (intern 2's worker), but not list it.
+const SECRETS_DIR: &str = if cfg!(test) {
+    "/dev/shm/bettertest-test-secrets"
+} else {
+    "/dev/shm/bettertest-secrets"
+};
+
+/// Where a task's commands find its secrets, in its container or vm.
+const SECRETS_FILE: &str = "/run/secrets/bettertest.yaml";
+
+/// SECRETS_DIR, made if it is not there yet.
+fn secrets_dir() -> io::Result<PathBuf> {
+    let root = PathBuf::from(SECRETS_DIR);
+    if fs::DirBuilder::new().mode(0o700).create(&root).is_ok() {
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o1733))?;
+    }
+    Ok(root)
+}
+
+/// The directory container `id` sees at /run/secrets, made now. Others may pass through it, which
+/// the container's user may be, but not list it.
+fn container_secrets(id: &str) -> io::Result<PathBuf> {
+    let dir = secrets_dir()?.join(id);
+    fs::DirBuilder::new().mode(0o711).create(&dir)?;
+    // umask may have taken some of that away.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o711))?;
+    Ok(dir)
+}
+
+/// The secrets a task declared, as a YAML mapping: `"NAME": "value"` a line. Every key and value is
+/// double-quoted and anything but plain printable text escaped, so any string reads back as it
+/// was, and each line is JSON too, for a sandbox without a YAML parser.
+fn secrets_yaml(secrets: &BTreeMap<String, String>) -> String {
+    let quoted = |text: &str| {
+        let mut quoted = String::from('"');
+        for c in text.chars() {
+            match c {
+                '"' => quoted.push_str("\\\""),
+                '\\' => quoted.push_str("\\\\"),
+                // YAML's printable characters, but for its line and paragraph separators and the
+                // byte order mark, which a parser may take for more than text.
+                ' '..='~'
+                | '\u{a0}'..='\u{2027}'
+                | '\u{202a}'..='\u{d7ff}'
+                | '\u{e000}'..='\u{fefe}'
+                | '\u{ff00}'..='\u{fffd}'
+                | '\u{10000}'.. => quoted.push(c),
+                _ => quoted.push_str(&format!("\\u{:04x}", u32::from(c))),
+            }
+        }
+        quoted.push('"');
+        quoted
+    };
+    let lines = secrets
+        .iter()
+        .map(|(name, value)| format!("{}: {}\n", quoted(name), quoted(value)));
+    lines.collect()
+}
+
+/// A task's secrets file, where its commands find it, which goes once the task is over. Removed
+/// before the task's end is told, so the next task in the same sandbox does not lose its own; or,
+/// when the task ends some other way (its caller hung up), once this is dropped.
+struct SecretsFile(Option<SecretsPlace>);
+
+enum SecretsPlace {
+    // On this worker: a task's own, or in the directory a container sees.
+    Worker(PathBuf),
+    // In a vm, which the worker reaches over ssh.
+    Vm(Arc<vm::Vms>, String),
+}
+
+impl SecretsPlace {
+    async fn remove(self) {
+        match self {
+            SecretsPlace::Worker(path) => {
+                let _ = fs::remove_file(path);
+            }
+            SecretsPlace::Vm(vms, id) => {
+                if let Err(e) = vms.remove_secrets(&id).await {
+                    eprintln!("could not remove the secrets of a task in vm {id}: {e}");
+                }
+            }
+        }
+    }
+}
+
+impl SecretsFile {
+    /// Writes `secrets` where a task with `target` reads them. Ok is the file's path as the task's
+    /// commands see it, and the file, which removes it.
+    async fn write(
+        shared: &Shared,
+        target: Option<&str>,
+        task: Uuid,
+        secrets: &BTreeMap<String, String>,
+    ) -> Result<(String, SecretsFile), String> {
+        let yaml = secrets_yaml(secrets);
+        let (path, place) = match target.and_then(|t| t.split_once(':')) {
+            Some(("vm", id)) => {
+                shared.vms.put_secrets(id, &yaml).await?;
+                let place = SecretsPlace::Vm(shared.vms.clone(), id.to_string());
+                (SECRETS_FILE.to_string(), place)
+            }
+            // Read by the container's user, whoever that is: no one else can list its directory.
+            Some(("container", id)) => {
+                let file = secrets_dir()
+                    .map_err(text)?
+                    .join(id)
+                    .join("bettertest.yaml");
+                write_readonly(&file, &yaml, 0o444).map_err(text)?;
+                (SECRETS_FILE.to_string(), SecretsPlace::Worker(file))
+            }
+            _ => {
+                let file = secrets_dir().map_err(text)?.join(format!("{task}.yaml"));
+                write_readonly(&file, &yaml, 0o400).map_err(text)?;
+                (file.display().to_string(), SecretsPlace::Worker(file))
+            }
+        };
+        Ok((path, SecretsFile(Some(place))))
+    }
+
+    async fn remove(mut self) {
+        if let Some(place) = self.0.take() {
+            place.remove().await;
+        }
+    }
+}
+
+impl Drop for SecretsFile {
+    fn drop(&mut self) {
+        let Some(place) = self.0.take() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(place.remove());
+        }
+    }
+}
+
+/// Writes `text` into a new file at `path` that has `mode`, replacing any there.
+fn write_readonly(path: &std::path::Path, text: &str, mode: u32) -> io::Result<()> {
+    let _ = fs::remove_file(path);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    // umask may have taken some of that away.
+    file.set_permissions(fs::Permissions::from_mode(mode))
 }
 
 async fn remove_leftover_containers() -> Result<(), String> {
@@ -492,6 +658,7 @@ async fn start_task(
             "commit" => req.commit = Some(text),
             "boss_token" => req.boss_token = Some(text),
             "boss_name" => req.boss_name = Some(text),
+            "secrets" => req.secrets = Some(text),
             "boss_port" => match text.parse::<u16>() {
                 Ok(port) if port != 0 => req.boss_port = Some(port),
                 _ => return Err(bad_request(format!("bad boss_port {text:?}"))),
@@ -503,6 +670,20 @@ async fn start_task(
     let pipedef = pipedef.ok_or_else(|| missing("pipedef"))?;
     let stage = stage.ok_or_else(|| missing("stage"))?;
     let task = task.ok_or_else(|| missing("task"))?;
+    let secrets: Option<BTreeMap<String, String>> = match &req.secrets {
+        None => None,
+        Some(json) => {
+            Some(serde_json::from_str(json).map_err(|e| bad_request(format!("bad secrets: {e}")))?)
+        }
+    };
+    if let Some(bad) = secrets
+        .iter()
+        .flatten()
+        .map(|(name, _)| name)
+        .find(|name| !valid_secret_name(name))
+    {
+        return Err(bad_request(format!("bad secret name {bad:?}")));
+    }
     let files = TaskFiles::create().map_err(internal)?;
 
     // Where run() in python sends commands: the task's sandbox, as `start-task` names it
@@ -553,8 +734,20 @@ async fn start_task(
             .map_err(|e| internal(format!("could not unpack {url}: {e}")))?;
     }
 
+    let (secrets_path, secrets) = match &secrets {
+        Some(secrets) => {
+            let target = req.target.as_deref();
+            let written = SecretsFile::write(&shared, target, files.id, secrets).await;
+            let (path, file) = written
+                .map_err(|e| internal(format!("could not write the task's secrets: {e}")))?;
+            (Some(path), Some(file))
+        }
+        None => (None, None),
+    };
+
     let listener = UnixListener::bind(files.dir.join("s")).map_err(internal)?;
     let payload = line(serde_json::json!({
+        "secrets": secrets_path,
         "target": target,
         "files": {
             "dir": files.dir,
@@ -639,6 +832,9 @@ async fn start_task(
         // The task is no longer running. Free the slot before the caller hears that, so it can
         // start another task while it is still reading this stream.
         drop(slot);
+        if let Some(secrets) = secrets {
+            secrets.remove().await;
+        }
         // No exit code means the python that forked it died, the only one that learns how it ended.
         let code = match code {
             Ok(Some(code)) => code.parse().unwrap_or(-1),

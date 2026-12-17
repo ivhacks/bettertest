@@ -12,6 +12,8 @@ use std::{
 mod artifact_tests;
 #[path = "runs.rs"]
 mod run_tests;
+#[path = "secrets.rs"]
+mod secret_tests;
 #[path = "users.rs"]
 mod user_tests;
 #[path = "workers.rs"]
@@ -28,6 +30,7 @@ fn task(name: &str) -> Task {
         timeout: None,
         sandbox: None,
         needs: vec![],
+        secrets: vec![],
     }
 }
 
@@ -164,6 +167,7 @@ fn spanning_pipeline() -> Pipeline {
     let in_sandbox = |name: &str, sandbox: &str| Task {
         sandbox: Some(sandbox.into()),
         needs: vec![],
+        secrets: vec![],
         labels: vec![],
         ..task(name)
     };
@@ -996,6 +1000,7 @@ async fn a_sandbox_s_tasks_in_a_stage_hand_their_slot_on() {
     let in_box = |name: &str| Task {
         sandbox: Some("box".into()),
         needs: vec![],
+        secrets: vec![],
         labels: vec![],
         ..task(name)
     };

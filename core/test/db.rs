@@ -27,6 +27,7 @@ fn task(name: &str) -> Task {
         timeout: None,
         sandbox: None,
         needs: vec![],
+        secrets: vec![],
     }
 }
 

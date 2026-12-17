@@ -138,6 +138,8 @@ def pipeline_body(name, task_name, task_id):
         "arch": None,
         "timeout": None,
         "sandbox": None,
+        "needs": [],
+        "secrets": [],
     }
     run = {
         "id": RUN,
@@ -349,6 +351,13 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/pipelines":
             self._json(b'["app","docs"]')
+            return
+        if path == "/api/secrets":
+            me = json.loads(ME)
+            if not me["logged_in"] or me["role"] != "admin":
+                self.send_error(401)
+                return
+            self._json(b'["API_KEY"]')
             return
         if path == "/api/users":
             if USERS is None or json.loads(ME)["role"] != "admin":

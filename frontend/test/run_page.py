@@ -139,6 +139,8 @@ def body():
         "arch": None,
         "timeout": None,
         "sandbox": None,
+        "needs": [],
+        "secrets": [],
     }
     stages = [
         {"name": stage, "sandbox": None, "tasks": [{"name": t, **spec} for t in tasks]}

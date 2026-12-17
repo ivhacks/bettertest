@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Moving between the pages the header's icons open.
 
-- The five icons (Pipelines, Workers, Settings, Users and the account) are one control: the same
-  class, the hand cursor, the same cut-corner outline when hovered, white while pressed, and the
-  `released` fade once let go.
+- The icons (Pipelines, Workers, Settings, Users, Secrets once logged in, and the account) are one
+  control: the same class, the hand cursor, the same cut-corner outline when hovered, white while
+  pressed, and the `released` fade once let go.
 - Every page the header's icons open is up from the start, whichever page the tab opened on (a
   grid, a run's results, a task, workers, settings or users), for an admin and for a browser
   logged out that may only read. Going to the workers, users, settings or pipeline page, the
@@ -75,7 +75,7 @@ USER = {
 }
 shell.USERS = json.dumps([USER]).encode()
 
-ICONS = ["Pipelines", "Workers", "Settings", "Users", "Account, iv"]
+ICONS = ["Pipelines", "Workers", "Settings", "Users", "Secrets", "Account, iv"]
 
 # Logged out, on a boss where that may only read.
 READER = b'{"name":"logged out","role":"read","logged_in":false}'
@@ -512,7 +512,7 @@ def test_a_cold_page_loads_every_page_s_data(browser, base, device):
     click."""
     me = shell.ME
     try:
-        for shell.ME, users in [(me, ["/api/users"]), (READER, [])]:
+        for shell.ME, users in [(me, ["/api/secrets", "/api/users"]), (READER, [])]:
             for start, own in [
                 (f"/task/{shell.TASK}", [f"/api/task/{shell.TASK}/events"]),
                 ("/workers", []),

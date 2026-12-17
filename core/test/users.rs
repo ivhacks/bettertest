@@ -6,7 +6,7 @@ use super::*;
 use serde_json::{Value, json};
 
 /// A boss with an empty db, served through its router and guard as `entry` serves it.
-async fn served() -> (Shared, String) {
+pub(super) async fn served() -> (Shared, String) {
     let boss = boss(BTreeMap::new());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -17,7 +17,7 @@ async fn served() -> (Shared, String) {
 
 /// Someone calling the boss: a browser with its session cookie, curl with a token, or neither.
 #[derive(Clone)]
-struct Caller {
+pub(super) struct Caller {
     url: String,
     http: reqwest::Client,
     // A whole Cookie or Authorization header.
@@ -26,10 +26,10 @@ struct Caller {
 
 /// What the boss answered: its status, its Set-Cookie header if any, and its body.
 #[derive(Debug)]
-struct Answer {
-    status: StatusCode,
+pub(super) struct Answer {
+    pub(super) status: StatusCode,
     cookie: Option<String>,
-    body: String,
+    pub(super) body: String,
 }
 
 impl Answer {
@@ -39,7 +39,7 @@ impl Answer {
 }
 
 impl Caller {
-    fn anyone(url: &str) -> Caller {
+    pub(super) fn anyone(url: &str) -> Caller {
         let http = reqwest::Client::new();
         Caller {
             url: url.into(),
@@ -86,7 +86,7 @@ impl Caller {
         }
     }
 
-    async fn get(&self, path: &str) -> Answer {
+    pub(super) async fn get(&self, path: &str) -> Answer {
         self.call(reqwest::Method::GET, path, None).await
     }
 
@@ -103,12 +103,12 @@ impl Caller {
         page
     }
 
-    async fn post(&self, path: &str, body: Value) -> Answer {
+    pub(super) async fn post(&self, path: &str, body: Value) -> Answer {
         self.call(reqwest::Method::POST, path, Some(body)).await
     }
 
     /// Logs in as `name`, and is that user from then on.
-    async fn log_in(&self, name: &str, password: &str) -> Caller {
+    pub(super) async fn log_in(&self, name: &str, password: &str) -> Caller {
         let answer = self
             .post("/api/login", json!({"name": name, "password": password}))
             .await;
@@ -125,7 +125,7 @@ fn user_id(boss: &Boss, name: &str) -> i64 {
     users.iter().find(|u| u.name == name).unwrap().id
 }
 
-async fn add_user(caller: &Caller, name: &str, role: &str) -> Answer {
+pub(super) async fn add_user(caller: &Caller, name: &str, role: &str) -> Answer {
     let user = json!({"name": name, "role": role, "password": "correct horse"});
     caller.post("/api/add-user", user).await
 }

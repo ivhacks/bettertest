@@ -128,9 +128,20 @@ pub(super) async fn guard(
         let refused = "only the boss's own pages may change anything";
         return (StatusCode::FORBIDDEN, refused).into_response();
     }
-    let Some(needed) = auth::needed(request.method().as_str(), request.uri().path()) else {
+    let path = request.uri().path();
+    let Some(needed) = auth::needed(request.method().as_str(), path) else {
         return next.run(request).await;
     };
+    if auth::needs_login(path) {
+        match who(&boss, request.headers(), &peer) {
+            Ok((me, _)) if !me.logged_in => {
+                let why = format!("log in to do this: it needs {} access", needed.as_str());
+                return unauthorized(why).into_response();
+            }
+            Ok(_) => {}
+            Err(refused) => return refused.into_response(),
+        }
+    }
     match allowed(&boss, request.headers(), &peer, needed) {
         Ok(()) => next.run(request).await,
         Err(refused) => refused.into_response(),

@@ -133,3 +133,11 @@ CREATE TABLE api_tokens (
     user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX api_tokens_by_user ON api_tokens(user_id);
+
+-- Values tasks get when they declare them by name (@task(secrets=[...])), written for each task
+-- into a read-only file of its sandbox. Only a logged-in admin may list or change them, and no
+-- page or API reads a value back.
+CREATE TABLE secrets (
+    name             TEXT PRIMARY KEY,
+    value            TEXT NOT NULL
+);

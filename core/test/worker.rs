@@ -23,6 +23,7 @@ fn start_task(
         boss_name: boss_name.map(str::to_string),
         boss_token: None,
         boss_port,
+        secrets: None,
     }
 }
 
@@ -314,6 +315,11 @@ async fn run_task(
     if let Some(target) = target {
         form = form.text("target", target.to_string());
     }
+    run_form(client, url, form).await
+}
+
+/// The SSE stream of the task `form` starts, up to its exit.
+async fn run_form(client: &reqwest::Client, url: &str, form: reqwest::multipart::Form) -> String {
     let mut response = client
         .post(format!("{url}/start-task"))
         .multipart(form)
@@ -1358,6 +1364,7 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
         timeout: Some(2.5),
         sandbox: None,
         needs: vec![],
+        secrets: vec![],
     };
     let mut lines = Lines(vec![]);
     let target = client::Target::None;
@@ -1415,6 +1422,7 @@ class T(Stage):
         timeout: None,
         sandbox: None,
         needs: vec![],
+        secrets: vec![],
     };
     let mut lines = Lines(vec![]);
     let started = std::time::Instant::now();
@@ -1647,6 +1655,7 @@ class T(Stage):
         timeout: None,
         sandbox: None,
         needs: vec![],
+        secrets: vec![],
     };
     let stage = Stage {
         name: "T".into(),
@@ -1679,4 +1688,167 @@ class T(Stage):
     assert_eq!(kept.saved, []);
     assert_eq!(kept.playwright_trace.as_deref(), Some("data/b.zip"));
     fs::remove_dir_all(outputs).unwrap();
+}
+
+/// What every task with secrets is sent: names and values no YAML or JSON reader would take
+/// as they are.
+fn awkward_secrets() -> serde_json::Value {
+    serde_json::json!({
+        "API_KEY": "k3y",
+        "yes": "a \"quoted\" \\ back\nslash: é 😀 \u{2028}\u{85}\u{feff}\u{7}\u{7f}\t#x",
+    })
+}
+
+/// The task C.commands of `pipedef`, in `target`, with `awkward_secrets`.
+async fn run_with_secrets(
+    client: &reqwest::Client,
+    url: &str,
+    target: Option<&str>,
+    pipedef: &str,
+) -> String {
+    let mut form = reqwest::multipart::Form::new()
+        .text("pipedef", pipedef.to_string())
+        .text("stage", "C")
+        .text("task", "commands")
+        .text("secrets", awkward_secrets().to_string());
+    if let Some(target) = target {
+        form = form.text("target", target.to_string());
+    }
+    run_form(client, url, form).await
+}
+
+/// Every line of the secrets file is JSON too: read the way the docs show for a sandbox without a
+/// YAML parser, it gives back what was sent, quotes, backslashes, line breaks and all.
+#[test]
+fn the_secrets_file_reads_back_as_it_was_sent() {
+    let secrets: BTreeMap<String, String> = serde_json::from_value(awkward_secrets()).unwrap();
+    let yaml = secrets_yaml(&secrets);
+    assert_eq!(yaml.lines().count(), 2, "{yaml}");
+    let read = "import json, sys\n\
+                lines = sys.stdin.read().splitlines()\n\
+                print(json.dumps(json.loads('{' + ','.join(lines) + '}')))";
+    let mut python = std::process::Command::new("python3")
+        .args(["-c", read])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    python
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(yaml.as_bytes())
+        .unwrap();
+    let out = python.wait_with_output().unwrap();
+    let back: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(back, awkward_secrets());
+}
+
+/// A container task's secrets are a file its commands find at BETTERTEST_SECRETS, which not even
+/// the container's root can change. Once the task is over the file is gone, and a task that
+/// declared none finds no file and no BETTERTEST_SECRETS.
+#[tokio::test]
+async fn a_container_task_reads_its_secrets_from_a_read_only_file_gone_once_it_ends() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let id = start_container(&client, &url, "debian:trixie").await;
+    let pipedef = "\
+from bettertest import Stage, run, task
+
+
+class C(Stage):
+    @task()
+    def commands():
+        run('echo $BETTERTEST_SECRETS; id -u; grep -c . $BETTERTEST_SECRETS')
+        run('echo changed > $BETTERTEST_SECRETS || rm $BETTERTEST_SECRETS || echo read-only')
+";
+    let target = format!("container:{id}");
+    let log = run_with_secrets(&client, &url, Some(&target), pipedef).await;
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    let printed: Vec<String> = events(&log, "stdout")
+        .into_iter()
+        .filter(|line| !line.starts_with('$'))
+        .collect();
+    assert_eq!(
+        printed,
+        ["/run/secrets/bettertest.yaml", "0", "2", "read-only"]
+    );
+    assert!(
+        events(&log, "stderr")
+            .concat()
+            .contains("Read-only file system"),
+        "{log}"
+    );
+    // Gone from the worker before the exit event, so the next task in the container cannot lose
+    // a file of its own to this one's going.
+    assert!(
+        !std::path::Path::new(SECRETS_DIR)
+            .join(&id)
+            .join("bettertest.yaml")
+            .exists()
+    );
+
+    let after = "\
+from bettertest import Stage, run, task
+
+
+class C(Stage):
+    @task()
+    def commands():
+        run('ls -A /run/secrets; echo \"[${BETTERTEST_SECRETS-}]\"')
+";
+    let log = run_in_container(&client, &url, &id, after).await;
+    let printed: Vec<String> = events(&log, "stdout")
+        .into_iter()
+        .filter(|line| !line.starts_with('$'))
+        .collect();
+    assert_eq!(printed, ["[]"], "{log}");
+    let deleted = client
+        .delete(format!("{url}/container/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert!(deleted.status().is_success(), "{}", deleted.status());
+    assert!(!std::path::Path::new(SECRETS_DIR).join(&id).exists());
+}
+
+/// A task without a sandbox reads its secrets on the worker, from a file only the worker's user
+/// may read, gone once the task is over.
+#[tokio::test]
+async fn a_task_without_a_sandbox_reads_its_secrets_on_the_worker() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let pipedef = "\
+import json
+import os
+import subprocess
+
+from bettertest import Stage, task
+
+
+class C(Stage):
+    @task()
+    def commands():
+        path = os.environ['BETTERTEST_SECRETS']
+        print(path)
+        print(oct(os.stat(path).st_mode & 0o777))
+        lines = open(path).read().splitlines()
+        print(json.dumps(json.loads('{' + ','.join(lines) + '}')))
+        subprocess.run(['sh', '-c', 'test -r \"$BETTERTEST_SECRETS\" && echo inherited'], check=True)
+";
+    let log = run_with_secrets(&client, &url, None, pipedef).await;
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    let printed = events(&log, "stdout");
+    let [path, mode, read, inherited] = &printed[..] else {
+        panic!("{log}");
+    };
+    assert!(
+        path.starts_with(SECRETS_DIR) && path.ends_with(".yaml"),
+        "{path}"
+    );
+    assert_eq!(mode, "0o400");
+    let read: serde_json::Value = serde_json::from_str(read).unwrap();
+    assert_eq!(read, awkward_secrets());
+    assert_eq!(inherited, "inherited");
+    assert!(!std::path::Path::new(path).exists());
 }

@@ -46,11 +46,13 @@ use uuid::Uuid;
 
 mod artifacts;
 mod runs;
+mod secrets;
 mod users;
 mod workers;
 
 use artifacts::*;
 use runs::*;
+use secrets::*;
 use users::*;
 use workers::*;
 
@@ -293,6 +295,9 @@ fn router(boss: Shared) -> Router {
         .route("/api/new-passkey", post(new_passkey))
         .route("/api/passkey-login-options", post(passkey_login_options))
         .route("/api/passkey-login", post(passkey_login))
+        .route("/api/secrets", get(get_secrets))
+        .route("/api/set-secret", post(set_secret))
+        .route("/api/remove-secret", post(remove_secret))
         .route("/api/workers", get(get_workers))
         .route("/api/add-worker", post(add_worker))
         .route("/api/forget-worker", post(forget_worker))
@@ -321,6 +326,7 @@ fn router(boss: Shared) -> Router {
         .route("/workers", get(page))
         .route("/settings", get(page))
         .route("/users", get(page))
+        .route("/secrets", get(page))
         .route("/login", get(page))
         .route("/{*path}", get(get_embedded_asset))
         .layer(middleware::from_fn_with_state(boss.clone(), guard))

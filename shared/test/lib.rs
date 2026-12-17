@@ -459,6 +459,7 @@ fn a_pipedef_names_its_workers() {
         timeout: None,
         sandbox: None,
         needs: vec![],
+        secrets: vec![],
     };
     let sandbox = |worker: Option<&str>| Sandbox {
         worker: worker.map(Into::into),

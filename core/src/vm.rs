@@ -21,6 +21,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    io::AsyncWriteExt,
     process::{Child, Command},
     sync::oneshot,
     time::sleep,
@@ -239,6 +240,49 @@ impl Vms {
         lock(&self.waiting).remove(id);
         let _ = vm.qemu.kill().await;
         fs::remove_dir_all(&vm.dir).map_err(text)
+    }
+
+    /// Writes a task's secrets (`yaml`) into vm `id`, as /run/secrets/bettertest.yaml: root's, and
+    /// read-only for everyone else, in /run, which does not outlive the vm's next boot.
+    pub async fn put_secrets(&self, id: &str, yaml: &str) -> Result<(), String> {
+        let script = "mkdir -p /run/secrets && rm -f /run/secrets/bettertest.yaml && umask 0222 \
+                      && cat > /run/secrets/bettertest.yaml";
+        self.as_root(id, script, yaml).await
+    }
+
+    pub async fn remove_secrets(&self, id: &str) -> Result<(), String> {
+        self.as_root(id, "rm -f /run/secrets/bettertest.yaml", "")
+            .await
+    }
+
+    /// Runs `script` as root in vm `id`, with `input` on its stdin.
+    async fn as_root(&self, id: &str, script: &str, input: &str) -> Result<(), String> {
+        let options = self.ssh(id).ok_or_else(|| format!("no vm {id}"))?;
+        let mut ssh = Command::new(tools::path("ssh")?);
+        ssh.args(options.split_whitespace())
+            .args(["bt@127.0.0.1", &format!("sudo sh -c '{script}'")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let ran = async {
+            let mut child = ssh.spawn().map_err(|e| format!("could not run ssh: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(input.as_bytes()).await.map_err(text)?;
+            }
+            let out = child.wait_with_output().await.map_err(text)?;
+            match out.status.success() {
+                true => Ok(()),
+                false => Err(format!(
+                    "ssh {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                )),
+            }
+        };
+        let limit = Duration::from_secs(60);
+        let ran = tokio::time::timeout(limit, ran).await;
+        ran.unwrap_or_else(|_| Err(format!("ssh did not return within {limit:?}")))
     }
 
     /// What ssh and scp are given to log in to vm `id` as `bt`, at its port on 127.0.0.1.

@@ -190,6 +190,21 @@ task's page with the log under it. The report is the page's, not an artifact.
 boss over HTTPS, or a browser on its own machine: browsers run the viewer's service worker nowhere
 else.
 
+Secrets (API keys, tokens) live on the boss, on its Secrets page, which a logged-in admin sees.
+A task names the ones it needs, `@task(secrets=["API_KEY"])`, or a stage for all its tasks
+(`secrets = [...]` in its class), and gets only those: a read-only YAML file, `NAME: "value"` a
+line, at `/run/secrets/bettertest.yaml` in its container or vm (on the worker, for a task with no
+sandbox), which `BETTERTEST_SECRETS` names and which goes once the task ends. Every line is JSON
+too, so a sandbox without PyYAML reads it with the standard library:
+
+```python
+import json, os
+lines = open(os.environ["BETTERTEST_SECRETS"]).read().splitlines()
+secrets = json.loads("{" + ",".join(lines) + "}")  # or yaml.safe_load(open(...))
+```
+
+The values show as `***` in the task's log. A secret the boss does not have fails the task, naming it.
+
 Enroll a worker once (`POST /api/add-worker`, or the form on the workers page) before the first
 run. On one machine that url is `http://[::1]:7358`. The worker advertises `x86` or `arm` itself.
 
@@ -206,6 +221,7 @@ labels, and overrides a worker url the pipedef names.
 - **Workers:** which ones are up, how busy, and what they are running.
 - **Settings:** how long to keep logs and artifacts, and whether the boss speaks HTTPS.
 - **Users:** who may do what, and how each logs in.
+- **Secrets:** once logged in, the values tasks get by name, which no page shows again.
 
 ## Users
 

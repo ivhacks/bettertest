@@ -45,7 +45,7 @@ pub fn needed(method: &str, path: &str) -> Option<Role> {
         "/api/revoke-credential",
         "/api/settings",
     ];
-    if admin.contains(&path) {
+    if admin.contains(&path) || needs_login(path) {
         return Some(Role::Admin);
     }
     Some(if matches!(method, "GET" | "HEAD") {
@@ -53,6 +53,12 @@ pub fn needed(method: &str, path: &str) -> Option<Role> {
     } else {
         Role::Write
     })
+}
+
+/// Whether `path` is one only someone logged in may use, whatever role logged out has: the
+/// secrets, whose values tasks get. They need admin too.
+pub fn needs_login(path: &str) -> bool {
+    ["/api/secrets", "/api/set-secret", "/api/remove-secret"].contains(&path)
 }
 
 /// Whether `users`, as they would be after a change, leave nobody able to administer the boss: the

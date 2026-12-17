@@ -21,6 +21,9 @@ pub struct Task {
     // The tasks of earlier stages it needs, as (stage, task): once an earlier stage failed, it
     // runs if all of them passed, where a task that needs nothing is skipped.
     pub needs: Vec<(String, String)>,
+    // The names of the secrets it gets, its own and its stage's: the boss's values for them, in a
+    // read-only file its commands find at BETTERTEST_SECRETS.
+    pub secrets: Vec<String>,
 }
 
 /// The machine a vm emulates. A worker runs its own at full speed (kvm), any other slowly.
@@ -230,6 +233,18 @@ pub const PLAYWRIGHT_REPORT: &str = "playwright-report";
 pub fn valid_artifact_name(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     !name.is_empty() && !name.starts_with('.') && name.chars().all(plain)
+}
+
+/// What valid_secret_name lets through, for whoever named a secret it does not.
+pub const SECRET_NAMES: &str =
+    "a secret's name is letters, digits and '_', not starting with a digit";
+
+/// Secret names are keys of the file a task reads them from, and names in pipedefs.
+pub fn valid_secret_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let first = chars.next();
+    first.is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// What a stream of a task said at once: a line, or several joined by '\n'. A log keeps them as

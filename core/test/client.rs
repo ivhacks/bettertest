@@ -107,6 +107,7 @@ fn task() -> Task {
         timeout: None,
         sandbox: None,
         needs: vec![],
+        secrets: vec![],
     }
 }
 

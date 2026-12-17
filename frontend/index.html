@@ -125,8 +125,11 @@
       }
       var parts = location.pathname.split("/").filter(Boolean);
       var path = parts.join("/"), name = null;
+      var boot = JSON.parse(document.getElementById("boot")?.textContent || "{}");
+      // Secrets are for someone logged in: their icon too, as the app draws it.
+      if (boot.me?.logged_in) document.querySelector('header [href="/login"]').insertAdjacentHTML("beforebegin", '<a class="icon" href="/secrets" title="Secrets" aria-label="Secrets"><svg aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg></a>');
       if (!parts.length) {
-        name = JSON.parse(document.getElementById("boot")?.textContent || "{}").first || "";
+        name = boot.first || "";
       } else if (parts[0] === "pipeline" && parts.length === 2) name = decode(parts[1]);
       var main = document.getElementById("frame-main");
       if (name === null || location.search) document.getElementById("frame-context").remove();
@@ -141,7 +144,7 @@
         document.currentScript.before(tabs);
       } else if (path === "login") {
         main.innerHTML = '<form class="login" onsubmit="return false"><input type="text" placeholder="name" autocomplete="username"><input type="password" placeholder="password" autocomplete="current-password"><button class="primary" type="button">Log In</button><button type="button">Log In With Passkey</button></form>';
-      } else if (name === null && !/^(task\/[^/]+|workers|settings|users)$/.test(path)) {
+      } else if (name === null && !/^(task\/[^/]+|workers|settings|users|secrets)$/.test(path)) {
         main.firstChild.textContent = "Not found";
       }
     })();

@@ -41,7 +41,7 @@ bettertest was a learning project; it is now a product we are trying to launch. 
 - **Workers know the boss's address and can call boss APIs.** A worker learns it from the incoming API call: the boss's IP is the peer address of the `start-task` connection, and the boss port is `--boss-port` (7357 unless told otherwise), sent in that same form because TCP's source port is not the listen port. Those details persist on the worker for as long as that task runs, so the task calls the boss directly (e.g. `get_artifact()` is one GET). Never relay worker→boss requests through the task's SSE stream or invent callback schemes.
 - **No environment variables.** Config is, in order of preference: nothing, code, the db, a URL, a cookie, a CLI arg. Never `std::env`, `os.environ`, `$FOO`.
 - **Rootless.** Nothing needs sudo: no `/opt`, no `/etc`, no systemd units, no ports below 1024, no registry daemon config, no network bridges. The .deb is an extra for machines where root is available, never a requirement.
-- **UI:** as few pages as possible (pipeline grid, task log, workers, settings, users). Fast enough that latency is never noticed. Keyboard navigable. The page never scrolls, not even sideways on a 320px phone; only content regions do. On touch screens every link, button and field takes a tap anywhere in 44×44px; a grid row is 44px tall, and a grid cell takes taps across its whole column. On a phone a task's column would be a few pixels, too narrow to tell apart or aim at, so there each stage is one column, all as wide as each other and never under 44px, and one cell stands for its tasks: the one most in need of a look (failed, then running, pending, skipped, passed). Where the stages do not all fit across one line that way (six or more at 320px, five with a desktop's scrollbar lane, seven or more at 390; the 12/12 QA found cells 39px wide at 320px), the grid drops the stage names (a pipeline yet to run keeps them, wrapped onto more lines) and each run is one cell, the row's width past its id and 44px tall, the color (and pulse) of its worst task, which opens the run's results: wrapped onto more lines (#94), 41 stages put 1,330px of names before the first run at 320px and each run on nine lines of cells nothing labelled. The grid is a size container on a phone, and `grid` writes the width under which its stages give way (`57 + 46 × stages` px) into its own style rule; `run_row` always writes the run's cell, hidden unless that rule shows it, so the rows never depend on the width. Every cell takes taps across its column and the row's full height, and opens its task (or, the run's cell, its run). A touch screen wider than a phone shows every task, whose columns can be narrower: there a failed cell stands the row's full height and takes taps 44px across, over its neighbours. Sharp square corners. Green good, red bad.
+- **UI:** as few pages as possible (pipeline grid, task log, workers, settings, users, secrets). Fast enough that latency is never noticed. Keyboard navigable. The page never scrolls, not even sideways on a 320px phone; only content regions do. On touch screens every link, button and field takes a tap anywhere in 44×44px; a grid row is 44px tall, and a grid cell takes taps across its whole column. On a phone a task's column would be a few pixels, too narrow to tell apart or aim at, so there each stage is one column, all as wide as each other and never under 44px, and one cell stands for its tasks: the one most in need of a look (failed, then running, pending, skipped, passed). Where the stages do not all fit across one line that way (six or more at 320px, five with a desktop's scrollbar lane, seven or more at 390; the 12/12 QA found cells 39px wide at 320px), the grid drops the stage names (a pipeline yet to run keeps them, wrapped onto more lines) and each run is one cell, the row's width past its id and 44px tall, the color (and pulse) of its worst task, which opens the run's results: wrapped onto more lines (#94), 41 stages put 1,330px of names before the first run at 320px and each run on nine lines of cells nothing labelled. The grid is a size container on a phone, and `grid` writes the width under which its stages give way (`57 + 46 × stages` px) into its own style rule; `run_row` always writes the run's cell, hidden unless that rule shows it, so the rows never depend on the width. Every cell takes taps across its column and the row's full height, and opens its task (or, the run's cell, its run). A touch screen wider than a phone shows every task, whose columns can be narrower: there a failed cell stands the row's full height and takes taps 44px across, over its neighbours. Sharp square corners. Green good, red bad.
 - **Builds cache, tests don't.** A build caches with `cache()`, never a test.
 - **Dev workflow:** a developer reserves a worker and runs `bettertest dispatch` from their laptop against it. Same code path as the boss, no daemon, no UI, no db. The worker can't tell the difference.
 
@@ -109,6 +109,7 @@ core/                   bettertest (the binary)
   src/boss/runs.rs      starting, running, cancelling and restarting runs; run and task pages' API
   src/boss/workers.rs   the connection to each worker, and which worker a task runs on
   src/boss/users.rs     who a request is, logins (passwords, certificates, passkeys), users page
+  src/boss/secrets.rs   the secrets page's API: names to list, values to set, never to read back
   src/boss/artifacts.rs the artifacts tasks publish
   src/client.rs         talking to workers; shared by boss and dispatch
   src/db.rs             sqlite: open (a new db gets schema.sql), runs/stages/tasks/log lines
@@ -124,7 +125,8 @@ core/                   bettertest (the binary)
   test/                 the tests of src/, one file per module they test
 frontend/               bettertest-frontend: Yew/wasm, built by trunk, embedded in the binary
   src/main.rs           client-side routing (History API), who is logged in, live streams
-  src/pages/            one Yew component per page: pipeline, task, workers, settings, users, login
+  src/pages/            one Yew component per page: pipeline, task, workers, settings, users, secrets,
+                        login
   src/passkey.rs        the browser's half of passkeys (WebAuthn's JSON forms)
   src/view.rs           pure view functions
   test/view.rs          their exact-HTML tests
@@ -217,6 +219,7 @@ class Deploy(Stage):
 - `run(cmd)` executes a shell command inside the task's sandbox: through the container's command channel (see Sandboxes), or `ssh` for a VM. State carries between `run()` calls. It returns what the command printed on stdout (which goes to the log as well). A non-zero exit fails the task. With no sandbox, `run()` raises; use `subprocess` for host-side work.
 - `copy(local, remote)` copies a file from the worker into the sandbox (`docker cp` / `scp`).
 - `cache("cargo", key_files=["Cargo.lock"], path="/root/.cargo/registry")`, in a task body before anything writes `path`, keeps that directory of the task's container on the worker, for later containers there: it links `path` (absent or empty in the image) to `caches/<name>-<sha256 of the key files' paths and contents, from the checkout>`, under the worker's workdir (0777), which the worker mounts in every container at `/.bettertest-caches`. Containers only. Tasks with the same key at the same time share it read-write, so it is for tools that lock their own cache (cargo, npm, pip). Nothing prunes old keys: a worker keeps them until its workdir is wiped.
+- `@task(secrets=["API_KEY"])` names secrets of the boss's (see Secrets) the task gets; a stage's `secrets = [...]` adds to each of its tasks'. Names are `[A-Za-z_][A-Za-z0-9_]*`. A `parallel` stage gets none (its tasks would share one file at once): a parse error.
 - `reboot()` cleanly reboots the task's VM and returns once it has booted again.
 - `artifact(path, name="app.deb")` publishes a file or a directory as `name` (required, unique within the task). Like `run()`, `path` is inside the task's sandbox (`docker cp` / `scp -r` out), or on the worker when there is none. The boss keeps it once the task ends (pass or fail), lists it on the task page with a link to it in the artifacts' origin, and gives a file to tasks that ask for it. A directory travels from the worker as a tar stream (`GET /output/...` answers `application/x-tar`), which the boss unpacks with `tar` into a partial directory beside it, keeps only its files and directories (a link could lead anywhere on the boss, a pipe would hang its reader), opens them to intern 2 (0777/0666), then renames into place.
 - `playwright(report)` keeps Playwright's HTML report, the directory its html reporter wrote, among the task's files as `playwright-report`, a name `artifact()` refuses: no artifact, so not listed, downloaded or fetched with `get_artifact`, but served with the artifacts on their port and deleted with them. It reads the report's own data (a zip in its `index.html`, as a data url) for its first failed test, or its first test when none failed, and that test's trace (its last try's), by its path in the report (`data/<sha>.zip`, or '' for none), goes to the boss as a `playwright` event, into the `playwright_traces` table. The task's page then shows Playwright's trace viewer, which the report carries, from the artifacts' origin (`trace/index.html?trace=…`), at that trace, with the log under it and no artifacts; a test with no trace shows the report. The boss puts `core/scripts/trace.js` first in the viewer's page. It lays the viewer out as tall as what it shows, so no pane scrolls: the actions down the left, a line each, beside the snapshot and the details under it, the snapshot's pane its scaled height at the pane's width (without the fake browser window the viewer draws around it), the bars without their padding; and it posts the page that height on every change, so the frame grows and shrinks with the tab shown (1067px for a 28-action test at 1400px wide, 1715px before), which the page takes only from the artifacts' origin. A snapshot's own document does not scroll either, so the wheel over it scrolls the page. And the viewer never scrolls the page: `scrollIntoView` does nothing, `focus` does not scroll, the keys that scroll (End, PageDown, …, in the viewer and its snapshots) do nothing but what the viewer does with them (dragging the timeline scrolled the page, and End in the actions), and Tab moves focus without bringing it into view, past the last stop leaving the frame the browser's way. So clicking a Playwright task, its cell in the grid or its row in the run's results, opens its failed test's trace, no page between. A Playwright test belongs to its task, never to the run, which has other tasks. `pipedefs/playwright.py` is a whole pipeline.
@@ -296,6 +299,19 @@ Every request acts as a user: the one whose session cookie it carries, or else *
 - **The forge is a user too.** Before lowering logged out below `write`, add a service account (say `forge`, role `write`), make it an API token, and put `Bearer <token>` in the webhook's Authorization Header field (Forgejo and Gitea have one). Its pushes then start runs like any other write; the push hook has no auth of its own.
 - The frontend knows who it is before rendering a page: the boss writes it into the document (`Boot`), and logging in or out loads the page anew, so nothing the app holds was loaded for someone else (a users page kept from before a login said "it needs admin access" until a reload, the 12/13 verification); with role none it goes to `/login?next=<page>` first, and comes back there once logged in. Someone already logged in who opens the login page goes on the same way, to `next` or home, in the login page's place in history, so going back does not land on the form. The users page shows its form and table only to an admin, the one role the boss lists users for; anyone else sees why not, and logged out, Log In under it. Every header ends with a person icon: logged in, a menu with the name, Add Passkey and Log Out; logged out, a link to the login page.
 
+### Secrets
+
+Values tasks need and nobody should read: API keys, tokens. The boss keeps them in the `secrets` table (name, value, in plain text: the db is 0666 for intern 2, so whoever may read the machine's `/var/tmp` may read them; key files beside it would be the same). The Secrets page (`/secrets`, its icon in the header only once logged in) lists their names and sets and removes them; no route, page or `Boot` carries a value back. Its API needs a logged-in admin, whatever logged out may do (`auth::needs_login`): logged out gets 401, a logged-in non-admin 403, a running task's token 403.
+
+- A task gets only the secrets it declares, its stage's and its own (`Task::secrets`). When it starts, the boss looks them up (`TaskIo::secrets`): one it does not have fails the task, its log naming each missing ("the boss has no secret X, Y: add it on the Secrets page"). Dispatch has no boss, so a task with secrets fails there, saying so. Otherwise `start-task` carries them, name to value, as JSON in a `secrets` field.
+- The worker writes them as YAML, `"NAME": "value"` a line, every key and value double-quoted, `"` and `\` escaped, and anything outside YAML's printable set, its line separators and the byte order mark as `\uXXXX`: any string reads back as it was, and each line is JSON too, for a sandbox without a YAML parser (`json.loads("{" + ",".join(lines) + "}")`). It writes nothing of them to disk: they go under `/dev/shm/bettertest-secrets` (tmpfs; 1733, so another user's worker can add to it but nobody can list it), and never into a log.
+  - In a container: `/dev/shm/bettertest-secrets/<container>/` (0711) is mounted read-only at `/run/secrets` from the start; a task's file (`bettertest.yaml`, 0444) is there while it runs. Read-only for the container's root too.
+  - In a vm: written over ssh as root into `/run/secrets/bettertest.yaml` (0444, root's; `/run` is tmpfs).
+  - With no sandbox: `/dev/shm/bettertest-secrets/<task>.yaml`, 0400.
+- `BETTERTEST_SECRETS` names the file: `run()` exports it into each command of a sandbox, and the task's python sets it in its own environment when it has no sandbox (the one environment variable bettertest sets, for the tests' sake; bettertest reads none). Only a task that declares secrets gets either.
+- The file goes once the task is over, before its `exit` event, so the next task in the same sandbox never loses its own to this one's going; a task that ends otherwise (its caller hung up, a timeout, a cancel) removes it as its stream drops. A worker that starts removes what its user left in `/dev/shm/bettertest-secrets`.
+- The boss masks every value the task was given in its log, as `***`, where it records each line from the worker (`BossTask::log_line`), so the db, the page and the SSE streams never hold one. Lines come whole (the worker splits output into lines), so a value without a line break is always within one; one with several is masked whole and a line at a time (lines of 4 characters or more: a lone `}` is no secret). Empty values hide nothing.
+
 ### HTTPS
 
 Off by default: the boss speaks plain HTTP, and nobody deploying it meets a certificate. `boss --cert boss.crt --key boss.key` turns it on. bettertest is not a certificate authority and makes no certificates: whoever turns HTTPS on brings a PEM certificate (intermediates after it) and its key, usually from the site's own CA, which the site's browsers and workers already trust. The key stays in the file it was given; bettertest never copies it.
@@ -310,7 +326,7 @@ Off by default: the boss speaks plain HTTP, and nobody deploying it meets a cert
 
 - sqlite at `/var/tmp/bettertest/bettertest.db`, rusqlite bundled, WAL, `synchronous=NORMAL`, foreign keys on.
 - **No migrations, until release.** `schema.sql` is the schema, as if the db had never been any other way. A new db gets it; a db that has `task_runs` is used as it is, except that the db of 0.2.0, which its packages keep through an upgrade, gets the `tests` and `tests_failed` columns it predates, a db older than the failed tests' names the `failures` column, any older db the `logs` and `playwright_traces` tables, and one that kept a report as an artifact `playwright-report` and a test in `playwright_tests` the report alone, when the boss opens it (`db::prepare`). Every change to it is a breaking one: change `schema.sql` in place, and delete the old db. No version tracking, no upgrade code, no compatibility with older dbs or older workers: none of that until Iv says bettertest is released and backward compatibility starts to matter.
-- Tables: `pl_runs`, `stage_runs`, `task_runs`, `log_lines` (one row per event from the worker: the lines of one stream that came together, see Worker output, kept together as they are shown), `playwright_traces` (the trace a task's page opens in the Playwright report it kept with `playwright()`, which goes with its artifacts), `logs` (an ended task's lines, packed into one row as deflated JSON: a run of SQLite's tests logs a million lines, 142 MB as rows and 5 MB packed; packed under the db lock, so a log that huge holds up the boss's other writes for about a second). Order is insertion order (`rowid`).
+- Tables: `pl_runs`, `stage_runs`, `task_runs`, `log_lines` (one row per event from the worker: the lines of one stream that came together, see Worker output, kept together as they are shown), `playwright_traces` (the trace a task's page opens in the Playwright report it kept with `playwright()`, which goes with its artifacts), `secrets` (see Secrets), `logs` (an ended task's lines, packed into one row as deflated JSON: a run of SQLite's tests logs a million lines, 142 MB as rows and 5 MB packed; packed under the db lock, so a log that huge holds up the boss's other writes for about a second). Order is insertion order (`rowid`).
 - **Heartbeats.** The boss writes a worker's to the `heartbeats` table whenever its `/events` stream says anything (a keep-alive every 15 s). Once one is gone, the db says when it went.
 - Runs a boss left `running` when it stopped go on when it starts again (see Restarting the boss or a worker).
 - A worker that goes quiet is down since its last heartbeat, not since the boss gave up on it 45 s later. A running task's stream from its worker carries keep-alives too: a task whose worker says nothing for 45 s fails ("lost http://…: it has said nothing for 45s"), so a frozen or unplugged worker cannot hang a run.
@@ -350,6 +366,39 @@ After the first visit the shell stays. Hashed JS, wasm, and CSS, and the version
 
 `frontend/test/shell.py` (cargo: `shell_nav::shell_stays_across_navigation`) measures this. The 14KB assertion is the document's `transferSize`, headers included. The same run downloads a Syeve payload larger than the burst and requires the document check to stay on the document. It fails when an in-app navigation transfers the shell or any other large body, when a repeat load transfers a large cached asset again, or when the document itself exceeds the burst. It also holds the wasm and checks the frame: painted, not the wordmark alone, the header within a few pixels of the mounted app, no sideways scroll at 320 and 390, in Chromium and in WebKit as an iPhone.
 
+## Secrets
+
+How a pipeline uses API keys and tokens. How the boss and worker keep them is under Architecture > Secrets.
+
+- **Add one:** log in as an admin, open the Secrets page (the lock icon in the header, \`/secrets\`), and enter a name and a value. Entering an existing name replaces its value. The page lists names only, and no page or route ever reads a value back. API (logged-in admin; logged out gets 401, a non-admin 403): \`GET /api/secrets\` (names), \`POST /api/set-secret {"name", "value"}\`, \`POST /api/remove-secret {"name"}\`. Names match \`[A-Za-z_][A-Za-z0-9_]*\`.
+- **Declare them:** a task gets only the secrets it names, plus its stage's:
+
+  \`\`\`python
+  class Test(Stage):
+      labels = (Label.x86,)
+      secrets = ["SHARED_TOKEN"]          # every task of this stage gets it
+
+      @task(image="python:3.13", secrets=["SOUNDCLOUD_CLIENT_ID", "SOUNDCLOUD_CLIENT_SECRET"])
+      def soundscrape():
+          run("pytest tests/soundscrape")
+  \`\`\`
+- **Read them:** the file is \`/run/secrets/bettertest.yaml\` in a container or vm, or a 0400 file under \`/dev/shm/bettertest-secrets/\` for a task without a sandbox. \`$BETTERTEST_SECRETS\` always holds its path, both in the task body and in each \`run()\` command. It is read-only. Each line is \`"NAME": "value"\`, fully quoted and escaped, so the file is valid YAML and each line is valid JSON. Standard library only:
+
+  \`\`\`python
+  import json, os
+
+  with open(os.environ["BETTERTEST_SECRETS"]) as f:
+      secrets = json.loads("{" + ",".join(line for line in f.read().splitlines() if line) + "}")
+  client_id = secrets["SOUNDCLOUD_CLIENT_ID"]
+  \`\`\`
+  (\`yaml.safe_load(f)\` also works where PyYAML is installed.) Only a task that declares secrets gets the file or the variable, and the file is gone once the task ends.
+- **A missing secret:** a declared name the boss doesn't have fails the task before it runs, and its log says \`the boss has no secret X, Y: add it on the Secrets page\`.
+- **Limits:**
+  - A \`parallel = True\` stage can't declare secrets (a parse error), because its tasks share one file path at once.
+  - \`bettertest dispatch\` has no boss, so a task with secrets fails there.
+  - The boss replaces each value in the task's log with \`***\`. That masking is a backstop, not permission: never print, echo or log a value, an encoding of one, or the file.
+  - Values are stored in plain text in the boss's db (see Known gaps).
+
 ## HTTP API
 
 API names are verb-noun where a bare noun is ambiguous: `POST /api/run` could mean start or get, so it is `POST /api/start-run/{pipeline}`. Unambiguous reads stay nouns.
@@ -358,7 +407,7 @@ API names are verb-noun where a bare noun is ambiguous: `POST /api/run` could me
 Boss :7357 (`--boss-port`)
   /, /pipeline/{pipeline}, /task/{task}   pages, each the document with `Boot` in it (/ is the first pipeline's)
   /pipeline/{pipeline}?run={run}          a run's results instead of the grid
-  /workers, /settings, /users, /login     pages
+  /workers, /settings, /users, /secrets, /login  pages
   GET  /api/pipelines                     pipeline names
   GET  /api/events?first={pipeline}       SSE: a browser tab's one stream: the workers, then every pipeline's
                                           snapshot (pipedef + newest runs, in short form), first's first,
@@ -387,6 +436,9 @@ Boss :7357 (`--boss-port`)
   POST /api/passkey-login-options         {"ceremony", "publicKey"}: WebAuthn request options, for anyone
   POST /api/passkey-login                 {"ceremony", "credential"}: what navigator.credentials.get() signed; sets the session cookie
   POST /api/revoke-tokens                 {"id"}: removes all of the user's API tokens
+  GET  /api/secrets                       the secrets' names, never their values (a logged-in admin)
+  POST /api/set-secret                    {"name", "value"}: adds a secret, or gives it a new value
+  POST /api/remove-secret                 {"name"}
   POST /api/set-role | set-password | remove-user   {"id", "role" | "password"}; 409 if it would lock everyone out
   GET  /api/workers                       the workers the boss knows, up or down, and what runs on them
   POST /api/add-worker                    {"url": "http://worker-host:7358"}
@@ -413,6 +465,7 @@ Boss :7357 (`--boss-port`)
                                             boss_token (the task's, to fetch from a locked-down boss)
                                             boss_name (the certificate's name, when the boss speaks HTTPS)
                                             boss_port (where the boss listens; the IP comes from the connection)
+                                            secrets (JSON, name to value: those the task declared)
   GET  {worker}/output/{id}/{name}          each artifact the task published, before hanging up
   GET  {worker}/events                      for as long as the boss knows the worker
   DELETE {worker}/container/{id} | vm/{id}
@@ -588,6 +641,7 @@ Every PR must have verification evidence (VE) in its comments: collected materia
 - Passkey ceremonies require user verification (a PIN, fingerprint or unlocked phone), as webauthn-rs does for passkeys: a security key without a PIN set cannot be one.
 - Anyone can start passkey logins, so someone flooding them can fill the 10 000 ceremonies and keep passkey logins out for five minutes; passwords and certificates still work.
 - The .p12 uses OpenSSL 3's default encryption (AES-256, PBKDF2), which current browsers and OSes import; some old ones (macOS before 10.15) only take the legacy 3DES kind.
+- Secrets are plain text in the 0666 db, and a container task's file is readable by any user of the worker who knows the container's id: they keep secrets from the pages and logs, not from the machines' other users.
 - Short run ids can collide at scale; display only (links use the full uuid). Lengthen the prefix when ambiguous, like git, if it ever matters.
 
 ## Roadmap and ideas

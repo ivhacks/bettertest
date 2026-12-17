@@ -99,6 +99,11 @@ else:
         raise broken
     library._target = payload["target"]
     library._files = payload["files"]
+    # The file of the secrets the task declared: in its sandbox, where run() tells each command,
+    # or on the worker, for a task body and what it starts.
+    library._secrets_file = payload["secrets"]
+    if payload["secrets"] and payload["target"] is None:
+        os.environ["BETTERTEST_SECRETS"] = payload["secrets"]
     stage, task = payload["task"]
     getattr(getattr(pipedef, stage), task)()
     # sys.exit frees each object, copying shared pages: most of a task. Its threads and atexit

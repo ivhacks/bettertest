@@ -716,6 +716,7 @@ impl Running {
                     r: self,
                     id,
                     token: None,
+                    hidden: vec![],
                 };
                 client::start_sandbox(&self.boss.http, &worker, sandbox, io).await?
             }
@@ -998,6 +999,8 @@ struct BossTask<'a> {
     // What the task shows the boss when it fetches its checkout and artifacts. Good for as long
     // as this lives, which is as long as the task runs.
     token: Option<String>,
+    // What its log must not show: the secrets it was given (see hidden()).
+    hidden: Vec<String>,
 }
 
 impl<'a> BossTask<'a> {
@@ -1007,7 +1010,12 @@ impl<'a> BossTask<'a> {
             lock(&r.boss.task_tokens).insert(hash);
             token
         });
-        BossTask { r, id, token }
+        BossTask {
+            r,
+            id,
+            token,
+            hidden: vec![],
+        }
     }
 }
 
@@ -1020,8 +1028,25 @@ impl Drop for BossTask<'_> {
 }
 
 impl client::TaskIo for BossTask<'_> {
-    fn log_line(&mut self, line: LogLine) {
+    fn log_line(&mut self, mut line: LogLine) {
+        line.line = mask(&line.line, &self.hidden);
         self.r.boss.log_line(self.id, line);
+    }
+
+    fn secrets(&mut self, names: &[String]) -> Result<BTreeMap<String, String>, String> {
+        let found = self.r.boss.db().secrets_named(names).map_err(text)?;
+        let missing: Vec<&str> = (names.iter())
+            .filter(|name| !found.contains_key(*name))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "the boss has no secret {}: add it on the Secrets page",
+                missing.join(", ")
+            ));
+        }
+        self.hidden = hidden(found.values());
+        Ok(found)
     }
 
     fn tests(&mut self, tests: Tests, failures: Vec<String>) {
@@ -1072,6 +1097,34 @@ impl client::TaskIo for BossTask<'_> {
             cancelled: self.r.cancelled.clone(),
         })
     }
+}
+
+/// What a log must not show of secrets with `values`: each value, and each line of one that has
+/// several, since a task's output reaches the log a line at a time. Not lines too short to give
+/// anything away, which would hide every brace of a log. Longest first, so a value inside another
+/// leaves none of the longer one.
+pub(super) fn hidden<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut hidden = vec![];
+    for value in values {
+        if !value.is_empty() {
+            hidden.push(value.clone());
+        }
+        let lines = value.split(['\n', '\r']).map(str::trim);
+        let worth = lines.filter(|line| line.chars().count() >= 4 && *line != value.as_str());
+        hidden.extend(worth.map(str::to_string));
+    }
+    hidden.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+    hidden.dedup();
+    hidden
+}
+
+/// `text` with everything of `hidden` in it replaced by ***.
+pub(super) fn mask(text: &str, hidden: &[String]) -> String {
+    let mut masked = text.to_string();
+    for secret in hidden {
+        masked = masked.replace(secret.as_str(), "***");
+    }
+    masked
 }
 
 pub(super) async fn get_run(

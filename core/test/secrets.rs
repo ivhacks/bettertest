@@ -1,0 +1,178 @@
+// Tests of boss/secrets.rs: who may see and change secrets, through the boss's router and guard, and
+// how a task gets the ones it declares, against a stand-in worker. A child of the boss's tests (see
+// the #[path] in test/boss.rs), so it reaches what the boss keeps private.
+
+use super::user_tests::{Caller, add_user, served};
+use super::*;
+use axum::extract::Multipart;
+use serde_json::json;
+
+#[tokio::test]
+async fn secrets_are_for_a_logged_in_admin_and_no_one_reads_a_value_back() {
+    let (_, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    let secret = json!({"name": "API_KEY", "value": "s3cret-value"});
+    // Logged out is admin on a boss nobody locked down, and still may not.
+    for answer in [
+        anyone.get("/api/secrets").await,
+        anyone.post("/api/set-secret", secret.clone()).await,
+        anyone
+            .post("/api/remove-secret", json!({"name": "API_KEY"}))
+            .await,
+    ] {
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{}", answer.body);
+        assert_eq!(answer.body, "log in to do this: it needs admin access");
+    }
+
+    assert_eq!(
+        add_user(&anyone, "root", "admin").await.status,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        add_user(&anyone, "dev", "write").await.status,
+        StatusCode::CREATED
+    );
+    let admin = anyone.log_in("root", "correct horse").await;
+    let set = admin.post("/api/set-secret", secret).await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+    let changed = json!({"name": "API_KEY", "value": "n3w-value"});
+    assert_eq!(
+        admin.post("/api/set-secret", changed).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let listed = admin.get("/api/secrets").await;
+    assert_eq!(
+        (listed.status, listed.body.as_str()),
+        (StatusCode::OK, r#"["API_KEY"]"#)
+    );
+    // Nor does any page carry a value.
+    for path in ["/secrets", "/api/secrets", "/api/users"] {
+        let body = admin.get(path).await.body;
+        assert!(
+            !body.contains("s3cret-value") && !body.contains("n3w-value"),
+            "{path}: {body}"
+        );
+    }
+
+    for name in ["", "2FA", "API-KEY", "KEY NAME"] {
+        let bad = admin
+            .post("/api/set-secret", json!({"name": name, "value": "x"}))
+            .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{name:?}");
+    }
+    // Logged in, but not an admin, once logged out is not one either: a role is never below
+    // logged out's.
+    let locked = admin
+        .post("/api/set-role", json!({"id": 0, "role": "read"}))
+        .await;
+    assert_eq!(locked.status, StatusCode::NO_CONTENT, "{}", locked.body);
+    let dev = anyone.log_in("dev", "correct horse").await;
+    let refused = dev.get("/api/secrets").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+
+    let removed = admin
+        .post("/api/remove-secret", json!({"name": "API_KEY"}))
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    assert_eq!(admin.get("/api/secrets").await.body, "[]");
+}
+
+/// A stand-in worker that keeps the `secrets` field of every start-task form (empty without one),
+/// and answers each with `stream`.
+async fn secrets_worker(stream: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let forms: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = forms.clone();
+    let start_task = move |mut form: Multipart| async move {
+        let mut secrets = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            if field.name() == Some("secrets") {
+                secrets = field.text().await.unwrap();
+            }
+        }
+        lock(&heard).push(secrets);
+        ([(header::CONTENT_TYPE, "text/event-stream")], stream)
+    };
+    let app = Router::new().route("/start-task", post(start_task));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, forms)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them() {
+    // The task prints its secret, alone, in a line, and split over lines the way a PEM key is.
+    let stream = "event: stdout\ndata: key=k3y-value!\ndata: -----BEGIN-----\ndata: abcdefgh\n\n\
+                  event: stdout\ndata: ijklmnop\ndata: -----END-----\n\nevent: exit\ndata: 0\n\n";
+    let (url, forms) = secrets_worker(stream).await;
+    let boss = boss(workers(&[(&url, &["x86"], 0, 2)]));
+    boss.db().set_secret("API_KEY", "k3y-value!").unwrap();
+    let pem = "-----BEGIN-----\nabcdefgh\nijklmnop\n-----END-----\n";
+    boss.db().set_secret("PEM", pem).unwrap();
+    boss.db().set_secret("OTHER", "not-for-this-task").unwrap();
+    // Nothing to hide of an empty one.
+    boss.db().set_secret("EMPTY", "").unwrap();
+    let declaring = |name: &str, secrets: &[&str]| Task {
+        worker: Some(url.clone()),
+        labels: vec![],
+        secrets: secrets.iter().map(|s| s.to_string()).collect(),
+        ..task(name)
+    };
+    let stage = Stage {
+        name: "Deploy".into(),
+        sandbox: None,
+        tasks: vec![
+            declaring("upload", &["API_KEY", "PEM", "EMPTY"]),
+            declaring("check", &["API_KEY", "MISSING", "GONE"]),
+        ],
+    };
+    let pipeline = Pipeline {
+        stages: vec![stage.clone()],
+        sandboxes: Default::default(),
+    };
+    let run = (boss.db())
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let r = Running {
+        boss: boss.clone(),
+        run: Arc::new(run.clone()),
+        source: "".into(),
+        cancelled: watch::channel(None).1,
+        spanning: Spanning::default(),
+    };
+    let passed = run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await;
+    assert!(!passed, "check has secrets the boss does not");
+
+    let [upload, check] = [0, 1].map(|i| log_text(&boss, run.stages[0].tasks[i].id));
+    assert_eq!(upload, ["key=***\n***\n***", "***\n***", "exit code 0",]);
+    assert_eq!(
+        check,
+        ["the boss has no secret MISSING, GONE: add it on the Secrets page"]
+    );
+    // Only upload reached the worker, with its own secrets alone.
+    let expected = json!({"API_KEY": "k3y-value!", "EMPTY": "", "PEM": pem}).to_string();
+    assert_eq!(*lock(&forms), [expected]);
+}
+
+#[test]
+fn a_value_is_hidden_whole_and_a_line_at_a_time() {
+    let values = [
+        "abc".to_string(),
+        "abcdef".to_string(),
+        "line one\n{\nline two".to_string(),
+    ];
+    let hidden = hidden(values.iter());
+    assert_eq!(
+        hidden,
+        [
+            "line one\n{\nline two",
+            "line one",
+            "line two",
+            "abcdef",
+            "abc"
+        ]
+    );
+    // The longer first, so none of it is left; a brace alone is no secret.
+    assert_eq!(mask("abcdefg abc { line two", &hidden), "***g *** { ***");
+    assert!(super::hidden([String::new()].iter()).is_empty());
+}

@@ -604,14 +604,19 @@ pub fn settings(
     }
 }
 
-/// The header's last icon, a person: for the logged-out user a link to log in, for anyone else the
-/// button that opens their `menu`.
+/// The header's last icons: for the logged-out user a person, a link to log in; for anyone else
+/// Secrets, which are for someone logged in, then the person, the button that opens their `menu`.
 pub fn account(me: &Me) -> Html {
     let person = html! { <><circle cx="12" cy="8" r="3.5" /><path d="M5 20c1.3-3.3 3.7-5 7-5s5.7 1.7 7 5" /></> };
-    if me.logged_in {
-        icon(&format!("Account, {}", me.name), None, person)
-    } else {
-        icon("Log In", Some("/login"), person)
+    if !me.logged_in {
+        return icon("Log In", Some("/login"), person);
+    }
+    let lock = html! { <><rect x="5.5" y="10.5" width="13" height="9" /><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3" /></> };
+    html! {
+        <>
+            { icon("Secrets", Some("/secrets"), lock) }
+            { icon(&format!("Account, {}", me.name), None, person) }
+        </>
     }
 }
 
@@ -698,6 +703,30 @@ pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
                                 <td data-label="api tokens">{ match u.tokens { 0 => "-".to_string(), n => n.to_string() } }</td>
                             }
                             <td class="actions">{ for buttons }</td>
+                        </tr>
+                    }
+                }) }
+            </tbody>
+        </table>
+    }
+}
+
+/// One row per secret, by name: its value is the boss's and the tasks' alone. `set` and `remove`
+/// get a secret's name. Laid out as the users table is.
+pub fn secrets(names: &[String], set: &Callback<String>, remove: &Callback<String>) -> Html {
+    html! {
+        <table class="users">
+            { head(&["Secret", ""]) }
+            <tbody>
+                { for names.iter().map(|name| {
+                    let button = |act: &Callback<String>, label: &'static str| {
+                        let name = name.clone();
+                        html! { <button class="small" onclick={act.reform(move |_| name.clone())}>{ label }</button> }
+                    };
+                    html! {
+                        <tr>
+                            <td class="name"><code>{ name }</code></td>
+                            <td class="actions">{ button(set, "Set Value") }{ button(remove, "Remove") }</td>
                         </tr>
                     }
                 }) }

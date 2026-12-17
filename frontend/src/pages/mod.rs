@@ -2,6 +2,7 @@
 
 pub mod login;
 pub mod pipeline;
+pub mod secrets;
 pub mod settings;
 pub mod task;
 pub mod users;
