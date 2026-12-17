@@ -126,7 +126,9 @@ impl Boss {
 /// keeps beside them, which is no artifact.
 fn check_artifact_name(name: &str) -> Result<(), Failure> {
     if name == PLAYWRIGHT_REPORT {
-        return Err(bad_request(format!("{name} is the task page's, not an artifact")));
+        return Err(bad_request(format!(
+            "{name} is the task page's, not an artifact"
+        )));
     }
     let why = "artifact names are letters, digits, '.', '-' and '_', not starting with '.'";
     (valid_artifact_name(name).then_some(())).ok_or_else(|| bad_request(why))
