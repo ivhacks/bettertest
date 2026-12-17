@@ -475,6 +475,10 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
             "class More(Labels):\n    gpu = \"gpu\"\n\nclass S(Stage):\n    @task(labels=[Label.x86])\n    def t():\n        pass\n",
             "a pipedef declares its labels in one Labels class, not in Label, More",
         ),
+        (
+            "class S(Stage):\n    labels = (Label.x86,)\n\n    @task()\n    def a():\n        pass\n\n    @task(needs=[a])\n    def b():\n        pass\n",
+            "S.b needs 'S.a': needs lists tasks of earlier stages, like Build.backend",
+        ),
     ];
     for (body, why) in cases {
         let err = run(parse(&format!("{head}{body}"))).expect_err(why);

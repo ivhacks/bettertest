@@ -27,6 +27,7 @@ fn task(name: &str) -> Task {
         arch: None,
         timeout: None,
         sandbox: None,
+        needs: vec![],
     }
 }
 
@@ -162,6 +163,7 @@ fn a_task_in_a_parallel_shared_sandbox_restarts_alone() {
 fn spanning_pipeline() -> Pipeline {
     let in_sandbox = |name: &str, sandbox: &str| Task {
         sandbox: Some(sandbox.into()),
+        needs: vec![],
         labels: vec![],
         ..task(name)
     };
@@ -993,6 +995,7 @@ async fn a_sandbox_s_tasks_in_a_stage_hand_their_slot_on() {
     };
     let in_box = |name: &str| Task {
         sandbox: Some("box".into()),
+        needs: vec![],
         labels: vec![],
         ..task(name)
     };

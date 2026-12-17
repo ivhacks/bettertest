@@ -787,6 +787,56 @@ class C(Stage):
     assert!(log.find("event: tests") < log.find("event: exit"));
 }
 
+/// cache() keeps a directory of the container for the next container on the worker whose key
+/// files say the same, and starts another key empty.
+#[tokio::test]
+async fn a_cache_outlives_its_container_under_its_key() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    // Each run of the test makes a cache of its own.
+    let name = format!("test-{}", Uuid::new_v4());
+    let pipedef = |lock: &str, command: &str| {
+        format!(
+            "\
+from pathlib import Path
+
+from bettertest import Stage, cache, run, task
+
+
+class C(Stage):
+    @task()
+    def commands():
+        Path('Cargo.lock').write_text('{lock}')
+        cache('{name}', key_files=['Cargo.lock'], path='/root/.cargo/registry')
+        run('{command}')
+"
+        )
+    };
+    let steps = [
+        ("a", "echo kept > /root/.cargo/registry/f"),
+        ("a", "test \"$(cat /root/.cargo/registry/f)\" = kept"),
+        ("b", "test ! -e /root/.cargo/registry/f"),
+        // The files are the container's user's: only it can clear them away.
+        ("a", "rm /root/.cargo/registry/f"),
+    ];
+    for (lock, command) in steps {
+        let id = start_container(&client, &url, "debian:trixie").await;
+        let log = run_in_container(&client, &url, &id, &pipedef(lock, command)).await;
+        client
+            .delete(format!("{url}/container/{id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(events(&log, "exit"), ["0"], "{command}: {log}");
+    }
+    for entry in fs::read_dir(workdir::dir("caches").unwrap()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().contains(&name) {
+            fs::remove_dir(path).unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_missing_program_is_named_as_not_installed() {
     let mut command = tokio::process::Command::new("bettertest-no-such-program");
@@ -1307,6 +1357,7 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
         arch: None,
         timeout: Some(2.5),
         sandbox: None,
+        needs: vec![],
     };
     let mut lines = Lines(vec![]);
     let target = client::Target::None;
@@ -1363,6 +1414,7 @@ class T(Stage):
         arch: None,
         timeout: None,
         sandbox: None,
+        needs: vec![],
     };
     let mut lines = Lines(vec![]);
     let started = std::time::Instant::now();
@@ -1594,6 +1646,7 @@ class T(Stage):
         arch: None,
         timeout: None,
         sandbox: None,
+        needs: vec![],
     };
     let stage = Stage {
         name: "T".into(),

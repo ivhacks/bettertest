@@ -249,6 +249,68 @@ async fn a_failed_run_still_stops_a_pipeline_sandbox() {
     assert_eq!(calls.iter().filter(|c| c.starts_with("stop")).count(), 1);
 }
 
+const NEEDS: &str = "from bettertest import Stage, task
+
+
+class Build(Stage):
+    worker = \"WORKER\"
+    image = \"debian\"
+
+    @task()
+    def backend():
+        pass
+
+    @task()
+    def fmt():
+        pass
+
+
+class Test(Stage):
+    worker = \"WORKER\"
+
+    @task(needs=[Build.backend])
+    def e2e():
+        pass
+
+    @task(needs=[Build.backend, Build.fmt])
+    def lint():
+        pass
+
+    @task()
+    def unit():
+        pass
+";
+
+/// Once a stage fails, a later task still runs if every task it needs passed. One that needs a
+/// failed task is skipped, as is one that needs nothing, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_whose_needs_passed_runs_after_a_failed_stage() {
+    let (url, calls) = sandbox_worker(vec![0, 1], StatusCode::NO_CONTENT).await;
+    let (_, run) = run_to_end(&url, NEEDS).await;
+    assert_eq!(run.state, RunState::Fail);
+    assert_eq!(
+        states(&run),
+        named(&[
+            ("Build.backend", Pass),
+            ("Build.fmt", Fail),
+            ("Test.e2e", Pass),
+            ("Test.lint", Skipped),
+            ("Test.unit", Skipped)
+        ])
+    );
+    // e2e has no sandbox: it runs straight on the worker.
+    assert_eq!(
+        *lock(&calls),
+        [
+            "start c1",
+            "backend in container:c1",
+            "fmt in container:c1",
+            "stop c1",
+            "e2e in "
+        ]
+    );
+}
+
 /// git in `dir`, as a test commits: with a name of its own, touching nobody's config.
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
