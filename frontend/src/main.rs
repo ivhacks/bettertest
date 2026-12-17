@@ -621,6 +621,33 @@ fn load<C: Component, T: DeserializeOwned + 'static>(
     });
 }
 
+/// Waits for `sent`, a change the boss may refuse, then has `link`'s component load what it shows
+/// again, having first told it through `refused` why the boss refused, if it did. The page may show
+/// a choice the boss refused: it then shows what really is.
+fn change<C: Component>(
+    link: &yew::html::Scope<C>,
+    sent: impl Future<Output = Result<String, String>> + 'static,
+    refused: fn(String) -> C::Message,
+    reload: fn() -> C::Message,
+) {
+    let link = link.clone();
+    spawn_local(async move {
+        if let Err(e) = sent.await {
+            link.send_message(refused(e));
+        }
+        link.send_message(reload());
+    });
+}
+
 fn value(input: &NodeRef) -> String {
     (input.cast::<web_sys::HtmlInputElement>()).map_or_else(String::new, |i| i.value())
+}
+
+/// What was typed into `input`, which is emptied for the next.
+fn taken(input: &NodeRef) -> String {
+    let typed = value(input);
+    if let Some(input) = input.cast::<web_sys::HtmlInputElement>() {
+        input.set_value("");
+    }
+    typed
 }

@@ -1,11 +1,9 @@
 // The users page: who may do what, and how each logs in.
 
-use crate::{load, passkey, send, submit, top, value, view};
+use crate::{load, passkey, send, submit, taken, top, value, view};
 use bettertest_shared::*;
 use gloo_net::http::Request;
 use serde_json::json;
-use wasm_bindgen_futures::spawn_local;
-use web_sys::HtmlInputElement;
 use yew::prelude::*;
 
 #[derive(Default)]
@@ -51,14 +49,7 @@ impl UsersPage {
         sent: impl Future<Output = Result<String, String>> + 'static,
     ) {
         self.notice = None;
-        let link = ctx.link().clone();
-        spawn_local(async move {
-            if let Err(e) = sent.await {
-                link.send_message(UsersMsg::Notice(e));
-            }
-            // The page may show a choice the boss refused: show what really is.
-            link.send_message(UsersMsg::Load);
-        });
+        crate::change(ctx.link(), sent, UsersMsg::Notice, || UsersMsg::Load);
     }
 
     fn name(&self, id: i64) -> &str {
@@ -152,12 +143,7 @@ impl Component for UsersPage {
             UsersMsg::Add => {
                 let role = self.new_role.cast::<web_sys::HtmlSelectElement>();
                 let role = role.map(|s| s.value()).unwrap_or_default();
-                let body = json!({ "name": value(&self.new_name), "role": role, "password": value(&self.new_password) });
-                for input in [&self.new_name, &self.new_password] {
-                    if let Some(input) = input.cast::<HtmlInputElement>() {
-                        input.set_value("");
-                    }
-                }
+                let body = json!({ "name": taken(&self.new_name), "role": role, "password": taken(&self.new_password) });
                 self.change(ctx, send(Request::post("/api/add-user").json(&body)));
             }
         }

@@ -431,7 +431,7 @@ class Handler(BaseHTTPRequestHandler):
         self._file(rel)
 
     def _app_page(self, path):
-        if path in {"/", "/workers", "/settings", "/users", "/login"}:
+        if path in {"/", "/workers", "/settings", "/users", "/secrets", "/login"}:
             return True
         return path.startswith("/pipeline/") or path.startswith("/task/")
 

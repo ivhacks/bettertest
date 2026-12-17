@@ -649,6 +649,46 @@ def test_a_refusal_shows_until_a_change_goes_through(browser, base, device):
         context.close()
 
 
+def test_the_secrets_page_sets_and_removes_by_name(browser, base, device):
+    """One form sets a secret, new or not, and empties itself for the next; each row removes its
+    secret. The page sends values to the boss and shows none, nor offers another way to set one."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    posted = []
+    page.on(
+        "request",
+        lambda r: r.method == "POST" and posted.append((r.url.replace(base, ""), r.post_data_json)),
+    )
+    try:
+        page.goto(base + "/secrets")
+        # The users page, kept hidden, has a table and a form of the same classes.
+        row = page.locator("main table.users tbody tr:visible")
+        row.wait_for(timeout=10_000)
+        assert row.locator("button").all_inner_texts() == ["Remove"]
+        name = page.locator("main form.add:visible input[type=text]")
+        value = page.locator("main form.add:visible input[type=password]")
+        name.fill("API_KEY")
+        value.fill("n3w-value")
+        page.locator("main form.add:visible button", has_text="Set Secret").click()
+        for _ in range(200):
+            if len(posted) == 1:
+                break
+            page.wait_for_timeout(50)
+        assert (name.input_value(), value.input_value()) == ("", "")
+        row.locator("button", has_text="Remove").click()
+        for _ in range(200):
+            if len(posted) == 2:
+                break
+            page.wait_for_timeout(50)
+        assert posted == [
+            ("/api/set-secret", {"name": "API_KEY", "value": "n3w-value"}),
+            ("/api/remove-secret", {"name": "API_KEY"}),
+        ], posted
+        assert "n3w-value" not in page.content()
+    finally:
+        context.close()
+
+
 # The pointer at the middle of what `locator` finds.
 def point_at(page, locator):
     box = locator.bounding_box()
@@ -756,6 +796,7 @@ def main():
                     test_a_run_s_results_then_its_grid,
                     test_the_grid_is_drawn_before_it_first_shows,
                     test_a_refusal_shows_until_a_change_goes_through,
+                    test_the_secrets_page_sets_and_removes_by_name,
                     test_a_press_across_the_app_s_start_still_clicks,
                     test_a_press_across_a_reload_of_the_users_still_clicks,
                     test_an_admin_who_logs_in_sees_the_users,
