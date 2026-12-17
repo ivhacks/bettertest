@@ -231,7 +231,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
             let carried = task_run.carried_from.is_some();
             let carried_class = if carried { " carried" } else { "" };
             // A skipped task never ran: it has no page worth opening.
-            let tag = if task_run.state == Skipped {
+            let tag = if state_name(task_run) == "skipped" {
                 "span"
             } else {
                 "a"
@@ -242,7 +242,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
                 // task's time would go stale in a tooltip, so only finished ones say.
                 let _ = write!(row, r#" href="/task/{}" title=""#, task_run.id);
                 escape(&mut row, &task.name);
-                let _ = write!(row, ": {state}");
+                let _ = write!(row, ": {}", state_name(task_run));
                 if let (true, Some(ms)) = (task_run.state.is_over(), task_run.runtime(0)) {
                     let _ = write!(row, " in {}", duration(ms));
                 }
@@ -331,7 +331,7 @@ pub fn cancel_button(run: &Run, cancel: &Callback<String>) -> Html {
 
 /// The path to a task. Its state shows unless it passed, the usual end.
 pub fn task_crumbs(snapshot: &TaskSnapshot) -> Html {
-    let state = snapshot.task.state;
+    let state = state_name(&snapshot.task);
     html! {
         <>
             <a href={format!("/pipeline/{}", snapshot.run.pipeline)}>{ &snapshot.run.pipeline }</a>
@@ -339,8 +339,8 @@ pub fn task_crumbs(snapshot: &TaskSnapshot) -> Html {
             <span>{ &snapshot.stage }</span>
             <span>
                 { &snapshot.task.name }
-                if state != TaskState::Pass {
-                    <span class={classes!("state", state.as_str())}>{ state.as_str() }</span>
+                if state != "pass" {
+                    <span class={classes!("state", state)}>{ state }</span>
                 }
             </span>
         </>
@@ -355,15 +355,14 @@ fn run_href(run: &Run) -> String {
 /// What the tasks of a run came to: how many of them passed, failed and so on, how many tests they
 /// ran and how long the run took, beside the same of the run `before` it, then every task, failures
 /// first and the slowest next. A task that failed without failing a test errored: it crashed, timed
-/// out, or never said what its tests did. One cut short by a cancel was cancelled.
+/// out, or never said what its tests did.
 /// Cancel Run heads a running run's: the header has no room for it at 320px.
 pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views: Html) -> Html {
     let outcome = |task: &TaskRun| match (task.state, task.tests) {
         (TaskState::Fail, Some(tests)) if tests.failed > 0 => "failed",
         (TaskState::Fail, _) => "errored",
         (TaskState::Pass, _) => "passed",
-        (TaskState::Skipped, _) if cut_short(task) => "cancelled",
-        (state, _) => state.as_str(),
+        _ => state_name(task),
     };
     let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
     let mut tasks: Vec<_> = (run.stages.iter())
@@ -418,7 +417,8 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
     // A cancel cuts the tasks running short. With none running, it leaves a failed run with no
     // failed task, which a failure always has.
     let cancelled = run.state == RunState::Fail
-        && (run.tasks().any(cut_short) || run.tasks().all(|task| task.state != TaskState::Fail));
+        && (run.tasks().any(|task| state_name(task) == "cancelled")
+            || run.tasks().all(|task| task.state != TaskState::Fail));
     let passed = run.tasks().filter(|task| task.state == TaskState::Pass);
     let tests = run.tasks().filter_map(|task| task.tests);
     let (failed, total) = tests.fold((0, 0), |(f, t), tests| (f + tests.failed, t + tests.total));
@@ -444,9 +444,12 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
     }
 }
 
-/// A task a cancel cut short: it started, and never passed or failed.
-fn cut_short(task: &TaskRun) -> bool {
-    task.state == TaskState::Skipped && task.started.is_some()
+/// A task's state in words: one a cancel cut short started, so it was cancelled, not skipped.
+fn state_name(task: &TaskRun) -> &'static str {
+    match task.state {
+        TaskState::Skipped if task.started.is_some() => "cancelled",
+        state => state.as_str(),
+    }
 }
 
 /// What one of the pipedef's views shows of a run (views_json in the library): a Plotly figure,
@@ -505,8 +508,7 @@ fn count(n: u64) -> String {
     groups.join(",")
 }
 
-/// Where and how long the task ran (so far, by `now`), for the right end of the header. Nothing
-/// before it has started.
+/// Where and how long the task ran (so far, by `now`). Nothing before it has started.
 pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
     html! {
         <>
@@ -712,11 +714,10 @@ pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
 }
 
 /// One row per secret, by name: its value is the boss's and the tasks' alone. `remove` gets a
-/// secret's name. Laid out as the users table is.
+/// secret's name. Laid out as the users table is, with no head: the page says what they are.
 pub fn secrets(names: &[String], remove: &Callback<String>) -> Html {
     html! {
         <table class="users">
-            { head(&["Secret", ""]) }
             <tbody>
                 { for names.iter().map(|name| {
                     let named = name.clone();
