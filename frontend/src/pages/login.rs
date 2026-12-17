@@ -1,6 +1,6 @@
 // The login page: a name and password, or a passkey.
 
-use crate::{passkey, send, submit, top, value};
+use crate::{passkey, send, submit, value};
 use gloo_net::http::Request;
 use wasm_bindgen_futures::spawn_local;
 use yew::prelude::*;
@@ -58,18 +58,14 @@ impl Component for LoginPage {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let onsubmit = submit(ctx.link(), || LoginMsg::Submit);
-        html! {
-            <>
-                { top(html! {}, html! {}, self.notice.as_deref()) }
-                <main>
-                    <form class="login" {onsubmit}>
-                        <input ref={self.name.clone()} type="text" placeholder="name" autocomplete="username" required=true />
-                        <input ref={self.password.clone()} type="password" placeholder="password" autocomplete="current-password" required=true />
-                        <button class="primary" type="submit">{ "Log In" }</button>
-                        <button type="button" onclick={ctx.link().callback(|_| LoginMsg::Passkey)}>{ "Log In With Passkey" }</button>
-                    </form>
-                </main>
-            </>
-        }
+        let form = html! {
+            <form class="login" {onsubmit}>
+                <input ref={self.name.clone()} type="text" placeholder="name" autocomplete="username" required=true />
+                <input ref={self.password.clone()} type="password" placeholder="password" autocomplete="current-password" required=true />
+                <button class="primary" type="submit">{ "Log In" }</button>
+                <button type="button" onclick={ctx.link().callback(|_| LoginMsg::Passkey)}>{ "Log In With Passkey" }</button>
+            </form>
+        };
+        crate::plain(self.notice.as_deref(), form)
     }
 }

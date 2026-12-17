@@ -1,6 +1,6 @@
 // The workers page: every worker the boss knows, up or down, and what runs on it.
 
-use crate::{BossClock, act, top, view};
+use crate::{BossClock, act, view};
 use bettertest_shared::*;
 use gloo::timers::callback::Interval;
 use gloo_net::http::Request;
@@ -73,17 +73,11 @@ impl Component for WorkersPage {
                 else {
                     return false;
                 };
-                // The worker shows up through the live stream like any other change.
-                let request = Request::post("/api/add-worker").json(&json!({ "url": url }));
-                let notice = ctx.link().callback(WorkersMsg::Notice);
-                act(request, "could not add it", notice);
+                post(ctx, "/api/add-worker", url, "could not add it");
                 return false;
             }
             WorkersMsg::Sweep(url) => {
-                // How it goes comes through the live stream, as the worker says.
-                let request = Request::post("/api/sweep-worker").json(&json!({ "url": url }));
-                let notice = ctx.link().callback(WorkersMsg::Notice);
-                act(request, "could not sweep it", notice);
+                post(ctx, "/api/sweep-worker", url, "could not sweep it");
                 return false;
             }
             WorkersMsg::Update => {
@@ -91,19 +85,15 @@ impl Component for WorkersPage {
                     return false;
                 };
                 // The boss answers once the worker has installed the binary, which waits for its
-                // tasks; meanwhile the row says it is updating, through the live stream.
-                let request = Request::post("/api/update-worker").json(&json!({ "url": url }));
-                let notice = ctx.link().callback(WorkersMsg::Notice);
-                act(request, "could not update it", notice);
+                // tasks; meanwhile the row says it is updating.
+                post(ctx, "/api/update-worker", url, "could not update it");
             }
             WorkersMsg::Forget => {
                 let Some(url) = self.forgetting.take() else {
                     return false;
                 };
-                let request = Request::post("/api/forget-worker").json(&json!({ "url": url }));
-                let notice = ctx.link().callback(WorkersMsg::Notice);
-                act(request, "could not forget it", notice);
-                // The window closes now; the worker leaves through the live stream.
+                post(ctx, "/api/forget-worker", url, "could not forget it");
+                // The window closes now.
             }
         }
         true
@@ -128,18 +118,27 @@ impl Component for WorkersPage {
             view::workers(&s.workers, now, &forget, sweep.as_ref(), update.as_ref())
         });
         // Above the list, as on the users page: in the header, a phone had no room for it.
+        let main = html! {
+            <>
+                <div class="add">
+                    <button class="primary" onclick={link.callback(|_| WorkersMsg::Add)}>{ "New Worker" }</button>
+                </div>
+                { body }
+            </>
+        };
         html! {
             <>
-                { top(html! {}, html! {}, self.notice.as_deref()) }
-                <main>
-                    <div class="add">
-                        <button class="primary" onclick={link.callback(|_| WorkersMsg::Add)}>{ "New Worker" }</button>
-                    </div>
-                    { body }
-                </main>
+                { crate::plain(self.notice.as_deref(), main) }
                 { for forget_window }
                 { for update_window }
             </>
         }
     }
+}
+
+/// Posts worker `url` to `path`, telling the page `failed` and why if the boss refuses. What it
+/// changes, the worker added, swept, updated or forgotten, arrives through the live stream.
+fn post(ctx: &Context<WorkersPage>, path: &str, url: String, failed: &'static str) {
+    let request = Request::post(path).json(&json!({ "url": url }));
+    act(request, failed, ctx.link().callback(WorkersMsg::Notice));
 }

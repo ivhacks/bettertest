@@ -141,6 +141,7 @@ impl Component for TaskPage {
             ),
         };
         let files = crate::artifacts_of(&snapshot.task);
+        let log = view::log(&snapshot.lines, &snapshot.failures);
         let now = self.clock.now();
         let right = html! {
             <>
@@ -159,11 +160,11 @@ impl Component for TaskPage {
                 if let Some(trace) = &snapshot.playwright_trace {
                     <main>
                         { view::playwright_trace(&files, trace) }
-                        { view::log(&snapshot.lines, &snapshot.failures) }
+                        { log }
                     </main>
                 } else {
                     { view::artifacts(&files, &snapshot.artifacts) }
-                    <main class="follow">{ view::log(&snapshot.lines, &snapshot.failures) }</main>
+                    <main class="follow">{ log }</main>
                 }
             </>
         }

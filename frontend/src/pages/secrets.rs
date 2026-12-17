@@ -1,8 +1,7 @@
 // The secrets page: the values tasks get by naming them, for an admin to set and remove. It
 // never shows a value: the boss hands them only to the tasks that declare them.
 
-use crate::{change, load, send, submit, taken, top, view};
-use bettertest_shared::*;
+use crate::{change, load, send, submit, taken, view};
 use gloo_net::http::Request;
 use serde_json::json;
 use yew::prelude::*;
@@ -41,13 +40,8 @@ impl Component for SecretsPage {
     // Read as the tab opens and after each change, like the users. Only an admin gets
     // them, logged out too while logged out is admin; anyone else hears why not as the boss says it.
     fn create(ctx: &Context<Self>) -> Self {
-        let me = crate::me().filter(|me| me.role < Role::Admin);
-        let refused = me.map(|me| me.refused(Role::Admin));
-        if refused.is_none() {
-            ctx.link().send_message(SecretsMsg::Load);
-        }
         Self {
-            notice: refused,
+            notice: crate::admin_only(ctx.link(), SecretsMsg::Load),
             ..Self::default()
         }
     }
@@ -91,18 +85,8 @@ impl Component for SecretsPage {
                     <p class="hint"><code>{ "@task(secrets=[\"NAME\"])" }</code>{ " gives a task the secrets it names, in the file " }<code>{ "$BETTERTEST_SECRETS" }</code>{ "." }</p>
                 </>
             },
-            None if self.notice.is_none() => view::loading(),
-            None => html! {
-                if crate::me().is_some_and(|me| !me.logged_in) {
-                    <a href="/login?next=/secrets">{ "Log In" }</a>
-                }
-            },
+            None => crate::not_loaded(&self.notice, "/secrets"),
         };
-        html! {
-            <>
-                { top(html! {}, html! {}, self.notice.as_deref()) }
-                <main>{ body }</main>
-            </>
-        }
+        crate::plain(self.notice.as_deref(), body)
     }
 }

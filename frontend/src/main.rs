@@ -371,6 +371,36 @@ fn top(crumbs: Html, actions: Html, notice: Option<&str>) -> Html {
     html! { <>{ view::header(crumbs, actions, account) }{ for notice.map(view::notice) }</> }
 }
 
+/// A page with nothing in its header but the icons: its top, then `body` as its main.
+fn plain(notice: Option<&str>, body: Html) -> Html {
+    html! { <>{ top(html! {}, html! {}, notice) }<main>{ body }</main></> }
+}
+
+/// For a page only an admin gets the data of: why anyone else does not, as the boss would say it,
+/// or None for an admin, for whom `load` is sent at once.
+fn admin_only<C: Component>(link: &yew::html::Scope<C>, load: C::Message) -> Option<String> {
+    let refused = me()
+        .filter(|me| me.role < Role::Admin)
+        .map(|me| me.refused(Role::Admin));
+    if refused.is_none() {
+        link.send_message(load);
+    }
+    refused
+}
+
+/// What such a page shows until its data arrives: Loading, or once refused (`notice`), under why
+/// not, the way to log in back to `page`, where logging in could help.
+fn not_loaded(notice: &Option<String>, page: &str) -> Html {
+    match notice {
+        None => view::loading(),
+        Some(_) => html! {
+            if me().is_some_and(|me| !me.logged_in) {
+                <a href={format!("/login?next={page}")}>{ "Log In" }</a>
+            }
+        },
+    }
+}
+
 /// A form's submit, which stays on the page and sends `msg` instead.
 fn submit<C: Component>(
     link: &yew::html::Scope<C>,
@@ -647,9 +677,9 @@ fn value(input: &NodeRef) -> String {
 
 /// What was typed into `input`, which is emptied for the next.
 fn taken(input: &NodeRef) -> String {
-    let typed = value(input);
-    if let Some(input) = input.cast::<web_sys::HtmlInputElement>() {
+    (input.cast::<web_sys::HtmlInputElement>()).map_or_else(String::new, |input| {
+        let typed = input.value();
         input.set_value("");
-    }
-    typed
+        typed
+    })
 }

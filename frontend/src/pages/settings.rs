@@ -1,6 +1,6 @@
 // The settings page: retention, and whether the boss speaks HTTPS.
 
-use crate::{boot, load, submit, top, value, view};
+use crate::{boot, load, submit, value, view};
 use bettertest_shared::*;
 use gloo_net::http::Request;
 use yew::prelude::*;
@@ -66,11 +66,9 @@ impl Component for SettingsPage {
         let onsubmit = submit(ctx.link(), || SettingsMsg::Save);
         let form = (self.settings.as_ref())
             .map(|settings| view::settings(settings, &self.artifacts, &self.logs, onsubmit));
-        html! {
-            <>
-                { top(html! {}, html! {}, self.notice.as_deref()) }
-                <main>{ for form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(boot().and_then(|boot| boot.https).as_ref()) }</main>
-            </>
-        }
+        let body = html! {
+            <>{ for form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(boot().and_then(|boot| boot.https).as_ref()) }</>
+        };
+        crate::plain(self.notice.as_deref(), body)
     }
 }

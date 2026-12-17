@@ -985,10 +985,6 @@ select {
         width: 12%;
     }
 
-    .workers col.disk {
-        width: 19%;
-    }
-
     .workers :is(th, td) {
         padding-right: 6px;
         font-size: 15px;

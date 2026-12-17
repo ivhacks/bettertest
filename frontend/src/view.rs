@@ -926,31 +926,24 @@ fn worker_row(
     sweep: Option<&Callback<String>>,
     update: Option<&Callback<String>>,
 ) -> Html {
-    let url = worker.url.clone();
-    let onclick = forget.reform(move |_| url.clone());
     let stats = worker.stats.as_ref().filter(|_| worker.info.is_some());
+    // An icon, named, that gives `act` the worker's url.
+    let button = |name: &'static str, path: &'static str, act: &Callback<String>| {
+        let url = worker.url.clone();
+        html! {
+            <button class="glyph" title={name} aria-label={name} onclick={act.reform(move |_| url.clone())}>
+                { glyph(path) }
+            </button>
+        }
+    };
     // An updating worker is about to reboot: nothing more to ask of it, but to forget it.
     let idle = !worker.updating;
     let sweep = sweep
         .filter(|_| idle && stats.is_some_and(|s| s.sweep == SweepState::Idle))
-        .map(|sweep| {
-            let url = worker.url.clone();
-            html! {
-                <button class="glyph" title="Sweep" aria-label="Sweep" onclick={sweep.reform(move |_| url.clone())}>
-                    { glyph(BROOM) }
-                </button>
-            }
-        });
+        .map(|sweep| button("Sweep", BROOM, sweep));
     let update = update
         .filter(|_| idle && worker.info.is_some())
-        .map(|update| {
-            let url = worker.url.clone();
-            html! {
-                <button class="glyph" title="Update and reboot" aria-label="Update and reboot" onclick={update.reform(move |_| url.clone())}>
-                    { glyph(UPDATE) }
-                </button>
-            }
-        });
+        .map(|update| button("Update and reboot", UPDATE, update));
     // Its own name for itself, once it has said it; until then, where the boss reaches it.
     let name = match &worker.info {
         Some(info) if !info.hostname.is_empty() => &info.hostname,
@@ -993,7 +986,7 @@ fn worker_row(
                 if worker.updating { <span class="updating">{ "updating" }</span> }
                 { for sweep }
                 { for update }
-                <button class="glyph" title="Forget" aria-label="Forget" {onclick}>{ glyph(BIN) }</button>
+                { button("Forget", BIN, forget) }
             </td>
         </tr>
     }
@@ -1013,54 +1006,40 @@ fn address(url: &str) -> &str {
     }
 }
 
-/// `available` of `total` free, short: `4.7/7.9 GB`, the unit once when both share it, or
-/// `512 MB/4.0 GB` when they do not.
-fn free(available: u64, total: u64) -> String {
+/// `available` of `total` free: short for its cell, `4.7/7.9 GB` (the unit once when both share it,
+/// or `512 MB/4.0 GB` when they do not), and whole for its title, `4.7 GB of 7.9 GB free`.
+fn free(available: u64, total: u64) -> (String, String) {
     let (available, total) = (size(available), size(total));
-    match (available.split_once(' '), total.split_once(' ')) {
+    let short = match (available.split_once(' '), total.split_once(' ')) {
         (Some((free, unit)), Some((_, same))) if unit == same => format!("{free}/{total}"),
         _ => format!("{available}/{total}"),
-    }
+    };
+    (short, format!("{available} of {total} free"))
 }
 
 /// A worker's memory and disk cells: what is free of each, and how its sweeping goes, said short
 /// on the row and whole in the disk cell's title.
 fn machine(stats: &WorkerStats, now: u64) -> Html {
-    let memory = free(stats.memory_available, stats.memory_total);
-    let disk = free(stats.disk_available, stats.disk_total);
-    let sweep = match (stats.sweep, &stats.swept) {
+    let (memory, memory_title) = free(stats.memory_available, stats.memory_total);
+    let (disk, mut title) = free(stats.disk_available, stats.disk_total);
+    let sweep: Option<(String, String)> = match (stats.sweep, &stats.swept) {
         (SweepState::Waiting, _) => Some((
-            "waiting to sweep".to_string(),
-            "sweeping once its runs end".to_string(),
+            "waiting to sweep".into(),
+            "sweeping once its runs end".into(),
         )),
-        (SweepState::Sweeping, _) => Some(("sweeping".to_string(), "sweeping".to_string())),
+        (SweepState::Sweeping, _) => Some(("sweeping".into(), "sweeping".into())),
         (SweepState::Idle, Some(Sweep { at, freed })) => {
-            let ago = duration(now.saturating_sub(*at));
-            Some((
-                format!("swept {ago} ago"),
-                format!("swept {ago} ago, {} freed", size(*freed)),
-            ))
+            let ago = format!("swept {} ago", duration(now.saturating_sub(*at)));
+            Some((ago.clone(), format!("{ago}, {} freed", size(*freed))))
         }
         (SweepState::Idle, None) => None,
     };
-    let full = format!(
-        "{} of {} free",
-        size(stats.disk_available),
-        size(stats.disk_total)
-    );
-    let title = match &sweep {
-        Some((_, whole)) => format!("{full}, {whole}"),
-        None => full,
-    };
+    if let Some((_, whole)) = &sweep {
+        title += &format!(", {whole}");
+    }
     html! {
         <>
-            <td title={format!(
-                "{} of {} free",
-                size(stats.memory_available),
-                size(stats.memory_total),
-            )}>
-                { memory }
-            </td>
+            <td title={memory_title}>{ memory }</td>
             // A low disk's badge first, where cutting the line short never reaches it.
             <td {title}>
                 if stats.disk_low() { <><span class="state low">{ "low" }</span>{ " " }</> }
