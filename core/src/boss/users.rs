@@ -289,7 +289,7 @@ fn next_label<'a>(name: &str, labels: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// The answer to a request whose write to the db went through.
-fn no_content(written: rusqlite::Result<()>) -> Result<StatusCode, Failure> {
+pub(super) fn no_content(written: rusqlite::Result<()>) -> Result<StatusCode, Failure> {
     written.map(|_| StatusCode::NO_CONTENT).map_err(internal)
 }
 

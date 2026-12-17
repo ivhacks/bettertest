@@ -654,9 +654,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
 /// Whether `task` needs tasks, and every one of them passed in `run`.
 fn needs_passed(task: &Task, run: &Run) -> bool {
     let passed = |(stage, name): &(String, String)| {
-        let stages = run.stages.iter().filter(|s| &s.name == stage);
-        let mut tasks = stages.flat_map(|s| &s.tasks);
-        tasks.any(|t| &t.name == name && t.state == TaskState::Pass)
+        (run.task(stage, name)).is_some_and(|t| t.state == TaskState::Pass)
     };
     !task.needs.is_empty() && task.needs.iter().all(passed)
 }
@@ -1110,7 +1108,7 @@ pub(super) fn hidden<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String
             hidden.push(value.clone());
         }
         let lines = value.split(['\n', '\r']).map(str::trim);
-        let worth = lines.filter(|line| line.chars().count() >= 4 && *line != value.as_str());
+        let worth = lines.filter(|line| line.chars().count() >= 4);
         hidden.extend(worth.map(str::to_string));
     }
     hidden.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
