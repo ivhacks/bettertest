@@ -66,6 +66,10 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   page goes there once its failures come, and stays as its last lines come;
 - a cancelled run's totals start with "run cancelled", a badge without a failure's red, at 320 and
   1280px; a run that failed for a task does not say it.
+- a task a cancel cut short is cancelled on its page as in the results, and its grid cell opens it;
+  one that never ran is skipped, and no link;
+- Took, Tests and Failed start where their figures do;
+- no page says anything in the console as it loads, in Chromium and WebKit.
 
 The boss is shell.py's stand-in with this pipeline and its views. Like shell.py, it runs in
 Playwright's image (see shell_nav.rs, which runs it in cargo test).
@@ -1917,6 +1921,123 @@ def hidden_task_names_are_a_tap_away(browser, base):
     assert not failures, "\n".join(failures)
 
 
+def cut_short_task():
+    """Build.packages of the cancelled run, as its page loads it: it ran 27s, then the cancel cut it
+    short, and its log says so."""
+    run = cancelled()["runs"][0]
+    task = run["stages"][1]["tasks"][0]
+    return {
+        "now": 30_000,
+        "run": run,
+        "carried_from": None,
+        "log_deleted": None,
+        "artifacts_deleted": None,
+        "stage": "Build",
+        "task": task,
+        "worker": "http://127.0.0.1:7358",
+        "lines": [
+            {"stream": "stderr", "line": "   Compiling brotli v8.0.4"},
+            {"stream": "bettertest", "line": "cancelled: master @ b81c6f4 replaced it"},
+        ],
+        "artifacts": [],
+        "failures": [],
+    }
+
+
+CUT_SHORT = cut_short_task()["task"]["id"]
+
+# Each cell of the grid's first run: its tag, its link and its tooltip.
+GRID_CELLS = """() => [...document.querySelector('.grid > :not(.head) .run').parentElement
+    .querySelectorAll('.cell')].map(c => [c.tagName.toLowerCase(), c.getAttribute('href'), c.title])"""
+
+
+def a_cut_short_task_says_cancelled(engines, base):
+    """Run 072b6a was cancelled 5m 36s into Build.packages. Its results called that task cancelled,
+    but its own page said "skipped", and its cell on the grid was no link, so its log, which says
+    why it stopped, was out of reach from there (the 12/17 QA). It is cancelled everywhere, and its
+    cell opens it; a task that never ran is still skipped, and no link."""
+    failures = []
+    for name, browser in engines:
+        for width in [320, 1280]:
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/task/{CUT_SHORT}", f"{SHOWN} header .context .state")
+            state = page.inner_text(f"{SHOWN} header .context .state")
+            if state != "cancelled":
+                failures.append(f"{name} {width}px: the task's page calls it {state!r}")
+            page.close()
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        settle(page, f"{base}/pipeline/cancelled", ".grid a.cell")
+        cells = page.evaluate(GRID_CELLS)
+        packages = cells[4]
+        if packages != ["a", f"/task/{CUT_SHORT}", "packages: cancelled in 27s"]:
+            failures.append(f"{name}: the cut-short task's cell is {packages}")
+        if cells[5] != ["span", None, ""]:
+            failures.append(f"{name}: a task that never ran has the cell {cells[5]}")
+        link = page.locator(f'.grid a[href="/task/{CUT_SHORT}"]')
+        if link.count():
+            link.click()
+            page.wait_for_selector(f"{SHOWN} .log .bettertest")
+            last = page.inner_text(f"{SHOWN} .log .bettertest")
+            if last != "cancelled: master @ b81c6f4 replaced it":
+                failures.append(f"{name}: its cell opened a log ending {last!r}")
+        page.close()
+    assert not failures, "\n".join(failures)
+
+
+# For each heading of the results with figures under it: the left edges of its words and of each
+# figure's.
+FIGURE_EDGES = """() => {
+    const left = e => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().left; };
+    const heads = [...document.querySelectorAll('.page:not([hidden]) .results th')];
+    return heads.map((th, i) => [th.textContent, left(th),
+        [...document.querySelectorAll(`.page:not([hidden]) .results td:nth-child(${i + 1}).number`)]
+            .filter(td => td.textContent).map(left)]).filter(([, , figures]) => figures.length);
+}"""
+
+
+def figures_stand_under_their_headings(browser, base):
+    """Took, Tests and Failed headed their columns from the left while their figures stood at the
+    right, so "16s" ended under the start of "Tests" (the 12/17 QA). Each heading starts where its
+    figures do."""
+    failures = []
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    settle(page, f"{base}/pipeline/selftest?run={RUN}", ".results td.number")
+    columns = page.evaluate(FIGURE_EDGES)
+    if [heading for heading, _, _ in columns] != ["Took", "Tests", "Failed"]:
+        failures.append(f"the columns with figures are {columns}")
+    for heading, edge, figures in columns:
+        if any(abs(figure - edge) > 1 for figure in figures):
+            failures.append(f"{heading!r} starts at {edge:.0f}px, its figures at {sorted(set(round(f) for f in figures))}")
+    page.close()
+    assert not failures, "\n".join(failures)
+
+
+def pages_load_without_complaints(engines, base):
+    """Chromium warned on every page that the wasm's preload carried an integrity hash it ignores
+    (the 12/17 QA). No page says anything in the console as it loads."""
+    failures = []
+    paths = [
+        "/pipeline/selftest",
+        f"/pipeline/selftest?run={RUN}",
+        f"/task/{FINISHED}",
+        "/workers",
+        "/settings",
+        "/users",
+        "/login",
+    ]
+    for name, browser in engines:
+        for path in paths:
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            said = []
+            page.on("console", lambda m: m.type in ("error", "warning") and said.append(f"{m.type}: {m.text}"))
+            page.on("pageerror", lambda e: said.append(f"error: {e}"))
+            settle(page, base + path, "body[data-started]")
+            page.wait_for_timeout(500)
+            failures += [f"{name} {path}: {s}" for s in said]
+            page.close()
+    assert not failures, "\n".join(failures)
+
+
 def main():
     if shell.dist_stale():
         raise SystemExit(
@@ -1927,6 +2048,7 @@ def main():
     shell.PIPELINES["cancelled"] = shell.part("Pipeline", cancelled())
     shell.TASKS[WAITING] = shell.snapshot(waiting_task())
     shell.TASKS[FINISHED] = shell.snapshot(finished_task())
+    shell.TASKS[CUT_SHORT] = shell.snapshot(cut_short_task())
     shell.TASKS[FAILED] = shell.snapshot(failed_task())
     shell.TASKS[FAILING] = shell.snapshot(failing_task())
     shell.TASK_EVENTS[FAILING] = failing_events()
@@ -1987,6 +2109,9 @@ def main():
                 (a_running_tasks_log_moves_to_its_first_failure, engines),
                 (a_cancelled_run_says_so, browser),
                 (a_playwright_task_opens_at_its_trace, browser),
+                (a_cut_short_task_says_cancelled, engines),
+                (figures_stand_under_their_headings, browser),
+                (pages_load_without_complaints, engines),
             ]
             for test, engine in tests:
                 try:

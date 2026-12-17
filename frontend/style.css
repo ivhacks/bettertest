@@ -626,7 +626,6 @@ input:focus {
 
 .results .number {
     font-family: var(--mono);
-    text-align: right;
 }
 
 /* A run's views, above its tasks: as many to a row as fit, filling it; a wide view takes a row. */

@@ -552,6 +552,69 @@ fn finished_tasks_keep_their_runtime() {
     );
 }
 
+/// A task a cancel cut short ran, and its log says why it stopped: its cell opens it, and its cell
+/// and its page call it cancelled, as the run's results do (the 12/17 QA found it "skipped", and no
+/// link). It keeps a skipped task's look.
+#[test]
+fn a_cut_short_task_is_cancelled_and_a_link() {
+    let packages = TaskRun {
+        id: id(2),
+        name: "packages".into(),
+        state: TaskState::Skipped,
+        started: Some(1_000),
+        ended: Some(337_000),
+        carried_from: None,
+        tests: None,
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Fail,
+        stages: vec![StageRun {
+            name: "Build".into(),
+            tasks: vec![packages.clone()],
+        }],
+        commit: None,
+    };
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Build".into(),
+            sandbox: None,
+            tasks: vec![task("packages")],
+        }],
+        sandboxes: Default::default(),
+    };
+    assert_eq!(
+        run_row(&pipeline, &run),
+        concat!(
+            r#"<div role="row"><div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
+            r#"<span role="cell" class="most"><a class="cell skipped first" href="/task/00000000-0000-0000-0000-000000000002" title="packages: cancelled in 5m 36s" draggable="false"></a></span>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell skipped" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 skipped" draggable="false"></a></div></div>"#,
+        )
+    );
+    let snapshot = TaskSnapshot {
+        now: 400_000,
+        run,
+        carried_from: None,
+        log_deleted: None,
+        artifacts_deleted: None,
+        stage: "Build".into(),
+        task: packages,
+        worker: None,
+        lines: vec![],
+        artifacts: vec![],
+        failures: vec![],
+        playwright_trace: None,
+    };
+    assert_eq!(
+        to_html(&task_crumbs(&snapshot)),
+        concat!(
+            r#"<a href="/pipeline/app">app</a><span class="run"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
+            r#"<span>Build</span><span>packages<span class="state cancelled">cancelled</span></span>"#,
+        )
+    );
+}
+
 #[test]
 fn skipped_tasks_are_no_link() {
     let compile = TaskRun {
@@ -1097,7 +1160,7 @@ fn secrets_are_names_with_actions() {
     assert_eq!(
         to_html(&secrets(&names, &Callback::noop())),
         concat!(
-            r#"<table class="users"><thead><tr><th>Secret</th><th></th></tr></thead><tbody>"#,
+            r#"<table class="users"><tbody>"#,
             r#"<tr><td class="name"><code>API_KEY</code></td><td class="actions"><button class="small">Remove</button></td></tr>"#,
             r#"<tr><td class="name"><code>TOKEN</code></td><td class="actions"><button class="small">Remove</button></td></tr>"#,
             r#"</tbody></table>"#,
