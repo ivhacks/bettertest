@@ -19,7 +19,7 @@ use axum::{
     routing::{delete, get, post},
     serve::ListenerExt,
 };
-use bettertest_shared::{Arch, Sweep, WorkerInfo, WorkerStats, valid_artifact_name};
+use bettertest_shared::{Arch, Sweep, SweepState, WorkerInfo, WorkerStats, valid_artifact_name};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -32,6 +32,8 @@ use std::{
     pin::Pin,
     process::Stdio,
     sync::{Arc, Mutex},
+    task::{Context, Poll},
+    time::Instant,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -166,6 +168,8 @@ struct Shared {
     /// The program a sweep prunes with: docker, or a stand-in in tests, which must never prune the
     /// machine's own.
     docker: String,
+    /// The holds on this worker of the runs in progress that use it (see `hold`).
+    holds: Arc<watch::Sender<Holds>>,
     /// Per pipeline, the pipedef of its last task, and the stdin and pid of the python that forks
     /// its tasks (see glue.py).
     forks: Arc<Mutex<HashMap<Option<String>, Fork>>>,
@@ -220,6 +224,7 @@ pub async fn entry(
         capacity,
         stats: Arc::default(),
         docker: "docker".into(),
+        holds: Arc::new(watch::channel(Holds::new()).0),
         forks: Arc::default(),
         quit: quitting,
     };
@@ -269,6 +274,7 @@ fn router(shared: Shared, labels: Vec<String>, stopping: watch::Sender<bool>) ->
             }),
         )
         .route("/sweep", post(sweep))
+        .route("/hold", get(hold))
         .route("/start-container", post(start_container))
         .route("/container/{id}", delete(delete_container))
         .route("/start-vm", post(start_vm))
@@ -664,7 +670,7 @@ async fn start_task(
     // stays open until the boss has read it. Holding the permit until hangup makes the next
     // start-task a 409 on a worker that takes one task at a time.
     let Ok(slot) = shared.slots.clone().try_acquire_owned() else {
-        if shared.stats.borrow().sweeping {
+        if shared.stats.borrow().sweep == SweepState::Sweeping {
             return Err(conflict(
                 "this worker is sweeping: it starts tasks again once it is done",
             ));
@@ -1020,15 +1026,26 @@ impl Shared {
         });
     }
 
-    /// Marks a sweep under way, for `sweep` to do. False if one already is: one at a time.
+    /// Marks a sweep asked for, for `sweep` to do. False if one already is: one at a time.
     fn start_sweep(&self) -> bool {
-        (self.stats).send_if_modified(|stats| !std::mem::replace(&mut stats.sweeping, true))
+        self.stats.send_if_modified(|stats| {
+            let idle = stats.sweep == SweepState::Idle;
+            if idle {
+                stats.sweep = SweepState::Waiting;
+            }
+            idle
+        })
     }
 
     /// Frees disk: what docker keeps that no container uses (images, stopped containers, networks,
     /// build cache), and what tasks and downloads left behind. Caches that `cache()` keeps, and vm
     /// images, stay. Docker that fails, or is not there, is logged, and the rest goes on.
     async fn sweep(self, why: &'static str) {
+        // A run in progress may need again what it left here, an image it built in an earlier
+        // stage say, which pruning removes.
+        unheld(self.holds.subscribe()).await;
+        self.stats
+            .send_modify(|stats| stats.sweep = SweepState::Sweeping);
         self.measure();
         let before = self.stats.borrow().disk_available;
         // Every slot, once the tasks running now have ended, and none starts until the sweep is
@@ -1053,8 +1070,75 @@ impl Shared {
             }
             let freed = stats.disk_available.saturating_sub(before);
             println!("swept ({why}): {freed} bytes freed");
-            stats.sweeping = false;
+            stats.sweep = SweepState::Idle;
             stats.swept = Some(Sweep { at: now(), freed });
+        });
+    }
+}
+
+/// The holds on a worker: how many there are, and since when there have been none (or since the
+/// worker started, when the bosses had not held it yet).
+struct Holds {
+    count: u32,
+    since: Instant,
+}
+
+impl Holds {
+    fn new() -> Self {
+        Self {
+            count: 0,
+            since: Instant::now(),
+        }
+    }
+}
+
+/// How long a sweep waits after the last hold ended: a hold that dropped may be a boss restarting,
+/// or reconnecting after a network blip, for a run it goes on with.
+const HOLD_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(60)
+};
+
+/// Returns once nothing has held the worker for HOLD_GRACE.
+async fn unheld(mut holds: watch::Receiver<Holds>) {
+    loop {
+        let left = match holds.wait_for(|h| h.count == 0).await {
+            Ok(now) => HOLD_GRACE.saturating_sub(now.since.elapsed()),
+            Err(_) => return,
+        };
+        if left.is_zero() {
+            return;
+        }
+        let _ = timeout(left, holds.changed()).await;
+    }
+}
+
+/// For a boss, for a run in progress that has used this worker: for as long as the boss keeps this
+/// stream, no sweep starts (see `unheld`).
+async fn hold(State(shared): State<Shared>) -> impl IntoResponse {
+    shared.holds.send_modify(|h| h.count += 1);
+    Sse::new(Held(shared.holds)).keep_alive(KeepAlive::default())
+}
+
+/// One hold, until the boss hangs up. It says nothing but keep-alives.
+struct Held(Arc<watch::Sender<Holds>>);
+
+impl Stream for Held {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Pending
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.send_modify(|h| {
+            h.count = h.count.saturating_sub(1);
+            if h.count == 0 {
+                h.since = Instant::now();
+            }
         });
     }
 }

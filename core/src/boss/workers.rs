@@ -17,6 +17,7 @@ impl Running {
     ) -> Result<String, String> {
         let (boss, run) = (&*self.boss, &self.run);
         let order = boss.db().run_order(run.id).map_err(text)?;
+        let held: BTreeSet<String> = lock(&self.holds).keys().cloned().collect();
         let waiting = Waiting {
             boss,
             key: (order, task),
@@ -37,9 +38,10 @@ impl Running {
                 let mut queue = lock(&boss.waiting);
                 let at = now();
                 let older: Vec<&Wants> = queue.range(..waiting.key).map(|(_, w)| w).collect();
-                match pick_worker(&workers, named, labels, at, &older)? {
+                match pick_worker(&workers, named, labels, at, &older, &held)? {
                     Pick::Worker(worker) => {
                         boss.start_task_on(&db, &mut workers, run, task, &worker);
+                        self.hold(&worker);
                         return Ok(worker);
                     }
                     // A worker waited for that is not back in time no longer is: look again then.
@@ -65,6 +67,56 @@ impl Running {
                 reason = client::cancellation(&mut cancelled) => return Err(reason),
             }
         }
+    }
+
+    /// Holds `worker` until the run is over, unless the run does already: what the run leaves
+    /// there, an image an earlier stage built say, a sweep must not remove meanwhile.
+    pub(super) fn hold(&self, worker: &str) {
+        let worker = worker_key(worker);
+        let mut holds = lock(&self.holds);
+        if !holds.contains_key(worker) {
+            let holding = spawn(hold(self.boss.http.clone(), worker.to_string()));
+            holds.insert(worker.to_string(), AbortOnDrop(holding.abort_handle()));
+        }
+    }
+
+    /// Holds the workers the run's tasks ran on already: those it carried over, or ran before it was
+    /// resumed. It may have left there what its later stages need.
+    pub(super) fn hold_where_it_ran(&self) {
+        match self.boss.db().run_workers(self.run.id) {
+            Ok(workers) => workers.iter().for_each(|worker| self.hold(worker)),
+            Err(e) => eprintln!("could not read where run {} ran: {e}", self.run.id),
+        }
+    }
+}
+
+/// The workers a run in progress holds, each with the task that keeps its hold. Dropped with the
+/// run's last `Running`, once it is over, which ends every hold.
+pub(super) type Holds = Arc<Mutex<BTreeMap<String, AbortOnDrop>>>;
+
+pub(super) struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Keeps a hold on the worker at `url` (its /hold stream) until aborted, connecting again when it
+/// drops: the worker sweeps only once every hold on it has ended (see worker.rs).
+async fn hold(http: reqwest::Client, url: String) {
+    let hold = format!("{url}/hold");
+    let mut pause = Duration::from_secs(1);
+    loop {
+        if let Ok(Ok(mut response)) = timeout(client::QUIET, http.get(&hold).send()).await
+            && response.status().is_success()
+        {
+            pause = Duration::from_secs(1);
+            // Keep-alives every 15 s; a worker that goes quiet is gone.
+            while let Ok(Ok(Some(_))) = timeout(client::QUIET, response.chunk()).await {}
+        }
+        sleep(pause).await;
+        pause = (pause * 2).min(MOST_PATIENT);
     }
 }
 
@@ -251,13 +303,15 @@ pub(super) enum Pick {
 /// workers whose labels are a superset of `labels` and that have a free slot, any one, uniformly at
 /// random. Err says why no connected worker matches, for the task's log. A worker the task did not
 /// ask for is never returned. `now` is the time, for workers that went away (see back_by). A worker
-/// that the tasks of `older` runs are waiting for is theirs first.
+/// that the tasks of `older` runs are waiting for is theirs first. `held` are the workers the run
+/// holds (see `sweeping`).
 pub(super) fn pick_worker(
     workers: &BTreeMap<String, Watched>,
     named: Option<&str>,
     labels: &[String],
     now: u64,
     older: &[&Wants],
+    held: &BTreeSet<String>,
 ) -> Result<Pick, String> {
     let has = |w: &Watched, labels: &[String]| {
         let info = w.worker.info.as_ref();
@@ -269,7 +323,7 @@ pub(super) fn pick_worker(
             Some(url) => worker_key(url) == w.worker.url,
             None => has(w, &wants.labels),
         });
-        w.worker.tasks.len() >= capacity || wanted || sweeping(w)
+        w.worker.tasks.len() >= capacity || wanted || sweeping(w, held)
     };
     // The boss's first try at reaching a worker is still under way (it takes at most QUIET), or the
     // worker went away so recently it may be restarting: until it says how many tasks it takes, or
@@ -283,7 +337,7 @@ pub(super) fn pick_worker(
         // reach is tried anyway: the task then says what went wrong.
         return Ok(match workers.get(url) {
             Some(w) if connecting(w) => Pick::Busy(format!("{url} is connecting")),
-            Some(w) if sweeping(w) => Pick::Busy(format!("{url} is sweeping")),
+            Some(w) if sweeping(w, held) => Pick::Busy(format!("{url} is sweeping")),
             Some(w) if w.worker.info.is_some() && full(w) => {
                 Pick::Busy(format!("{url} is running as many tasks as it takes"))
             }
@@ -336,9 +390,15 @@ pub(super) fn pick_worker(
     ))
 }
 
-/// Whether worker `w` is sweeping: it starts no task until it is done.
-fn sweeping(w: &Watched) -> bool {
-    w.worker.stats.as_ref().is_some_and(|stats| stats.sweeping)
+/// Whether worker `w` is sweeping, for a run that holds the workers `held`: once under way, it
+/// starts no task until it is done; while it waits for the runs that hold it to end, it takes only
+/// theirs, so the wait ends.
+fn sweeping(w: &Watched, held: &BTreeSet<String>) -> bool {
+    match w.worker.stats.as_ref().map(|stats| stats.sweep) {
+        Some(SweepState::Waiting) => !held.contains(&w.worker.url),
+        Some(SweepState::Sweeping) => true,
+        _ => false,
+    }
 }
 
 /// Until when tasks that need a worker that went away wait for it, if it has: it may be restarting

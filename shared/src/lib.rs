@@ -542,10 +542,22 @@ pub struct WorkerStats {
     // Of the filesystem that holds the worker's files.
     pub disk_total: u64,
     pub disk_available: u64,
-    // A sweep is under way: the worker starts no task until it is over.
-    pub sweeping: bool,
+    pub sweep: SweepState,
     // The last sweep since the worker started.
     pub swept: Option<Sweep>,
+}
+
+/// Where a worker is with sweeping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SweepState {
+    #[default]
+    Idle,
+    // Asked for, and waiting for the runs that hold the worker to end. Meanwhile only they get its
+    // slots.
+    Waiting,
+    // Under way: the worker starts no task until it is over.
+    Sweeping,
 }
 
 /// A sweep that is over.

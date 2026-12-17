@@ -331,7 +331,7 @@ fn picked(up: &BTreeMap<String, Watched>, labels: &[&str]) -> String {
 
 fn picked_on(up: &BTreeMap<String, Watched>, named: Option<&str>, labels: &[&str]) -> String {
     let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
-    match pick_worker(up, named, &labels, now(), &[]) {
+    match pick_worker(up, named, &labels, now(), &[], &BTreeSet::new()) {
         Ok(Pick::Worker(url)) => url,
         Ok(Pick::Busy(why)) => format!("busy: {why}"),
         Err(why) => format!("none: {why}"),
@@ -942,6 +942,7 @@ async fn parallel_stage(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
         source: "".into(),
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
+        holds: Holds::default(),
     };
     let passed = run_shared_stage(&r, &stage, &sandbox, &run.stages[0]).await;
     let mut started = vec![];
@@ -1027,6 +1028,7 @@ async fn a_sandbox_s_tasks_in_a_stage_hand_their_slot_on() {
         source: "".into(),
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
+        holds: Holds::default(),
     };
     assert!(run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await);
     let name = |task| run.locate(task).map(|(_, name)| name.to_string()).unwrap();
@@ -1083,6 +1085,7 @@ async fn test_counts_a_task_reports_are_kept_and_sent_live() {
         source: "".into(),
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
+        holds: Holds::default(),
     };
     assert!(!run_shared_stage(&r, &stage, &sandbox, &run.stages[0]).await);
     let tests = Tests {
@@ -1348,6 +1351,7 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
         source: "".into(),
         cancelled: cancelled.clone(),
         spanning: Spanning::default(),
+        holds: Holds::default(),
     };
     let labels = vec!["x86".to_string()];
 

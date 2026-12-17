@@ -1057,7 +1057,7 @@ fn workers_show_what_runs_where() {
                 memory_available: 3_800_000_000,
                 disk_total: 250_000_000_000,
                 disk_available: 41_200_000_000,
-                sweeping: false,
+                sweep: SweepState::Idle,
                 swept: Some(Sweep {
                     at: 1_000_000,
                     freed: 3_200_000_000,
@@ -1105,12 +1105,24 @@ fn workers_show_what_runs_where() {
     // A low disk is a badge; while a sweep is under way, it says so, and there is no Sweep.
     let mut low = workers.clone();
     let stats = low[1].stats.as_mut().unwrap();
-    (stats.disk_available, stats.sweeping) = (9_000_000_000, true);
+    (stats.disk_available, stats.sweep) = (9_000_000_000, SweepState::Sweeping);
     assert_eq!(
         to_html(&super::workers(&low, 1_083_000, &Callback::noop(), Some(&sweep))),
         [
             head,
             r#"<td data-label="disk">9.0 GB of 250.0 GB free <span class="state low">low</span><span class="swept">sweeping</span></td>"#,
+            tail,
+            r#"<td class="buttons"><button>Forget</button></td></tr></tbody></table>"#,
+        ]
+        .concat()
+    );
+    // Asked to sweep, it waits for the runs that use it to end.
+    low[1].stats.as_mut().unwrap().sweep = SweepState::Waiting;
+    assert_eq!(
+        to_html(&super::workers(&low, 1_083_000, &Callback::noop(), Some(&sweep))),
+        [
+            head,
+            r#"<td data-label="disk">9.0 GB of 250.0 GB free <span class="state low">low</span><span class="swept">sweeping once its runs end</span></td>"#,
             tail,
             r#"<td class="buttons"><button>Forget</button></td></tr></tbody></table>"#,
         ]

@@ -98,6 +98,7 @@ fn shared(capacity: usize, docker: &str) -> Shared {
         capacity: capacity as u32,
         stats: Arc::default(),
         docker: docker.into(),
+        holds: Arc::new(watch::channel(Holds::new()).0),
         forks: Arc::default(),
         quit: watch::channel(false).1,
     }
@@ -1966,18 +1967,8 @@ async fn next_stats(
 /// how it went. One at a time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sweep_waits_for_running_tasks_then_prunes_and_says_so() {
-    // A stand-in for docker that notes what it was asked: the machine's own is never pruned.
-    let scratch = workdir::dir(&format!("sweep-{}", Uuid::new_v4())).unwrap();
-    let docker = scratch.join("docker");
-    let asked = scratch.join("asked");
-    let script = format!("#!/bin/sh\necho \"$@\" >> {}\n", asked.display());
-    fs::write(&docker, script).unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
-    let url = serve(
-        shared(1, &docker.to_string_lossy()),
-        watch::channel(false).0,
-    )
-    .await;
+    let (scratch, docker, asked) = stand_in_docker();
+    let url = serve(shared(1, &docker), watch::channel(false).0).await;
     // What an ended task left behind, and a cache, which a sweep keeps.
     let leftover = workdir::dir("tasks")
         .unwrap()
@@ -1990,7 +1981,8 @@ async fn a_sweep_waits_for_running_tasks_then_prunes_and_says_so() {
 
     let mut events = reqwest::get(format!("{url}/events")).await.unwrap();
     let mut decoder = client::SseDecoder::default();
-    assert!(!next_stats(&mut events, &mut decoder).await.sweeping);
+    let idle = next_stats(&mut events, &mut decoder).await;
+    assert_eq!(idle.sweep, SweepState::Idle);
 
     let client = reqwest::Client::new();
     let running = client
@@ -2002,9 +1994,15 @@ async fn a_sweep_waits_for_running_tasks_then_prunes_and_says_so() {
     assert!(running.status().is_success(), "{}", running.status());
     let sweep = client.post(format!("{url}/sweep")).send().await.unwrap();
     assert_eq!(sweep.status(), StatusCode::ACCEPTED);
-    assert!(next_stats(&mut events, &mut decoder).await.sweeping);
+    let waiting = next_stats(&mut events, &mut decoder).await;
+    assert_eq!(waiting.sweep, SweepState::Waiting);
     let again = client.post(format!("{url}/sweep")).send().await.unwrap();
     assert_eq!(again.status(), StatusCode::CONFLICT);
+    // Nothing holds this worker: the sweep starts once the grace is over.
+    let mut stats = next_stats(&mut events, &mut decoder).await;
+    while stats.sweep != SweepState::Sweeping {
+        stats = next_stats(&mut events, &mut decoder).await;
+    }
     let refused = client
         .post(format!("{url}/start-task"))
         .multipart(task_form("noop"))
@@ -2020,8 +2018,7 @@ async fn a_sweep_waits_for_running_tasks_then_prunes_and_says_so() {
 
     // Hanging up ends the task, and frees its slot for the sweep.
     drop(running);
-    let mut stats = next_stats(&mut events, &mut decoder).await;
-    while stats.sweeping {
+    while stats.sweep != SweepState::Idle {
         stats = next_stats(&mut events, &mut decoder).await;
     }
     assert!(
@@ -2060,6 +2057,69 @@ async fn a_sweep_without_docker_still_removes_leftovers() {
     while stats.swept.is_none() {
         stats = next_stats(&mut events, &mut decoder).await;
     }
-    assert!(!stats.sweeping);
+    assert_eq!(stats.sweep, SweepState::Idle);
     assert!(!leftover.exists());
+}
+
+/// A stand-in for docker that notes what it was asked, in a scratch directory: the machine's own
+/// docker is never pruned. The directory, the stand-in, and the file of what it was asked.
+fn stand_in_docker() -> (PathBuf, String, PathBuf) {
+    let scratch = workdir::dir(&format!("sweep-{}", Uuid::new_v4())).unwrap();
+    let docker = scratch.join("docker");
+    let asked = scratch.join("asked");
+    let script = format!("#!/bin/sh\necho \"$@\" >> {}\n", asked.display());
+    fs::write(&docker, script).unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    (scratch, docker.to_string_lossy().into_owned(), asked)
+}
+
+/// A run in progress holds the workers it used: what it left there, an image an earlier stage
+/// built, a later stage may need. A sweep waits until nothing has held the worker for HOLD_GRACE,
+/// so a hold that drops and comes back (a boss restarting) keeps it waiting, and meanwhile the
+/// worker still runs tasks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_waits_until_no_run_holds_the_worker() {
+    let (scratch, docker, asked) = stand_in_docker();
+    let shared = shared(1, &docker);
+    let url = serve(shared.clone(), watch::channel(false).0).await;
+    let client = reqwest::Client::new();
+    let hold = client.get(format!("{url}/hold")).send().await.unwrap();
+    assert!(hold.status().is_success(), "{}", hold.status());
+    let sweep = client.post(format!("{url}/sweep")).send().await.unwrap();
+    assert_eq!(sweep.status(), StatusCode::ACCEPTED);
+
+    let mut ran = client
+        .post(format!("{url}/start-task"))
+        .multipart(task_form("noop"))
+        .send()
+        .await
+        .unwrap();
+    assert!(ran.status().is_success(), "{}", ran.status());
+    until_exit(&mut ran).await;
+    drop(ran);
+    tokio::time::sleep(HOLD_GRACE * 2).await;
+    assert_eq!(shared.stats.borrow().sweep, SweepState::Waiting);
+
+    // Held again within the grace: still waiting.
+    drop(hold);
+    tokio::time::sleep(HOLD_GRACE / 3).await;
+    let hold = client.get(format!("{url}/hold")).send().await.unwrap();
+    tokio::time::sleep(HOLD_GRACE * 2).await;
+    assert_eq!(shared.stats.borrow().sweep, SweepState::Waiting);
+    assert!(!asked.exists());
+
+    drop(hold);
+    let released = Instant::now();
+    let mut stats = shared.stats.subscribe();
+    let swept = stats.wait_for(|s| s.swept.is_some() && s.sweep == SweepState::Idle);
+    timeout(Duration::from_secs(10), swept)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(released.elapsed() >= HOLD_GRACE, "{:?}", released.elapsed());
+    assert_eq!(
+        fs::read_to_string(&asked).unwrap(),
+        "system prune --all --force\nbuilder prune --all --force\n"
+    );
+    fs::remove_dir_all(scratch).unwrap();
 }

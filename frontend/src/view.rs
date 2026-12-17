@@ -871,7 +871,7 @@ fn worker_row(
     let onclick = forget.reform(move |_| url.clone());
     let stats = worker.stats.as_ref().filter(|_| worker.info.is_some());
     let sweep = sweep
-        .filter(|_| stats.is_some_and(|s| !s.sweeping))
+        .filter(|_| stats.is_some_and(|s| s.sweep == SweepState::Idle))
         .map(|sweep| {
             let url = worker.url.clone();
             html! { <button onclick={sweep.reform(move |_| url.clone())}>{ "Sweep" }</button> }
@@ -913,14 +913,15 @@ fn worker_row(
 /// A worker's memory and disk cells: what is free of each, and how its sweeping goes.
 fn machine(stats: &WorkerStats, now: u64) -> Html {
     let free = |available, total| format!("{} of {} free", size(available), size(total));
-    let sweep = match &stats.swept {
-        _ if stats.sweeping => Some("sweeping".to_string()),
-        Some(Sweep { at, freed }) => Some(format!(
+    let sweep = match (stats.sweep, &stats.swept) {
+        (SweepState::Waiting, _) => Some("sweeping once its runs end".to_string()),
+        (SweepState::Sweeping, _) => Some("sweeping".to_string()),
+        (SweepState::Idle, Some(Sweep { at, freed })) => Some(format!(
             "swept {} ago, {} freed",
             duration(now.saturating_sub(*at)),
             size(*freed)
         )),
-        None => None,
+        (SweepState::Idle, None) => None,
     };
     html! {
         <>

@@ -484,6 +484,14 @@ impl Db {
         })
     }
 
+    /// The workers tasks of run `run` ran on, carried over ones' included.
+    pub fn run_workers(&self, run: Uuid) -> rusqlite::Result<Vec<String>> {
+        let sql = "SELECT DISTINCT worker FROM task_runs
+             JOIN stage_runs ON stage_runs.id = task_runs.stage_run_id
+             WHERE stage_runs.pl_run_id = ?1 AND worker IS NOT NULL";
+        self.all(sql, [run.to_string()], |row| row.get(0))
+    }
+
     pub fn settings(&self) -> rusqlite::Result<Settings> {
         let days = |name: &str| {
             let sql = "SELECT value FROM settings WHERE name = ?1";
