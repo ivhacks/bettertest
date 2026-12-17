@@ -10,7 +10,7 @@ pub struct Task {
     // The worker's url, or None to have the boss pick a worker with every one of `labels`.
     pub worker: Option<String>,
     pub labels: Vec<String>,
-    pub image: Option<String>,
+    pub image: Option<Image>,
     pub vm: Option<String>,
     // The vm's architecture. None means the worker's own.
     pub arch: Option<Arch>,
@@ -24,6 +24,35 @@ pub struct Task {
     // The names of the secrets it gets, its own and its stage's: the boss's values for them, in a
     // read-only file its commands find at BETTERTEST_SECRETS.
     pub secrets: Vec<String>,
+}
+
+/// What a container starts from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Image {
+    /// A docker image name (`debian:trixie`), or the URL of a `docker save` tarball.
+    Name(String),
+    /// A `docker save` tarball a task of an earlier stage of the run published.
+    Artifact(ArtifactImage),
+}
+
+/// Artifact `name` of task `stage.task`, as an image.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArtifactImage {
+    pub stage: String,
+    pub task: String,
+    pub name: String,
+}
+
+impl std::fmt::Display for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Image::Name(name) => f.write_str(name),
+            Image::Artifact(ArtifactImage { stage, task, name }) => {
+                write!(f, "artifact {name} of {stage}.{task}")
+            }
+        }
+    }
 }
 
 /// The machine a vm emulates. A worker runs its own at full speed (kvm), any other slowly.
@@ -58,7 +87,7 @@ pub struct Sandbox {
     // As in Task.
     pub worker: Option<String>,
     pub labels: Vec<String>,
-    pub image: Option<String>,
+    pub image: Option<Image>,
     pub vm: Option<String>,
     pub arch: Option<Arch>,
     // Its tasks run at the same time, in the one sandbox, rather than one at a time, in order.

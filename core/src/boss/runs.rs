@@ -712,13 +712,8 @@ impl Running {
         let target = match up {
             Some(up) => up.target,
             None => {
-                // Starting a sandbox fetches nothing from the boss, so it needs no token.
-                let io = &mut BossTask {
-                    r: self,
-                    id,
-                    token: None,
-                    hidden: vec![],
-                };
+                // The token lets the worker fetch an image that is an artifact of the run.
+                let io = &mut BossTask::new(self, id);
                 client::start_sandbox(&self.boss.http, &worker, sandbox, io).await?
             }
         };
@@ -1080,6 +1075,15 @@ impl client::TaskIo for BossTask<'_> {
                 db.set_playwright_trace(task, &trace)?;
                 Ok(Event::PlaywrightTrace { task, trace })
             });
+    }
+
+    fn artifact(&self, image: &ArtifactImage) -> Result<PathBuf, String> {
+        // As the db has it now: the tasks that published it ran after this run started.
+        let boss = &self.r.boss;
+        let run = boss.db().run(self.r.run.id).map_err(text)?;
+        let run = run.ok_or_else(|| format!("run {} vanished", self.r.run.id))?;
+        let ArtifactImage { stage, task, name } = image;
+        boss.find_artifact(&run, RunNamed::ThisRun, stage, task, name)
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {

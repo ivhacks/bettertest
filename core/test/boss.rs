@@ -45,7 +45,7 @@ fn pipeline() -> Pipeline {
     deploy.sandbox = Some(Sandbox {
         worker: None,
         labels: vec!["x86".into()],
-        image: Some("debian".into()),
+        image: Some(Image::Name("debian".into())),
         vm: None,
         arch: None,
         parallel: false,

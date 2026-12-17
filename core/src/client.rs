@@ -4,14 +4,14 @@
 use crate::{
     text,
     workdir::{self, RemoveOnDrop},
-    worker::{StartSandbox, Started},
+    worker::{FromBoss as ImageFromBoss, StartSandbox, Started},
 };
 use bettertest_shared::{
-    Artifact, LogLine, LogStream, PLAYWRIGHT_REPORT, Run, Sandbox, Stage, Task, Tests, duration,
-    valid_artifact_name,
+    Artifact, ArtifactImage, Image, LogLine, LogStream, PLAYWRIGHT_REPORT, Run, Sandbox, Stage,
+    Task, Tests, duration, valid_artifact_name,
 };
 use reqwest::{Client, Response, header::CONTENT_TYPE, multipart::Form};
-use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, fs, io::Read, path::Path, path::PathBuf, time::Duration};
 use tokio::{io::AsyncWriteExt, sync::watch};
 use uuid::Uuid;
 
@@ -56,6 +56,12 @@ pub trait TaskIo {
             "secrets come from a boss, and dispatch has none: run {} in a run of the pipeline",
             names.join(", ")
         ))
+    }
+
+    /// Where artifact `image` of the run is, a `docker save` tarball to start the task's
+    /// container from. Err says why there is none.
+    fn artifact(&self, image: &ArtifactImage) -> Result<PathBuf, String> {
+        Err(no_run(image))
     }
 
     /// Where the artifacts the task publishes are saved.
@@ -129,16 +135,25 @@ pub async fn start_sandbox(
     sandbox: &Sandbox,
     io: &mut impl TaskIo,
 ) -> Result<Target, String> {
-    let (kind, image) = match (&sandbox.image, &sandbox.vm) {
-        (Some(image), _) => ("container", image),
-        (None, Some(image)) => ("vm", image),
+    let (kind, (image, from_boss)) = match (&sandbox.image, &sandbox.vm) {
+        (Some(image), _) => {
+            io.log(format!("starting container {image}"));
+            ("container", container(image, io).await?)
+        }
+        (None, Some(image)) => {
+            io.log(format!("starting vm {image}"));
+            ("vm", (image.clone(), None))
+        }
         (None, None) => return Ok(None),
     };
     let target = |id| Some(Sandboxed { kind, id });
-    io.log(format!("starting {kind} {image}"));
     let url = format!("{worker}/start-{kind}");
-    let (image, arch) = (image.clone(), sandbox.arch);
-    let request = http.post(&url).json(&StartSandbox { image, arch });
+    let arch = sandbox.arch;
+    let request = (http.post(&url)).json(&StartSandbox {
+        image,
+        arch,
+        from_boss,
+    });
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
     // Ok is the sandbox's id, once it is up.
     let mut starting = tokio::spawn(async move {
@@ -161,6 +176,61 @@ pub async fn start_sandbox(
     };
     io.log(format!("started {kind} {id}"));
     Ok(target(id))
+}
+
+/// What the worker starts a container of `image` from: its `image`, and its `from_boss` for an
+/// artifact of the run, which the worker fetches from the boss. The boss says what is in it, so the
+/// worker loads each tarball once and never a stale one.
+async fn container(
+    image: &Image,
+    io: &impl TaskIo,
+) -> Result<(String, Option<ImageFromBoss>), String> {
+    let artifact = match image {
+        Image::Name(name) => return Ok((name.clone(), None)),
+        Image::Artifact(artifact) => artifact,
+    };
+    let path = io.artifact(artifact)?;
+    let boss = io.boss().ok_or_else(|| no_run(artifact))?;
+    let ArtifactImage { stage, task, name } = artifact;
+    let sha256 = tokio::task::spawn_blocking(move || sha256(&path))
+        .await
+        .map_err(text)?
+        .map_err(|e| format!("could not read artifact {name} of {stage}.{task}: {e}"))?;
+    let from_boss = ImageFromBoss {
+        sha256,
+        port: boss.port,
+        name: boss.name.map(str::to_string),
+        token: boss.token.map(str::to_string),
+    };
+    let path = format!("/api/run/{}/artifact/{stage}/{task}/{name}", boss.run.id);
+    Ok((path, Some(from_boss)))
+}
+
+/// Why `image` cannot be: only a run has artifacts, and dispatch is none.
+fn no_run(image: &ArtifactImage) -> String {
+    let ArtifactImage { stage, task, name } = image;
+    format!(
+        "the image is artifact {name} of {stage}.{task}, an earlier task of the run, and dispatch \
+         has no run: start a run of the pipeline instead"
+    )
+}
+
+/// The sha256 of the file at `path`, in hex, read a piece at a time: a tarball can be gigabytes.
+fn sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "it is a directory, not a docker save tarball",
+        ));
+    }
+    let mut hash = openssl::sha::Sha256::new();
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        match file.read(&mut buffer)? {
+            0 => return Ok(crate::auth::hex(&hash.finish())),
+            read => hash.update(buffer.get(..read).unwrap_or_default()),
+        }
+    }
 }
 
 pub async fn stop_sandbox(http: &Client, worker: &str, target: &Target) -> Result<(), String> {
