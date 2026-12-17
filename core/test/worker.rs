@@ -86,13 +86,25 @@ async fn worker(capacity: usize) -> String {
 
 /// A worker that says on /events that it is stopping once `stopping` is true.
 async fn worker_stopping(capacity: usize, stopping: watch::Sender<bool>) -> String {
-    let shared = Shared {
+    // Nothing here sweeps: a stand-in that is not there.
+    serve(shared(capacity, "/nonexistent/docker"), stopping).await
+}
+
+/// What a worker taking `capacity` tasks at once shares, sweeping with the program `docker`.
+fn shared(capacity: usize, docker: &str) -> Shared {
+    Shared {
         vms: Arc::new(vm::Vms::new(1)),
         slots: Arc::new(Semaphore::new(capacity)),
+        capacity: capacity as u32,
+        stats: Arc::default(),
+        docker: docker.into(),
         forks: Arc::default(),
         quit: watch::channel(false).1,
-    };
-    let app = router(shared, vec!["x86".into()], capacity as u32, stopping);
+    }
+}
+
+async fn serve(shared: Shared, stopping: watch::Sender<bool>) -> String {
+    let app = router(shared, vec!["x86".into()], stopping);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -130,7 +142,8 @@ async fn a_stopping_worker_says_so_and_waits_for_the_boss_to_hang_up() {
     let mut next = async || loop {
         let chunk = timeout(Duration::from_secs(5), events.chunk()).await;
         let decoded = decoder.feed(&chunk.unwrap().unwrap().unwrap());
-        if let Some(decoded) = decoded.into_iter().next() {
+        // What it measures of its machine comes and goes meanwhile.
+        if let Some(decoded) = decoded.into_iter().find(|d| d.event != "stats") {
             return decoded.event;
         }
     };
@@ -1856,4 +1869,197 @@ class C(Stage):
     assert_eq!(read, awkward_secrets());
     assert_eq!(inherited, "inherited");
     assert!(!std::path::Path::new(path).exists());
+}
+
+#[test]
+fn memory_comes_from_proc_meminfo_in_bytes() {
+    let meminfo = "MemTotal:        8029336 kB\nMemFree:          412104 kB\n\
+                   MemAvailable:    3981220 kB\nBuffers:            1024 kB\n";
+    assert_eq!(memory(meminfo), Some((8029336 * 1024, 3981220 * 1024)));
+    // A kernel before 3.14 has no MemAvailable.
+    assert_eq!(
+        memory("MemTotal:        8029336 kB\nMemFree:  412104 kB\n"),
+        None
+    );
+    assert_eq!(memory(""), None);
+}
+
+#[test]
+fn this_machine_measures_up() {
+    let mut stats = WorkerStats::default();
+    measure(&mut stats).unwrap();
+    assert!(stats.memory_total > 0, "{stats:?}");
+    assert!(stats.memory_available <= stats.memory_total, "{stats:?}");
+    assert!(stats.disk_total > 0, "{stats:?}");
+    assert!(stats.disk_available <= stats.disk_total, "{stats:?}");
+}
+
+/// The disk is low under 15% of it free, or under 20 GiB on a disk where 15% is more; then the
+/// worker sweeps, unless it swept within the last 15 minutes.
+#[test]
+fn a_worker_sweeps_by_itself_once_its_disk_is_low_and_not_again_too_soon() {
+    const GIB: u64 = 1 << 30;
+    let disk = |total: u64, available: u64, swept: Option<u64>| WorkerStats {
+        disk_total: total,
+        disk_available: available,
+        swept: swept.map(|at| Sweep { at, freed: 0 }),
+        ..WorkerStats::default()
+    };
+    let now = 100 * 60 * 1000;
+    // A 100 GiB disk: low under 15 GiB.
+    assert!(!needs_sweep(&disk(100 * GIB, 16 * GIB, None), now));
+    assert!(needs_sweep(&disk(100 * GIB, 14 * GIB, None), now));
+    // A 2 TiB disk: under 20 GiB, not under 15% (307 GiB).
+    assert!(!needs_sweep(&disk(2048 * GIB, 100 * GIB, None), now));
+    assert!(needs_sweep(&disk(2048 * GIB, 19 * GIB, None), now));
+    // An 8 GiB disk: under 1.2 GiB.
+    assert!(!needs_sweep(&disk(8 * GIB, 2 * GIB, None), now));
+    assert!(needs_sweep(&disk(8 * GIB, GIB, None), now));
+    // Not measured yet.
+    assert!(!needs_sweep(&WorkerStats::default(), now));
+    // Swept 14 minutes ago, and the disk is still low: not yet. 15 minutes: again.
+    let minutes_ago = |m: u64| Some(now - m * 60 * 1000);
+    assert!(!needs_sweep(&disk(100 * GIB, GIB, minutes_ago(14)), now));
+    assert!(needs_sweep(&disk(100 * GIB, GIB, minutes_ago(15)), now));
+}
+
+#[test]
+fn a_sweep_removes_the_files_of_ended_tasks_only() {
+    let dir = workdir::dir(&format!("sweep-{}", Uuid::new_v4())).unwrap();
+    let (running, ended) = (Uuid::new_v4(), Uuid::new_v4());
+    lock(&TASKS).insert(running);
+    for name in [running.to_string(), ended.to_string(), "not-a-task".into()] {
+        fs::create_dir_all(dir.join(&name).join("src")).unwrap();
+        fs::write(dir.join(&name).join("src/file"), "x").unwrap();
+    }
+    remove_ended_tasks(&dir).unwrap();
+    lock(&TASKS).remove(&running);
+    let mut left: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    let mut expected = vec![running.to_string(), "not-a-task".into()];
+    expected.sort();
+    assert_eq!(left, expected);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The next `stats` event on a worker's /events stream.
+async fn next_stats(
+    events: &mut reqwest::Response,
+    decoder: &mut client::SseDecoder,
+) -> WorkerStats {
+    loop {
+        let chunk = timeout(Duration::from_secs(10), events.chunk()).await;
+        let chunk = chunk.expect("stats in time").unwrap().unwrap();
+        for event in decoder.feed(&chunk) {
+            if event.event == "stats" {
+                return serde_json::from_str(&event.data).unwrap();
+            }
+        }
+    }
+}
+
+/// A sweep waits for the running task to end, starting no other meanwhile, then prunes docker and
+/// removes what ended tasks left, but never a cache or a running task's files, and tells each boss
+/// how it went. One at a time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_waits_for_running_tasks_then_prunes_and_says_so() {
+    // A stand-in for docker that notes what it was asked: the machine's own is never pruned.
+    let scratch = workdir::dir(&format!("sweep-{}", Uuid::new_v4())).unwrap();
+    let docker = scratch.join("docker");
+    let asked = scratch.join("asked");
+    let script = format!("#!/bin/sh\necho \"$@\" >> {}\n", asked.display());
+    fs::write(&docker, script).unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    let url = serve(
+        shared(1, &docker.to_string_lossy()),
+        watch::channel(false).0,
+    )
+    .await;
+    // What an ended task left behind, and a cache, which a sweep keeps.
+    let leftover = workdir::dir("tasks")
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    fs::create_dir_all(&leftover).unwrap();
+    let cache = workdir::dir("caches")
+        .unwrap()
+        .join(format!("sweep-{}", Uuid::new_v4()));
+    fs::create_dir_all(&cache).unwrap();
+
+    let mut events = reqwest::get(format!("{url}/events")).await.unwrap();
+    let mut decoder = client::SseDecoder::default();
+    assert!(!next_stats(&mut events, &mut decoder).await.sweeping);
+
+    let client = reqwest::Client::new();
+    let running = client
+        .post(format!("{url}/start-task"))
+        .multipart(task_form("sleep"))
+        .send()
+        .await
+        .unwrap();
+    assert!(running.status().is_success(), "{}", running.status());
+    let sweep = client.post(format!("{url}/sweep")).send().await.unwrap();
+    assert_eq!(sweep.status(), StatusCode::ACCEPTED);
+    assert!(next_stats(&mut events, &mut decoder).await.sweeping);
+    let again = client.post(format!("{url}/sweep")).send().await.unwrap();
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    let refused = client
+        .post(format!("{url}/start-task"))
+        .multipart(task_form("noop"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let why = refused.text().await.unwrap();
+    assert!(why.contains("this worker is sweeping"), "{why}");
+    // Docker waits for the running task.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!asked.exists());
+
+    // Hanging up ends the task, and frees its slot for the sweep.
+    drop(running);
+    let mut stats = next_stats(&mut events, &mut decoder).await;
+    while stats.sweeping {
+        stats = next_stats(&mut events, &mut decoder).await;
+    }
+    assert!(
+        stats.swept.as_ref().is_some_and(|s| s.at >= now() - 60_000),
+        "{stats:?}"
+    );
+    assert!(stats.disk_total > 0, "{stats:?}");
+    assert_eq!(
+        fs::read_to_string(&asked).unwrap(),
+        "system prune --all --force\nbuilder prune --all --force\n"
+    );
+    assert!(!leftover.exists());
+    assert!(cache.exists());
+    fs::remove_dir_all(cache).unwrap();
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+/// Without docker, a sweep still does the rest, and ends.
+#[tokio::test]
+async fn a_sweep_without_docker_still_removes_leftovers() {
+    let url = worker(1).await;
+    let leftover = workdir::dir("tasks")
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    fs::create_dir_all(&leftover).unwrap();
+    let mut events = reqwest::get(format!("{url}/events")).await.unwrap();
+    let mut decoder = client::SseDecoder::default();
+    next_stats(&mut events, &mut decoder).await;
+    let sweep = reqwest::Client::new()
+        .post(format!("{url}/sweep"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sweep.status(), StatusCode::ACCEPTED);
+    let mut stats = next_stats(&mut events, &mut decoder).await;
+    while stats.swept.is_none() {
+        stats = next_stats(&mut events, &mut decoder).await;
+    }
+    assert!(!stats.sweeping);
+    assert!(!leftover.exists());
 }

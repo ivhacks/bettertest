@@ -530,6 +530,42 @@ pub struct Worker {
     pub problem: Option<String>,
     // The tasks running on it now.
     pub tasks: Vec<WorkerTask>,
+    // Its machine's memory and disk, as it last measured them. None while the boss cannot reach it.
+    pub stats: Option<WorkerStats>,
+}
+
+/// What a worker measures of its machine, every minute and after each sweep, in bytes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WorkerStats {
+    pub memory_total: u64,
+    pub memory_available: u64,
+    // Of the filesystem that holds the worker's files.
+    pub disk_total: u64,
+    pub disk_available: u64,
+    // A sweep is under way: the worker starts no task until it is over.
+    pub sweeping: bool,
+    // The last sweep since the worker started.
+    pub swept: Option<Sweep>,
+}
+
+/// A sweep that is over.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sweep {
+    // When it ended, in milliseconds since 1970 by the worker's clock.
+    pub at: u64,
+    // How much more disk was available after it than before.
+    pub freed: u64,
+}
+
+impl WorkerStats {
+    /// Whether the disk is low enough that the worker sweeps by itself: under 15% of it available,
+    /// or, on a disk over 133 GiB, under 20 GiB. 15% is room on a small disk without sweeping one
+    /// that is mostly empty; on a big one it would be hundreds of GiB, where 20 GiB still holds a
+    /// big image build or a vm image download.
+    pub fn disk_low(&self) -> bool {
+        let threshold = (self.disk_total / 100 * 15).min(20 << 30);
+        self.disk_available < threshold
+    }
 }
 
 /// What a worker says about itself when the boss connects.
@@ -637,7 +673,7 @@ pub enum Event {
     // A fetch of a repo found pipelines, or pipedefs, other than the ones the pages show.
     PipelinesChanged,
     // Everything about the worker, as it is now.
-    Worker(Worker),
+    Worker(Box<Worker>),
     WorkerForgotten {
         url: String,
     },
@@ -778,7 +814,7 @@ impl WorkersSnapshot {
             Event::Worker(worker) => {
                 self.workers.retain(|w| w.url != worker.url);
                 let at = self.workers.partition_point(|w| w.url < worker.url);
-                self.workers.insert(at, worker.clone());
+                self.workers.insert(at, (**worker).clone());
             }
             Event::WorkerForgotten { url } => self.workers.retain(|w| w.url != *url),
             _ => {}

@@ -42,6 +42,7 @@ fn what_each_route_needs() {
     assert_eq!(needed("PUT", "/api/settings"), Some(Role::Admin));
     assert_eq!(needed("GET", "/api/users"), Some(Role::Admin));
     assert_eq!(needed("POST", "/api/set-role"), Some(Role::Admin));
+    assert_eq!(needed("POST", "/api/sweep-worker"), Some(Role::Admin));
 }
 
 /// HEAD is a GET without the body, so it needs what that GET needs: no more, no less.

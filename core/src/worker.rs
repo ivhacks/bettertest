@@ -3,7 +3,7 @@
 // shared by several tasks or started early to have them warm.
 
 use crate::{
-    boss::{self, Failure, bad_request, conflict, internal, not_found},
+    boss::{self, Failure, bad_request, conflict, internal, not_found, now},
     client, lock,
     pipedef::{self, line},
     text, tools, vm, workdir,
@@ -19,16 +19,16 @@ use axum::{
     routing::{delete, get, post},
     serve::ListenerExt,
 };
-use bettertest_shared::{Arch, WorkerInfo, valid_artifact_name};
+use bettertest_shared::{Arch, Sweep, WorkerInfo, WorkerStats, valid_artifact_name};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     convert::Infallible,
     error::Error,
     fs, io,
     net::SocketAddr,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
-    path::PathBuf,
+    path::{Path as FsPath, PathBuf},
     pin::Pin,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -40,7 +40,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     spawn,
     sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
-    time::{Duration, timeout},
+    time::{Duration, sleep, timeout},
 };
 use tokio_stream::{
     Stream, StreamExt,
@@ -108,14 +108,22 @@ struct TaskFiles {
     dir: PathBuf,
 }
 
+/// The tasks whose files are under tasks/ now, of every worker in this process, so a sweep leaves
+/// them be.
+static TASKS: Mutex<BTreeSet<Uuid>> = Mutex::new(BTreeSet::new());
+
 impl TaskFiles {
     fn create() -> io::Result<Self> {
         let id = Uuid::new_v4();
         let dir = workdir::dir("tasks")?.join(id.to_string());
+        // Before the directory is there, so a sweep that finds it knows it is in use. Dropping
+        // takes it out, whether or not the directory was made.
+        lock(&TASKS).insert(id);
+        let files = Self { id, dir };
         for sub in ["", "inputs", "outputs", "src"] {
-            workdir::shared_dir(&dir.join(sub))?;
+            workdir::shared_dir(&files.dir.join(sub))?;
         }
-        Ok(Self { id, dir })
+        Ok(files)
     }
 
     /// The names of the files the task published, sorted.
@@ -139,6 +147,7 @@ impl TaskFiles {
 impl Drop for TaskFiles {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+        lock(&TASKS).remove(&self.id);
     }
 }
 
@@ -149,6 +158,14 @@ type Fork = Arc<AsyncMutex<Option<(String, ChildStdin, u32)>>>;
 struct Shared {
     vms: Arc<vm::Vms>,
     slots: Arc<Semaphore>,
+    /// How many slots there are (`worker --tasks`).
+    capacity: u32,
+    /// The machine's memory and disk as last measured, and the worker's sweeps, which /events
+    /// tells each boss.
+    stats: Arc<watch::Sender<WorkerStats>>,
+    /// The program a sweep prunes with: docker, or a stand-in in tests, which must never prune the
+    /// machine's own.
+    docker: String,
     /// Per pipeline, the pipedef of its last task, and the stdin and pid of the python that forks
     /// its tasks (see glue.py).
     forks: Arc<Mutex<HashMap<Option<String>, Fork>>>,
@@ -200,10 +217,14 @@ pub async fn entry(
     let shared = Shared {
         vms: Arc::new(vm::Vms::new(port)),
         slots: Arc::new(Semaphore::new(capacity as usize)),
+        capacity,
+        stats: Arc::default(),
+        docker: "docker".into(),
         forks: Arc::default(),
         quit: quitting,
     };
-    let router = router(shared.clone(), labels, capacity, stopping.clone());
+    spawn(keep_measuring(shared.clone()));
+    let router = router(shared.clone(), labels, stopping.clone());
 
     println!("worker listening on {}", listen_url(port));
     let listener = TcpListener::bind(("::", port)).await?;
@@ -232,18 +253,22 @@ pub async fn entry(
 /// kills what is still running 10 s after asking it to stop.
 const GOODBYE: Duration = Duration::from_secs(3);
 
-fn router(
-    shared: Shared,
-    labels: Vec<String>,
-    capacity: u32,
-    stopping: watch::Sender<bool>,
-) -> Router {
+fn router(shared: Shared, labels: Vec<String>, stopping: watch::Sender<bool>) -> Router {
+    let (capacity, stats) = (shared.capacity, shared.stats.clone());
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route(
             "/events",
-            get(move || events(labels.clone(), capacity, stopping.subscribe())),
+            get(move || {
+                events(
+                    labels.clone(),
+                    capacity,
+                    stats.subscribe(),
+                    stopping.subscribe(),
+                )
+            }),
         )
+        .route("/sweep", post(sweep))
         .route("/start-container", post(start_container))
         .route("/container/{id}", delete(delete_container))
         .route("/start-vm", post(start_vm))
@@ -256,12 +281,13 @@ fn router(
         .with_state(shared)
 }
 
-/// For the boss: what this worker is, then nothing but keep-alives for as long as it is up. The boss
-/// counts the worker as connected while this stream lasts. A worker that is stopping says
-/// `stopping`, and waits for the boss to hang up.
+/// For the boss: what this worker is, then its `stats` as they change (every minute, and around a
+/// sweep), and keep-alives, for as long as it is up. The boss counts the worker as connected while
+/// this stream lasts. A worker that is stopping says `stopping`, and waits for the boss to hang up.
 async fn events(
     labels: Vec<String>,
     capacity: u32,
+    stats: watch::Receiver<WorkerStats>,
     stopping: watch::Receiver<bool>,
 ) -> impl IntoResponse {
     let info = WorkerInfo {
@@ -279,7 +305,13 @@ async fn events(
     let stopping = WatchStream::from_changes(stopping)
         .filter(|stopping| *stopping)
         .map(|_| Event::default().event("stopping"));
-    let stream = tokio_stream::once(hello.unwrap_or_default()).chain(stopping);
+    let stats = WatchStream::new(stats).map(|stats| {
+        Event::default()
+            .event("stats")
+            .json_data(stats)
+            .unwrap_or_default()
+    });
+    let stream = tokio_stream::once(hello.unwrap_or_default()).chain(stats.merge(stopping));
     Sse::new(stream.map(Ok::<_, Infallible>)).keep_alive(KeepAlive::default())
 }
 
@@ -632,6 +664,11 @@ async fn start_task(
     // stays open until the boss has read it. Holding the permit until hangup makes the next
     // start-task a 409 on a worker that takes one task at a time.
     let Ok(slot) = shared.slots.clone().try_acquire_owned() else {
+        if shared.stats.borrow().sweeping {
+            return Err(conflict(
+                "this worker is sweeping: it starts tasks again once it is done",
+            ));
+        }
         return Err(conflict(
             "this worker is busy: it runs as many tasks at once as it was started to (worker --tasks)",
         ));
@@ -962,6 +999,132 @@ async fn pump(
 }
 
 const LINES_WAIT: Duration = Duration::from_millis(20);
+
+/// Starts a sweep in the background, unless one is under way (409). Each boss hears how it went on
+/// /events.
+async fn sweep(State(shared): State<Shared>) -> Result<StatusCode, Failure> {
+    if !shared.start_sweep() {
+        return Err(conflict("this worker is sweeping already"));
+    }
+    spawn(shared.sweep("asked to"));
+    Ok(StatusCode::ACCEPTED)
+}
+
+impl Shared {
+    /// Measures the machine again, and tells each boss.
+    fn measure(&self) {
+        self.stats.send_modify(|stats| {
+            if let Err(e) = measure(stats) {
+                eprintln!("could not measure memory and disk: {e}");
+            }
+        });
+    }
+
+    /// Marks a sweep under way, for `sweep` to do. False if one already is: one at a time.
+    fn start_sweep(&self) -> bool {
+        (self.stats).send_if_modified(|stats| !std::mem::replace(&mut stats.sweeping, true))
+    }
+
+    /// Frees disk: what docker keeps that no container uses (images, stopped containers, networks,
+    /// build cache), and what tasks and downloads left behind. Caches that `cache()` keeps, and vm
+    /// images, stay. Docker that fails, or is not there, is logged, and the rest goes on.
+    async fn sweep(self, why: &'static str) {
+        self.measure();
+        let before = self.stats.borrow().disk_available;
+        // Every slot, once the tasks running now have ended, and none starts until the sweep is
+        // over: a task may be about to run an image it has just built, which pruning removes.
+        let drained = self.slots.acquire_many(self.capacity).await;
+        for prune in [["system", "prune"], ["builder", "prune"]] {
+            let mut docker = Command::new(&self.docker);
+            docker.args(prune).args(["--all", "--force"]);
+            if let Err(e) = output(&mut docker, None).await {
+                eprintln!("sweep: {e}");
+            }
+        }
+        if let Err(e) = workdir::dir("tasks").and_then(|dir| remove_ended_tasks(&dir)) {
+            eprintln!("sweep: could not remove what ended tasks left: {e}");
+        }
+        vm::remove_stale_temps("vm-images");
+        vm::remove_stale_temps("tools");
+        drop(drained);
+        self.stats.send_modify(|stats| {
+            if let Err(e) = measure(stats) {
+                eprintln!("could not measure memory and disk: {e}");
+            }
+            let freed = stats.disk_available.saturating_sub(before);
+            println!("swept ({why}): {freed} bytes freed");
+            stats.sweeping = false;
+            stats.swept = Some(Sweep { at: now(), freed });
+        });
+    }
+}
+
+/// Measures the machine every minute, for each boss, and sweeps by itself once the disk is low.
+async fn keep_measuring(shared: Shared) {
+    loop {
+        shared.measure();
+        let low = needs_sweep(&shared.stats.borrow(), now());
+        if low && shared.start_sweep() {
+            let stats = shared.stats.borrow().clone();
+            println!(
+                "sweeping: {} of {} bytes of disk available",
+                stats.disk_available, stats.disk_total
+            );
+            spawn(shared.clone().sweep("the disk was low"));
+        }
+        sleep(MEASURE_EVERY).await;
+    }
+}
+
+const MEASURE_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether the worker should sweep by itself: its disk is low (see WorkerStats::disk_low), and it
+/// has not swept for COOLDOWN, so a disk a sweep cannot free is not swept over and over. `now` is
+/// milliseconds since 1970.
+fn needs_sweep(stats: &WorkerStats, now: u64) -> bool {
+    let cooled = (stats.swept.as_ref()).is_none_or(|s| now.saturating_sub(s.at) >= COOLDOWN);
+    stats.disk_low() && cooled
+}
+
+/// Milliseconds.
+const COOLDOWN: u64 = 15 * 60 * 1000;
+
+/// Fills in the machine's memory and the disk of the worker's files.
+fn measure(stats: &mut WorkerStats) -> io::Result<()> {
+    let meminfo = fs::read_to_string("/proc/meminfo")?;
+    let memory = memory(&meminfo).ok_or_else(|| io::Error::other("/proc/meminfo has no memory"))?;
+    (stats.memory_total, stats.memory_available) = memory;
+    let disk = rustix::fs::statvfs(workdir::dir("")?)?;
+    stats.disk_total = disk.f_blocks.saturating_mul(disk.f_frsize);
+    stats.disk_available = disk.f_bavail.saturating_mul(disk.f_frsize);
+    Ok(())
+}
+
+/// The total and available memory in /proc/meminfo's text, in bytes.
+fn memory(meminfo: &str) -> Option<(u64, u64)> {
+    let field = |name: &str| {
+        let line = meminfo.lines().find_map(|line| line.strip_prefix(name))?;
+        let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kib.saturating_mul(1024))
+    };
+    Some((field("MemTotal:")?, field("MemAvailable:")?))
+}
+
+/// Removes the directories under `dir` (tasks/) of tasks no longer running: each goes when its task
+/// ends, unless removing it failed.
+fn remove_ended_tasks(dir: &FsPath) -> io::Result<()> {
+    let entries: Vec<fs::DirEntry> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+    // Read after the directory: a task is in TASKS before its directory is there.
+    let running = lock(&TASKS).clone();
+    for entry in entries {
+        let name = entry.file_name();
+        let ended = Uuid::parse_str(&name.to_string_lossy()).is_ok_and(|id| !running.contains(&id));
+        if ended && let Err(e) = fs::remove_dir_all(entry.path()) {
+            eprintln!("sweep: could not remove {}: {e}", entry.path().display());
+        }
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 #[path = "../test/worker.rs"]

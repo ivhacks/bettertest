@@ -839,7 +839,13 @@ pub fn playwright_trace(files: &str, trace: &str) -> Html {
 
 /// One row per worker the boss knows, connected or not, with what runs on it now. `now` is the
 /// boss's clock, for how long each has been up or down.
-pub fn workers(workers: &[Worker], now: u64, forget: &Callback<String>) -> Html {
+/// `sweep` is for an admin, the one who may sweep a worker: None shows no Sweep button.
+pub fn workers(
+    workers: &[Worker],
+    now: u64,
+    forget: &Callback<String>,
+    sweep: Option<&Callback<String>>,
+) -> Html {
     if workers.is_empty() {
         return html! {
             <p class="empty">{ "No workers yet. A pipedef that names one adds it." }</p>
@@ -847,17 +853,29 @@ pub fn workers(workers: &[Worker], now: u64, forget: &Callback<String>) -> Html 
     }
     html! {
         <table class="workers">
-            { head(&["Worker", "Host", "Arch", "Labels", "Version", "Busy", "For", "Running", ""]) }
+            { head(&["Worker", "Host", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "For", "Running", ""]) }
             <tbody>
-                { for workers.iter().map(|w| worker_row(w, now, forget)) }
+                { for workers.iter().map(|w| worker_row(w, now, forget, sweep)) }
             </tbody>
         </table>
     }
 }
 
-fn worker_row(worker: &Worker, now: u64, forget: &Callback<String>) -> Html {
+fn worker_row(
+    worker: &Worker,
+    now: u64,
+    forget: &Callback<String>,
+    sweep: Option<&Callback<String>>,
+) -> Html {
     let url = worker.url.clone();
     let onclick = forget.reform(move |_| url.clone());
+    let stats = worker.stats.as_ref().filter(|_| worker.info.is_some());
+    let sweep = sweep
+        .filter(|_| stats.is_some_and(|s| !s.sweeping))
+        .map(|sweep| {
+            let url = worker.url.clone();
+            html! { <button onclick={sweep.reform(move |_| url.clone())}>{ "Sweep" }</button> }
+        });
     let about = match &worker.info {
         Some(info) => html! {
             <>
@@ -866,11 +884,12 @@ fn worker_row(worker: &Worker, now: u64, forget: &Callback<String>) -> Html {
                 <td data-label="labels">{ info.labels.join(", ") }</td>
                 <td data-label="version">{ &info.version }</td>
                 <td data-label="busy">{ format!("{}/{}", worker.tasks.len(), info.capacity) }</td>
+                { stats.map_or_else(|| html! { <><td></td><td></td></> }, |s| machine(s, now)) }
             </>
         },
         None => {
             let problem = worker.problem.as_deref().unwrap_or("connecting");
-            html! { <td colspan="5" class="problem">{ problem }</td> }
+            html! { <td colspan="7" class="problem">{ problem }</td> }
         }
     };
     let state = if worker.info.is_some() { "up" } else { "down" };
@@ -886,8 +905,32 @@ fn worker_row(worker: &Worker, now: u64, forget: &Callback<String>) -> Html {
                     </a>
                 }) }
             </td>
-            <td><button {onclick}>{ "Forget" }</button></td>
+            <td class="buttons">{ for sweep }<button {onclick}>{ "Forget" }</button></td>
         </tr>
+    }
+}
+
+/// A worker's memory and disk cells: what is free of each, and how its sweeping goes.
+fn machine(stats: &WorkerStats, now: u64) -> Html {
+    let free = |available, total| format!("{} of {} free", size(available), size(total));
+    let sweep = match &stats.swept {
+        _ if stats.sweeping => Some("sweeping".to_string()),
+        Some(Sweep { at, freed }) => Some(format!(
+            "swept {} ago, {} freed",
+            duration(now.saturating_sub(*at)),
+            size(*freed)
+        )),
+        None => None,
+    };
+    html! {
+        <>
+            <td data-label="memory">{ free(stats.memory_available, stats.memory_total) }</td>
+            <td data-label="disk">
+                { free(stats.disk_available, stats.disk_total) }
+                if stats.disk_low() { <>{ " " }<span class="state low">{ "low" }</span></> }
+                { for sweep.map(|text| html! { <span class="swept">{ text }</span> }) }
+            </td>
+        </>
     }
 }
 

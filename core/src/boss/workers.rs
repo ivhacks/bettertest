@@ -98,7 +98,7 @@ impl Boss {
                 stage: stage.to_string(),
                 task: name.to_string(),
             });
-            self.broadcast(Event::Worker(watched.worker.clone()));
+            self.broadcast(Event::Worker(Box::new(watched.worker.clone())));
         }
     }
 
@@ -126,7 +126,8 @@ impl Boss {
             };
             let before = watched.worker.clone();
             change(&mut watched.worker);
-            let event = (watched.worker != before).then(|| Event::Worker(watched.worker.clone()));
+            let event =
+                (watched.worker != before).then(|| Event::Worker(Box::new(watched.worker.clone())));
             Ok::<_, Infallible>((event, ()))
         });
     }
@@ -157,7 +158,7 @@ impl Boss {
                 watcher: Some(watcher),
             };
             workers.insert(url.to_string(), watched);
-            Ok::<_, rusqlite::Error>((Some(Event::Worker(worker)), ()))
+            Ok::<_, rusqlite::Error>((Some(Event::Worker(Box::new(worker))), ()))
         });
         if let Err(e) = added {
             eprintln!("could not add worker {url}: {e}");
@@ -193,7 +194,8 @@ impl Boss {
                 let before = watched.worker.tasks.len();
                 watched.worker.tasks.retain(|t| t.id != id);
                 if watched.worker.tasks.len() != before {
-                    return Ok((Some(Event::Worker(watched.worker.clone())), ()));
+                    let worker = Box::new(watched.worker.clone());
+                    return Ok((Some(Event::Worker(worker)), ()));
                 }
             }
             Ok::<_, Infallible>((None, ()))
@@ -267,7 +269,7 @@ pub(super) fn pick_worker(
             Some(url) => worker_key(url) == w.worker.url,
             None => has(w, &wants.labels),
         });
-        w.worker.tasks.len() >= capacity || wanted
+        w.worker.tasks.len() >= capacity || wanted || sweeping(w)
     };
     // The boss's first try at reaching a worker is still under way (it takes at most QUIET), or the
     // worker went away so recently it may be restarting: until it says how many tasks it takes, or
@@ -281,6 +283,7 @@ pub(super) fn pick_worker(
         // reach is tried anyway: the task then says what went wrong.
         return Ok(match workers.get(url) {
             Some(w) if connecting(w) => Pick::Busy(format!("{url} is connecting")),
+            Some(w) if sweeping(w) => Pick::Busy(format!("{url} is sweeping")),
             Some(w) if w.worker.info.is_some() && full(w) => {
                 Pick::Busy(format!("{url} is running as many tasks as it takes"))
             }
@@ -333,6 +336,11 @@ pub(super) fn pick_worker(
     ))
 }
 
+/// Whether worker `w` is sweeping: it starts no task until it is done.
+fn sweeping(w: &Watched) -> bool {
+    w.worker.stats.as_ref().is_some_and(|stats| stats.sweeping)
+}
+
 /// Until when tasks that need a worker that went away wait for it, if it has: it may be restarting
 /// (a deploy, say), so for COMEBACK after it was last heard from, the boss waits for it rather than
 /// fail them.
@@ -365,6 +373,7 @@ async fn watch_worker(boss: Shared, url: String) {
             if w.info.take().is_some() {
                 w.since = last_heard.unwrap_or_else(now);
             }
+            w.stats = None;
             w.problem = Some(problem);
         });
         // It answered this time, so it was up, and may well be back soon.
@@ -404,6 +413,13 @@ pub(super) async fn follow_worker(boss: &Boss, url: &str) -> String {
                 // The worker waits for this hang-up before its tasks end.
                 boss.worker_stopping(url);
                 return format!("{url} is restarting");
+            }
+            if event == "stats" {
+                match serde_json::from_str::<WorkerStats>(&data) {
+                    Ok(stats) => boss.change_worker(url, |w| w.stats = Some(stats)),
+                    Err(e) => return format!("{url} said something odd about its machine: {e}"),
+                }
+                continue;
             }
             if event != "worker" {
                 continue;
@@ -465,4 +481,24 @@ pub(super) async fn forget_worker(
     });
     let gone = forgot.map_err(internal)?.then_some(StatusCode::NO_CONTENT);
     gone.ok_or_else(|| not_found(format!("worker {url}")))
+}
+
+/// Has worker `url` sweep (see worker.rs). It answers at once; how the sweep goes comes on its
+/// /events stream.
+pub(super) async fn sweep_worker(
+    State(boss): State<Shared>,
+    Json(WorkerUrl { url }): Json<WorkerUrl>,
+) -> Result<StatusCode, Failure> {
+    let url = worker_key(&url);
+    if !lock(&boss.workers).contains_key(url) {
+        return Err(not_found(format!("worker {url}")));
+    }
+    let sweep = format!("{url}/sweep");
+    let sent = boss.http.post(&sweep).send().await;
+    let already = matches!(&sent, Ok(r) if r.status() == StatusCode::CONFLICT);
+    match client::check(&sweep, sent).await {
+        Ok(_) => Ok(StatusCode::ACCEPTED),
+        Err(why) if already => Err(conflict(why)),
+        Err(why) => Err(internal(why)),
+    }
 }

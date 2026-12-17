@@ -2,7 +2,9 @@
 // streams. A child of the boss's tests (see the #[path] in test/boss.rs), so it reaches what the
 // boss keeps private.
 
+use super::user_tests::{Caller, add_user, served};
 use super::*;
+use serde_json::json;
 
 /// A stand-in worker whose /events answers `status` with `body`, then hangs up.
 async fn worker_answering(status: StatusCode, body: &'static str) -> String {
@@ -35,6 +37,7 @@ fn known(boss: &Boss, url: &str) {
         since: 0,
         problem: None,
         tasks: vec![],
+        stats: None,
     };
     let watched = Watched {
         worker,
@@ -185,4 +188,117 @@ async fn an_enrolled_worker_is_watched_until_forgotten() {
         }
     });
     assert!(quiet.await.is_err(), "a forgotten worker is still watched");
+}
+
+/// What a worker says of its machine shows on the workers page, and a sweeping worker gets no
+/// task until it is done.
+#[tokio::test]
+async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_task() {
+    let boss = boss(BTreeMap::new());
+    let stats = "event: stats\ndata: {\"memory_total\":8000,\"memory_available\":3000,\
+                 \"disk_total\":100000,\"disk_available\":40000,\"sweeping\":true,\
+                 \"swept\":{\"at\":5,\"freed\":700}}\n\n";
+    let says = Box::leak(format!("{SAYS_WHO}{stats}").into_boxed_str());
+    let url = worker_answering(StatusCode::OK, says).await;
+    known(&boss, &url);
+    follow_worker(&boss, &url).await;
+    let expected = WorkerStats {
+        memory_total: 8000,
+        memory_available: 3000,
+        disk_total: 100000,
+        disk_available: 40000,
+        sweeping: true,
+        swept: Some(Sweep { at: 5, freed: 700 }),
+    };
+    assert_eq!(worker(&boss, &url).stats, Some(expected));
+    let named = pick_worker(&lock(&boss.workers), Some(&url), &[], now(), &[]);
+    assert!(matches!(named, Ok(Pick::Busy(why)) if why == format!("{url} is sweeping")));
+    let labels = ["x86".to_string()];
+    let any = pick_worker(&lock(&boss.workers), None, &labels, now(), &[]);
+    assert!(matches!(any, Ok(Pick::Busy(_))));
+
+    let odd = "event: stats\ndata: {\"memory_total\":\"lots\"}\n\n";
+    let url = worker_answering(StatusCode::OK, odd).await;
+    known(&boss, &url);
+    let why = follow_worker(&boss, &url).await;
+    let prefix = format!("{url} said something odd about its machine: ");
+    assert!(why.starts_with(&prefix), "{why}");
+}
+
+/// A stand-in worker whose /sweep answers `status`, counting how often it was asked.
+async fn sweeping_worker(status: StatusCode) -> (String, Arc<Mutex<u32>>) {
+    let asked: Arc<Mutex<u32>> = Arc::default();
+    let count = asked.clone();
+    let sweep = move || async move {
+        *lock(&count) += 1;
+        (status, "this worker is sweeping already")
+    };
+    let app = Router::new().route("/sweep", post(sweep));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, asked)
+}
+
+/// Sweeping is for an admin: logged out on a locked-down boss is told to log in, someone of a lower
+/// role is refused, and so is a running task, though logged out be admin.
+#[tokio::test]
+async fn sweeping_a_worker_is_for_an_admin_only() {
+    let (boss, url) = served().await;
+    let (worker, asked) = sweeping_worker(StatusCode::ACCEPTED).await;
+    known(&boss, &worker);
+    let anyone = Caller::anyone(&url);
+    let body = json!({ "url": worker });
+
+    lock(&boss.task_tokens).insert(auth::token_hash("task-token"));
+    let task = anyone.with_token("task-token");
+    let refused = task.post("/api/sweep-worker", body.clone()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+
+    // Logged out is admin on a boss nobody locked down.
+    let swept = anyone.post("/api/sweep-worker", body.clone()).await;
+    assert_eq!(swept.status, StatusCode::ACCEPTED, "{}", swept.body);
+    let unknown = json!({ "url": "http://nowhere:7358" });
+    let missing = anyone.post("/api/sweep-worker", unknown).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+
+    assert_eq!(
+        add_user(&anyone, "root", "admin").await.status,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        add_user(&anyone, "dev", "write").await.status,
+        StatusCode::CREATED
+    );
+    let admin = anyone.log_in("root", "correct horse").await;
+    let dev = anyone.log_in("dev", "correct horse").await;
+    let locked = admin
+        .post("/api/set-role", json!({"id": 0, "role": "read"}))
+        .await;
+    assert_eq!(locked.status, StatusCode::NO_CONTENT, "{}", locked.body);
+    let logged_out = anyone.post("/api/sweep-worker", body.clone()).await;
+    assert_eq!(
+        logged_out.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        logged_out.body
+    );
+    let writer = dev.post("/api/sweep-worker", body.clone()).await;
+    assert_eq!(writer.status, StatusCode::FORBIDDEN, "{}", writer.body);
+    let swept = admin.post("/api/sweep-worker", body).await;
+    assert_eq!(swept.status, StatusCode::ACCEPTED, "{}", swept.body);
+    assert_eq!(*lock(&asked), 2);
+
+    // A worker sweeping already says so.
+    let (busy, _) = sweeping_worker(StatusCode::CONFLICT).await;
+    known(&boss, &busy);
+    let again = admin
+        .post("/api/sweep-worker", json!({ "url": busy }))
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    assert!(
+        again.body.contains("this worker is sweeping already"),
+        "{}",
+        again.body
+    );
 }

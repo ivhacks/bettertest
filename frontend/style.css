@@ -493,10 +493,11 @@ header .runtime {
     font: 13px/1 var(--mono);
 }
 
-/* Only what needs attention is a badge: a failure. */
+/* Only what needs attention is a badge: a failure, or a worker's disk running out. */
 .state.fail,
 .state.failed,
-.state.errored {
+.state.errored,
+.state.low {
     padding: 0 6px;
     background: var(--fail);
     color: #ffffff;
@@ -689,6 +690,7 @@ code {
 .state.skipped,
 .workers .problem,
 .workers .since,
+.workers .swept,
 .empty,
 .note,
 .previous,
@@ -697,8 +699,17 @@ code {
     color: var(--muted);
 }
 
-.workers .tasks a {
+.workers .tasks a,
+.workers .swept {
     display: block;
+}
+
+.workers .buttons {
+    white-space: nowrap;
+}
+
+.workers .buttons button + button {
+    margin-left: 10px;
 }
 
 /* A pop-up window: cut corners like a button, 16px. */

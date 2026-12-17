@@ -314,6 +314,7 @@ fn workers(up: &[(&str, &[&str], usize, u32)]) -> BTreeMap<String, Watched> {
                 since: 0,
                 problem: None,
                 tasks: vec![task; *busy],
+                stats: None,
             };
             let watched = Watched {
                 worker,
@@ -416,6 +417,7 @@ fn a_full_worker_gets_no_more_tasks() {
         since: 0,
         problem: None,
         tasks: vec![],
+        stats: None,
     };
     let watched = Watched {
         worker: connecting,
@@ -448,6 +450,7 @@ fn a_worker_that_just_went_away_is_waited_for() {
         since: now() - 10_000,
         problem: Some("http://d is restarting".into()),
         tasks: vec![],
+        stats: None,
     };
     let watched = Watched {
         worker: gone,
@@ -496,6 +499,7 @@ fn a_sandbox_stays_on_the_worker_that_already_has_it() {
                 since: 0,
                 problem: None,
                 tasks: vec![],
+                stats: None,
             },
             watcher: None,
         },
