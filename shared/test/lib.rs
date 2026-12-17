@@ -465,7 +465,7 @@ fn a_pipedef_names_its_workers() {
     let sandbox = |worker: Option<&str>| Sandbox {
         worker: worker.map(Into::into),
         labels: vec!["x86".into()],
-        image: Some("debian".into()),
+        image: Some(Image::Name("debian".into())),
         vm: None,
         arch: Some(Arch::Aarch64),
         parallel: false,

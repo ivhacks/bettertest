@@ -553,7 +553,10 @@ fn the_sqlite_pipedef_has_a_task_per_script_in_testrunner_s_order() {
     assert_eq!(build.sandbox, None);
     assert_eq!(test.name, "Test");
     let sandbox = test.sandbox.as_ref().expect("Test shares a container");
-    assert_eq!(sandbox.image.as_deref(), Some("bettertest-sqlite:3540100"));
+    assert_eq!(
+        sandbox.image,
+        Some(Image::Name("bettertest-sqlite:3540100".into()))
+    );
     assert!(sandbox.parallel);
     assert_eq!(sandbox.labels, ["x86"]);
 
@@ -803,4 +806,116 @@ class Deploy(Stage):
     let tasks = &pipeline.stages[0].tasks;
     assert_eq!(tasks[0].secrets, ["TOKEN", "KEY", "CLIENT_ID"]);
     assert_eq!(tasks[1].secrets, ["TOKEN", "KEY"]);
+}
+
+/// A stage, a task and a Sandbox may each start from a `docker save` tarball a task of an earlier
+/// stage published, its name given either way. A plain image stays a string.
+#[test]
+fn an_image_may_be_an_artifact_of_an_earlier_stage() {
+    let source = r#"
+from bettertest import Artifact, Labels, Sandbox, Stage, task
+
+class Label(Labels):
+    x86 = "x86"
+
+class Build(Stage):
+    @task(labels=[Label.x86], image="debian:trixie")
+    def app_image():
+        pass
+
+BOX = Sandbox(labels=[Label.x86], image=Artifact(Build.app_image, "app.tar"))
+
+class Shared(Stage):
+    labels = [Label.x86]
+    image = Artifact(Build.app_image, name="app.tar")
+    parallel = True
+
+    @task()
+    def a():
+        pass
+
+class Own(Stage):
+    @task(labels=[Label.x86], image=Artifact(Build.app_image, "app.tar"))
+    def b():
+        pass
+
+    @task(sandbox=BOX)
+    def c():
+        pass
+"#;
+    let pipeline = run(parse(source)).expect("pipedef");
+    let app = Some(Image::Artifact(ArtifactImage {
+        stage: "Build".into(),
+        task: "app_image".into(),
+        name: "app.tar".into(),
+    }));
+    let [build, shared, own] = &pipeline.stages[..] else {
+        panic!("{:?}", pipeline.stages);
+    };
+    assert_eq!(
+        build.tasks[0].image,
+        Some(Image::Name("debian:trixie".into()))
+    );
+    assert_eq!(shared.sandbox.as_ref().map(|s| &s.image), Some(&app));
+    assert_eq!(own.tasks[0].image, app);
+    assert_eq!(pipeline.sandboxes["BOX"].image, app);
+
+    // As JSON, a name is a string and an artifact the stage, task and name.
+    let json: Value = serde_json::to_value(&pipeline).unwrap();
+    assert_eq!(json["stages"][0]["tasks"][0]["image"], "debian:trixie");
+    assert_eq!(
+        json["sandboxes"]["BOX"]["image"],
+        serde_json::json!({"stage": "Build", "task": "app_image", "name": "app.tar"})
+    );
+}
+
+/// An artifact image comes from a task of an earlier stage, one that publishes it before the
+/// container starts, and has an artifact's name.
+#[test]
+fn an_artifact_image_from_no_earlier_stage_or_with_a_bad_name_does_not_parse() {
+    let head = "from bettertest import Artifact, Labels, Sandbox, Stage, task\n\n\
+                class Label(Labels):\n    x86 = \"x86\"\n\n\
+                class Build(Stage):\n    @task(labels=[Label.x86])\n    def app_image():\n        pass\n\n";
+    let cases = [
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86])\n    def a():\n        pass\n\n    @task(labels=[Label.x86], image=Artifact(a, \"x.tar\"))\n    def b():\n        pass\n",
+            "S.b's image is artifact x.tar of 'S.a': it comes from a task of an earlier stage",
+        ),
+        (
+            "class S(Stage):\n    labels = [Label.x86]\n    image = \"debian\"\n\n    @task()\n    def a():\n        pass\n\n    image = Artifact(a, \"x.tar\")\n",
+            "stage S's image is artifact x.tar of 'S.a'",
+        ),
+        (
+            // Later is defined again below S, which replaces the first: it runs after S.
+            "class Later(Stage):\n    @task(labels=[Label.x86])\n    def t():\n        pass\n\nclass S(Stage):\n    @task(labels=[Label.x86], image=Artifact(Later.t, \"x.tar\"))\n    def a():\n        pass\n\nclass Later(Stage):\n    @task(labels=[Label.x86])\n    def t():\n        pass\n",
+            "S.a's image is artifact x.tar of 'Later.t'",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86])\n    def a():\n        pass\n\nBOX = Sandbox(labels=[Label.x86], image=Artifact(S.a, \"x.tar\"))\n\nclass T(Stage):\n    @task(labels=[Label.x86])\n    def b():\n        pass\n\nclass U(Stage):\n    @task(sandbox=BOX)\n    def c():\n        pass\n",
+            "",
+        ),
+        (
+            // A Sandbox first used in the stage of the task that publishes its image.
+            "class S(Stage):\n    @task(labels=[Label.x86])\n    def a():\n        pass\n\n    globals()[\"BOX\"] = Sandbox(labels=[Label.x86], image=Artifact(a, \"x.tar\"))\n\n    @task(sandbox=BOX)\n    def b():\n        pass\n",
+            "Sandbox BOX's image is artifact x.tar of 'S.a'",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], image=Artifact(Build.app_image, \"../x.tar\"))\n    def t():\n        pass\n",
+            "S.t: '../x.tar' is not an artifact name",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], image=Artifact(Build.app_image, \"playwright-report\"))\n    def t():\n        pass\n",
+            "S.t: playwright-report is the task page's, not an artifact",
+        ),
+    ];
+    for (body, why) in cases {
+        let parsed = run(parse(&format!("{head}{body}")));
+        // A Sandbox whose first stage comes after its artifact's parses.
+        if why.is_empty() {
+            parsed.expect(body);
+            continue;
+        }
+        let err = parsed.expect_err(why);
+        assert!(err.contains(why), "{body}\nsaid: {err}");
+    }
 }

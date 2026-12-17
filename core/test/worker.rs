@@ -2174,3 +2174,149 @@ async fn a_sweep_waits_until_no_run_holds_the_worker() {
     );
     fs::remove_dir_all(scratch).unwrap();
 }
+
+/// A `docker save` tarball of an image whose /which says `which`, built with buildx, and its sha256.
+fn saved_image(which: &str) -> (Vec<u8>, String) {
+    let tag = format!("bettertest-test-artifact-{which}");
+    let mut build = std::process::Command::new("docker")
+        .args(["buildx", "build", "--load", "--quiet", "--tag", &tag, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let dockerfile = format!("FROM debian:trixie\nRUN echo {which} > /which\n");
+    (build.stdin.take().unwrap())
+        .write_all(dockerfile.as_bytes())
+        .unwrap();
+    assert!(build.wait().unwrap().success());
+    let saved = std::process::Command::new("docker")
+        .args(["save", &tag])
+        .output()
+        .unwrap();
+    assert!(saved.status.success());
+    let sha = crate::auth::hex(&openssl::sha::sha256(&saved.stdout));
+    // The worker loads it as the content it is, not as this tag, and must not find it loaded yet.
+    for name in [tag, format!("bettertest-artifact:{sha}")] {
+        let _ = std::process::Command::new("docker")
+            .args(["rmi", "--force", &name])
+            .output();
+    }
+    (saved.stdout, sha)
+}
+
+/// A boss that serves `tarball` as an artifact to whoever shows token t0ken, and counts how often
+/// it did. Ok is its port.
+async fn artifact_boss(tarball: Arc<Mutex<Vec<u8>>>, fetched: Arc<Mutex<u32>>) -> u16 {
+    let serve = async move |headers: axum::http::HeaderMap| {
+        if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer t0ken") {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        *fetched.lock().unwrap() += 1;
+        Ok(tarball.lock().unwrap().clone())
+    };
+    let app =
+        axum::Router::new().route("/api/run/{run}/artifact/{stage}/{task}/{name}", get(serve));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    port
+}
+
+/// What /which says in container `id`.
+fn which(id: &str) -> String {
+    let cat = std::process::Command::new("docker")
+        .args(["exec", id, "cat", "/which"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&cat.stdout).trim().to_string()
+}
+
+/// An image that is an artifact of the run comes from the boss that called, with the task's
+/// token, and is loaded once for each content: the same tarball again is not fetched, and one
+/// rebuilt with other contents under the same name is fetched and loaded anew, never the old one.
+#[tokio::test]
+async fn an_artifact_image_is_fetched_from_the_boss_once_for_each_content() {
+    crate::tests::require_docker();
+    let (one, one_sha) = saved_image("one");
+    let (two, two_sha) = saved_image("two");
+    assert_ne!(one_sha, two_sha);
+    let (tarball, fetched) = (Arc::new(Mutex::new(one)), Arc::new(Mutex::new(0)));
+    let port = artifact_boss(tarball.clone(), fetched.clone()).await;
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let run = Uuid::new_v4();
+    let start = async |sha: &str, token: &str| {
+        let image = format!("/api/run/{run}/artifact/Build/image/app.tar");
+        let from_boss = serde_json::json!({"sha256": sha, "port": port, "token": token});
+        let request = serde_json::json!({"image": image, "arch": null, "from_boss": from_boss});
+        let sent = client.post(format!("{url}/start-container")).json(&request);
+        let response = sent.send().await.unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        match serde_json::from_str::<Started>(&body) {
+            Ok(started) if status.is_success() => Ok(started.id),
+            _ => Err(format!("{status}: {body}")),
+        }
+    };
+    let delete = async |id: &str| {
+        let deleted = client.delete(format!("{url}/container/{id}")).send();
+        assert!(deleted.await.unwrap().status().is_success());
+    };
+
+    let first = start(&one_sha, "t0ken").await.unwrap();
+    assert_eq!(which(&first), "one");
+    assert_eq!(*fetched.lock().unwrap(), 1);
+    let again = start(&one_sha, "t0ken").await.unwrap();
+    assert_eq!(which(&again), "one");
+    assert_eq!(
+        *fetched.lock().unwrap(),
+        1,
+        "the same content is loaded already"
+    );
+
+    *tarball.lock().unwrap() = two;
+    let rebuilt = start(&two_sha, "t0ken").await.unwrap();
+    assert_eq!(which(&rebuilt), "two");
+    assert_eq!(*fetched.lock().unwrap(), 2);
+
+    // Without the task's token a locked-down boss says no, and the worker says what it said.
+    let three_sha = "a".repeat(64);
+    let refused = start(&three_sha, "wrong").await.unwrap_err();
+    assert!(refused.contains("401 Unauthorized"), "{refused}");
+    let bad = start("not a sha", "t0ken").await.unwrap_err();
+    assert_eq!(bad, r#"400 Bad Request: bad sha256 "not a sha""#);
+
+    for id in [first, again, rebuilt] {
+        delete(&id).await;
+    }
+    for sha in [one_sha, two_sha] {
+        let name = format!("bettertest-artifact:{sha}");
+        let _ = std::process::Command::new("docker")
+            .args(["rmi", "--force", &name])
+            .output();
+    }
+}
+
+/// The boss's name may be one DNS does not know, a tailnet's seen from a LAN worker: the worker
+/// reaches the boss at the address it called from, whatever the name, and puts the name in the
+/// url, where TLS checks the certificate against it.
+#[tokio::test]
+async fn the_boss_is_reached_where_it_called_from_whatever_dns_says_of_its_name() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = axum::Router::new().route("/", get(|| async { "the boss" }));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let name = "boss.tailnet.invalid";
+    let https = boss_base(Some(name), address).unwrap();
+    assert_eq!(https, format!("https://{name}:{}", address.port()));
+    assert_eq!(
+        boss_base(None, address).unwrap(),
+        format!("http://{address}")
+    );
+    assert!(boss_base(Some("evil.example/x?"), address).is_err());
+    // Over plain HTTP, so no certificate is needed to see where the name leads.
+    let http = boss_client(Some(name), address).unwrap();
+    let url = format!("http://{name}:{}/", address.port());
+    let answer = http.get(&url).send().await.unwrap().text().await.unwrap();
+    assert_eq!(answer, "the boss");
+}

@@ -487,3 +487,59 @@ async fn the_last_lines_before_a_timeout_stay_in_the_log() {
     }
     panic!("the line the task printed before it timed out never reached its log");
 }
+
+/// Dispatch runs a task outside any run, which has no artifacts: a task whose image is one fails,
+/// saying so, and no worker is asked for anything.
+#[tokio::test]
+async fn dispatch_cannot_start_a_container_from_an_artifact() {
+    let image = bettertest_shared::ArtifactImage {
+        stage: "Build".into(),
+        task: "app_image".into(),
+        name: "app.tar".into(),
+    };
+    let task = Task {
+        image: Some(bettertest_shared::Image::Artifact(image)),
+        ..task()
+    };
+    let stage = bettertest_shared::Stage {
+        name: "Use".into(),
+        sandbox: None,
+        tasks: vec![task.clone()],
+    };
+    let mut dispatched = memo(false);
+    // Nothing listens there: asking would fail otherwise.
+    let worker = "http://127.0.0.1:9";
+    let passed = execute_task(
+        &http().unwrap(),
+        worker,
+        "P",
+        &stage,
+        &task,
+        &mut dispatched,
+    )
+    .await;
+    assert!(!passed);
+    assert_eq!(
+        dispatched.lines,
+        [
+            "starting container artifact app.tar of Build.app_image",
+            "the image is artifact app.tar of Build.app_image, an earlier task of the run, and \
+             dispatch has no run: start a run of the pipeline instead",
+        ]
+    );
+}
+
+/// An artifact image is named by what is in it, read a piece at a time; a directory artifact is
+/// no tarball.
+#[test]
+fn an_artifact_s_sha256_is_of_its_contents() {
+    let dir = crate::workdir::dir(&format!("sha-{}", uuid::Uuid::new_v4())).unwrap();
+    let file = dir.join("app.tar");
+    let contents = vec![7u8; (1 << 16) * 3 + 5];
+    fs::write(&file, &contents).unwrap();
+    let expected = crate::auth::hex(&openssl::sha::sha256(&contents));
+    assert_eq!(sha256(&file).unwrap(), expected);
+    let err = sha256(&dir).unwrap_err().to_string();
+    assert_eq!(err, "it is a directory, not a docker save tarball");
+    fs::remove_dir_all(&dir).unwrap();
+}

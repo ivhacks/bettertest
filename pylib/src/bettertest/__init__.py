@@ -29,6 +29,21 @@ class Labels(enum.Enum):
     """
 
 
+class Artifact:
+    """A `docker save` tarball that a task of an earlier stage published with artifact(), as the
+    image of a stage, a task or a Sandbox:
+
+        @task(image=Artifact(Build.app_image, "app.tar"))
+
+    The worker fetches it from the boss and loads it, once for each content: a tarball rebuilt with
+    other contents is loaded anew.
+    """
+
+    def __init__(self, task: Callable[[], None], name: str):
+        self.task = task
+        self.name = name
+
+
 class Sandbox:
     """A container or VM that tasks in several stages share, declared once at the top of the
     pipedef:
@@ -44,13 +59,14 @@ class Sandbox:
     reboot in the next, check it in the one after. Tasks of one stage that share a sandbox run one
     at a time, in the order they are defined; different sandboxes run at the same time. It takes a
     `worker` url or `labels`, and an `image` or a `vm` (with `arch`, as in task()). The vm url is
-    the image's own, not the boss.
+    the image's own, not the boss. An Artifact image comes from a stage before the first that uses
+    the Sandbox.
     """
 
     def __init__(
         self,
         worker: str | None = None,
-        image: str | None = None,
+        image: str | Artifact | None = None,
         vm: str | None = None,
         arch: Arch | None = None,
         labels: Sequence[Labels] = (),
@@ -102,7 +118,7 @@ def _one_place(
     who: str,
     worker: str | None,
     labels: Sequence,
-    image: str | None,
+    image: str | Artifact | None,
     vm: str | None,
     arch: Arch | None,
 ) -> None:
@@ -118,7 +134,7 @@ def _one_place(
 
 def task(
     worker: str | None = None,
-    image: str | None = None,
+    image: str | Artifact | None = None,
     vm: str | None = None,
     arch: Arch | None = None,
     timeout: float | None = None,
@@ -131,8 +147,9 @@ def task(
 
     The task runs on `worker` (its url), or on whichever connected worker has every one of `labels`
     (see Labels). With labels and no url, the boss picks one of those at random. `image` gives the
-    task its own docker container, `vm` its own virtual machine (a URL to a qcow2 image, the
-    image's own). run() executes commands inside it. With neither, the task body still runs on the
+    task its own docker container (an image name, the URL of a `docker save` tarball, or an Artifact
+    of an earlier stage), `vm` its own virtual machine (a URL to a qcow2 image, the image's own).
+    run() executes commands inside it. With neither, the task body still runs on the
     worker, but run() is unavailable.
 
     `arch` is the vm's architecture: the worker's own when left out, which it runs at full speed
@@ -203,7 +220,7 @@ class Stage:
 
     worker: str | None = None
     labels: Sequence[Labels] = ()
-    image: str | None = None
+    image: str | Artifact | None = None
     vm: str | None = None
     arch: Arch | None = None
     parallel: bool = False
@@ -211,11 +228,12 @@ class Stage:
 
 
 def _sandbox_json(
-    owner: "type[Stage] | Sandbox", labels: list[str], parallel: bool
+    owner: "type[Stage] | Sandbox", labels: list[str], image: Any, parallel: bool
 ) -> dict:
-    """A stage's own sandbox, or one of the pipeline's, as parse dumps it."""
-    where = {key: getattr(owner, key) for key in ("worker", "image", "vm", "arch")}
-    return {**where, "labels": labels, "parallel": parallel}
+    """A stage's own sandbox, or one of the pipeline's, as parse dumps it, with `image` as _image
+    gave it."""
+    where = {key: getattr(owner, key) for key in ("worker", "vm", "arch")}
+    return {**where, "image": image, "labels": labels, "parallel": parallel}
 
 
 def _label_values(owner: str, labels: Sequence[Labels]) -> list[str]:
@@ -291,7 +309,10 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                 " give the stage an image or a vm (the tasks of other stages run at the same"
                 " time anyway)"
             )
-        sandbox = _sandbox_json(stage, stage_labels, stage.parallel) if shared else None
+        sandbox = None
+        if shared:
+            image = _image(f"stage {name}", stage.image, earlier)
+            sandbox = _sandbox_json(stage, stage_labels, image, stage.parallel)
 
         tasks: list[dict[str, Any]] = []
         for task_name, obj in stage.__dict__.items():
@@ -314,8 +335,11 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                         f"{name}.{task_name}: its Sandbox is not one the pipedef declares at its"
                         " top level, like DEBIAN = Sandbox(...)"
                     )
-                labels = _label_values(f"Sandbox {sandbox_name}", spanning.labels)
-                used[sandbox_name] = _sandbox_json(spanning, labels, False)
+                # Its image comes from a stage before the first that uses it, which starts it.
+                if sandbox_name not in used:
+                    labels = _label_values(f"Sandbox {sandbox_name}", spanning.labels)
+                    image = _image(f"Sandbox {sandbox_name}", spanning.image, earlier)
+                    used[sandbox_name] = _sandbox_json(spanning, labels, image, False)
             worker = own["worker"]
             labels = _label_values(f"{name}.{task_name}", own["labels"])
             if worker is None and not labels and spanning is None:
@@ -327,6 +351,7 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                 {
                     **own,
                     "name": task_name,
+                    "image": _image(f"{name}.{task_name}", own["image"], earlier),
                     "secrets": secrets,
                     "worker": worker,
                     "labels": labels,
@@ -364,16 +389,56 @@ def _needs(
     stages run in the order they are defined."""
     named = []
     for needed in needs:
-        # A task of the same stage, named bare in its class body, is still a staticmethod.
-        fn = getattr(needed, "__func__", needed)
-        stage, _, name = getattr(fn, "__qualname__", "").rpartition(".")
-        if not hasattr(fn, "bettertest_task") or (stage, name) not in earlier:
+        found = _earlier_task(needed, earlier)
+        if found is None:
             raise ValueError(
-                f"{owner} needs {getattr(fn, '__qualname__', needed)!r}: needs lists tasks of"
-                " earlier stages, like Build.backend"
+                f"{owner} needs {_qualname(needed)!r}: needs lists tasks of earlier stages, like"
+                " Build.backend"
             )
-        named.append((stage, name))
+        named.append(found)
     return named
+
+
+def _image(
+    owner: str, image: str | Artifact | None, earlier: set[tuple[str, str]]
+) -> str | dict | None:
+    """`owner`'s image as parse dumps it: a name or url as it is, an Artifact as the stage, task
+    and name of a task of an earlier stage, which publishes it before `owner` starts."""
+    if not isinstance(image, Artifact):
+        return image
+    name = image.name
+    if not isinstance(name, str) or not _ARTIFACT_NAME.fullmatch(name):
+        raise ValueError(
+            f"{owner}: {name!r} is not an artifact name, which is letters, digits, '.', '-' and"
+            " '_', not starting with '.'"
+        )
+    if name == PLAYWRIGHT_REPORT:
+        raise ValueError(f"{owner}: {name} is the task page's, not an artifact")
+    found = _earlier_task(image.task, earlier)
+    if found is None:
+        raise ValueError(
+            f"{owner}'s image is artifact {name} of {_qualname(image.task)!r}: it comes from a"
+            " task of an earlier stage, like Build.image, which publishes it first"
+        )
+    stage, task_name = found
+    return {"stage": stage, "task": task_name, "name": name}
+
+
+def _earlier_task(
+    task: Callable[[], None], earlier: set[tuple[str, str]]
+) -> tuple[str, str] | None:
+    """The stage and name of `task`, if it is a task of one of the `earlier` stages."""
+    # A task of the same stage, named bare in its class body, is still a staticmethod.
+    fn = getattr(task, "__func__", task)
+    stage, _, name = _qualname(fn).rpartition(".")
+    if not hasattr(fn, "bettertest_task") or (stage, name) not in earlier:
+        return None
+    return stage, name
+
+
+def _qualname(task: Any) -> str:
+    """`task` as Python names it, like Build.backend."""
+    return getattr(getattr(task, "__func__", task), "__qualname__", repr(task))
 
 
 def _sandbox() -> dict:

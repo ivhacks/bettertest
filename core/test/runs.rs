@@ -1572,3 +1572,145 @@ async fn a_cancelled_run_starts_no_more_of_its_tasks() {
     want.extend(tasks[1..].iter().map(|&name| (name, Skipped, false)));
     assert_eq!(started, want);
 }
+
+/// A stand-in worker whose task Build.app_image publishes app.tar, when `publish` says so, and
+/// whose other tasks publish nothing. Every start-container request it was sent is in the second.
+async fn image_worker(publish: bool) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let heard = asked.clone();
+    let start_container = move |Json(request): Json<Value>| async move {
+        let mut heard = lock(&heard);
+        heard.push(request);
+        Json(json!({ "id": format!("c{}", heard.len()) }))
+    };
+    let start_task = move |mut form: Multipart| async move {
+        let mut task = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            let name = field.name().unwrap_or_default().to_string();
+            let value = field.text().await.unwrap();
+            if name == "task" {
+                task = value;
+            }
+        }
+        let mut body = String::new();
+        if publish && task == "app_image" {
+            body.push_str(&format!(
+                "event: artifact\ndata: {}/app.tar\n\n",
+                Uuid::nil()
+            ));
+        }
+        body.push_str("event: exit\ndata: 0\n\n");
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let app = Router::new()
+        .route("/start-container", post(start_container))
+        .route("/start-task", post(start_task))
+        .route("/output/{id}/{name}", get(|| async { "tarball!" }))
+        .route("/container/{id}", axum::routing::delete(|| async {}));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, asked)
+}
+
+const ARTIFACT_IMAGES: &str = "from bettertest import Artifact, Sandbox, Stage, task
+
+
+class Build(Stage):
+    worker = \"WORKER\"
+
+    @task()
+    def app_image():
+        pass
+
+
+BOX = Sandbox(worker=\"WORKER\", image=Artifact(Build.app_image, \"app.tar\"))
+
+
+class Use(Stage):
+    worker = \"WORKER\"
+
+    @task(image=Artifact(Build.app_image, \"app.tar\"))
+    def own():
+        pass
+
+    @task(sandbox=BOX)
+    def boxed():
+        pass
+
+
+class Shared(Stage):
+    worker = \"WORKER\"
+    image = Artifact(Build.app_image, name=\"app.tar\")
+
+    @task()
+    def one():
+        pass
+
+
+class Together(Stage):
+    worker = \"WORKER\"
+    image = Artifact(Build.app_image, name=\"app.tar\")
+    parallel = True
+
+    @task()
+    def a():
+        pass
+
+    @task()
+    def b():
+        pass
+";
+
+/// A task's own image, a Sandbox's and a stage's (one at a time or parallel) may each be an
+/// artifact of an earlier stage: the worker is told where on the boss it is, what is in it (its
+/// sha256), and a token good while the container starts, and no longer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_artifact_of_an_earlier_stage_is_where_containers_start_from() {
+    let (url, asked) = image_worker(true).await;
+    let (boss, run) = run_to_end(&url, ARTIFACT_IMAGES).await;
+    assert_eq!(run.state, RunState::Pass, "{:?}", states(&run));
+    let asked = lock(&asked).clone();
+    // Use.own, BOX, Shared, Together.
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    let sha = auth::hex(&openssl::sha::sha256(b"tarball!"));
+    let path = format!("/api/run/{}/artifact/Build/app_image/app.tar", run.id);
+    let mut tokens = BTreeSet::new();
+    for request in &asked {
+        assert_eq!(request["image"], path.as_str(), "{request}");
+        assert_eq!(request["from_boss"]["sha256"], sha.as_str(), "{request}");
+        assert_eq!(request["from_boss"]["port"], boss.port, "{request}");
+        assert_eq!(request["from_boss"].get("name"), None, "plain HTTP");
+        let token = request["from_boss"]["token"].as_str().unwrap().to_string();
+        tokens.insert(auth::token_hash(&token));
+    }
+    assert_eq!(tokens.len(), 4, "a token for each");
+    assert!(lock(&boss.task_tokens).is_disjoint(&tokens.into_iter().collect()));
+    let own = run.task("Use", "own").unwrap().id;
+    assert_eq!(
+        log_text(&boss, own).first().map(String::as_str),
+        Some("starting container artifact app.tar of Build.app_image")
+    );
+    let built = run.task("Build", "app_image").unwrap().id;
+    fs::remove_dir_all(task_artifacts_dir(built).unwrap()).unwrap();
+}
+
+/// An artifact image the earlier task did not publish fails the task that needs it, saying what
+/// the task published, as get_artifact_this_run would, before the worker is asked anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_artifact_image_that_was_never_published_fails_the_task_saying_why() {
+    let (url, asked) = image_worker(false).await;
+    let (boss, run) = run_to_end(&url, ARTIFACT_IMAGES).await;
+    assert_eq!(run.state, RunState::Fail);
+    assert!(lock(&asked).is_empty(), "{:?}", lock(&asked));
+    for task in ["own", "boxed"] {
+        let id = run.task("Use", task).unwrap().id;
+        assert_eq!(
+            log_text(&boss, id),
+            [
+                "starting container artifact app.tar of Build.app_image",
+                "Build.app_image published no artifact named 'app.tar'. It published: nothing.",
+            ]
+        );
+    }
+}

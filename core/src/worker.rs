@@ -67,10 +67,30 @@ const CONTAINER_LABEL: &str = "bettertest.worker";
 #[derive(Serialize, Deserialize)]
 pub struct StartSandbox {
     // A docker image name or the URL of a `docker save` tarball; for a vm, the URL of a qcow2 disk
-    // image, the image's own.
+    // image, the image's own. With `from_boss`, the path of a `docker save` tarball on the boss
+    // that called: an artifact of its run.
     pub image: String,
     // A vm's architecture. None means this worker's own.
     pub arch: Option<Arch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_boss: Option<FromBoss>,
+}
+
+/// How a worker fetches an image from the boss that called it, at the address it called from: the
+/// boss's name may be one DNS does not know (a LAN worker, a tailnet boss).
+#[derive(Serialize, Deserialize)]
+pub struct FromBoss {
+    // The sha256 of the tarball, which names the image it loads as: a tarball rebuilt with other
+    // contents is another image, and one loaded already is not fetched again.
+    pub sha256: String,
+    // Where the boss listens, at the IP it called from.
+    pub port: u16,
+    // When the boss speaks HTTPS: the name its certificate is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    // What to show a locked-down boss: a token of the task's, good while the container starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -321,11 +341,21 @@ async fn events(
     Sse::new(stream.map(Ok::<_, Infallible>)).keep_alive(KeepAlive::default())
 }
 
-async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>, Failure> {
-    let image = if req.image.starts_with("http://") || req.image.starts_with("https://") {
-        load_image(&req.image).await.map_err(internal)?
-    } else {
-        req.image
+async fn start_container(
+    ConnectInfo(caller): ConnectInfo<SocketAddr>,
+    Json(req): Json<StartSandbox>,
+) -> Result<Json<Started>, Failure> {
+    let image = match &req.from_boss {
+        Some(from) => artifact_image(&req.image, from, caller).await?,
+        None if req.image.starts_with("http://") || req.image.starts_with("https://") => {
+            let name = format!("bettertest-artifact:{}", cache_key(&req.image));
+            let request = reqwest::Client::new().get(&req.image);
+            load_image(&name, &req.image, request)
+                .await
+                .map_err(internal)?;
+            name
+        }
+        None => req.image,
     };
     let id = Uuid::new_v4().to_string();
     let channel = channel(&id).map_err(internal)?;
@@ -592,15 +622,39 @@ pub fn cache_key(url: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Makes the `docker save` tarball at `url` available as a local image, downloading it only the
-/// first time. Returns the local image name.
-async fn load_image(url: &str) -> Result<String, String> {
-    let name = format!("bettertest-artifact:{}", cache_key(url));
-    if docker(&["image", "inspect", &name]).await.is_ok() {
-        return Ok(name);
+/// The image of the `docker save` tarball at `path` on the boss that called from `caller`, loaded
+/// unless one of the same contents is here already.
+async fn artifact_image(
+    path: &str,
+    from: &FromBoss,
+    caller: SocketAddr,
+) -> Result<String, Failure> {
+    let sha = &from.sha256;
+    if sha.len() != 64 || !sha.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+        return Err(bad_request(format!("bad sha256 {sha:?}")));
     }
+    if !path.starts_with("/api/run/") {
+        return Err(bad_request(format!("bad path {path:?}")));
+    }
+    let address = SocketAddr::new(caller.ip().to_canonical(), from.port);
+    let url = format!("{}{path}", boss_base(from.name.as_deref(), address)?);
+    let http = boss_client(from.name.as_deref(), address).map_err(internal)?;
+    let mut request = http.get(&url);
+    if let Some(token) = &from.token {
+        request = request.bearer_auth(token);
+    }
+    let name = format!("bettertest-artifact:{sha}");
+    load_image(&name, &url, request).await.map_err(internal)?;
+    Ok(name)
+}
 
-    let response = client::check(url, reqwest::get(url).await).await?;
+/// Loads the `docker save` tarball that `request` fetches from `url` as image `name`, unless an
+/// image of that name is here already.
+async fn load_image(name: &str, url: &str, request: reqwest::RequestBuilder) -> Result<(), String> {
+    if docker(&["image", "inspect", name]).await.is_ok() {
+        return Ok(());
+    }
+    let response = client::check(url, request.send().await).await?;
     let stdout = output(Command::new("docker").arg("load"), Some((response, url))).await?;
     // docker load prints "Loaded image: <name>", or "Loaded image ID: <id>" for untagged images.
     let Some(loaded) = stdout.lines().find_map(|line| {
@@ -609,8 +663,7 @@ async fn load_image(url: &str) -> Result<String, String> {
     }) else {
         return Err(format!("unexpected docker load output: {stdout}"));
     };
-    docker(&["tag", loaded.trim(), &name]).await?;
-    Ok(name)
+    docker(&["tag", loaded.trim(), name]).await.map(drop)
 }
 
 async fn start_vm(
@@ -742,11 +795,7 @@ async fn start_task(
     );
     let boss = boss_url(&req, address)?;
     if let (Some(_), Some(boss), Some(run)) = (&req.commit, &boss, &req.run) {
-        let mut http = reqwest::Client::builder();
-        if let Some(name) = &req.boss_name {
-            http = http.resolve(name, address);
-        }
-        let http = http.build().map_err(internal)?;
+        let http = boss_client(req.boss_name.as_deref(), address).map_err(internal)?;
         let url = format!("{boss}/api/run/{run}/source.tar");
         let mut request = http.get(&url);
         if let Some(token) = &req.boss_token {
@@ -905,20 +954,35 @@ fn boss_url(req: &StartTask, address: SocketAddr) -> Result<Option<String>, Fail
     let Some(run) = &req.run else {
         return Ok(None);
     };
-    // Nothing in the run or the name that could turn the url into another one.
+    if Uuid::parse_str(run).is_err() {
+        return Err(bad_request("bad run or boss name"));
+    }
+    boss_base(req.boss_name.as_deref(), address).map(Some)
+}
+
+/// The url of the boss that called from `address`: `name` over HTTPS, the name its certificate is
+/// for, which DNS may not know. boss_client reaches it at `address` anyway.
+fn boss_base(name: Option<&str>, address: SocketAddr) -> Result<String, Failure> {
+    // Nothing in the name that could turn the url into another one.
     let plain = |name: &str| {
         !name.is_empty()
             && (name.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
     };
-    if Uuid::parse_str(run).is_err() || !req.boss_name.as_deref().is_none_or(plain) {
-        return Err(bad_request("bad run or boss name"));
-    }
-    Ok(Some(match &req.boss_name {
+    Ok(match name {
         None => format!("http://{address}"),
-        // Over HTTPS, the certificate is for a name the boss may have no DNS record for. The task
-        // connects to the address the boss called from, and checks the certificate against the name.
-        Some(name) => format!("https://{name}:{}", address.port()),
-    }))
+        Some(name) if plain(name) => format!("https://{name}:{}", address.port()),
+        Some(_) => return Err(bad_request("bad run or boss name")),
+    })
+}
+
+/// A client for the boss's url (see boss_base), which connects to `address` whatever DNS says of
+/// `name`, and checks the certificate against `name`, with the machine's trust store.
+fn boss_client(name: Option<&str>, address: SocketAddr) -> reqwest::Result<reqwest::Client> {
+    let mut http = reqwest::Client::builder();
+    if let Some(name) = name {
+        http = http.resolve(name, address);
+    }
+    http.build()
 }
 
 /// Kills process `pid`, or, negative, a process group, and waits until it is gone, GOODBYE at most.
