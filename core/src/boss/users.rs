@@ -78,9 +78,14 @@ pub(super) fn who(
     let authorization = text_header(headers, header::AUTHORIZATION);
     if let Some(token) = authorization.strip_prefix("Bearer ").map(str::trim) {
         let hash = auth::token_hash(token);
-        // A running task reads what its run needs; nothing more.
+        // A running task reads what its run needs; nothing more, whatever logged out may do.
         if lock(&boss.task_tokens).contains(&hash) {
-            return Ok((me("a running task".into(), Role::Read), None));
+            let task = Me {
+                name: "a running task".into(),
+                role: Role::Read,
+                logged_in: true,
+            };
+            return Ok((task, None));
         }
         if let Some((id, name, role)) = db.api_token(&hash).map_err(internal)? {
             return Ok((me(name, role), Some(id)));

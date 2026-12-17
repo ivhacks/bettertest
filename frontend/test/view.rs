@@ -1032,6 +1032,7 @@ fn workers_show_what_runs_where() {
             since: 1_000_000,
             problem: Some("could not reach http://worker-b:7358/events".into()),
             tasks: vec![],
+            stats: None,
         },
         Worker {
             url: "http://worker-a:7358".into(),
@@ -1051,24 +1052,84 @@ fn workers_show_what_runs_where() {
                 stage: "Test".into(),
                 task: "unit".into(),
             }],
+            stats: Some(WorkerStats {
+                memory_total: 8_000_000_000,
+                memory_available: 3_800_000_000,
+                disk_total: 250_000_000_000,
+                disk_available: 41_200_000_000,
+                sweep: SweepState::Idle,
+                swept: Some(Sweep {
+                    at: 1_000_000,
+                    freed: 3_200_000_000,
+                }),
+            }),
         },
     ];
+    let head = concat!(
+        r#"<table class="workers"><thead><tr><th>Worker</th><th>Host</th><th>Arch</th><th>Labels</th>"#,
+        r#"<th>Version</th><th>Busy</th><th>Memory</th><th>Disk</th><th>For</th><th>Running</th><th></th></tr></thead><tbody>"#,
+        r#"<tr class="down"><td class="url">http://worker-b:7358</td>"#,
+        r#"<td colspan="7" class="problem">could not reach http://worker-b:7358/events</td>"#,
+        r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td class="buttons"><button>Forget</button></td></tr>"#,
+        r#"<tr class="up"><td class="url">http://worker-a:7358</td>"#,
+        r#"<td data-label="host">rack-1</td><td data-label="arch">x86_64</td><td data-label="labels">x86</td><td data-label="version">0.1.0</td><td data-label="busy">1/2</td>"#,
+        r#"<td data-label="memory">3.8 GB of 8.0 GB free</td>"#,
+    );
+    let tail = concat!(
+        r#"<td class="since">up 1m 23s</td>"#,
+        r#"<td class="tasks"><a href="/task/00000000-0000-0000-0000-000000000003">app 000000 Test.unit</a></td>"#,
+    );
+    // Not an admin: no Sweep.
     assert_eq!(
-        to_html(&super::workers(&workers, 1_083_000, &Callback::noop())),
-        concat!(
-            r#"<table class="workers"><thead><tr><th>Worker</th><th>Host</th><th>Arch</th><th>Labels</th>"#,
-            r#"<th>Version</th><th>Busy</th><th>For</th><th>Running</th><th></th></tr></thead><tbody>"#,
-            r#"<tr class="down"><td class="url">http://worker-b:7358</td>"#,
-            r#"<td colspan="5" class="problem">could not reach http://worker-b:7358/events</td>"#,
-            r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td><button>Forget</button></td></tr>"#,
-            r#"<tr class="up"><td class="url">http://worker-a:7358</td>"#,
-            r#"<td data-label="host">rack-1</td><td data-label="arch">x86_64</td><td data-label="labels">x86</td><td data-label="version">0.1.0</td><td data-label="busy">1/2</td><td class="since">up 1m 23s</td>"#,
-            r#"<td class="tasks"><a href="/task/00000000-0000-0000-0000-000000000003">app 000000 Test.unit</a></td>"#,
-            r#"<td><button>Forget</button></td></tr></tbody></table>"#,
-        )
+        to_html(&super::workers(&workers, 1_083_000, &Callback::noop(), None)),
+        [
+            head,
+            r#"<td data-label="disk">41.2 GB of 250.0 GB free<span class="swept">swept 1m 23s ago, 3.2 GB freed</span></td>"#,
+            tail,
+            r#"<td class="buttons"><button>Forget</button></td></tr></tbody></table>"#,
+        ]
+        .concat()
+    );
+    // An admin sweeps a worker that is up and not sweeping already.
+    let sweep = Callback::noop();
+    assert_eq!(
+        to_html(&super::workers(&workers, 1_083_000, &Callback::noop(), Some(&sweep))),
+        [
+            head,
+            r#"<td data-label="disk">41.2 GB of 250.0 GB free<span class="swept">swept 1m 23s ago, 3.2 GB freed</span></td>"#,
+            tail,
+            r#"<td class="buttons"><button>Sweep</button><button>Forget</button></td></tr></tbody></table>"#,
+        ]
+        .concat()
+    );
+    // A low disk is a badge; while a sweep is under way, it says so, and there is no Sweep.
+    let mut low = workers.clone();
+    let stats = low[1].stats.as_mut().unwrap();
+    (stats.disk_available, stats.sweep) = (9_000_000_000, SweepState::Sweeping);
+    assert_eq!(
+        to_html(&super::workers(&low, 1_083_000, &Callback::noop(), Some(&sweep))),
+        [
+            head,
+            r#"<td data-label="disk">9.0 GB of 250.0 GB free <span class="state low">low</span><span class="swept">sweeping</span></td>"#,
+            tail,
+            r#"<td class="buttons"><button>Forget</button></td></tr></tbody></table>"#,
+        ]
+        .concat()
+    );
+    // Asked to sweep, it waits for the runs that use it to end.
+    low[1].stats.as_mut().unwrap().sweep = SweepState::Waiting;
+    assert_eq!(
+        to_html(&super::workers(&low, 1_083_000, &Callback::noop(), Some(&sweep))),
+        [
+            head,
+            r#"<td data-label="disk">9.0 GB of 250.0 GB free <span class="state low">low</span><span class="swept">sweeping once its runs end</span></td>"#,
+            tail,
+            r#"<td class="buttons"><button>Forget</button></td></tr></tbody></table>"#,
+        ]
+        .concat()
     );
     assert_eq!(
-        to_html(&super::workers(&[], 0, &Callback::noop())),
+        to_html(&super::workers(&[], 0, &Callback::noop(), None)),
         r#"<p class="empty">No workers yet. A pipedef that names one adds it.</p>"#
     );
 }

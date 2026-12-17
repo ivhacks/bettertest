@@ -24,6 +24,7 @@ pub enum WorkersMsg {
     Add,
     Forgetting(Option<String>),
     Forget,
+    Sweep(String),
 }
 
 // Fed by the pipeline page's stream, the tab's one, from the start.
@@ -72,6 +73,13 @@ impl Component for WorkersPage {
                 act(request, "could not add it", notice);
                 return false;
             }
+            WorkersMsg::Sweep(url) => {
+                // How it goes comes through the live stream, as the worker says.
+                let request = Request::post("/api/sweep-worker").json(&json!({ "url": url }));
+                let notice = ctx.link().callback(WorkersMsg::Notice);
+                act(request, "could not sweep it", notice);
+                return false;
+            }
             WorkersMsg::Forget => {
                 let Some(url) = self.forgetting.take() else {
                     return false;
@@ -93,8 +101,11 @@ impl Component for WorkersPage {
             view::forget_window(url, cancel, link.callback(|_| WorkersMsg::Forget))
         });
         let forget = link.callback(|url| WorkersMsg::Forgetting(Some(url)));
-        let body = (self.snapshot.as_ref())
-            .map_or_else(view::loading, |s| view::workers(&s.workers, now, &forget));
+        let admin = crate::me().is_some_and(|me| me.role == Role::Admin);
+        let sweep = admin.then(|| link.callback(WorkersMsg::Sweep));
+        let body = (self.snapshot.as_ref()).map_or_else(view::loading, |s| {
+            view::workers(&s.workers, now, &forget, sweep.as_ref())
+        });
         // Above the list, as on the users page: in the header, a phone had no room for it.
         html! {
             <>

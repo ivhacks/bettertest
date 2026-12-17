@@ -257,6 +257,7 @@ fn workers_stay_sorted_by_url_one_each() {
         since,
         problem: None,
         tasks: vec![],
+        stats: None,
     };
     let mut snapshot = WorkersSnapshot {
         now: 0,
@@ -271,7 +272,7 @@ fn workers_stay_sorted_by_url_one_each() {
         ("http://e", 3),
         ("http://d", 4),
     ] {
-        snapshot.apply(&Event::Worker(worker(url, since)));
+        snapshot.apply(&Event::Worker(Box::new(worker(url, since))));
     }
     let want = [
         ("http://a", 2),

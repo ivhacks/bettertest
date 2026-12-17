@@ -239,7 +239,9 @@ fn go(
         source: source.into(),
         cancelled,
         spanning,
+        holds: Holds::default(),
     };
+    running.hold_where_it_ran();
     spawn(execute_run(running, pipeline, link));
 }
 
@@ -668,6 +670,7 @@ pub(super) struct Running {
     pub(super) source: Arc<str>,
     pub(super) cancelled: watch::Receiver<Option<String>>,
     pub(super) spanning: Spanning,
+    pub(super) holds: Holds,
 }
 
 impl Running {

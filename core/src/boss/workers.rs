@@ -17,6 +17,7 @@ impl Running {
     ) -> Result<String, String> {
         let (boss, run) = (&*self.boss, &self.run);
         let order = boss.db().run_order(run.id).map_err(text)?;
+        let held: BTreeSet<String> = lock(&self.holds).keys().cloned().collect();
         let waiting = Waiting {
             boss,
             key: (order, task),
@@ -37,9 +38,10 @@ impl Running {
                 let mut queue = lock(&boss.waiting);
                 let at = now();
                 let older: Vec<&Wants> = queue.range(..waiting.key).map(|(_, w)| w).collect();
-                match pick_worker(&workers, named, labels, at, &older)? {
+                match pick_worker(&workers, named, labels, at, &older, &held)? {
                     Pick::Worker(worker) => {
                         boss.start_task_on(&db, &mut workers, run, task, &worker);
+                        self.hold(&worker);
                         return Ok(worker);
                     }
                     // A worker waited for that is not back in time no longer is: look again then.
@@ -65,6 +67,56 @@ impl Running {
                 reason = client::cancellation(&mut cancelled) => return Err(reason),
             }
         }
+    }
+
+    /// Holds `worker` until the run is over, unless the run does already: what the run leaves
+    /// there, an image an earlier stage built say, a sweep must not remove meanwhile.
+    pub(super) fn hold(&self, worker: &str) {
+        let worker = worker_key(worker);
+        let mut holds = lock(&self.holds);
+        if !holds.contains_key(worker) {
+            let holding = spawn(hold(self.boss.http.clone(), worker.to_string()));
+            holds.insert(worker.to_string(), AbortOnDrop(holding.abort_handle()));
+        }
+    }
+
+    /// Holds the workers the run's tasks ran on already: those it carried over, or ran before it was
+    /// resumed. It may have left there what its later stages need.
+    pub(super) fn hold_where_it_ran(&self) {
+        match self.boss.db().run_workers(self.run.id) {
+            Ok(workers) => workers.iter().for_each(|worker| self.hold(worker)),
+            Err(e) => eprintln!("could not read where run {} ran: {e}", self.run.id),
+        }
+    }
+}
+
+/// The workers a run in progress holds, each with the task that keeps its hold. Dropped with the
+/// run's last `Running`, once it is over, which ends every hold.
+pub(super) type Holds = Arc<Mutex<BTreeMap<String, AbortOnDrop>>>;
+
+pub(super) struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Keeps a hold on the worker at `url` (its /hold stream) until aborted, connecting again when it
+/// drops: the worker sweeps only once every hold on it has ended (see worker.rs).
+async fn hold(http: reqwest::Client, url: String) {
+    let hold = format!("{url}/hold");
+    let mut pause = Duration::from_secs(1);
+    loop {
+        if let Ok(Ok(mut response)) = timeout(client::QUIET, http.get(&hold).send()).await
+            && response.status().is_success()
+        {
+            pause = Duration::from_secs(1);
+            // Keep-alives every 15 s; a worker that goes quiet is gone.
+            while let Ok(Ok(Some(_))) = timeout(client::QUIET, response.chunk()).await {}
+        }
+        sleep(pause).await;
+        pause = (pause * 2).min(MOST_PATIENT);
     }
 }
 
@@ -98,7 +150,7 @@ impl Boss {
                 stage: stage.to_string(),
                 task: name.to_string(),
             });
-            self.broadcast(Event::Worker(watched.worker.clone()));
+            self.broadcast(Event::Worker(Box::new(watched.worker.clone())));
         }
     }
 
@@ -126,7 +178,8 @@ impl Boss {
             };
             let before = watched.worker.clone();
             change(&mut watched.worker);
-            let event = (watched.worker != before).then(|| Event::Worker(watched.worker.clone()));
+            let event =
+                (watched.worker != before).then(|| Event::Worker(Box::new(watched.worker.clone())));
             Ok::<_, Infallible>((event, ()))
         });
     }
@@ -157,7 +210,7 @@ impl Boss {
                 watcher: Some(watcher),
             };
             workers.insert(url.to_string(), watched);
-            Ok::<_, rusqlite::Error>((Some(Event::Worker(worker)), ()))
+            Ok::<_, rusqlite::Error>((Some(Event::Worker(Box::new(worker))), ()))
         });
         if let Err(e) = added {
             eprintln!("could not add worker {url}: {e}");
@@ -193,7 +246,8 @@ impl Boss {
                 let before = watched.worker.tasks.len();
                 watched.worker.tasks.retain(|t| t.id != id);
                 if watched.worker.tasks.len() != before {
-                    return Ok((Some(Event::Worker(watched.worker.clone())), ()));
+                    let worker = Box::new(watched.worker.clone());
+                    return Ok((Some(Event::Worker(worker)), ()));
                 }
             }
             Ok::<_, Infallible>((None, ()))
@@ -249,13 +303,15 @@ pub(super) enum Pick {
 /// workers whose labels are a superset of `labels` and that have a free slot, any one, uniformly at
 /// random. Err says why no connected worker matches, for the task's log. A worker the task did not
 /// ask for is never returned. `now` is the time, for workers that went away (see back_by). A worker
-/// that the tasks of `older` runs are waiting for is theirs first.
+/// that the tasks of `older` runs are waiting for is theirs first. `held` are the workers the run
+/// holds (see `sweeping`).
 pub(super) fn pick_worker(
     workers: &BTreeMap<String, Watched>,
     named: Option<&str>,
     labels: &[String],
     now: u64,
     older: &[&Wants],
+    held: &BTreeSet<String>,
 ) -> Result<Pick, String> {
     let has = |w: &Watched, labels: &[String]| {
         let info = w.worker.info.as_ref();
@@ -267,7 +323,7 @@ pub(super) fn pick_worker(
             Some(url) => worker_key(url) == w.worker.url,
             None => has(w, &wants.labels),
         });
-        w.worker.tasks.len() >= capacity || wanted
+        w.worker.tasks.len() >= capacity || wanted || sweeping(w, held)
     };
     // The boss's first try at reaching a worker is still under way (it takes at most QUIET), or the
     // worker went away so recently it may be restarting: until it says how many tasks it takes, or
@@ -281,6 +337,7 @@ pub(super) fn pick_worker(
         // reach is tried anyway: the task then says what went wrong.
         return Ok(match workers.get(url) {
             Some(w) if connecting(w) => Pick::Busy(format!("{url} is connecting")),
+            Some(w) if sweeping(w, held) => Pick::Busy(format!("{url} is sweeping")),
             Some(w) if w.worker.info.is_some() && full(w) => {
                 Pick::Busy(format!("{url} is running as many tasks as it takes"))
             }
@@ -333,6 +390,17 @@ pub(super) fn pick_worker(
     ))
 }
 
+/// Whether worker `w` is sweeping, for a run that holds the workers `held`: once under way, it
+/// starts no task until it is done; while it waits for the runs that hold it to end, it takes only
+/// theirs, so the wait ends.
+fn sweeping(w: &Watched, held: &BTreeSet<String>) -> bool {
+    match w.worker.stats.as_ref().map(|stats| stats.sweep) {
+        Some(SweepState::Waiting) => !held.contains(&w.worker.url),
+        Some(SweepState::Sweeping) => true,
+        _ => false,
+    }
+}
+
 /// Until when tasks that need a worker that went away wait for it, if it has: it may be restarting
 /// (a deploy, say), so for COMEBACK after it was last heard from, the boss waits for it rather than
 /// fail them.
@@ -365,6 +433,7 @@ async fn watch_worker(boss: Shared, url: String) {
             if w.info.take().is_some() {
                 w.since = last_heard.unwrap_or_else(now);
             }
+            w.stats = None;
             w.problem = Some(problem);
         });
         // It answered this time, so it was up, and may well be back soon.
@@ -404,6 +473,13 @@ pub(super) async fn follow_worker(boss: &Boss, url: &str) -> String {
                 // The worker waits for this hang-up before its tasks end.
                 boss.worker_stopping(url);
                 return format!("{url} is restarting");
+            }
+            if event == "stats" {
+                match serde_json::from_str::<WorkerStats>(&data) {
+                    Ok(stats) => boss.change_worker(url, |w| w.stats = Some(stats)),
+                    Err(e) => return format!("{url} said something odd about its machine: {e}"),
+                }
+                continue;
             }
             if event != "worker" {
                 continue;
@@ -465,4 +541,24 @@ pub(super) async fn forget_worker(
     });
     let gone = forgot.map_err(internal)?.then_some(StatusCode::NO_CONTENT);
     gone.ok_or_else(|| not_found(format!("worker {url}")))
+}
+
+/// Has worker `url` sweep (see worker.rs). It answers at once; how the sweep goes comes on its
+/// /events stream.
+pub(super) async fn sweep_worker(
+    State(boss): State<Shared>,
+    Json(WorkerUrl { url }): Json<WorkerUrl>,
+) -> Result<StatusCode, Failure> {
+    let url = worker_key(&url);
+    if !lock(&boss.workers).contains_key(url) {
+        return Err(not_found(format!("worker {url}")));
+    }
+    let sweep = format!("{url}/sweep");
+    let sent = boss.http.post(&sweep).send().await;
+    let already = matches!(&sent, Ok(r) if r.status() == StatusCode::CONFLICT);
+    match client::check(&sweep, sent).await {
+        Ok(_) => Ok(StatusCode::ACCEPTED),
+        Err(why) if already => Err(conflict(why)),
+        Err(why) => Err(internal(why)),
+    }
 }

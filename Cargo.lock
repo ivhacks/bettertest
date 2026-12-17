@@ -301,6 +301,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rust-embed",
+ "rustix",
  "ruzstd",
  "serde",
  "serde_json",

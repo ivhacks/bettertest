@@ -2,7 +2,9 @@
 // streams. A child of the boss's tests (see the #[path] in test/boss.rs), so it reaches what the
 // boss keeps private.
 
+use super::user_tests::{Caller, add_user, served};
 use super::*;
+use serde_json::json;
 
 /// A stand-in worker whose /events answers `status` with `body`, then hangs up.
 async fn worker_answering(status: StatusCode, body: &'static str) -> String {
@@ -35,6 +37,7 @@ fn known(boss: &Boss, url: &str) {
         since: 0,
         problem: None,
         tasks: vec![],
+        stats: None,
     };
     let watched = Watched {
         worker,
@@ -102,7 +105,14 @@ async fn following_a_worker_says_why_it_ended() {
     let gone = worker(&boss, &url);
     let restarting = Some(format!("{url} is restarting"));
     assert_eq!((gone.info, gone.problem), (None, restarting));
-    let picked = pick_worker(&lock(&boss.workers), Some(&url), &[], now(), &[]);
+    let picked = pick_worker(
+        &lock(&boss.workers),
+        Some(&url),
+        &[],
+        now(),
+        &[],
+        &BTreeSet::new(),
+    );
     assert!(matches!(picked, Ok(Pick::Busy(why)) if why == format!("{url} is connecting")));
 
     let url = worker_answering(StatusCode::OK, "event: worker\ndata: {\"hostname\":1}\n\n").await;
@@ -185,4 +195,249 @@ async fn an_enrolled_worker_is_watched_until_forgotten() {
         }
     });
     assert!(quiet.await.is_err(), "a forgotten worker is still watched");
+}
+
+/// What a worker says of its machine shows on the workers page, and a sweeping worker gets no
+/// task until it is done.
+#[tokio::test]
+async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_task() {
+    let boss = boss(BTreeMap::new());
+    let stats = "event: stats\ndata: {\"memory_total\":8000,\"memory_available\":3000,\
+                 \"disk_total\":100000,\"disk_available\":40000,\"sweep\":\"sweeping\",\
+                 \"swept\":{\"at\":5,\"freed\":700}}\n\n";
+    let says = Box::leak(format!("{SAYS_WHO}{stats}").into_boxed_str());
+    let url = worker_answering(StatusCode::OK, says).await;
+    known(&boss, &url);
+    follow_worker(&boss, &url).await;
+    let expected = WorkerStats {
+        memory_total: 8000,
+        memory_available: 3000,
+        disk_total: 100000,
+        disk_available: 40000,
+        sweep: SweepState::Sweeping,
+        swept: Some(Sweep { at: 5, freed: 700 }),
+    };
+    assert_eq!(worker(&boss, &url).stats, Some(expected));
+    let named = pick_worker(
+        &lock(&boss.workers),
+        Some(&url),
+        &[],
+        now(),
+        &[],
+        &BTreeSet::new(),
+    );
+    assert!(matches!(named, Ok(Pick::Busy(why)) if why == format!("{url} is sweeping")));
+    let labels = ["x86".to_string()];
+    let any = pick_worker(
+        &lock(&boss.workers),
+        None,
+        &labels,
+        now(),
+        &[],
+        &BTreeSet::new(),
+    );
+    assert!(matches!(any, Ok(Pick::Busy(_))));
+    // Waiting to sweep, it takes the tasks of the runs that hold it, and no other run's.
+    if let Some(Watched { worker, .. }) = lock(&boss.workers).get_mut(&url) {
+        worker.stats.as_mut().unwrap().sweep = SweepState::Waiting;
+    }
+    let holding = BTreeSet::from([url.clone()]);
+    let picked = |held| pick_worker(&lock(&boss.workers), None, &labels, now(), &[], held);
+    assert!(matches!(picked(&holding), Ok(Pick::Worker(w)) if w == url));
+    assert!(matches!(picked(&BTreeSet::new()), Ok(Pick::Busy(_))));
+
+    let odd = "event: stats\ndata: {\"memory_total\":\"lots\"}\n\n";
+    let url = worker_answering(StatusCode::OK, odd).await;
+    known(&boss, &url);
+    let why = follow_worker(&boss, &url).await;
+    let prefix = format!("{url} said something odd about its machine: ");
+    assert!(why.starts_with(&prefix), "{why}");
+}
+
+/// A stand-in worker whose /sweep answers `status`, counting how often it was asked.
+async fn sweeping_worker(status: StatusCode) -> (String, Arc<Mutex<u32>>) {
+    let asked: Arc<Mutex<u32>> = Arc::default();
+    let count = asked.clone();
+    let sweep = move || async move {
+        *lock(&count) += 1;
+        (status, "this worker is sweeping already")
+    };
+    let app = Router::new().route("/sweep", post(sweep));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, asked)
+}
+
+/// Sweeping is for an admin: logged out on a locked-down boss is told to log in, someone of a lower
+/// role is refused, and so is a running task, though logged out be admin.
+#[tokio::test]
+async fn sweeping_a_worker_is_for_an_admin_only() {
+    let (boss, url) = served().await;
+    let (worker, asked) = sweeping_worker(StatusCode::ACCEPTED).await;
+    known(&boss, &worker);
+    let anyone = Caller::anyone(&url);
+    let body = json!({ "url": worker });
+
+    lock(&boss.task_tokens).insert(auth::token_hash("task-token"));
+    let task = anyone.with_token("task-token");
+    let refused = task.post("/api/sweep-worker", body.clone()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+
+    // Logged out is admin on a boss nobody locked down.
+    let swept = anyone.post("/api/sweep-worker", body.clone()).await;
+    assert_eq!(swept.status, StatusCode::ACCEPTED, "{}", swept.body);
+    let unknown = json!({ "url": "http://nowhere:7358" });
+    let missing = anyone.post("/api/sweep-worker", unknown).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+
+    assert_eq!(
+        add_user(&anyone, "root", "admin").await.status,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        add_user(&anyone, "dev", "write").await.status,
+        StatusCode::CREATED
+    );
+    let admin = anyone.log_in("root", "correct horse").await;
+    let dev = anyone.log_in("dev", "correct horse").await;
+    let locked = admin
+        .post("/api/set-role", json!({"id": 0, "role": "read"}))
+        .await;
+    assert_eq!(locked.status, StatusCode::NO_CONTENT, "{}", locked.body);
+    let logged_out = anyone.post("/api/sweep-worker", body.clone()).await;
+    assert_eq!(
+        logged_out.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        logged_out.body
+    );
+    let writer = dev.post("/api/sweep-worker", body.clone()).await;
+    assert_eq!(writer.status, StatusCode::FORBIDDEN, "{}", writer.body);
+    let swept = admin.post("/api/sweep-worker", body).await;
+    assert_eq!(swept.status, StatusCode::ACCEPTED, "{}", swept.body);
+    assert_eq!(*lock(&asked), 2);
+
+    // A worker sweeping already says so.
+    let (busy, _) = sweeping_worker(StatusCode::CONFLICT).await;
+    known(&boss, &busy);
+    let again = admin
+        .post("/api/sweep-worker", json!({ "url": busy }))
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    assert!(
+        again.body.contains("this worker is sweeping already"),
+        "{}",
+        again.body
+    );
+}
+
+/// A stand-in worker that counts the holds on it, and answers every start-task with a pass,
+/// noting how many holds there were when it came.
+async fn holding_worker() -> (String, Arc<Mutex<u32>>, Arc<Mutex<Vec<u32>>>) {
+    let holds: Arc<Mutex<u32>> = Arc::default();
+    let seen: Arc<Mutex<Vec<u32>>> = Arc::default();
+    /// One hold, until the boss hangs up.
+    struct Held(Arc<Mutex<u32>>);
+    impl tokio_stream::Stream for Held {
+        type Item = Result<axum::response::sse::Event, Infallible>;
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Pending
+        }
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            *lock(&self.0) -= 1;
+        }
+    }
+    let count = holds.clone();
+    let hold = move || async move {
+        *lock(&count) += 1;
+        axum::response::sse::Sse::new(Held(count))
+    };
+    let (count, noted) = (holds.clone(), seen.clone());
+    let start_task = move || async move {
+        lock(&noted).push(*lock(&count));
+        (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            "event: exit\ndata: 0\n\n",
+        )
+    };
+    let app = Router::new()
+        .route("/hold", get(hold))
+        .route("/start-task", post(start_task));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, holds, seen)
+}
+
+/// Waits until the stand-in counts `n` holds.
+async fn until_holds(holds: &Mutex<u32>, n: u32) {
+    let counted = async {
+        while *lock(holds) != n {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), counted)
+        .await
+        .expect("the holds in time");
+}
+
+/// A run holds every worker it used until it is over, so a sweep cannot remove what an earlier stage
+/// left there, an image it built, before a later stage uses it. It holds them from its start too
+/// where its tasks ran before, as for a run resumed or carried over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_holds_the_workers_it_used_until_it_is_over() {
+    let (url, holds, seen) = holding_worker().await;
+    let boss = boss(BTreeMap::new());
+    let stage = |name: &str| Stage {
+        name: name.into(),
+        sandbox: None,
+        tasks: vec![Task {
+            worker: Some(url.clone()),
+            labels: vec![],
+            ..task("t")
+        }],
+    };
+    let pipeline = Pipeline {
+        stages: vec![stage("Prepare"), stage("Build")],
+        sandboxes: Default::default(),
+    };
+    let run = (boss.db())
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let r = Running {
+        boss: boss.clone(),
+        run: Arc::new(run.clone()),
+        source: "".into(),
+        cancelled: watch::channel(None).1,
+        spanning: Spanning::default(),
+        holds: Holds::default(),
+    };
+    assert!(run_parallel_stage(&r, &pipeline, 0, &pipeline.stages[0], &run.stages[0]).await);
+    until_holds(&holds, 1).await;
+    assert!(run_parallel_stage(&r, &pipeline, 1, &pipeline.stages[1], &run.stages[1]).await);
+    // One hold, from the first stage on, whatever the stages that use the worker.
+    assert_eq!(lock(&seen).last(), Some(&1));
+    drop(r);
+    until_holds(&holds, 0).await;
+
+    // Going on with the run, the boss holds the worker its tasks ran on before any task starts.
+    assert_eq!(boss.db().run_workers(run.id).unwrap(), [url.as_str()]);
+    let r = Running {
+        boss: boss.clone(),
+        run: Arc::new(run),
+        source: "".into(),
+        cancelled: watch::channel(None).1,
+        spanning: Spanning::default(),
+        holds: Holds::default(),
+    };
+    r.hold_where_it_ran();
+    until_holds(&holds, 1).await;
+    drop(r);
+    until_holds(&holds, 0).await;
 }

@@ -301,6 +301,7 @@ fn router(boss: Shared) -> Router {
         .route("/api/workers", get(get_workers))
         .route("/api/add-worker", post(add_worker))
         .route("/api/forget-worker", post(forget_worker))
+        .route("/api/sweep-worker", post(sweep_worker))
         .route("/api/run/{id}", get(get_run))
         .route("/api/run/{id}/events", get(run_events))
         .route("/api/run/{id}/source.tar", get(get_source))
@@ -336,7 +337,7 @@ fn router(boss: Shared) -> Router {
 pub(crate) type Failure = (StatusCode, String);
 
 /// Milliseconds since 1970. A clock set before 1970 reads as 1970.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }

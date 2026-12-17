@@ -370,7 +370,7 @@ async fn cached_image(url: &str) -> Result<PathBuf, String> {
 
 /// Deletes what downloads, rewrites and unpacks killed midway left in `dir`: dot entries, but for
 /// the marker. None takes an hour, so another worker's live one stays.
-fn remove_stale_temps(dir: &str) {
+pub fn remove_stale_temps(dir: &str) {
     let entries = workdir::dir(dir).and_then(fs::read_dir);
     for entry in entries.into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();

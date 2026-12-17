@@ -44,6 +44,7 @@ pub fn needed(method: &str, path: &str) -> Option<Role> {
         "/api/new-certificate",
         "/api/revoke-credential",
         "/api/settings",
+        "/api/sweep-worker",
     ];
     if admin.contains(&path) || needs_login(path) {
         return Some(Role::Admin);
