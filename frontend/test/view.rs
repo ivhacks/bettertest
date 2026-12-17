@@ -1104,7 +1104,7 @@ fn workers_show_what_runs_where() {
     let up = concat!(
         r#"</td></tr><tr class="up"><td title="http://worker-a:7358" class="worker">rack-1</td><td class="address">worker-a</td>"#,
         r#"<td>x86_64</td><td title="x86">x86</td><td>0.1.0</td><td>1/2</td>"#,
-        r#"<td>3.8 GB of 8.0 GB free</td>"#,
+        r#"<td title="3.8 GB of 8.0 GB free">3.8/8.0 GB</td>"#,
     );
     let tail = concat!(
         r#"<td class="since">up 1m 23s</td>"#,
@@ -1113,7 +1113,7 @@ fn workers_show_what_runs_where() {
     );
     let end = "</td></tr></tbody></table>";
     // Not an admin: no Sweep. The disk cell says how the last sweep went short; its title, whole.
-    let swept = r#"<td title="41.2 GB of 250.0 GB free, swept 1m 23s ago, 3.2 GB freed">41.2 GB of 250.0 GB free <span class="swept">swept 1m 23s ago</span></td>"#;
+    let swept = r#"<td title="41.2 GB of 250.0 GB free, swept 1m 23s ago, 3.2 GB freed">41.2/250.0 GB <span class="swept">swept 1m 23s ago</span></td>"#;
     assert_eq!(
         to_html(&super::workers(
             &workers,
@@ -1156,7 +1156,7 @@ fn workers_show_what_runs_where() {
             rows,
             &forget,
             up,
-            r#"<td title="9.0 GB of 250.0 GB free, sweeping"><span class="state low">low</span> 9.0 GB of 250.0 GB free <span class="swept">sweeping</span></td>"#,
+            r#"<td title="9.0 GB of 250.0 GB free, sweeping"><span class="state low">low</span> 9.0/250.0 GB <span class="swept">sweeping</span></td>"#,
             tail,
             &forget,
             end,
@@ -1172,7 +1172,7 @@ fn workers_show_what_runs_where() {
             rows,
             &forget,
             up,
-            r#"<td title="9.0 GB of 250.0 GB free, sweeping once its runs end"><span class="state low">low</span> 9.0 GB of 250.0 GB free <span class="swept">waiting to sweep</span></td>"#,
+            r#"<td title="9.0 GB of 250.0 GB free, sweeping once its runs end"><span class="state low">low</span> 9.0/250.0 GB <span class="swept">waiting to sweep</span></td>"#,
             tail,
             &forget,
             end,
