@@ -354,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/secrets":
             me = json.loads(ME)
-            if not me["logged_in"] or me["role"] != "admin":
+            if me["role"] != "admin":
                 self.send_error(401)
                 return
             self._json(b'["API_KEY"]')
@@ -1022,7 +1022,7 @@ def test_the_frame_matches_the_app_before_wasm_loads(browser, webkit, playwright
                         assert held, f"{name} {width} {path}: wasm was not held"
                         frame = page.evaluate(FRAME_BOXES)
                         assert frame["flex"] == "flex", frame
-                        assert frame["icons"] == 5, frame
+                        assert frame["icons"] == 6, frame
                         assert frame["account"] is not None, frame
                         assert frame["text"] and frame["text"] != "bettertest", frame["text"]
                         assert frame["scroll"] <= 0, (

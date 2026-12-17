@@ -292,8 +292,10 @@ impl App {
     /// pipelines.
     fn keep_all(&mut self) {
         let grid = format!("/pipeline/{}", first().unwrap_or_default());
-        // Secrets are for someone logged in.
-        let secrets = me().is_some_and(|me| me.logged_in).then_some("/secrets");
+        // Secrets are for an admin: logged out too, on a boss nobody locked down.
+        let secrets = me()
+            .is_some_and(|me| me.logged_in || me.role == Role::Admin)
+            .then_some("/secrets");
         let urls = [grid.as_str(), "/workers", "/settings", "/users"]
             .into_iter()
             .chain(secrets);

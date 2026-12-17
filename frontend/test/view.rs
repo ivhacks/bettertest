@@ -1310,7 +1310,7 @@ const PERSON: &str = concat!(
 
 // The account is one of the header's icons, as the page links are: the same class, title and label,
 // a button only because it opens a menu rather than a page. Secrets, for someone logged in, come
-// before it.
+// before it, and before Log In when logged out is admin, on a boss nobody locked down.
 #[test]
 fn account_is_a_person_icon() {
     let me = Me {
@@ -1344,6 +1344,8 @@ fn account_is_a_person_icon() {
     assert_eq!(
         to_html(&account(&me)),
         [
+            r#"<a href="/secrets" title="Secrets" aria-label="Secrets" class="icon"><svg aria-hidden="true">"#,
+            r#"<rect x="5.5" y="10.5" width="13" height="9"></rect><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"></path></svg></a>"#,
             r#"<a href="/login" title="Log In" aria-label="Log In" class="icon">"#,
             PERSON,
             "</a>"
@@ -1351,6 +1353,12 @@ fn account_is_a_person_icon() {
         .concat()
     );
     assert_eq!(to_html(&menu(&me, Callback::noop(), Callback::noop())), "");
+    // Logged out below admin has no Secrets.
+    let me = Me {
+        role: Role::Read,
+        ..me
+    };
+    assert!(!to_html(&account(&me)).contains("/secrets"));
 }
 
 #[test]

@@ -1,5 +1,6 @@
-// Secrets: values the boss keeps for the tasks that declare them by name. Only a logged-in admin
-// lists or changes them (see auth::needs_login), and no route reads a value back.
+// Secrets: values the boss keeps for the tasks that declare them by name. Only an
+// admin lists or changes them, logged out too while logged out is admin, and no route reads a
+// value back. A running task's token counts as read, so it never may.
 
 use super::*;
 
