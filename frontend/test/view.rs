@@ -125,9 +125,9 @@ fn grid_matches_tasks_by_name() {
         run_row(&pipeline(), &runs[0]),
         concat!(
             r#"<div class="run running" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<span role="cell" aria-colspan="1"><a class="cell pass" data-stage="0" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" style="--tasks: 1; --cells: linear-gradient(90deg, transparent 0.000%, var(--pass) 0.000% 100.000%, transparent 100.000%)" draggable="false"></a></span>"#,
+            r#"<span role="cell" aria-colspan="1"><a class="cell pass first most" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></span>"#,
             // The running task pulses over its stage; e2e, which the run predates, is empty.
-            r#"<span role="cell" aria-colspan="2"><a class="cell running" data-stage="1" href="/task/00000000-0000-0000-0000-000000000003" title="unit: running" style="--tasks: 2; --cells: linear-gradient(90deg, transparent 50.000%, var(--surface) 50.000% 100.000%, transparent 100.000%); --live: linear-gradient(90deg, transparent 0.000%, var(--running) 0.000% 50.000%, transparent 50.000%)" draggable="false"></a></span>"#,
+            r#"<span role="cell" aria-colspan="2"><a class="cell running first most" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000003" title="unit: running" draggable="false"></a><span class="cell " style="--span: 1"></span></span>"#,
             // Where the stages do not fit a phone, one cell for the run, its worst task, opens it.
             r#"<div class="whole" role="cell" hidden><a class="cell running" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 running" draggable="false"></a></div>"#,
         )
@@ -189,8 +189,8 @@ fn tilted_names_and_dense_stages() {
         concat!(
             r#"<div class="run pass" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             // A stage the run predates is empty, and opens nothing.
-            r#"<span role="cell" aria-colspan="1"><a class="cell " data-stage="0" style="--tasks: 1; --cells: linear-gradient(90deg, transparent 0.000%, var(--surface) 0.000% 100.000%, transparent 100.000%)" draggable="false"></a></span>"#,
-            r#"<span role="cell" aria-colspan="2"><a class="cell pass" data-stage="1" href="/task/00000000-0000-0000-0000-000000000003" title="unit: pass" style="--tasks: 2; --cells: linear-gradient(90deg, transparent 0.000%, var(--pass) 0.000% 50.000%, transparent 50.000%, transparent 50.000%, var(--surface) 50.000% 100.000%, transparent 100.000%)" draggable="false"></a></span>"#,
+            r#"<span role="cell" aria-colspan="1"><span class="cell  first most" style="--span: 1"></span></span>"#,
+            r#"<span role="cell" aria-colspan="2"><a class="cell pass first most" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000003" title="unit: pass" draggable="false"></a><span class="cell " style="--span: 1"></span></span>"#,
             r#"<div class="whole" role="cell" hidden><a class="cell pass" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 pass" draggable="false"></a></div>"#,
         )
     );
@@ -247,14 +247,20 @@ fn one_task_stands_for_each_stage_on_a_phone() {
         commit: None,
     };
     let row = run_row(&pipeline, &run);
-    // By stage, the link's tooltip, which names the task it opens, and its classes.
+    // By stage, the tooltip of the cell a phone shows (`most`), which names the task it opens, and
+    // its classes but that one and `first`.
     let picked: Vec<(String, String)> = (row.split(r#"<span role="cell""#).skip(1))
-        .map(|cell| {
+        .map(|stage| {
+            let cell = (stage.split('<'))
+                .find(|element| element.contains(" most\""))
+                .unwrap_or_default();
             let between = |from: &str, to: &str| {
                 let rest = cell.split(from).nth(1).unwrap_or_default();
                 rest.split(to).next().unwrap_or_default().to_string()
             };
-            (between(r#"title=""#, r#"""#), between(r#"class=""#, r#"""#))
+            let class = between(r#"class=""#, r#"""#);
+            let class = class.replace(" most", "").replace(" first", "");
+            (between(r#"title=""#, r#"""#), class)
         })
         .collect();
     // A task that never ran has no page, and one the run predates is no task.
@@ -312,9 +318,9 @@ fn a_failed_run_names_what_failed() {
         run_row(&pipeline, &run),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<span role="cell" aria-colspan="1"><a class="cell pass" data-stage="0" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" style="--tasks: 1; --cells: linear-gradient(90deg, transparent 0.000%, var(--pass) 0.000% 100.000%, transparent 100.000%)" draggable="false"></a></span>"#,
+            r#"<span role="cell" aria-colspan="1"><a class="cell pass first most" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></span>"#,
             // Failures are drawn 10px wide at least, over their neighbours.
-            r#"<span role="cell" aria-colspan="2"><a class="cell fail" data-stage="1" href="/task/00000000-0000-0000-0000-000000000003" title="unit: fail" style="--tasks: 2; --cells: linear-gradient(90deg, transparent 0.000%, var(--fail) 0.000% 100.000%, transparent 100.000%); --fails: linear-gradient(90deg, transparent min(0.000%, clamp(0%, 50.000% - 5px, 100% - 10px)), var(--fail) min(0.000%, clamp(0%, 50.000% - 5px, 100% - 10px)) max(100.000%, clamp(10px, 50.000% + 5px, 100%)), transparent max(100.000%, clamp(10px, 50.000% + 5px, 100%)))" draggable="false"></a></span>"#,
+            r#"<span role="cell" aria-colspan="2"><a class="cell fail first most" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000003" title="unit: fail" draggable="false"></a><a class="cell fail" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000004" title="e2e&lt;b&gt;: fail" draggable="false"></a></span>"#,
             r#"<div class="whole" role="cell" hidden><a class="cell fail" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 fail" draggable="false"></a></div>"#,
             r#"<div class="failed" role="cell">Test.unit, Test.e2e&lt;b&gt;</div>"#,
         )
@@ -534,7 +540,7 @@ fn finished_tasks_keep_their_runtime() {
         run_row(&pipeline, &run),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<span role="cell" aria-colspan="1"><a class="cell fail" data-stage="0" href="/task/00000000-0000-0000-0000-000000000002" title="compile: fail in 1m 23s" style="--tasks: 1; --cells: linear-gradient(90deg, transparent 0.000%, var(--fail) 0.000% 100.000%, transparent 100.000%); --fails: linear-gradient(90deg, transparent min(0.000%, clamp(0%, 50.000% - 5px, 100% - 10px)), var(--fail) min(0.000%, clamp(0%, 50.000% - 5px, 100% - 10px)) max(100.000%, clamp(10px, 50.000% + 5px, 100%)), transparent max(100.000%, clamp(10px, 50.000% + 5px, 100%)))" draggable="false"></a></span>"#,
+            r#"<span role="cell" aria-colspan="1"><a class="cell fail first most" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000002" title="compile: fail in 1m 23s" draggable="false"></a></span>"#,
             r#"<div class="whole" role="cell" hidden><a class="cell fail" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 fail" draggable="false"></a></div>"#,
             r#"<div class="failed" role="cell">Build.compile</div>"#,
         )
@@ -577,7 +583,7 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         run_row(&pipeline, &run),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<span role="cell" aria-colspan="1"><a class="cell skipped" data-stage="0" href="/task/00000000-0000-0000-0000-000000000002" title="packages: cancelled in 5m 36s" style="--tasks: 1; --cells: linear-gradient(90deg, transparent 0.000%, var(--skipped) 0.000% 100.000%, transparent 100.000%)" draggable="false"></a></span>"#,
+            r#"<span role="cell" aria-colspan="1"><a class="cell skipped first most" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000002" title="packages: cancelled in 5m 36s" draggable="false"></a></span>"#,
             r#"<div class="whole" role="cell" hidden><a class="cell skipped" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 skipped" draggable="false"></a></div>"#,
         )
     );
@@ -637,7 +643,7 @@ fn skipped_tasks_are_no_link() {
         run_row(&pipeline, &run),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<span role="cell" aria-colspan="1"><a class="cell skipped" data-stage="0" style="--tasks: 1; --cells: linear-gradient(90deg, transparent 0.000%, var(--skipped) 0.000% 100.000%, transparent 100.000%)" draggable="false"></a></span>"#,
+            r#"<span role="cell" aria-colspan="1"><span class="cell skipped first most" style="--span: 1"></span></span>"#,
             r#"<div class="whole" role="cell" hidden><a class="cell skipped" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 skipped" draggable="false"></a></div>"#,
         )
     );
@@ -738,7 +744,7 @@ fn carried_over_tasks_say_where_from() {
         run_row(&pipeline, &run),
         concat!(
             r#"<div class="run pass" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<span role="cell" aria-colspan="1"><a class="cell pass carried" data-stage="0" href="/task/00000000-0000-0000-0000-000000000005" title="unit: pass, carried over" style="--tasks: 1; --cells: linear-gradient(90deg, transparent 0.000%, color-mix(in srgb, var(--pass) 55%, transparent) 0.000% 100.000%, transparent 100.000%)" draggable="false"></a></span>"#,
+            r#"<span role="cell" aria-colspan="1"><a class="cell pass carried first most" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000005" title="unit: pass, carried over" draggable="false"></a></span>"#,
             r#"<div class="whole" role="cell" hidden><a class="cell pass" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 pass" draggable="false"></a></div>"#,
         )
     );
@@ -1652,50 +1658,56 @@ fn retention_names_only_what_it_deleted() {
     assert_eq!(to_html(&retention_note(&snapshot)), note("artifacts"));
 }
 
-/// A stage's link draws its tasks' cells as one gradient: each run of tasks alike is one stretch
-/// (SQLite's 1,520 passing scripts are one), a carried-over one faded, a running one left to the
-/// pulsing layer over it, and a failure drawn 10px wide at least, inside the link.
+/// Tasks alike side by side are one cell across their columns (SQLite's 1,520 passing scripts are
+/// two), which tells the pointer where it stands: a cell carried over is unlike one that ran, a
+/// task the run predates is an empty cell, and the task a phone shows (`most`) is a cell of its
+/// own, which opens it.
 #[test]
-fn a_stage_draws_its_cells_as_runs_of_alike() {
-    let run = |state, carried: bool| TaskRun {
+fn tasks_alike_side_by_side_are_one_cell() {
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Test".into(),
+            sandbox: None,
+            tasks: (0..7).map(|t| task(&format!("t{t}"))).collect(),
+        }],
+        sandboxes: Default::default(),
+    };
+    let task_run = |t: u128, state, carried: bool| TaskRun {
+        id: id(t + 2),
+        name: format!("t{t}"),
         state,
-        carried_from: carried.then(|| id(9)),
+        carried_from: carried.then(|| id(99)),
         ..TaskRun::default()
     };
-    let (pass, fail, running) = (
-        run(TaskState::Pass, false),
-        run(TaskState::Fail, false),
-        run(TaskState::Running, false),
-    );
-    let carried = run(TaskState::Pass, true);
-    let task = task("t");
-    let tasks = [
-        (&task, Some(&pass)),
-        (&task, Some(&pass)),
-        (&task, Some(&fail)),
-        (&task, Some(&running)),
-        (&task, Some(&carried)),
-        (&task, None),
-    ];
+    use TaskState::*;
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Running,
+        stages: vec![StageRun {
+            name: "Test".into(),
+            tasks: vec![
+                task_run(0, Pass, false),
+                task_run(1, Pass, false),
+                task_run(2, Fail, false),
+                task_run(3, Running, false),
+                task_run(4, Pass, true),
+                task_run(5, Pass, true),
+            ],
+        }],
+        commit: None,
+    };
+    let row = run_row(&pipeline, &run);
+    let cells = row.split(r#"<span role="cell" aria-colspan="7">"#).nth(1);
+    let cells = cells.and_then(|cells| cells.split("</span>").next());
     assert_eq!(
-        gradient(&tasks, 0.0, fill).as_deref(),
+        cells,
         Some(concat!(
-            "linear-gradient(90deg, transparent 0.000%, var(--pass) 0.000% 33.333%, transparent 33.333%, ",
-            "transparent 33.333%, var(--fail) 33.333% 50.000%, transparent 50.000%, ",
-            "transparent 66.667%, color-mix(in srgb, var(--pass) 55%, transparent) 66.667% 83.333%, transparent 83.333%, ",
-            "transparent 83.333%, var(--surface) 83.333% 100.000%, transparent 100.000%)",
+            r#"<a class="cell pass first" style="--span: 2" data-stage="0" data-task="0" data-span="2" href="/task/00000000-0000-0000-0000-000000000002" title="t0: pass" draggable="false"></a>"#,
+            r#"<a class="cell fail most" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000004" title="t2: fail" draggable="false"></a>"#,
+            r#"<a class="cell running" style="--span: 1" href="/task/00000000-0000-0000-0000-000000000005" title="t3: running" draggable="false"></a>"#,
+            r#"<a class="cell pass carried" style="--span: 2" data-stage="0" data-task="4" data-span="2" href="/task/00000000-0000-0000-0000-000000000006" title="t4: pass, carried over" draggable="false"></a>"#,
+            r#"<span class="cell " style="--span: 1">"#,
         ))
     );
-    let failed =
-        |t: Option<&TaskRun>| (t?.state == TaskState::Fail).then_some(("var(--fail)", false));
-    assert_eq!(
-        gradient(&tasks, FAILED_HALF, failed).as_deref(),
-        Some(concat!(
-            "linear-gradient(90deg, transparent min(33.333%, clamp(0%, 41.667% - 5px, 100% - 10px)), ",
-            "var(--fail) min(33.333%, clamp(0%, 41.667% - 5px, 100% - 10px)) max(50.000%, clamp(10px, 41.667% + 5px, 100%)), ",
-            "transparent max(50.000%, clamp(10px, 41.667% + 5px, 100%)))",
-        ))
-    );
-    // Nothing to draw: no layer.
-    assert_eq!(gradient(&tasks[..2], FAILED_HALF, failed), None);
 }

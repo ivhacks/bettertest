@@ -119,6 +119,16 @@ fn user(row: &Row) -> rusqlite::Result<(i64, String, Role)> {
     Ok((row.get(0)?, row.get(1)?, text(row, 2, Role::parse)?))
 }
 
+/// Deletes the rows of `task`'s artifacts, and of the trace its page opens in one of them.
+fn delete_artifacts(tx: &rusqlite::Transaction, task: &str) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [task])?;
+    tx.execute(
+        "DELETE FROM playwright_traces WHERE task_run_id = ?1",
+        [task],
+    )?;
+    Ok(())
+}
+
 impl Db {
     fn one<T>(
         &self,
@@ -533,11 +543,7 @@ impl Db {
         let tx = self.conn.transaction()?;
         for task in tasks {
             let task = task.to_string();
-            tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [&task])?;
-            tx.execute(
-                "DELETE FROM playwright_traces WHERE task_run_id = ?1",
-                [&task],
-            )?;
+            delete_artifacts(&tx, &task)?;
             let sql = "UPDATE task_runs SET artifacts_deleted_at = ?1 WHERE id = ?2";
             tx.execute(sql, (to_sql(now), task))?;
         }
@@ -810,11 +816,7 @@ impl Db {
     pub fn rewind_task(&mut self, task: Uuid) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         let task = task.to_string();
-        tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [&task])?;
-        tx.execute(
-            "DELETE FROM playwright_traces WHERE task_run_id = ?1",
-            [&task],
-        )?;
+        delete_artifacts(&tx, &task)?;
         tx.execute(
             "UPDATE task_runs SET state = 'pending', worker = NULL, started_at = NULL,
              ended_at = NULL, carried_from = NULL, tests = NULL, tests_failed = NULL, failures = NULL,

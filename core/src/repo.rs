@@ -248,16 +248,10 @@ fn status_call(
 /// `text` in a file only this user can read, removed when dropped. Not 0666 like everything else in
 /// the work directory: what is in it is a secret, and it lives only as long as one git command.
 fn secret(text: &str) -> std::io::Result<RemoveOnDrop> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let path =
         workdir::dir("repos")?.join(format!(".credentials-{}", uuid::Uuid::new_v4().simple()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
     let secret = RemoveOnDrop(path);
-    file.write_all(text.as_bytes())?;
+    workdir::write_readonly(&secret.0, text, 0o600)?;
     Ok(secret)
 }
 

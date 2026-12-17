@@ -482,67 +482,33 @@ impl Component for RunRow {
     }
 }
 
-/// Points the stage's link under the pointer at the task under it: the link opens that task,
-/// names it, and lights up its cell (`--at`). A failure takes the pointer as far either side of
-/// its middle as it is drawn, or a finger's reach, so one among thousands of columns a pixel or
-/// less wide can be hit. On a phone the link is one column (style.css), and stands for its stage's
-/// task most in need of a look.
+/// Points a cell that stands for several tasks alike at the one under the pointer: the cell opens
+/// that task and names it in its tooltip.
 fn point(event: &PointerEvent, pipeline: &Pipeline, run: &Run) {
-    let Some(link) = event
+    let Some(cell) = event
         .target()
         .and_then(|t| t.dyn_into::<HtmlElement>().ok())
     else {
         return;
     };
-    let stage = link
-        .get_attribute("data-stage")
-        .and_then(|s| s.parse::<usize>().ok());
-    let Some(stage) = stage.and_then(|s| pipeline.stages.get(s)) else {
+    let number = |name: &str| cell.get_attribute(name)?.parse::<usize>().ok();
+    let (Some(s), Some(first), Some(span)) = (
+        number("data-stage"),
+        number("data-task"),
+        number("data-span"),
+    ) else {
         return;
     };
-    let columns = window().get_computed_style(&link).ok().flatten();
-    let columns = columns.and_then(|style| style.get_property_value("--tasks").ok());
-    if columns.as_deref().map(str::trim) != Some(&stage.tasks.len().to_string()) {
+    let across = f64::from(event.offset_x()) / f64::from(cell.client_width().max(1));
+    let t = first + ((across * span as f64) as usize).min(span.saturating_sub(1));
+    let Some(stage) = pipeline.stages.get(s) else {
         return;
-    }
-    let task_runs = run.stages.iter().find(|s| s.name == stage.name);
-    let pointed = |t: usize| {
-        let task = stage.tasks.get(t)?;
-        Some((task, task_runs?.tasks.iter().find(|r| r.name == task.name)?))
     };
-    let half = view::FAILED_HALF;
-    let width = f64::from(link.client_width());
-    let column = width / stage.tasks.len() as f64;
-    // The browser's offset in whole pixels, cut down: the middle of the pixel is nearer.
-    let x = f64::from(event.offset_x()) + 0.5;
-    let reach = if event.pointer_type() == "touch" {
-        22.0
-    } else {
-        half
-    };
-    // A failure is drawn inside the link.
-    let off = |t: usize| (((t as f64 + 0.5) * column).max(half).min(width - half) - x).abs();
-    let near =
-        ((x - 2.0 * reach) / column).max(0.0) as usize..=((x + 2.0 * reach) / column) as usize;
-    let failed = near
-        .filter(|&t| pointed(t).is_some_and(|(_, r)| r.state == TaskState::Fail))
-        .filter(|&t| off(t) <= reach.max(column / 2.0))
-        .min_by(|&a, &b| off(a).total_cmp(&off(b)));
-    let t = failed.unwrap_or((x / column) as usize);
-    let style = link.style();
-    let _ = style.set_property("--at", &t.to_string());
-    let _ = style.set_property(
-        "--half",
-        &format!("{}px", if failed.is_some() { half } else { 0.0 }),
-    );
-    match pointed(t).and_then(|(task, task_run)| view::cell_link(task, task_run)) {
-        Some((href, title)) => {
-            let _ = link.set_attribute("href", &href);
-            link.set_title(&title);
-        }
-        None => {
-            let _ = link.remove_attribute("href");
-            let _ = link.remove_attribute("title");
-        }
+    let task_run = (stage.tasks.get(t))
+        .zip(run.stages.iter().find(|r| r.name == stage.name))
+        .and_then(|(task, stage_run)| stage_run.tasks.iter().find(|r| r.name == task.name));
+    if let Some((href, title)) = task_run.and_then(view::cell_link) {
+        let _ = cell.set_attribute("href", &href);
+        cell.set_title(&title);
     }
 }

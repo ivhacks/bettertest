@@ -173,11 +173,12 @@ impl Tilt {
     }
 }
 
-/// One run's row of the grid, as HTML, for `RunRow`: the run's id, then a link a stage, whose
-/// background draws a cell for each task of the pipedef as it is now: SQLite's 76,000 cells as
-/// elements took 100 ms to paint. A task the run predates shows an empty cell. The link opens the
-/// task most in need of a look, until a pointer picks the one under it. Nothing here depends on
-/// how the names are laid out, so measuring them never draws the rows again.
+/// One run's row of the grid, as HTML, for `RunRow`: the run's id, then a cell for each task of
+/// the pipedef as it is now. A task the run predates shows an empty cell. Tasks alike side by side
+/// are one cell across their columns, which a pointer points at the one under it (`RunRow`): as an
+/// element each, SQLite's 76,000 cells took 100 ms to paint. Built as text and handed over in one
+/// piece, which a browser takes in far quicker than a node at a time. Nothing here depends on how
+/// the names are laid out, so measuring them never draws the rows again.
 pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     use std::fmt::Write;
     // By (stage, task): a stage can have thousands of tasks, too many to search for each cell.
@@ -200,63 +201,69 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     let _ = write!(row, r#"><a href="{href}">{id}</a></div>"#);
     let mut failed = vec![];
     for (s, stage) in pipeline.stages.iter().enumerate() {
-        let tasks: Vec<(&Task, Option<&TaskRun>)> = (stage.tasks.iter())
+        let stage_runs: Vec<Option<&TaskRun>> = (stage.tasks.iter())
             .map(|task| {
-                (
-                    task,
-                    task_runs
-                        .get(&(stage.name.as_str(), task.name.as_str()))
-                        .copied(),
-                )
+                task_runs
+                    .get(&(stage.name.as_str(), task.name.as_str()))
+                    .copied()
             })
             .collect();
-        for (task, task_run) in &tasks {
-            if task_run.is_some_and(|t| t.state == TaskState::Fail) {
-                failed.push(format!("{}.{}", stage.name, task.name));
+        for task_run in stage_runs.iter().flatten() {
+            if task_run.state == TaskState::Fail {
+                failed.push(format!("{}.{}", stage.name, task_run.name));
             }
         }
-        // What a phone shows of the stage, the first of equals.
-        let most = (tasks.iter()).filter_map(|(task, task_run)| Some((*task, (*task_run)?)));
-        let most = most.min_by_key(|(_, task_run)| task_run.state);
-        let state = most.map_or("", |(_, task_run)| task_run.state.as_str());
-        let carried = most.filter(|(_, task_run)| task_run.carried_from.is_some());
-        let carried = carried.map_or("", |_| " carried");
-        let n = tasks.len();
-        let _ = write!(
-            row,
-            r#"<span role="cell" aria-colspan="{n}"><a class="cell {state}{carried}" data-stage="{s}""#
-        );
-        if let Some((href, title)) = most.and_then(|(task, task_run)| cell_link(task, task_run)) {
-            let _ = write!(row, r#" href="{href}" title=""#);
-            escape(&mut row, &title);
-            row.push('"');
-        }
-        let _ = write!(row, r#" style="--tasks: {n}"#);
-        // The cells, failures over them, and running tasks over those, which pulse.
-        let only = |state, color| {
-            move |task_run: Option<&TaskRun>| {
-                task_run
-                    .filter(|t| t.state == state)
-                    .map(|_| (color, false))
-            }
+        // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all,
+        // the task most in need of a look (see style.css), then one that has not run.
+        let most = (stage_runs.iter().enumerate())
+            .min_by_key(|(_, task_run)| (task_run.is_none(), task_run.map(|t| t.state)))
+            .map(|(t, _)| t);
+        // A link cannot be a table's cell (ARIA), so the stage's sit in one that makes no box.
+        let n = stage.tasks.len();
+        let _ = write!(row, r#"<span role="cell" aria-colspan="{n}">"#);
+        // The task a phone shows is a cell of its own, so that it opens that one.
+        let looks = |(t, task_run): (usize, Option<&TaskRun>)| {
+            (
+                most == Some(t),
+                task_run.map(|t| (state_name(t), t.carried_from.is_some())),
+            )
         };
-        let layers = [
-            ("cells", gradient(&tasks, 0.0, fill)),
-            (
-                "fails",
-                gradient(&tasks, FAILED_HALF, only(TaskState::Fail, "var(--fail)")),
-            ),
-            (
-                "live",
-                gradient(&tasks, 0.0, only(TaskState::Running, "var(--running)")),
-            ),
-        ];
-        for (name, layer) in layers {
-            if let Some(layer) = layer {
-                let _ = write!(row, "; --{name}: {layer}");
+        let stage_runs: Vec<_> = stage_runs.into_iter().enumerate().collect();
+        let mut t = 0;
+        for alike in stage_runs.chunk_by(|a, b| looks(*a) == looks(*b)) {
+            let task_run = alike.first().and_then(|(_, task_run)| *task_run);
+            let state = task_run.map_or("", |task_run| task_run.state.as_str());
+            let carried = match task_run.is_some_and(|task_run| task_run.carried_from.is_some()) {
+                true => " carried",
+                false => "",
+            };
+            let first = if t == 0 { " first" } else { "" };
+            let most = if most == Some(t) { " most" } else { "" };
+            let span = alike.len();
+            let attributes =
+                format!(r#"class="cell {state}{carried}{first}{most}" style="--span: {span}""#);
+            // A skipped task never ran: it has no page worth opening.
+            match task_run.and_then(cell_link) {
+                None => {
+                    let _ = write!(row, "<span {attributes}></span>");
+                }
+                Some((href, title)) => {
+                    let _ = write!(row, "<a {attributes}");
+                    // Which of them the pointer is on, it tells the link.
+                    if span > 1 {
+                        let _ = write!(
+                            row,
+                            r#" data-stage="{s}" data-task="{t}" data-span="{span}""#
+                        );
+                    }
+                    let _ = write!(row, r#" href="{href}" title=""#);
+                    escape(&mut row, &title);
+                    row.push_str(r#"" draggable="false"></a>"#);
+                }
             }
+            t += span;
         }
-        row.push_str(r#"" draggable="false"></a></span>"#);
+        row.push_str("</span>");
     }
     let worst = task_runs
         .values()
@@ -276,18 +283,15 @@ pub fn run_row(pipeline: &Pipeline, run: &Run) -> String {
     row
 }
 
-/// Half the width a failure is drawn at least, in px, over its neighbours.
-pub const FAILED_HALF: f64 = 5.0;
-
 /// Where a task's cell leads and what it says when pointed at, for a task that has a page: a
 /// skipped one never ran. The cell names its task, which a dense stage's header hides. A running
 /// task's time would go stale in a tooltip, so only a finished one says it.
-pub fn cell_link(task: &Task, task_run: &TaskRun) -> Option<(String, String)> {
+pub fn cell_link(task_run: &TaskRun) -> Option<(String, String)> {
     let state = state_name(task_run);
     if state == "skipped" {
         return None;
     }
-    let mut title = format!("{}: {state}", task.name);
+    let mut title = format!("{}: {state}", task_run.name);
     if let (true, Some(ms)) = (task_run.state.is_over(), task_run.runtime(0)) {
         title += &format!(" in {}", duration(ms));
     }
@@ -295,61 +299,6 @@ pub fn cell_link(task: &Task, task_run: &TaskRun) -> Option<(String, String)> {
         title += ", carried over";
     }
     Some((format!("/task/{}", task_run.id), title))
-}
-
-/// The color of a task's cell, and whether it is carried over, which fades it; a task the run
-/// predates is empty. A running task's is drawn over it, pulsing.
-fn fill(task_run: Option<&TaskRun>) -> Option<(&'static str, bool)> {
-    let Some(task_run) = task_run else {
-        return Some(("var(--surface)", false));
-    };
-    let color = match task_run.state {
-        TaskState::Pass => "var(--pass)",
-        TaskState::Fail => "var(--fail)",
-        TaskState::Running => return None,
-        TaskState::Pending => "var(--surface)",
-        TaskState::Skipped => "var(--skipped)",
-    };
-    Some((color, task_run.carried_from.is_some()))
-}
-
-/// A gradient across a stage's link that draws the `fill` of each of `tasks`, each run of equal
-/// ones as one stretch, at least `half` px either side of its middle; none where nothing shows.
-fn gradient(
-    tasks: &[(&Task, Option<&TaskRun>)],
-    half: f64,
-    fill: impl Fn(Option<&TaskRun>) -> Option<(&'static str, bool)>,
-) -> Option<String> {
-    let fills: Vec<_> = tasks.iter().map(|(_, task_run)| fill(*task_run)).collect();
-    let percent = |t: usize| format!("{}%", decimal(100.0 * t as f64 / fills.len() as f64, 3));
-    let mut stops = vec![];
-    let mut start = 0;
-    for same in fills.chunk_by(|a, b| a == b) {
-        let end = start + same.len();
-        if let Some(Some((color, carried))) = same.first() {
-            let color = match carried {
-                true => format!("color-mix(in srgb, {color} 55%, transparent)"),
-                false => color.to_string(),
-            };
-            let (mut from, mut to) = (percent(start), percent(end));
-            // Drawn wider, it reaches over its neighbours, but not past the link's ends.
-            if half > 0.0 {
-                let (middle, wide) = (
-                    decimal(50.0 * (start + end) as f64 / fills.len() as f64, 3),
-                    2.0 * half,
-                );
-                from = format!("min({from}, clamp(0%, {middle}% - {half}px, 100% - {wide}px))");
-                to = format!("max({to}, clamp({wide}px, {middle}% + {half}px, 100%))");
-            }
-            // Between transparent stops, so nothing blends into it.
-            stops.push(format!(
-                "transparent {from}, {color} {from} {to}, transparent {to}"
-            ));
-        }
-        start = end;
-    }
-    let stops = (!stops.is_empty()).then(|| stops.join(", "))?;
-    Some(format!("linear-gradient(90deg, {stops})"))
 }
 
 /// Appends `text` to `html` as it can stand there, in an attribute or between tags.
