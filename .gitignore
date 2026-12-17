@@ -15,3 +15,5 @@ __pycache__
 .ruff_cache/
 pylib/src/bettertest.egg-info
 /brand/fonts/
+
+# clod app smoke test (temporary; branch deleted after)
