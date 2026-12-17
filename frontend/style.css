@@ -603,7 +603,8 @@ input:focus {
 }
 
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
-   below, each row is a block of labelled values instead, so no text is cut off. */
+   below, each row of users and results is a block of labelled values instead, so no text is cut
+   off. The workers keep to a line a row, see below. */
 .workers,
 .users,
 .results {
@@ -675,14 +676,104 @@ code {
     height: 640px;
 }
 
-.workers .url {
-    padding-left: 10px;
-    border-left: 4px solid transparent;
-    font: 13px/1.5 var(--mono);
+/* A line a row, whatever its cells hold: each column keeps the width its `col` gives it, and what
+   does not fit ends in an ellipsis, the whole of it in the cell's title. Running takes what is
+   left. Widths are shares of the page, so however narrow it gets, they never add up past it. */
+.workers {
+    table-layout: fixed;
+    overflow-wrap: normal;
 }
 
-.workers .down .url {
+.workers col.worker {
+    width: 12%;
+}
+
+.workers col.address {
+    width: 8%;
+}
+
+.workers col.arch {
+    width: 6%;
+}
+
+.workers col.labels {
+    width: 7%;
+}
+
+.workers col.version {
+    width: 5%;
+}
+
+.workers col.busy {
+    width: 4%;
+}
+
+.workers col.memory {
+    width: 14%;
+}
+
+.workers col.disk {
+    width: 19%;
+}
+
+.workers col.since {
+    width: 8%;
+}
+
+.workers col.buttons {
+    width: 86px;
+}
+
+.workers :is(th, td) {
+    padding-block: 3px;
+    padding-right: 12px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+}
+
+.workers :is(th, td):last-child {
+    padding-right: 0;
+    text-align: right;
+}
+
+.workers svg {
+    display: block;
+    width: 20px;
+    height: 20px;
+    fill: currentColor;
+    fill-rule: evenodd;
+}
+
+.workers .glyph {
+    display: inline-grid;
+    place-items: center;
+    width: 38px;
+    padding: 0;
+    vertical-align: middle;
+}
+
+.workers .glyph + .glyph {
+    margin-left: 10px;
+}
+
+.workers .worker,
+.workers th:first-child {
+    padding-left: 10px;
+    border-left: 4px solid transparent;
+}
+
+.workers :is(.worker, .address) {
+    font: 13px var(--mono);
+}
+
+.workers .down .worker {
     border-left-color: var(--fail);
+}
+
+.workers .tasks a + a {
+    margin-left: 12px;
 }
 
 .state.pending,
@@ -697,19 +788,6 @@ code {
 .menu .me,
 .log .bettertest {
     color: var(--muted);
-}
-
-.workers .tasks a,
-.workers .swept {
-    display: block;
-}
-
-.workers .buttons {
-    white-space: nowrap;
-}
-
-.workers .buttons button + button {
-    margin-left: 10px;
 }
 
 /* A pop-up window: cut corners like a button, 16px. */
@@ -863,16 +941,16 @@ select {
         font-stretch: 62%;
     }
 
-    :is(.workers, .users, .results),
-    :is(.workers, .users, .results) :is(tbody, td) {
+    :is(.users, .results),
+    :is(.users, .results) :is(tbody, td) {
         display: block;
     }
 
-    :is(.workers, .users, .results) thead {
+    :is(.users, .results) thead {
         display: none;
     }
 
-    :is(.workers, .users, .results) tr {
+    :is(.users, .results) tr {
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;
@@ -881,13 +959,46 @@ select {
         border-top: 1px solid var(--line);
     }
 
-    :is(.workers, .users, .results) td {
+    :is(.users, .results) td {
         padding: 0;
         border: none;
     }
 
-    :is(.workers, .users, .results) td:empty {
+    :is(.users, .results) td:empty {
         display: none;
+    }
+
+    /* The workers keep the columns that tell them apart and what they are doing; the rest stand
+       at no width, their cells still there. */
+    .workers col:is(.arch, .labels, .version, .busy, .memory, .since) {
+        width: 0;
+    }
+
+    .workers col.worker {
+        width: 18%;
+    }
+
+    .workers col.address {
+        width: 12%;
+    }
+
+    .workers col.disk {
+        width: 19%;
+    }
+
+    .workers :is(th, td) {
+        padding-right: 6px;
+        font-size: 15px;
+    }
+
+    .workers .worker,
+    .workers th:first-child {
+        padding-left: 6px;
+    }
+
+    /* A low disk's badge, tighter, so it fits whole in the narrow disk column. */
+    .workers .state.low {
+        padding: 0 3px;
     }
 
     td[data-label]::before {
@@ -957,7 +1068,6 @@ select {
         min-height: 44px;
     }
 
-    .workers .tasks a,
     button,
     input,
     select {
@@ -967,6 +1077,24 @@ select {
 
     .results td {
         vertical-align: middle;
+    }
+
+    .workers col.buttons {
+        width: 92px;
+    }
+
+    .workers .glyph + .glyph {
+        margin-left: 4px;
+    }
+
+    .workers .glyph {
+        width: 44px;
+    }
+
+    /* A task's link takes taps the row's height, which its buttons make 44px: padding stretches
+       its text's own height, about 16px. */
+    .workers .tasks a {
+        padding-block: 14px;
     }
 
     /* Taps above and below its line land on it, over the neighbours; the lines stay put. */

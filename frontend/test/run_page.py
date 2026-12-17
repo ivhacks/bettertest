@@ -41,7 +41,11 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   labelled 44px squares in the same place on every page;
 - New Run starts the page's part of the header at every width, at the left edge on a phone (the
   12/7 7pm QA found it left at 320px and right at 390);
-- a worker's fields on a phone stand GAP px apart or more, with no box around any; Forget is a
+- the workers table heads its columns with icons, each named (Worker, IP, Arch, Labels, Version,
+  Busy, Memory, Disk, Running; uptime and the buttons have no icon, and there is no Host); a worker
+  up shows the name it gives itself, one down its url, and both the IP the boss reaches them at;
+  every row keeps to one line, all as tall, its long text ending in an ellipsis rather than
+  wrapping or widening the table, at 320, 390 and 1280px, in Chromium and WebKit; Forget is a
   44px target in Chromium and WebKit;
 - a log line longer than the window, unbroken, wraps inside the log at 320, 390 and 1280px, in
   Chromium and WebKit: nothing else scrolls sideways;
@@ -129,9 +133,6 @@ PHONES = [320, 390]
 FINGER = 44
 # The page on screen: the kept ones, hidden, carry a header and main of their own.
 SHOWN = ".page:not([hidden])"
-# Whitespace between a worker's fields on a phone: far more than between the words of one (the
-# 12/7 7pm QA found 16px too little to tell them apart).
-GAP = 24
 
 
 def body():
@@ -1523,7 +1524,7 @@ def buttons_sit_beside_the_icons_where_they_fit(browser, base):
             icons = page.evaluate(HEADER_ROW)["icons"]
             for path, ready in [
                 ("/pipeline/selftest", "header .actions button.primary"),
-                ("/workers", "table.workers .url"),
+                ("/workers", "table.workers .worker"),
             ]:
                 settle(page, f"{base}{path}", ready)
                 got = page.evaluate(HEADER_ROW)
@@ -1605,51 +1606,93 @@ def new_run_starts_the_header(browser, base):
     assert not failures, "\n".join(failures)
 
 
-# Each field shown in each worker's row after its url, in order: its text and box; and whether
-# anything in the rows draws a box of its own.
-WORKER_FIELDS = """() => [...document.querySelectorAll('table.workers tbody tr')].map(row => {
-    const fields = [...row.querySelectorAll('td:not(.url)')].flatMap(td => {
-        const box = td.getBoundingClientRect();
-        return box.width ? [{text: td.textContent, top: box.top, left: box.left, right: box.right, bottom: box.bottom}] : [];
-    });
-    const boxed = [...row.querySelectorAll('td, td *')].filter(e => {
-        const style = getComputedStyle(e);
-        return e.tagName !== 'BUTTON' &&
-            (parseFloat(style.borderTopWidth) || parseFloat(style.borderBottomWidth) ||
-             parseFloat(style.borderRightWidth) || style.backgroundColor !== 'rgba(0, 0, 0, 0)');
-    }).map(e => e.outerHTML.slice(0, 60));
-    return {fields, boxed};
-})"""
+# The workers table: each heading's name and whether it is an icon; each row's height, its cells'
+# text and title, how many lines each cell's text takes, and whether it is cut short; and how wide
+# the table is beside the room it has.
+WORKERS_TABLE = """() => {
+    const table = document.querySelector('table.workers');
+    const lines = cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const rects = [...range.getClientRects()].filter(r => r.width && r.height);
+        return new Set(rects.map(r => Math.round(r.top + r.height / 2))).size;
+    };
+    const shown = cell => cell.getBoundingClientRect().width > 0;
+    return {
+        head: [...table.querySelectorAll('thead th')].map(th => ({
+            name: th.getAttribute('aria-label'),
+            title: th.getAttribute('title'),
+            icon: !!th.querySelector('svg[aria-hidden=true]'),
+            height: th.getBoundingClientRect().height,
+        })),
+        rows: [...table.querySelectorAll('tbody tr')].map(row => ({
+            height: row.getBoundingClientRect().height,
+            cells: [...row.cells].map(cell => ({
+                text: cell.textContent,
+                title: cell.getAttribute('title'),
+                shown: shown(cell),
+                lines: lines(cell),
+                cut: cell.scrollWidth > cell.clientWidth + 1,
+            })),
+        })),
+        // A row as tall as its buttons and the padding around them: as tall as one line can make it.
+        line: (() => {
+            const cell = table.querySelector('tbody td.buttons');
+            const style = getComputedStyle(cell);
+            return cell.querySelector('button').getBoundingClientRect().height +
+                parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + 1;
+        })(),
+        width: table.getBoundingClientRect().width,
+        room: table.parentElement.clientWidth,
+    };
+}"""
+HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
 
 
-def worker_fields_stand_apart(browser, base):
-    """The 12/7 7pm QA found a worker's fields running together at 390px: fields on a line stand at
-    least GAP px apart, far more than the words of one, with whitespace and no box around any."""
+def workers_keep_to_a_line(engines, base):
+    """Each worker a line, its long text cut short with an ellipsis: the 12/17 workers page wrapped
+    the running tasks and the sweep's status onto lines of their own."""
     failures = []
-    for width in PHONES:
-        for touch in (False, True):
-            context = browser.new_context(
-                viewport={"width": width, "height": 800},
-                is_mobile=touch,
-                has_touch=touch,
-            )
-            page = context.new_page()
-            settle(page, f"{base}/workers", "table.workers .url")
-            rows = page.evaluate(WORKER_FIELDS)
-            where = f"{width}px{' touch' if touch else ''}"
-            # Host, arch, labels, version, busy, since and Forget; why it is down, since and Forget.
-            if [len(row["fields"]) for row in rows] != [7, 3]:
-                failures.append(f"{where}: fields {rows}")
-            for row in rows:
-                failures += [f"{where}: {e} draws a box" for e in row["boxed"]]
-                for a, b in zip(row["fields"], row["fields"][1:]):
-                    apart = f"{a['text']!r} and {b['text']!r}"
-                    # The next field starts a line of its own at the left, or follows on this one.
-                    if b["left"] > a["left"] and b["left"] - a["right"] < GAP:
-                        failures.append(f"{where}: {apart} are {b['left'] - a['right']:.1f}px apart")
-                    if b["left"] <= a["left"] and b["top"] - a["bottom"] < 4:
-                        failures.append(f"{where}: {apart} are {b['top'] - a['bottom']:.1f}px apart down")
-            context.close()
+    for name, engine in engines:
+        for width in PHONES + [1280]:
+            for touch in (False, True) if width in PHONES else (False,):
+                context = engine.new_context(
+                    viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
+                )
+                page = context.new_page()
+                settle(page, f"{base}/workers", "table.workers .worker")
+                got = page.evaluate(WORKERS_TABLE)
+                where = f"{name} {width}px{' touch' if touch else ''}"
+                names = [th["name"] for th in got["head"]]
+                if names != HEADINGS:
+                    failures.append(f"{where}: headings {names}")
+                for th in got["head"]:
+                    # Every heading named is an icon, titled for the pointer, but uptime's.
+                    icon = th["name"] not in ("Uptime", None)
+                    if th["icon"] != icon or (icon and th["title"] != th["name"]):
+                        failures.append(f"{where}: heading {th}")
+                up, down = got["rows"]
+                if [up["cells"][0]["text"], up["cells"][1]["text"]] != ["ci-worker-03.lab.example.com", "10.20.0.5"]:
+                    failures.append(f"{where}: the worker up is {up['cells'][:2]}")
+                if [down["cells"][0]["text"], down["cells"][1]["text"]] != ["http://10.20.0.7:7358", "10.20.0.7"]:
+                    failures.append(f"{where}: the worker down is {down['cells'][:2]}")
+                # The running tasks and the disk run long anywhere; long enough to be cut short.
+                running, disk = up["cells"][9], up["cells"][7]
+                if not running["cut"]:
+                    failures.append(f"{where}: the running tasks fit, so nothing here is cut short")
+                if "low" not in disk["text"] or "swept" not in disk["text"] or "3.2 GB freed" not in disk["title"]:
+                    failures.append(f"{where}: disk {disk}")
+                heights = [row["height"] for row in got["rows"]]
+                if max(heights) - min(heights) > 0.5 or max(heights) > got["line"] + 0.5:
+                    failures.append(f"{where}: rows {heights}px tall, a line {got['line']}px")
+                for row in got["rows"]:
+                    for cell in row["cells"]:
+                        if cell["shown"] and cell["lines"] > 1:
+                            failures.append(f"{where}: {cell['text']!r} takes {cell['lines']} lines")
+                if got["width"] > got["room"] + 0.5:
+                    failures.append(f"{where}: the table is {got['width']}px wide in {got['room']}px")
+                failures += [f"{where}: {m}" for m in page.evaluate(MISFITS)]
+                context.close()
     assert not failures, "\n".join(failures)
 
 
@@ -1718,6 +1761,8 @@ def loading_says_so_until_the_runs_arrive(browser, base):
 
 # Anything shown past the window's right edge (or the header path's, which clips), cut off within
 # itself, or the page scrolling sideways. The grid's names and the charts have checks of their own.
+# A table cell that ends in an ellipsis is cut short on purpose (its title holds the rest), so only
+# the cell itself has to fit.
 MISFITS = """() => {
     const misfits = [];
     const width = document.documentElement.clientWidth;
@@ -1727,12 +1772,15 @@ MISFITS = """() => {
     const context = document.querySelector('.page:not([hidden]) header .context')?.getBoundingClientRect();
     for (const e of document.querySelectorAll('.page:not([hidden]) header *, main *, nav.tabs *')) {
         if (!e.textContent.trim() || !e.checkVisibility() || e.closest('svg, .grid .head, .view')) continue;
+        const cell = e.closest('td, th');
+        const ellipsis = cell && getComputedStyle(cell).textOverflow === 'ellipsis';
+        if (ellipsis && e !== cell) continue;
         const box = e.getBoundingClientRect();
         if (box.width === 0) continue;
         const what = `${e.tagName.toLowerCase()}.${e.className} ${JSON.stringify(e.textContent.slice(0, 40))}`;
         const edge = e.closest('header .context') ? context.right : width;
         if (box.right > edge + 0.5) misfits.push(`${what} reaches ${box.right}px, past ${edge}px`);
-        if (e.scrollWidth > e.clientWidth + 0.5 && getComputedStyle(e).display !== 'inline') {
+        if (!ellipsis && e.scrollWidth > e.clientWidth + 0.5 && getComputedStyle(e).display !== 'inline') {
             misfits.push(`${what} is cut off: ${e.scrollWidth}px in ${e.clientWidth}px`);
         }
     }
@@ -1746,7 +1794,7 @@ def no_page_is_cut_off_on_a_phone(browser, base):
         (f"/pipeline/selftest?run={RUN}", ".results"),
         (f"/pipeline/selftest?run={UNDER_WAY}", ".results"),
         (f"/task/{FINISHED}", ".artifacts"),
-        ("/workers", "table.workers .url"),
+        ("/workers", "table.workers .worker"),
         ("/settings", "form.settings"),
         ("/users", "form.add"),
         ("/login", "form.login"),
@@ -1768,12 +1816,13 @@ def no_page_is_cut_off_on_a_phone(browser, base):
     assert not failures, "\n".join(failures)
 
 
-# Up and down, so the workers page has its table, and a Forget button on each row.
+# Up and down, so the workers page has its table, and a Forget button on each row. The one up runs a
+# task whose name, and has a disk whose state, is longer than any phone.
 WORKERS = {
     "now": 10_000_000,
     "workers": [
         {
-            "url": "http://ci-worker-03.lab.example.com:7358",
+            "url": "http://10.20.0.5:7358",
             "info": {
                 "hostname": "ci-worker-03.lab.example.com",
                 "arch": "x86_64",
@@ -1783,13 +1832,29 @@ WORKERS = {
             },
             "since": 1_000,
             "problem": None,
-            "tasks": [],
+            "tasks": [
+                {
+                    "id": FINISHED,
+                    "pipeline": "selftest",
+                    "run": RUN,
+                    "stage": "Check",
+                    "task": "every_page_loads_within_its_time_limit_on_a_cold_cache",
+                },
+            ],
+            "stats": {
+                "memory_total": 16_000_000_000,
+                "memory_available": 9_400_000_000,
+                "disk_total": 500_000_000_000,
+                "disk_available": 21_000_000_000,
+                "sweep": "idle",
+                "swept": {"at": 9_700_000, "freed": 3_200_000_000},
+            },
         },
         {
-            "url": "http://gpio-rig-02:7358",
+            "url": "http://10.20.0.7:7358",
             "info": None,
             "since": 9_000_000,
-            "problem": "could not reach http://gpio-rig-02:7358/events: connection refused",
+            "problem": "could not reach http://10.20.0.7:7358/events: connection refused",
             "tasks": [],
         },
     ],
@@ -1839,10 +1904,8 @@ def forget_takes_a_finger(engines, base):
                     has_touch=touch,
                 )
                 page = context.new_page()
-                settle(page, f"{base}/workers", "table.workers .url")
-                boxes = page.locator(
-                    "table.workers button", has_text="Forget"
-                ).evaluate_all(
+                settle(page, f"{base}/workers", "table.workers .worker")
+                boxes = page.locator("table.workers button[aria-label=Forget]").evaluate_all(
                     "buttons => buttons.map(b => [b.getBoundingClientRect().width, b.getBoundingClientRect().height])"
                 )
                 where = f"{name} {width}px{' touch' if touch else ''}"
@@ -2098,7 +2161,7 @@ def main():
                 (failures_stand_out_on_a_phone, browser),
                 (buttons_sit_beside_the_icons_where_they_fit, browser),
                 (new_run_starts_the_header, browser),
-                (worker_fields_stand_apart, browser),
+                (workers_keep_to_a_line, engines),
                 (long_log_lines_wrap_in_the_log, engines),
                 (loading_says_so_until_the_runs_arrive, browser),
                 (no_page_is_cut_off_on_a_phone, browser),

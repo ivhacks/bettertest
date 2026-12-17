@@ -82,7 +82,7 @@ READER = b'{"name":"logged out","role":"read","logged_in":false}'
 
 # Each page: the icon that opens it, where it lands, and what only it shows once it has its data.
 PAGES = {
-    "workers": ("Workers", "/workers", "table.workers td.url"),
+    "workers": ("Workers", "/workers", "table.workers td.worker"),
     "users": ("Users", "/users", "table.users td.name"),
     "settings": ("Settings", "/settings", "form.settings input"),
     "pipelines": ("Pipelines", "/pipeline/app", f".grid a[href='/task/{shell.TASK}']"),
