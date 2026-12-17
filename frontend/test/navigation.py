@@ -689,6 +689,65 @@ def test_the_secrets_page_sets_and_removes_by_name(browser, base, device):
         context.close()
 
 
+SECRETS_LAYOUT = """() => {
+    const box = (e) => e.getBoundingClientRect();
+    const rows = [...document.querySelectorAll('main table.secrets tr')].filter((r) => r.checkVisibility());
+    const hint = [...document.querySelectorAll('main p.hint')].find((p) => p.checkVisibility());
+    return {
+        rows: rows.map((row) => {
+            const [name, remove] = [row.querySelector('code'), row.querySelector('button')].map(box);
+            return {
+                row: box(row).toJSON(), nameLeft: name.left, nameMiddle: (name.top + name.bottom) / 2,
+                remove: remove.toJSON(), removeMiddle: (remove.top + remove.bottom) / 2,
+            };
+        }),
+        code: [...hint.querySelectorAll('code')].map((c) => ({
+            text: c.textContent, font: getComputedStyle(c).fontFamily, lines: c.getClientRects().length,
+        })),
+    };
+}"""
+
+
+def test_the_secrets_page_s_rows_end_in_remove_and_its_hint_is_code(browser, base, device):
+    """Each secret's Remove ends its row, level with the name, on a wide screen; on a phone it takes
+    a finger. A name too long for a phone's line wraps rather than scroll the page sideways. The
+    hint's example and the file it names are code, each on one line, as a word is."""
+    names = ["API_KEY", "SOUNDCLOUD_CLIENT_SECRET_FOR_THE_PRODUCTION_DEPLOYMENT_IN_EUROPE"]
+    failures = []
+    for width in [320, 390, 1280]:
+        context = browser.new_context(**{**device, "viewport": {"width": width, "height": 800}})
+        page = context.new_page()
+        page.route("**/api/secrets", lambda route: route.fulfill(json=names))
+        try:
+            page.goto(base + "/secrets")
+            page.locator("main table.secrets tr:visible").nth(1).wait_for(timeout=10_000)
+            page.evaluate("document.fonts.ready")
+            failures += [f"{width}px: {s}" for s in page.evaluate(SIDEWAYS)]
+            layout = page.evaluate(SECRETS_LAYOUT)
+            for name, row in zip(names, layout["rows"]):
+                where, remove = f"{width}px {name}", row["remove"]
+                if width > 640:
+                    # The cell's padding and the button's margin past it, as the users' buttons.
+                    end = row["row"]["right"] - remove["right"]
+                    if not 0 <= end <= 22:
+                        failures.append(f"{where}: Remove ends {end}px from the row's end")
+                    if abs(row["removeMiddle"] - row["nameMiddle"]) > 1:
+                        failures.append(f"{where}: Remove is not level with the name: {row}")
+                elif min(remove["width"], remove["height"]) < 44:
+                    failures.append(f"{where}: Remove takes {remove['width']}x{remove['height']}px")
+                if row["nameLeft"] != row["row"]["left"]:
+                    failures.append(f"{where}: the name does not start the row: {row}")
+            expected = ['@task(secrets=["NAME"])', "$BETTERTEST_SECRETS"]
+            if [c["text"] for c in layout["code"]] != expected:
+                failures.append(f"{width}px: the hint's code is {layout['code']}")
+            for code in layout["code"]:
+                if not code["font"].strip('"').startswith("Martian Mono") or code["lines"] != 1:
+                    failures.append(f"{width}px: {code}")
+        finally:
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
 # The pointer at the middle of what `locator` finds.
 def point_at(page, locator):
     box = locator.bounding_box()
@@ -797,6 +856,7 @@ def main():
                     test_the_grid_is_drawn_before_it_first_shows,
                     test_a_refusal_shows_until_a_change_goes_through,
                     test_the_secrets_page_sets_and_removes_by_name,
+                    test_the_secrets_page_s_rows_end_in_remove_and_its_hint_is_code,
                     test_a_press_across_the_app_s_start_still_clicks,
                     test_a_press_across_a_reload_of_the_users_still_clicks,
                     test_an_admin_who_logs_in_sees_the_users,

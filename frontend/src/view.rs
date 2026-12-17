@@ -717,13 +717,13 @@ pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
 /// secret's name. Laid out as the users table is, with no head: the page says what they are.
 pub fn secrets(names: &[String], remove: &Callback<String>) -> Html {
     html! {
-        <table class="users">
+        <table class="users secrets">
             <tbody>
                 { for names.iter().map(|name| {
                     let named = name.clone();
                     html! {
                         <tr>
-                            <td class="name"><code>{ name }</code></td>
+                            <td><code>{ name }</code></td>
                             <td class="actions"><button class="small" onclick={remove.reform(move |_| named.clone())}>{ "Remove" }</button></td>
                         </tr>
                     }

@@ -628,6 +628,10 @@ input:focus {
     font-family: var(--mono);
 }
 
+code {
+    font: 13px var(--mono);
+}
+
 /* A run's views, above its tasks: as many to a row as fit, filling it; a wide view takes a row. */
 .totals,
 .views {
@@ -775,6 +779,10 @@ main > .hint {
 }
 
 /* Users and logging in */
+
+.secrets .actions {
+    text-align: right;
+}
 
 /* They wrap onto more lines where the page is too narrow for one. */
 .users .actions button {
