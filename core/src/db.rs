@@ -56,20 +56,18 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
 /// into, and Playwright's traces.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    let has = |sql| conn.prepare(sql).is_ok();
+    let has = |sql: &str| conn.prepare(sql).is_ok();
     if !has("SELECT 1 FROM task_runs") {
         conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
     }
-    if !has("SELECT tests FROM task_runs") {
-        conn.execute_batch(
-            "BEGIN;
-             ALTER TABLE task_runs ADD tests INTEGER;
-             ALTER TABLE task_runs ADD tests_failed INTEGER;
-             COMMIT;",
-        )?;
-    }
-    if !has("SELECT failures FROM task_runs") {
-        conn.execute("ALTER TABLE task_runs ADD failures TEXT", [])?;
+    for (column, kind) in [
+        ("tests", "INTEGER"),
+        ("tests_failed", "INTEGER"),
+        ("failures", "TEXT"),
+    ] {
+        if !has(&format!("SELECT {column} FROM task_runs")) {
+            conn.execute(&format!("ALTER TABLE task_runs ADD {column} {kind}"), [])?;
+        }
     }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS logs (
@@ -286,18 +284,13 @@ impl Db {
         Ok(run)
     }
 
-    /// Sets a task's state at time `at`, which is when it ended if the state is a final one. A
-    /// task that ended has its log packed.
+    /// Sets the state a task ended in (passed, failed or skipped) at time `at`, and packs its log.
     pub fn set_task_state(&self, task: Uuid, state: TaskState, at: u64) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        let ended = state.is_over().then(|| to_sql(at));
-        let sql =
-            "UPDATE task_runs SET state = ?1, ended_at = coalesce(?2, ended_at) WHERE id = ?3";
+        let sql = "UPDATE task_runs SET state = ?1, ended_at = ?2 WHERE id = ?3";
         let task = task.to_string();
-        tx.execute(sql, (state.as_str(), ended, &task))?;
-        if state.is_over() {
-            self.pack_log(&task)?;
-        }
+        tx.execute(sql, (state.as_str(), to_sql(at), &task))?;
+        self.pack_log(&task)?;
         tx.commit()
     }
 

@@ -171,7 +171,11 @@ async fn a_bad_start_task_form_is_refused_saying_why() {
         .text("stage", "T");
     assert_eq!(refused(no_task).await, "task is missing");
     let no_boss = form().text("pipeline", "p").text("run", "not a uuid");
-    assert_eq!(refused(no_boss).await, "bad pipeline, run or boss name");
+    assert_eq!(refused(no_boss).await, "bad run or boss name");
+    let bad_name = form()
+        .text("run", "01234567-89ab-cdef-0123-456789abcdef")
+        .text("boss_name", "evil.example/x?");
+    assert_eq!(refused(bad_name).await, "bad run or boss name");
 }
 
 #[tokio::test]
@@ -387,20 +391,30 @@ class T(Stage):
 #[tokio::test]
 async fn stdout_and_stderr_keep_their_order() {
     let url = worker(1).await;
+    // Each line waits until the worker has read the one before: two pipes say nothing of which
+    // line came first once both hold one, so a sleep between them failed on a busy machine (the
+    // 12/16 run). A socket's TIOCOUTQ is what its reader has not taken yet.
     let pipedef = "\
+import fcntl
+import struct
 import sys
+import termios
 import time
 from bettertest import Stage, task
+
+
+def say(text, stream):
+    print(text, file=stream)
+    while struct.unpack('i', fcntl.ioctl(stream.fileno(), termios.TIOCOUTQ, bytes(4)))[0]:
+        time.sleep(0.001)
 
 
 class T(Stage):
     @task()
     def talk():
         for i in range(10):
-            print(f'out {i}')
-            time.sleep(0.003)
-            print(f'err {i}', file=sys.stderr)
-            time.sleep(0.003)
+            say(f'out {i}', sys.stdout)
+            say(f'err {i}', sys.stderr)
 ";
     let request = reqwest::Client::new().post(format!("{url}/start-task"));
     let mut response = request

@@ -395,7 +395,6 @@ Boss :7357 (`--boss-port`)
   GET  /api/run/{run}/views                the pipedef's views drawn for the run: [{name, wide, figure | page | error}]
   GET  /api/task/{task}/log               plain text (a carried-over task's is the log of the task that ran)
   GET  /api/task/{task}/events            SSE: snapshot (log and artifacts so far), then events
-  GET  /api/task/{task}/artifact/{name}   download a file the task published
   GET  /api/run/{run}/artifact/{stage}/{task}/{name}   the same by name, for a later task of the run;
                                           404 says why there is none
   GET  /api/pipeline/{pipeline}/run/{run}/artifact/{stage}/{task}/{name}

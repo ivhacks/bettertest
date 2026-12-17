@@ -955,7 +955,9 @@ fn a_playwright_trace_shows_in_the_trace_viewer() {
     };
     assert_eq!(
         to_html(&super::playwright_trace(files, "data/f002.zip")),
-        frame(&format!("trace/index.html?trace={files}/playwright-report/data/f002.zip")),
+        frame(&format!(
+            "trace/index.html?trace={files}/playwright-report/data/f002.zip"
+        )),
     );
     assert_eq!(to_html(&super::playwright_trace(files, "")), frame(""));
 }

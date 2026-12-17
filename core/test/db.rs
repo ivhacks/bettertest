@@ -506,7 +506,10 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
     assert_eq!(db.log(id).unwrap(), [line]);
     // And keeps the trace its Playwright report opens, another.
     db.set_playwright_trace(id, "data/b2.zip").unwrap();
-    assert_eq!(db.playwright_trace(id).unwrap().as_deref(), Some("data/b2.zip"));
+    assert_eq!(
+        db.playwright_trace(id).unwrap().as_deref(),
+        Some("data/b2.zip")
+    );
 }
 
 /// The trace a task's page opens in its Playwright report goes with its artifacts: when retention
@@ -528,10 +531,16 @@ fn a_playwright_trace_goes_with_the_artifacts() {
     let [e2e, unit] = [0, 1].map(|i| run.stages[0].tasks[i].id);
     db.set_playwright_trace(e2e, "data/b2.zip").unwrap();
     db.set_playwright_trace(unit, "data/c3.zip").unwrap();
-    assert_eq!(db.playwright_trace(e2e).unwrap().as_deref(), Some("data/b2.zip"));
+    assert_eq!(
+        db.playwright_trace(e2e).unwrap().as_deref(),
+        Some("data/b2.zip")
+    );
     db.forget_artifacts(&[e2e], START).unwrap();
     assert_eq!(db.playwright_trace(e2e).unwrap(), None);
-    assert_eq!(db.playwright_trace(unit).unwrap().as_deref(), Some("data/c3.zip"));
+    assert_eq!(
+        db.playwright_trace(unit).unwrap().as_deref(),
+        Some("data/c3.zip")
+    );
     db.rewind_task(unit).unwrap();
     assert_eq!(db.playwright_trace(unit).unwrap(), None);
 }

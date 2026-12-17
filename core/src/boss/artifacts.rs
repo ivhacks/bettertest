@@ -126,7 +126,9 @@ impl Boss {
 /// keeps beside them, which is no artifact.
 fn check_artifact_name(name: &str) -> Result<(), Failure> {
     if name == PLAYWRIGHT_REPORT {
-        return Err(bad_request(format!("{name} is the task page's, not an artifact")));
+        return Err(bad_request(format!(
+            "{name} is the task page's, not an artifact"
+        )));
     }
     let why = "artifact names are letters, digits, '.', '-' and '_', not starting with '.'";
     (valid_artifact_name(name).then_some(())).ok_or_else(|| bad_request(why))
@@ -137,20 +139,6 @@ fn check_artifact_name(name: &str) -> Result<(), Failure> {
 
 pub(super) fn task_artifacts_dir(task: Uuid) -> std::io::Result<PathBuf> {
     Ok(workdir::dir("task-artifacts")?.join(task.to_string()))
-}
-
-/// A file task `id` published, as a download: browsers save it rather than show it.
-pub(super) async fn get_task_artifact(
-    AxumPath((id, name)): AxumPath<(String, String)>,
-) -> Result<Response, Failure> {
-    let id = parse_id(&id)?;
-    check_artifact_name(&name)?;
-    let path = task_artifacts_dir(id).map_err(internal)?.join(&name);
-    let file = file_response(&path, &name).await?;
-    // Names are plain ascii without quotes (check_artifact_name), so they fit in the header as
-    // they are.
-    let disposition = format!("attachment; filename=\"{name}\"");
-    Ok(([(header::CONTENT_DISPOSITION, disposition)], file).into_response())
 }
 
 /// Artifact `name` of task `stage.task` in run `id`, for a later task of that run. 404 says why
@@ -230,17 +218,19 @@ pub(super) async fn get_artifact_file(
     } else if file.is_dir() {
         return Ok(Redirect::temporary(&format!("/{task}/{path}/")).into_response());
     }
-    let missing = |e: std::io::Error| match e.kind() {
-        ErrorKind::NotFound => not_found(format!("{path} in the artifacts of task {task}")),
-        _ => internal(e),
-    };
+    let what = format!("{path} in the artifacts of task {task}");
     // The trace viewer of the report playwright() kept, on the task's page.
     if file == dir.join(PLAYWRIGHT_REPORT).join("trace/index.html") {
-        let page = tokio::fs::read_to_string(&file).await.map_err(missing)?;
+        let page = tokio::fs::read_to_string(&file)
+            .await
+            .map_err(|e| match e.kind() {
+                ErrorKind::NotFound => not_found(what),
+                _ => internal(e),
+            })?;
         let page = page.replacen("<head>", &format!("<head><script>{TRACE_JS}</script>"), 1);
         return Ok(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response());
     }
-    let body = file_body(&file).await.map_err(missing)?;
+    let body = file_body(&file, what).await?;
     let kind = mime_guess::from_path(&file).first_or_octet_stream();
     Ok(([(header::CONTENT_TYPE, kind.as_ref())], body).into_response())
 }
@@ -248,10 +238,7 @@ pub(super) async fn get_artifact_file(
 /// Streams the file at `path`, artifact `name`. An HTML page shows (a test report, in a view), but
 /// sandboxed in an origin of its own: what a task made must not act as whoever looks at it.
 pub(super) async fn file_response(path: &Path, name: &str) -> Result<Response, Failure> {
-    let body = file_body(path).await.map_err(|e| match e.kind() {
-        ErrorKind::NotFound => not_found(format!("artifact {name}")),
-        _ => internal(e),
-    })?;
+    let body = file_body(path, format!("artifact {name}")).await?;
     let kind = if name.ends_with(".html") {
         "text/html; charset=utf-8"
     } else {

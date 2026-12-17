@@ -157,10 +157,7 @@ impl Repo {
             .arg("-C")
             .arg(&self.dir)
             .args(["archive", "--format=tar", sha])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .stderr(Stdio::null());
         Ok(command)
     }
 

@@ -1375,6 +1375,26 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
     );
 }
 
+/// A file streams with its length. A directory, which opens like a file and fails only once read,
+/// halfway through the response, is not there: 404, as is a file that is not.
+#[tokio::test]
+async fn a_file_body_is_a_file_and_nothing_else() {
+    let dir = workdir::dir(&format!("file-body-{}", Uuid::new_v4())).expect("dir");
+    std::fs::create_dir_all(dir.join("inside")).expect("dir");
+    std::fs::write(dir.join("app.deb"), "deb").expect("write");
+    let (file, inside, gone) = (dir.join("app.deb"), dir.join("inside"), dir.join("gone"));
+    let body = file_body(&file, "app.deb").await;
+    let response = body.expect("a file").into_response();
+    let length = response.headers().get(header::CONTENT_LENGTH);
+    assert_eq!(length.map(|v| v.to_str().unwrap()), Some("3"));
+    let failed = |body: Result<_, Failure>| body.map(|_| ()).unwrap_err();
+    let directory = file_body(&inside, "inside").await;
+    assert_eq!(failed(directory), not_found("inside"));
+    let missing = file_body(&gone, "gone").await;
+    assert_eq!(failed(missing), not_found("gone"));
+    std::fs::remove_dir_all(dir).expect("clean up");
+}
+
 #[tokio::test]
 async fn an_html_artifact_shows_sandboxed_and_the_rest_downloads() {
     let dir = artifacts::task_artifacts_dir(Uuid::new_v4()).expect("dir");
@@ -1416,7 +1436,7 @@ async fn an_html_artifact_shows_sandboxed_and_the_rest_downloads() {
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// A task's artifact downloads under its name, and fetched by pipeline names the run it came from.
+/// A task's artifact is served with its length, and fetched by pipeline names the run it came from.
 #[tokio::test]
 async fn an_artifact_names_its_file_and_its_run() {
     let source = big_pipedef(1, 1);
@@ -1451,13 +1471,11 @@ async fn an_artifact_names_its_file_and_its_run() {
     };
 
     let path = AxumPath((task.to_string(), "app.deb".to_string()));
-    let download = artifacts::get_task_artifact(path).await.expect("download");
-    let disposition = header(&download, "content-disposition");
-    assert_eq!(
-        disposition.as_deref(),
-        Some("attachment; filename=\"app.deb\"")
-    );
-    assert_eq!(header(&download, "content-length").as_deref(), Some("3"));
+    let peer = ConnectInfo(tls::Peer { certificate: None });
+    let served = artifacts::get_artifact_file(State(boss.clone()), peer, HeaderMap::new(), path)
+        .await
+        .expect("served");
+    assert_eq!(header(&served, "content-length").as_deref(), Some("3"));
 
     let path = [name.as_str(), "latest", "Stage0", "task_0_0", "app.deb"].map(str::to_string);
     let fetched = artifacts::get_pipeline_artifact(State(boss.clone()), AxumPath(path))

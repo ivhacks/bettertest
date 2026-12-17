@@ -529,15 +529,19 @@ header .runtime {
     white-space: nowrap;
 }
 
+/* A report a task made, or a chart's page, in a frame of its own. */
+iframe {
+    display: block;
+    width: 100%;
+    border: 0;
+}
+
 /* A task's Playwright trace: as tall as the viewer lays itself out, which it tells the page
    (core/scripts/trace.js), so none of its panes scrolls; until then, what shows of the page but
    for a glimpse of the log under it. */
 .playwright {
-    display: block;
-    width: 100%;
     height: max(100% - 8rem, 60vh);
     margin-bottom: 16px;
-    border: none;
     border-bottom: 1px solid var(--line);
 }
 
@@ -658,10 +662,7 @@ input:focus {
 }
 
 .view iframe {
-    display: block;
-    width: 100%;
     height: 640px;
-    border: 0;
 }
 
 .workers .url {
@@ -922,25 +923,20 @@ select {
     .artifacts a,
     .results a,
     .previous a,
-    .grid .run a,
+    .grid .run a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 44px;
+        min-height: 44px;
+    }
+
     .workers .tasks a,
     button,
     input,
     select {
         min-width: 44px;
         min-height: 44px;
-    }
-
-    header a,
-    main > a,
-    .tab,
-    .artifacts a,
-    .results a,
-    .previous a,
-    .grid .run a {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
     }
 
     .results td {

@@ -29,6 +29,7 @@ use std::{
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -74,7 +75,7 @@ struct Boss {
     pipedefs: Mutex<BTreeMap<String, Pipedef>>,
     // By pipeline name, the pipeline as its page shows it.
     shown: Mutex<HashMap<String, Shown>>,
-    repos: Vec<Repo>,
+    repos: Vec<Arc<Repo>>,
     // Runs not finished yet, so a newer commit on the same branch can cancel them.
     going: Mutex<HashMap<Uuid, Going>>,
     db: Mutex<Db>,
@@ -118,9 +119,8 @@ struct Shown {
 #[derive(Clone)]
 enum Pipedef {
     File(PathBuf),
-    // The pipeline's file in `.bettertest/` of the repo at this index in `Boss::repos`, read from
-    // whichever commit a run tests.
-    Repo(usize),
+    // The pipeline's file in `.bettertest/` of this repo, read from whichever commit a run tests.
+    Repo(Arc<Repo>),
 }
 
 type Shared = Arc<Boss>;
@@ -144,7 +144,7 @@ pub async fn entry(
     let mut repos = vec![];
     for source in sources {
         if source.starts_with("http://") || source.starts_with("https://") {
-            repos.push(Repo::new(&source)?);
+            repos.push(Arc::new(Repo::new(&source)?));
             continue;
         }
         let path = PathBuf::from(source);
@@ -215,8 +215,8 @@ pub async fn entry(
             }
         }
     });
-    for index in 0..boss.repos.len() {
-        boss.fetch(index).await;
+    for repo in &boss.repos {
+        boss.fetch(repo).await;
     }
     let resuming = interrupted.len();
     if resuming > 0 {
@@ -302,7 +302,6 @@ fn router(boss: Shared) -> Router {
         .route("/api/run/{id}/views", get(get_views))
         .route("/api/task/{id}/log", get(get_task_log))
         .route("/api/task/{id}/events", get(task_events))
-        .route("/api/task/{id}/artifact/{name}", get(get_task_artifact))
         .route(
             "/api/run/{id}/artifact/{stage}/{task}/{name}",
             get(get_run_artifact),
@@ -598,10 +597,7 @@ async fn install_sh(
 
 async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
     let path = binary_file(&name).ok_or_else(|| not_found("such binary"))?;
-    let body = file_body(&path).await.map_err(|e| match e.kind() {
-        ErrorKind::NotFound => not_found(format!("{name} in {DL_DIR}")),
-        _ => internal(e),
-    })?;
+    let body = file_body(&path, format!("{name} in {DL_DIR}")).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream"),
         (header::CACHE_CONTROL, "no-cache"),
@@ -609,17 +605,36 @@ async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, F
     Ok((headers, body).into_response())
 }
 
-/// The file at `path` as a response body, streamed, with its length.
-pub(crate) async fn file_body(path: &Path) -> std::io::Result<impl IntoResponse> {
-    let file = tokio::fs::File::open(path).await?;
-    let metadata = file.metadata().await?;
-    // A directory opens too, and fails only once read, halfway through the response.
+/// What `command` writes to its stdout, a tar stream, as a response. The command lives on until
+/// it has written all of it, or the response is dropped.
+pub(crate) fn tar_response(command: &mut tokio::process::Command) -> Result<Response, Failure> {
+    let piped = command.stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
+    let mut child = piped.map_err(internal)?;
+    let stdout = child.stdout.take().ok_or_else(|| internal("no stdout"))?;
+    // The response reads stdout after this returns, so the command must not be killed with it.
+    spawn(async move { child.wait().await });
+    let body = Body::from_stream(ReaderStream::new(stdout));
+    Ok(([(header::CONTENT_TYPE, client::TAR)], body).into_response())
+}
+
+/// The file at `path` as a response body, streamed, with its length. 404 says there is no `what`.
+pub(crate) async fn file_body(
+    path: &Path,
+    what: impl std::fmt::Display,
+) -> Result<impl IntoResponse, Failure> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => not_found(&what),
+            _ => internal(e),
+        })?;
+    let metadata = file.metadata().await.map_err(internal)?;
+    // A directory opens too, and would fail only once read, halfway through the response.
     if metadata.is_dir() {
-        return Err(ErrorKind::IsADirectory.into());
+        return Err(not_found(what));
     }
-    let length = metadata.len().to_string();
     Ok((
-        [(header::CONTENT_LENGTH, length)],
+        [(header::CONTENT_LENGTH, metadata.len().to_string())],
         Body::from_stream(ReaderStream::new(file)),
     ))
 }
@@ -752,18 +767,9 @@ impl Boss {
         origin.ok_or_else(|| bad_request("need a plain Host header"))
     }
 
-    fn repo(&self, index: usize) -> Result<&Repo, Failure> {
-        self.repos
-            .get(index)
-            .ok_or_else(|| internal("no such repo"))
-    }
-
-    /// Fetches repo number `index` and adds the pipelines its default branch has. A fetch that
-    /// fails leaves the mirror as it was, which is still worth reading.
-    async fn fetch(&self, index: usize) {
-        let Some(repo) = self.repos.get(index) else {
-            return;
-        };
+    /// Fetches `repo` and adds the pipelines its default branch has. A fetch that fails leaves the
+    /// mirror as it was, which is still worth reading.
+    async fn fetch(&self, repo: &Arc<Repo>) {
         if let Err(e) = repo.fetch().await {
             eprintln!("could not fetch {}: {e}", repo.public);
         }
@@ -783,17 +789,17 @@ impl Boss {
                     continue;
                 }
                 match pipedefs.get(&name) {
-                    Some(Pipedef::Repo(other)) if *other == index => {}
+                    Some(Pipedef::Repo(other)) if Arc::ptr_eq(other, repo) => {}
                     Some(_) => eprintln!(
                         "{} has pipedef {name}, but pipeline {name} exists already",
                         repo.public
                     ),
                     None => {
-                        pipedefs.insert(name, Pipedef::Repo(index));
+                        pipedefs.insert(name, Pipedef::Repo(repo.clone()));
                     }
                 }
             }
-            let ours = |p: &Pipedef| matches!(p, Pipedef::Repo(repo) if *repo == index);
+            let ours = |p: &Pipedef| matches!(p, Pipedef::Repo(other) if Arc::ptr_eq(other, repo));
             let ours = pipedefs.iter().filter(|(_, p)| ours(p));
             ours.map(|(name, _)| name.clone()).collect()
         };
@@ -827,7 +833,7 @@ impl Boss {
         let Ok(Pipedef::Repo(repo)) = self.pipedef(pipeline) else {
             return;
         };
-        let (Some(commit), Some(repo)) = (commit, self.repos.get(repo)) else {
+        let Some(commit) = commit else {
             return;
         };
         let reported = repo.report(&self.http, &commit.sha, pipeline, state, description, link);
@@ -867,27 +873,32 @@ impl Boss {
         Ok((snapshot(&db)?, self.events.subscribe()))
     }
 
-    // A db write failing mid-run is no reason to stop the run, so these log and carry on.
+    /// `record`, for a write whose failing is no reason to stop a run: it says so in the boss's log,
+    /// that it could not record `what`, and carries on.
+    fn record_or_log(
+        &self,
+        what: std::fmt::Arguments,
+        write: impl FnOnce(&mut Db) -> rusqlite::Result<Event>,
+    ) {
+        if let Err(e) = self.record(|db| Ok((write(db)?, ()))) {
+            eprintln!("could not record {what}: {e}");
+        }
+    }
 
+    /// Records the state task `task` ended in: passed, failed or skipped.
     fn set_task_state(&self, run: &Run, task: Uuid, state: TaskState) {
-        let written = self.record(|db| {
+        self.record_or_log(format_args!("task {task} as {}", state.as_str()), |db| {
             let at = now();
             db.set_task_state(task, state, at)?;
-            let event = Event::TaskState {
+            Ok(Event::TaskState {
                 pipeline: run.pipeline.clone(),
                 run: run.id,
                 task,
                 state,
                 at,
-            };
-            Ok((event, ()))
+            })
         });
-        if let Err(e) = written {
-            eprintln!("could not record task {task} as {}: {e}", state.as_str());
-        }
-        if state.is_over() {
-            self.task_ended(task);
-        }
+        self.task_ended(task);
     }
 
     /// Deletes the logs and artifacts the settings keep no longer, a batch at a time so that
@@ -931,18 +942,14 @@ impl Boss {
     }
 
     fn set_run_state(&self, run: &Run, state: RunState) {
-        let written = self.record(|db| {
+        self.record_or_log(format_args!("run {} as {}", run.id, state.as_str()), |db| {
             db.set_run_state(run.id, state)?;
-            let event = Event::RunFinished {
+            Ok(Event::RunFinished {
                 pipeline: run.pipeline.clone(),
                 run: run.id,
                 state,
-            };
-            Ok((event, ()))
+            })
         });
-        if let Err(e) = written {
-            eprintln!("could not record run {} as {}: {e}", run.id, state.as_str());
-        }
     }
 
     fn log(&self, task: Uuid, line: String) {
@@ -951,13 +958,10 @@ impl Boss {
     }
 
     fn log_line(&self, task: Uuid, line: LogLine) {
-        let written = self.record(|db| {
+        self.record_or_log(format_args!("the log of task {task}"), |db| {
             db.append_log(task, &line)?;
-            Ok((Event::Log { task, line }, ()))
+            Ok(Event::Log { task, line })
         });
-        if let Err(e) = written {
-            eprintln!("could not record the log of task {task}: {e}");
-        }
     }
 }
 

@@ -271,7 +271,20 @@ def walk(browser, base, device, start):
         # and the shown page's grids of other pipelines, hidden, may already be in front of it.
         content = "pre.log" if "/task/" in start else "main > :not(p.loading)"
         page.wait_for_function(f"() => ({SHOWN})({content!r})")
-        # What the other pages show arrives meanwhile, while nothing else happens.
+        # What the other pages show arrives meanwhile, while nothing else happens: every kept
+        # page's data, hidden or not, and what the page opened on asks for after its own. Waited
+        # for rather than given a fixed time, which a busy machine overran (the 12/16 run).
+        kept = [shows(name) for name in PAGES]
+        page.wait_for_function("(all) => all.every((s) => document.querySelector(s))", arg=kept)
+        expected = ["/api/events?first="]
+        if "?run=" in start:
+            expected += ["/views", "plotly", "report.html"]
+        for _ in range(300):
+            if all(any(want in url for url in asked) for want in expected):
+                break
+            page.wait_for_timeout(50)
+        else:
+            failures.append(f"{who}, from {start}: never asked for all of {expected}: {asked}")
         page.wait_for_timeout(500)
         asked.clear()
         names = ["users", "workers", "settings", "pipelines"] * 2
@@ -477,7 +490,13 @@ def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
         page.locator("#account button", has_text="Log Out").click()
         page.wait_for_url("**/login")
         icon(page, "Users").click()
-        page.wait_for_function(f"() => ({SHOWN})({shows('users')!r})", timeout=10_000)
+        try:
+            page.wait_for_function(f"() => ({SHOWN})({shows('users')!r})", timeout=10_000)
+        except Exception as e:
+            # What was on screen instead: once (12/16, WebKit, the full suite) this never showed.
+            started = page.evaluate("document.body.hasAttribute('data-started')")
+            said = page.locator("body").inner_text()[:300]
+            raise AssertionError(f"at {page.url}, started {started}, showing {said!r}") from e
         assert page.locator("table.users").count() == 0
         assert len(asked) == 1, f"asked for the users once logged out: {asked}"
     finally:

@@ -146,9 +146,22 @@ def start(binary):
     for name in ["app", "docs"]:
         for _ in range(RUNS):
             run = post(f"/api/start-run/{name}")
-            for line in urllib.request.urlopen(f"{BOSS}/api/run/{run['id']}/events"):
-                if b"RunFinished" in line:
-                    break
+            finished(run["id"])
+
+
+def finished(run):
+    """Returns once `run` is over. Its stream starts with a snapshot of it, which says so when it
+    ended before the stream opened: waiting for RunFinished alone then waited forever."""
+    for line in urllib.request.urlopen(f"{BOSS}/api/run/{run}/events"):
+        # Not a ping, whose data is the word.
+        if not line.startswith(b"data: {"):
+            continue
+        message = json.loads(line[6:])
+        snapshot = message.get("Snapshot")
+        if snapshot is not None and snapshot["state"] != "running":
+            return
+        if "RunFinished" in message.get("Event", {}):
+            return
 
 
 def a_task():

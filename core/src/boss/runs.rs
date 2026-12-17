@@ -80,7 +80,7 @@ async fn load_source(
             .map_err(|e| internal(format!("could not read {}: {e}", path.display()))),
         Pipedef::Repo(repo) => {
             let at = commit.map_or("HEAD", |commit| commit.sha.as_str());
-            Ok(boss.repo(repo)?.show(at, name).await)
+            Ok(repo.show(at, name).await)
         }
     }
 }
@@ -151,8 +151,8 @@ pub(super) async fn start_run(
 ) -> Result<Json<Run>, Failure> {
     let commit = match boss.pipedef(&name) {
         Ok(Pipedef::Repo(repo)) => {
-            boss.fetch(repo).await;
-            Some(boss.repo(repo)?.head().await.map_err(internal)?)
+            boss.fetch(&repo).await;
+            Some(repo.head().await.map_err(internal)?)
         }
         _ => None,
     };
@@ -311,20 +311,16 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
     {
         eprintln!("could not delete the artifacts of task {}: {e}", task.id);
     }
-    let rewound = boss.record(|db| {
+    boss.record_or_log(format_args!("task {} as pending", task.id), |db| {
         db.rewind_task(task.id)?;
-        let event = Event::TaskState {
+        Ok(Event::TaskState {
             pipeline: run.pipeline.clone(),
             run: run.id,
             task: task.id,
             state: TaskState::Pending,
             at: now(),
-        };
-        Ok((event, ()))
+        })
     });
-    if let Err(e) = rewound {
-        eprintln!("could not put task {} back to pending: {e}", task.id);
-    }
     // After the event, which forgets a carried task's log (another run's) on pages that follow it.
     if task.started.is_some() {
         let line = format!("{why}: running this again");
@@ -397,16 +393,15 @@ pub(super) async fn push_hook(
         return Ok(Json(vec![]));
     }
     let pushed = &push.repository.full_name;
-    let same = |(_, r): &(usize, &Repo)| r.full_name.eq_ignore_ascii_case(pushed);
-    let found = boss.repos.iter().enumerate().find(same);
-    let (index, repo) = found.ok_or_else(|| not_found(format!("repo {pushed}")))?;
-    boss.fetch(index).await;
+    let found = (boss.repos.iter()).find(|repo| repo.full_name.eq_ignore_ascii_case(pushed));
+    let repo = found.ok_or_else(|| not_found(format!("repo {pushed}")))?;
+    boss.fetch(repo).await;
 
     let mut runs = vec![];
     let found = repo.pipelines(&push.after).await.map_err(internal)?;
     for name in found {
         // Only pipelines this repo owns: another source may have claimed the name.
-        if !matches!(boss.pipedef(&name), Ok(Pipedef::Repo(repo)) if repo == index) {
+        if !matches!(boss.pipedef(&name), Ok(Pipedef::Repo(owner)) if Arc::ptr_eq(&owner, repo)) {
             continue;
         }
         let commit = Commit {
@@ -1008,31 +1003,28 @@ impl client::TaskIo for BossTask<'_> {
     }
 
     fn tests(&mut self, tests: Tests, failures: Vec<String>) {
-        let written = self.r.boss.record(|db| {
-            db.set_tests(self.id, tests, &failures)?;
-            let event = Event::TaskTests {
-                pipeline: self.r.run.pipeline.clone(),
-                run: self.r.run.id,
-                task: self.id,
-                tests,
-                failures,
-            };
-            Ok((event, ()))
-        });
-        if let Err(e) = written {
-            eprintln!("could not record the tests of task {}: {e}", self.id);
-        }
+        self.r
+            .boss
+            .record_or_log(format_args!("the tests of task {}", self.id), |db| {
+                db.set_tests(self.id, tests, &failures)?;
+                Ok(Event::TaskTests {
+                    pipeline: self.r.run.pipeline.clone(),
+                    run: self.r.run.id,
+                    task: self.id,
+                    tests,
+                    failures,
+                })
+            });
     }
 
     fn playwright_trace(&mut self, trace: String) {
         let task = self.id;
-        let written = self.r.boss.record(|db| {
-            db.set_playwright_trace(task, &trace)?;
-            Ok((Event::PlaywrightTrace { task, trace }, ()))
-        });
-        if let Err(e) = written {
-            eprintln!("could not record the Playwright trace of task {task}: {e}");
-        }
+        self.r
+            .boss
+            .record_or_log(format_args!("the Playwright trace of task {task}"), |db| {
+                db.set_playwright_trace(task, &trace)?;
+                Ok(Event::PlaywrightTrace { task, trace })
+            });
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {
@@ -1041,13 +1033,12 @@ impl client::TaskIo for BossTask<'_> {
 
     fn saved(&mut self, artifact: Artifact) {
         let task = self.id;
-        let written = self.r.boss.record(|db| {
-            db.add_artifact(task, &artifact)?;
-            Ok((Event::Artifact { task, artifact }, ()))
-        });
-        if let Err(e) = written {
-            eprintln!("could not record an artifact of task {task}: {e}");
-        }
+        self.r
+            .boss
+            .record_or_log(format_args!("an artifact of task {task}"), |db| {
+                db.add_artifact(task, &artifact)?;
+                Ok(Event::Artifact { task, artifact })
+            });
     }
 
     fn boss(&self) -> Option<client::FromBoss<'_>> {
@@ -1117,16 +1108,7 @@ pub(super) async fn get_source(
     let Ok(Pipedef::Repo(repo)) = boss.pipedef(pipeline) else {
         return Err(not_found(format!("repo: pipeline {pipeline} is in none")));
     };
-    let mut git = boss.repo(repo)?.archive(&commit.sha).map_err(internal)?;
-    let mut archive = git.spawn().map_err(internal)?;
-    let stdout = archive.stdout.take();
-    let stdout = stdout.ok_or_else(|| internal("git archive has no stdout"))?;
-    // The stream reads stdout after this returns, so git must live on until it is done.
-    spawn(async move {
-        let _ = archive.wait().await;
-    });
-    let headers = [(header::CONTENT_TYPE, "application/x-tar")];
-    Ok((headers, Body::from_stream(ReaderStream::new(stdout))).into_response())
+    tar_response(&mut repo.archive(&commit.sha).map_err(internal)?)
 }
 
 /// A task's whole log as plain text, for curl.
