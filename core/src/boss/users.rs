@@ -152,21 +152,9 @@ pub(super) async fn guard(
 
 const SEC_FETCH_SITE: header::HeaderName = header::HeaderName::from_static("sec-fetch-site");
 
-/// Whether whoever sent `headers` over a connection from `peer` has role `needed`. Err says why
-/// not: 401 when logging in could help, 403 when the user is logged in and still may not.
-pub(super) fn allowed(
-    boss: &Boss,
-    headers: &HeaderMap,
-    peer: &tls::Peer,
-    needed: Role,
-) -> Result<(), Failure> {
-    let (me, _) = who(boss, headers, peer)?;
-    refusal(&me, needed).map_or(Ok(()), Err)
-}
-
 /// Why `me` may not do what needs `needed`, if it may not: 401 when logging in could help, 403 when
 /// the user is logged in and still may not.
-fn refusal(me: &Me, needed: Role) -> Option<Failure> {
+pub(super) fn refusal(me: &Me, needed: Role) -> Option<Failure> {
     if me.role >= needed {
         return None;
     }
