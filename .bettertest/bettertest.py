@@ -36,6 +36,7 @@ from bettertest import (
     Sandbox,
     Stage,
     artifact,
+    cache,
     copy,
     get_artifact,
     get_artifact_this_run,
@@ -82,11 +83,13 @@ def in_vm_python(code: str) -> None:
 
 def build_binary(arch: str) -> str:
     """Builds the static binary for arch from this checkout, in the task's container, and returns
-    its path there. A fresh container per run, so runs at the same time share nothing. It builds
-    from nothing each time, a few minutes."""
+    its path there. A fresh container per run, so runs at the same time share nothing but the
+    worker's cache of crates. It compiles from nothing each time, a few minutes."""
     subprocess.run(["tar", "-czf", "../src.tgz", "."], check=True)
     copy("../src.tgz", "/src.tgz")
     run("mkdir /src && tar -xzf /src.tgz -C /src")
+    # Crates download once per Cargo.lock, not once per build.
+    cache("cargo", key_files=["Cargo.lock"], path="/root/.cargo/registry")
     run("mkdir /src/target && cp -r /tools/target/tools /src/target/")
     run(f"cd /src && ./build.sh {arch}")
     # Fully static means no program interpreter (ld.so) and no dynamic section.

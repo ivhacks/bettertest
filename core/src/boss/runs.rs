@@ -592,7 +592,7 @@ pub(super) fn carry_over(
 }
 
 /// Stages run one at a time, in the order the pipedef defines them. Once one fails, the rest are
-/// skipped.
+/// skipped, but for the tasks whose needs all passed.
 async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
     let (name, commit) = (&r.run.pipeline, r.run.commit.as_ref());
     r.boss
@@ -605,17 +605,29 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         // and it counts.
         let (fresh, ended): (Vec<&TaskRun>, Vec<&TaskRun>) =
             (stage_run.tasks.iter()).partition(|t| t.state == TaskState::Pending);
-        if failed || r.is_cancelled() {
+        if r.is_cancelled() {
             for task_run in fresh {
                 r.skip(task_run.id);
             }
             continue;
         }
+        let mut stage_run = stage_run.clone();
+        if failed {
+            // Read now: the run's tasks so far have ended since it began.
+            let so_far = r.boss.db().run(r.run.id).ok().flatten();
+            for (task, task_run) in stage.tasks.iter().zip(&mut stage_run.tasks) {
+                let ready = so_far.as_ref().is_some_and(|run| needs_passed(task, run));
+                if task_run.state == TaskState::Pending && !ready {
+                    r.skip(task_run.id);
+                    task_run.state = TaskState::Skipped;
+                }
+            }
+        }
         let passed = match &stage.sandbox {
-            Some(sandbox) => run_shared_stage(&r, stage, sandbox, stage_run).await,
-            None => run_parallel_stage(&r, &pipeline, index, stage, stage_run).await,
+            Some(sandbox) => run_shared_stage(&r, stage, sandbox, &stage_run).await,
+            None => run_parallel_stage(&r, &pipeline, index, stage, &stage_run).await,
         };
-        failed = !passed || ended.iter().any(|t| t.state != TaskState::Pass);
+        failed |= !passed || ended.iter().any(|t| t.state != TaskState::Pass);
     }
     // A failed or cancelled run leaves sandboxes up that later stages would have used.
     let left = std::mem::take(&mut *lock(&r.spanning));
@@ -637,6 +649,16 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         return;
     }
     finish(boss, run, reason.as_deref(), !failed, link.as_deref()).await;
+}
+
+/// Whether `task` needs tasks, and every one of them passed in `run`.
+fn needs_passed(task: &Task, run: &Run) -> bool {
+    let passed = |(stage, name): &(String, String)| {
+        let stages = run.stages.iter().filter(|s| &s.name == stage);
+        let mut tasks = stages.flat_map(|s| &s.tasks);
+        tasks.any(|t| &t.name == name && t.state == TaskState::Pass)
+    };
+    !task.needs.is_empty() && task.needs.iter().all(passed)
 }
 
 /// What every task of a run needs to run: the boss, the run, the pipedef's source, the run's

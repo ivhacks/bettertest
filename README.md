@@ -119,6 +119,14 @@ is installed: the binary carries the library.
 A stage is a step, not a group: put each task in the first stage after everything it needs, and
 it runs as soon as it can.
 
+- `@task(needs=[Build.backend])`: a failed stage skips the stages below it, but a task that names
+  what it needs (tasks of earlier stages) still runs in its turn if all of that passed. A lint
+  failure in Build no longer hides the results of tests that only need the build.
+- `cache("cargo", key_files=["Cargo.lock"], path="/root/.cargo/registry")`, early in a task body,
+  keeps that directory of the task's container on the worker for later tasks, keyed by the name
+  and the key files' contents. Tasks with the same key share it at once, so use it for tools that
+  lock their own cache (cargo, npm, pip). Old keys are not pruned.
+
 - `@task(vm="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2", labels=[Label.x86])` runs a task in a VM. The URL is the image's own; the worker downloads it.
 - `@task(labels=[Label.arm])` picks any connected worker that has that label. Declare labels once
   in the pipedef: `class Label(Labels): arm = "arm"`. The boss chooses at random among enrolled

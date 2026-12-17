@@ -70,7 +70,8 @@ class Sandbox:
 
 
 # Where run() and copy() send things. The glue script sets this before calling a task:
-#   {"kind": "container", "id": "<docker container name>", "commands": "<its commands fifo>"}
+#   {"kind": "container", "id": "<docker container name>", "commands": "<its commands fifo>",
+#    "caches": "<the worker's caches, mounted at /.bettertest-caches in the container>"}
 #   {"kind": "vm", "reboot": "<url>", "ssh": "<the worker's ssh>", "scp": "<and scp>",
 #    "options": "<what both are given, key and port too>"}
 #   None when the task has no sandbox
@@ -119,6 +120,7 @@ def task(
     timeout: float | None = None,
     labels: Sequence[Labels] = (),
     sandbox: Sandbox | None = None,
+    needs: Sequence[Callable[[], None]] = (),
 ):
     """Mark a Stage method as a task.
 
@@ -137,6 +139,10 @@ def task(
 
     `timeout` is how many seconds the task body may take. Once they are up, the task is killed,
     along with everything it started, and fails. Starting its sandbox does not count.
+
+    `needs` lists tasks of earlier stages, like Build.backend, that this task needs. It still runs
+    in its own stage, but once an earlier stage has failed it runs if every task it needs passed,
+    rather than being skipped with the rest. If any of them failed or was skipped, it is skipped.
     """
     _one_place("a task", worker, labels, image, vm, arch)
     if sandbox is not None and (labels or (worker, image, vm, arch) != (None,) * 4):
@@ -160,6 +166,7 @@ def task(
             "arch": arch,
             "timeout": timeout,
             "sandbox": sandbox,
+            "needs": tuple(needs),
         }
         return staticmethod(fn)
 
@@ -236,6 +243,8 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             f"a pipedef declares its labels in one Labels class, not in {names}"
         )
     stages = []
+    # The tasks of the stages so far, which later tasks may need.
+    earlier: set[tuple[str, str]] = set()
     for stage in Stage.__subclasses__():
         name = stage.__name__
         # Tasks run by the name: a stage defined again replaces the first.
@@ -270,14 +279,16 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             )
         sandbox = _sandbox_json(stage, stage_labels, stage.parallel) if shared else None
 
-        tasks = []
+        tasks: list[dict[str, Any]] = []
         for task_name, obj in stage.__dict__.items():
             own = getattr(getattr(obj, "__func__", None), "bettertest_task", None)
             if own is None:
                 continue
             spanning = own["sandbox"]
             if shared and any(
-                v not in (None, ()) for k, v in own.items() if k != "timeout"
+                v not in (None, ())
+                for k, v in own.items()
+                if k not in ("timeout", "needs")
             ):
                 raise ValueError(
                     f"{name}.{task_name} runs in its stage's sandbox: use @task()"
@@ -304,13 +315,34 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                     "worker": worker,
                     "labels": labels,
                     "sandbox": sandbox_name,
+                    "needs": _needs(f"{name}.{task_name}", own["needs"], earlier),
                 }
             )
+        earlier.update((name, t["name"]) for t in tasks)
         stages.append({"name": name, "sandbox": sandbox, "tasks": tasks})
     unused = sorted(set(sandbox_names.values()) - set(used))
     if unused:
         raise ValueError(f"no task runs in Sandbox {', '.join(unused)}")
     return json.dumps({"stages": stages, "sandboxes": used})
+
+
+def _needs(
+    owner: str, needs: Sequence[Callable[[], None]], earlier: set[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """The stage and name of each task `owner` needs. Only tasks of earlier stages will do: the
+    stages run in the order they are defined."""
+    named = []
+    for needed in needs:
+        # A task of the same stage, named bare in its class body, is still a staticmethod.
+        fn = getattr(needed, "__func__", needed)
+        stage, _, name = getattr(fn, "__qualname__", "").rpartition(".")
+        if not hasattr(fn, "bettertest_task") or (stage, name) not in earlier:
+            raise ValueError(
+                f"{owner} needs {getattr(fn, '__qualname__', needed)!r}: needs lists tasks of"
+                " earlier stages, like Build.backend"
+            )
+        named.append((stage, name))
+    return named
 
 
 def _sandbox() -> dict:
@@ -446,6 +478,46 @@ def copy(local: str | Path, remote: str) -> None:
         _call(["docker", "cp", local, f"{sandbox['id']}:{remote}"])
     else:
         _scp(sandbox, local, f"bt@127.0.0.1:{remote}")
+
+
+def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
+    """Keep directory `path` of this task's container on the worker, for later tasks and runs
+    there: a cache, like cargo's registry. It is keyed by `name` and the contents of `key_files`
+    (paths in the checkout, like "Cargo.lock"), so a changed lock file starts an empty one. Call
+    it before anything writes to `path`, which must not exist in the image or be empty.
+
+    Tasks that run at the same time with the same key share the one directory, read and write:
+    use it for tools that lock their own cache (cargo, npm, pip). The worker keeps every key it
+    has made; nothing prunes the old ones.
+    """
+    sandbox = _sandbox()
+    if sandbox["kind"] != "container":
+        raise RuntimeError("cache() needs the task to run in a container")
+    if not _ARTIFACT_NAME.fullmatch(name):
+        raise ValueError(f"cache {name!r}: names are letters, digits, '.', '-' and '_'")
+    assert _files is not None  # set with _target
+    import hashlib  # here, not at the top: most tasks never get here
+    import shlex
+
+    digest = hashlib.sha256()
+    for key_file in key_files:
+        contents = Path(_files["dir"], "src", key_file).read_bytes()
+        digest.update(f"{key_file}\0{len(contents)}\0".encode())
+        digest.update(contents)
+    kept = f"{name}-{digest.hexdigest()[:16]}"
+    host = os.path.join(sandbox["caches"], kept)
+    try:
+        os.mkdir(host)
+        # The container's user is likely another one, and umask would lock it out.
+        os.chmod(host, 0o777)
+    except FileExistsError:
+        pass  # Made by an earlier task, which opened it to everyone then.
+    # The worker mounts its caches there in every container (see worker.rs).
+    linked = shlex.quote(path)
+    run(
+        f'mkdir -p "$(dirname {linked})" && {{ [ ! -e {linked} ] || rmdir {linked}; }}'
+        f" && ln -s /.bettertest-caches/{kept} {linked}"
+    )
 
 
 def _scp(sandbox: dict, source: str | Path, destination: str | Path) -> None:

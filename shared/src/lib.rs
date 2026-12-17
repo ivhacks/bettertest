@@ -18,6 +18,9 @@ pub struct Task {
     pub timeout: Option<f64>,
     // The name of the pipeline's sandbox it runs in, one tasks of other stages share too.
     pub sandbox: Option<String>,
+    // The tasks of earlier stages it needs, as (stage, task): once an earlier stage failed, it
+    // runs if all of them passed, where a task that needs nothing is skipped.
+    pub needs: Vec<(String, String)>,
 }
 
 /// The machine a vm emulates. A worker runs its own at full speed (kvm), any other slowly.

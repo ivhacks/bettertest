@@ -285,9 +285,12 @@ async fn start_container(Json(req): Json<StartSandbox>) -> Result<Json<Started>,
     let channel = channel(&id).map_err(internal)?;
     workdir::shared_dir(&channel).map_err(internal)?;
     let mount = format!("{}:/.bettertest:z", channel.display());
+    // Every container sees the worker's caches; cache() in python links a task's own in.
+    let caches = workdir::dir("caches").map_err(internal)?;
+    let caches = format!("{}:/.bettertest-caches:z", caches.display());
     let mut run = Command::new("docker");
     run.args(["run", "--detach", "--init", "--label", CONTAINER_LABEL])
-        .args(["--name", &id, "--volume", &mount])
+        .args(["--name", &id, "--volume", &mount, "--volume", &caches])
         .args(["--entrypoint", "/bin/sh", &image, "-c", SERVE_COMMANDS]);
     let mut mkfifo = Command::new("mkfifo");
     mkfifo.args(["-m", "666"]).arg(channel.join("commands"));
@@ -508,7 +511,10 @@ async fn start_task(
         None => serde_json::Value::Null,
         Some(Some(("container", id))) => {
             let commands = channel(id).map_err(internal)?.join("commands");
-            serde_json::json!({"kind": "container", "id": id, "commands": commands})
+            let caches = workdir::dir("caches").map_err(internal)?;
+            serde_json::json!({
+                "kind": "container", "id": id, "commands": commands, "caches": caches,
+            })
         }
         Some(Some(("vm", id))) => {
             let options = (shared.vms.ssh(id)).ok_or_else(|| not_found(format!("vm {id}")))?;

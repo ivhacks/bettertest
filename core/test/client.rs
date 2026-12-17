@@ -106,6 +106,7 @@ fn task() -> Task {
         arch: None,
         timeout: None,
         sandbox: None,
+        needs: vec![],
     }
 }
 
