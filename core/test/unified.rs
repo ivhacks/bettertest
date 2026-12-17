@@ -51,7 +51,7 @@ fn build_image() {
             return;
         }
         let mut build = Command::new("docker")
-            .args(["build", "--quiet", "--tag", IMAGE, "-"])
+            .args(["buildx", "build", "--load", "--quiet", "--tag", IMAGE, "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

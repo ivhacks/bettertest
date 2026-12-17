@@ -90,7 +90,9 @@ fn prepare() -> Result<(), String> {
     require_docker();
     let mut build = Command::new("docker")
         .args([
+            "buildx",
             "build",
+            "--load",
             "--quiet",
             "--tag",
             "bettertest-test-playwright",
@@ -99,14 +101,16 @@ fn prepare() -> Result<(), String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
-        .map_err(|e| format!("docker build: {e}"))?;
+        .map_err(|e| format!("docker buildx build: {e}"))?;
     build
         .stdin
         .take()
-        .ok_or("docker build has no stdin")?
+        .ok_or("docker buildx build has no stdin")?
         .write_all(PLAYWRIGHT.as_bytes())
         .map_err(|e| format!("write Dockerfile: {e}"))?;
-    let built = build.wait().map_err(|e| format!("docker build: {e}"))?;
+    let built = build
+        .wait()
+        .map_err(|e| format!("docker buildx build: {e}"))?;
     if !built.success() {
         return Err(format!(
             "could not build the playwright image (exit {built})"
