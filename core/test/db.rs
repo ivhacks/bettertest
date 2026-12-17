@@ -512,6 +512,10 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
         db.playwright_trace(id).unwrap().as_deref(),
         Some("data/b2.zip")
     );
+    // And the secrets, a third, with logged out still the user 0.2.0 made.
+    db.set_secret("API_KEY", "k3y").unwrap();
+    assert_eq!(db.secret_names().unwrap(), ["API_KEY"]);
+    assert_eq!(db.logged_out().unwrap(), Role::Admin);
 }
 
 /// The trace a task's page opens in its Playwright report goes with its artifacts: when retention
@@ -570,8 +574,13 @@ fn a_db_opens_again_as_it_is() {
     db.append_log(id, &line("packed")).unwrap();
     db.set_task_state(id, TaskState::Pass, START).unwrap();
     db.append_log(id, &line("after")).unwrap();
+    db.set_role(0, Role::None).unwrap();
+    db.set_secret("API_KEY", "k3y").unwrap();
 
     let db = prepare(db.conn).unwrap();
+    // The schema again leaves what the db holds as it was: a locked-down boss stays locked down.
+    assert_eq!(db.logged_out().unwrap(), Role::None);
+    assert_eq!(db.secret_names().unwrap(), ["API_KEY"]);
     let task = &db.run(run.id).unwrap().unwrap().stages[0].tasks[0];
     assert_eq!((task.id, task.state), (id, TaskState::Pass));
     assert_eq!(db.log(id).unwrap(), [line("packed"), line("after")]);

@@ -1,10 +1,11 @@
--- The boss's db. A new db gets this schema (db.rs's prepare). A change here is a breaking one:
--- delete the old db (see AGENTS.md).
+-- The boss's db. Every db gets this schema when the boss opens it (db.rs's prepare), so an older one
+-- gets the tables it predates. A change to a table here is a breaking one: delete the old db (see
+-- AGENTS.md).
 --
 -- Rows come back in insertion order (rowid): runs oldest first, stages and tasks in the order they
 -- run. Times are milliseconds since 1970 by the boss's clock. UUIDs are TEXT.
 
-CREATE TABLE pl_runs (
+CREATE TABLE IF NOT EXISTS pl_runs (
     id               TEXT PRIMARY KEY,
     pipeline         TEXT NOT NULL,
     state            TEXT NOT NULL CHECK (state IN ('running', 'pass', 'fail')),
@@ -12,16 +13,16 @@ CREATE TABLE pl_runs (
     commit_sha       TEXT,
     branch           TEXT
 );
-CREATE INDEX pl_runs_by_pipeline ON pl_runs(pipeline);
+CREATE INDEX IF NOT EXISTS pl_runs_by_pipeline ON pl_runs(pipeline);
 
-CREATE TABLE stage_runs (
+CREATE TABLE IF NOT EXISTS stage_runs (
     id               TEXT PRIMARY KEY,
     pl_run_id        TEXT NOT NULL REFERENCES pl_runs(id) ON DELETE CASCADE,
     name             TEXT NOT NULL
 );
-CREATE INDEX stage_runs_by_pl_run ON stage_runs(pl_run_id);
+CREATE INDEX IF NOT EXISTS stage_runs_by_pl_run ON stage_runs(pl_run_id);
 
-CREATE TABLE task_runs (
+CREATE TABLE IF NOT EXISTS task_runs (
     id               TEXT PRIMARY KEY,
     stage_run_id     TEXT NOT NULL REFERENCES stage_runs(id) ON DELETE CASCADE,
     name             TEXT NOT NULL,
@@ -43,28 +44,28 @@ CREATE TABLE task_runs (
     log_deleted_at   INTEGER,
     artifacts_deleted_at INTEGER
 );
-CREATE INDEX task_runs_by_stage_run ON task_runs(stage_run_id);
+CREATE INDEX IF NOT EXISTS task_runs_by_stage_run ON task_runs(stage_run_id);
 -- Only the tasks whose logs retention has yet to look at, so each sweep reads just those.
-CREATE INDEX task_runs_keeping_logs ON task_runs(ended_at) WHERE log_deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS task_runs_keeping_logs ON task_runs(ended_at) WHERE log_deleted_at IS NULL;
 
 -- One row per line, so appending is one insert no matter how long the log already is. Once the task
 -- ends, its lines move into logs.
-CREATE TABLE log_lines (
+CREATE TABLE IF NOT EXISTS log_lines (
     task_run_id      TEXT NOT NULL REFERENCES task_runs(id) ON DELETE CASCADE,
     stream           TEXT NOT NULL CHECK (stream IN ('stdout', 'stderr', 'bettertest')),
     line             TEXT NOT NULL
 );
-CREATE INDEX log_lines_by_task_run ON log_lines(task_run_id);
+CREATE INDEX IF NOT EXISTS log_lines_by_task_run ON log_lines(task_run_id);
 
 -- The log of a task that ended, packed: its lines as JSON, deflated. Lines it logs after that (its
 -- sandbox stopping, say) go to log_lines, after these.
-CREATE TABLE logs (
+CREATE TABLE IF NOT EXISTS logs (
     task_run_id      TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
     packed           BLOB NOT NULL
 );
 
 -- Files tasks published with artifact(), each at /var/tmp/bettertest/task-artifacts/<task>/<name>.
-CREATE TABLE task_artifacts (
+CREATE TABLE IF NOT EXISTS task_artifacts (
     task_run_id      TEXT NOT NULL REFERENCES task_runs(id) ON DELETE CASCADE,
     name             TEXT NOT NULL,
     size             INTEGER NOT NULL,
@@ -74,27 +75,27 @@ CREATE TABLE task_artifacts (
 -- The trace a task's page opens, of the test playwright() chose, by its path in the report the task
 -- kept (`data/<sha>.zip`), or '' for a test with none: the page shows the report then. It goes
 -- with the artifacts.
-CREATE TABLE playwright_traces (
+CREATE TABLE IF NOT EXISTS playwright_traces (
     task_run_id      TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
     trace            TEXT NOT NULL
 );
 
 -- The workers the boss keeps a connection to: ones pipedefs named, and ones added on the workers
 -- page.
-CREATE TABLE workers (
+CREATE TABLE IF NOT EXISTS workers (
     url              TEXT PRIMARY KEY
 );
 
 -- When each worker was last known to be alive. The boss writes it whenever the worker's /events
 -- stream says anything (its keep-alives come every 15 seconds). Once one is gone, this says when it
 -- went.
-CREATE TABLE heartbeats (
+CREATE TABLE IF NOT EXISTS heartbeats (
     who              TEXT PRIMARY KEY,   -- a worker's url
     at               INTEGER NOT NULL
 );
 
 -- The settings page's: retention, and so on.
-CREATE TABLE settings (
+CREATE TABLE IF NOT EXISTS settings (
     name             TEXT PRIMARY KEY,
     value            TEXT NOT NULL
 );
@@ -102,25 +103,25 @@ CREATE TABLE settings (
 -- Users, what they may do, and how they prove who they are. Row 0 is "logged out": the role of
 -- anyone who has not logged in, admin to start with, until someone locks the boss down by
 -- lowering it.
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
     id               INTEGER PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
     role             TEXT NOT NULL CHECK (role IN ('none', 'read', 'write', 'admin'))
 );
-INSERT INTO users (id, name, role) VALUES (0, 'logged out', 'admin');
+INSERT OR IGNORE INTO users (id, name, role) VALUES (0, 'logged out', 'admin');
 
 -- One row per way a user can log in; a user may have several of a kind. `data` is the kind's own:
 -- for a password, its Argon2id hash (PHC string).
-CREATE TABLE credentials (
+CREATE TABLE IF NOT EXISTS credentials (
     id               INTEGER PRIMARY KEY,
     user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     kind             TEXT NOT NULL CHECK (kind IN ('password', 'certificate', 'passkey')),
     data             TEXT NOT NULL
 );
-CREATE INDEX credentials_by_user ON credentials(user_id);
+CREATE INDEX IF NOT EXISTS credentials_by_user ON credentials(user_id);
 
 -- A browser that logged in. The cookie holds the token; only its hash is kept.
-CREATE TABLE sessions (
+CREATE TABLE IF NOT EXISTS sessions (
     token_hash       TEXT PRIMARY KEY,
     user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     expires_at       INTEGER NOT NULL
@@ -128,16 +129,16 @@ CREATE TABLE sessions (
 
 -- How a script or curl acts as a user, with Authorization: Bearer <token>. Like sessions, only the
 -- token's hash is kept; the token is shown once, when it is made.
-CREATE TABLE api_tokens (
+CREATE TABLE IF NOT EXISTS api_tokens (
     token_hash       TEXT PRIMARY KEY,
     user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
 );
-CREATE INDEX api_tokens_by_user ON api_tokens(user_id);
+CREATE INDEX IF NOT EXISTS api_tokens_by_user ON api_tokens(user_id);
 
 -- Values tasks get when they declare them by name (@task(secrets=[...])), written for each task
 -- into a read-only file of its sandbox. Only a logged-in admin may list or change them, and no
 -- page or API reads a value back.
-CREATE TABLE secrets (
+CREATE TABLE IF NOT EXISTS secrets (
     name             TEXT PRIMARY KEY,
     value            TEXT NOT NULL
 );
