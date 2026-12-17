@@ -132,19 +132,21 @@ pub(super) async fn guard(
     let Some(needed) = auth::needed(request.method().as_str(), path) else {
         return next.run(request).await;
     };
-    if auth::needs_login(path) {
-        match who(&boss, request.headers(), &peer) {
-            Ok((me, _)) if !me.logged_in => {
-                let why = format!("log in to do this: it needs {} access", needed.as_str());
-                return unauthorized(why).into_response();
-            }
-            Ok(_) => {}
-            Err(refused) => return refused.into_response(),
-        }
-    }
-    match allowed(&boss, request.headers(), &peer, needed) {
-        Ok(()) => next.run(request).await,
-        Err(refused) => refused.into_response(),
+    let (me, user) = match who(&boss, request.headers(), &peer) {
+        Ok(found) => found,
+        Err(refused) => return refused.into_response(),
+    };
+    // Neither logged out nor a running task is a user who logged in, whatever their role.
+    let me = match auth::needs_login(path) && user.is_none() {
+        true => Me {
+            role: Role::None,
+            ..me
+        },
+        false => me,
+    };
+    match refusal(&me, needed) {
+        None => next.run(request).await,
+        Some(refused) => refused.into_response(),
     }
 }
 
@@ -159,15 +161,21 @@ pub(super) fn allowed(
     needed: Role,
 ) -> Result<(), Failure> {
     let (me, _) = who(boss, headers, peer)?;
+    refusal(&me, needed).map_or(Ok(()), Err)
+}
+
+/// Why `me` may not do what needs `needed`, if it may not: 401 when logging in could help, 403 when
+/// the user is logged in and still may not.
+fn refusal(me: &Me, needed: Role) -> Option<Failure> {
     if me.role >= needed {
-        return Ok(());
+        return None;
     }
     let status = if me.logged_in {
         StatusCode::FORBIDDEN
     } else {
         StatusCode::UNAUTHORIZED
     };
-    Err((status, me.refused(needed)))
+    Some((status, me.refused(needed)))
 }
 
 /// The session cookie again, for 30 more days, when the request came with one of `user`'s.

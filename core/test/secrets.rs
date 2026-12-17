@@ -77,6 +77,25 @@ async fn secrets_are_for_a_logged_in_admin_and_no_one_reads_a_value_back() {
     assert_eq!(admin.get("/api/secrets").await.body, "[]");
 }
 
+/// A running task acts for its run, and only reads: on a boss nobody locked down, whose logged-out
+/// user is admin, its token still may not list or change the secrets.
+#[tokio::test]
+async fn a_running_task_may_not_use_the_secrets_api() {
+    let (boss, url) = served().await;
+    lock(&boss.task_tokens).insert(auth::token_hash("task-token"));
+    let task = Caller::anyone(&url).with_token("task-token");
+    for answer in [
+        task.get("/api/secrets").await,
+        task.post("/api/set-secret", json!({"name": "API_KEY", "value": "x"}))
+            .await,
+        task.post("/api/remove-secret", json!({"name": "API_KEY"}))
+            .await,
+    ] {
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    }
+    assert_eq!(boss.db().secret_names().unwrap(), Vec::<String>::new());
+}
+
 /// A stand-in worker that keeps the `secrets` field of every start-task form (empty without one),
 /// and answers each with `stream`.
 async fn secrets_worker(stream: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {

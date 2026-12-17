@@ -56,7 +56,7 @@ impl Caller {
         }
     }
 
-    fn with_token(&self, token: &str) -> Caller {
+    pub(super) fn with_token(&self, token: &str) -> Caller {
         let credential = Some((header::AUTHORIZATION, format!("Bearer {token}")));
         Caller {
             credential,
