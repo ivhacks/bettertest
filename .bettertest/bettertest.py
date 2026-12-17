@@ -104,7 +104,10 @@ def made_here(text: str, name: str = "made.txt") -> None:
 
 
 def docker_build(tag: str, file: str, context: str) -> None:
-    subprocess.run(["docker", "build", "-t", tag, "-f", file, context], check=True)
+    subprocess.run(
+        ["docker", "buildx", "build", "--load", "--tag", tag, "--file", file, context],
+        check=True,
+    )
 
 
 def ask(

@@ -675,7 +675,7 @@ async fn deleting_a_container_deletes_the_volumes_its_image_declares() {
     crate::tests::require_docker();
     let image = "bettertest-test-volume";
     let mut build = std::process::Command::new("docker")
-        .args(["build", "--quiet", "--tag", image, "-"])
+        .args(["buildx", "build", "--load", "--quiet", "--tag", image, "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()

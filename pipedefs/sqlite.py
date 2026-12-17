@@ -32,10 +32,11 @@ class Label(Labels):
 
 VERSION = "3540100"
 IMAGE = f"bettertest-sqlite:{VERSION}"
-DOCKERFILE = f"""
+DOCKERFILE = f"""# syntax=docker/dockerfile:1
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install --yes --no-install-recommends \\
-    build-essential ca-certificates clang curl tcl-dev unzip
+    build-essential ca-certificates clang curl tcl-dev unzip \\
+    && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSLO https://sqlite.org/2026/sqlite-src-{VERSION}.zip \\
     && unzip -q sqlite-src-{VERSION}.zip && mv sqlite-src-{VERSION} /sqlite \\
     && rm sqlite-src-{VERSION}.zip
@@ -1576,7 +1577,7 @@ class Build(Stage):
     @task()
     def testfixture():
         subprocess.run(
-            ["docker", "build", "--tag", IMAGE, "-"],
+            ["docker", "buildx", "build", "--load", "--tag", IMAGE, "-"],
             input=DOCKERFILE.encode(),
             check=True,
         )

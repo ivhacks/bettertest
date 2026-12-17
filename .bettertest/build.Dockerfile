@@ -1,8 +1,12 @@
+# syntax=docker/dockerfile:1
 # The machine bettertest's own pipeline builds the packages in: what AGENTS.md says a build machine
 # needs, on Fedora. Every run builds in a fresh container of it, so runs at the same time share
 # nothing. The Prepare stage builds it on the worker, from the root of the checkout; docker's cache
 # makes that instant after the first time.
 FROM fedora:44
+
+# A download piped into sh or tar that fails has to fail the build, not hand them nothing.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN dnf install -y --setopt=install_weak_deps=False \
         gcc musl-gcc make perl perl-FindBin perl-IPC-Cmd perl-File-Compare perl-File-Copy perl-lib \

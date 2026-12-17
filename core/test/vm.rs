@@ -189,7 +189,7 @@ fn ext4(dir: &Path) -> std::path::PathBuf {
     crate::tests::require_docker();
     let image = "bettertest-test-mkfs";
     let mut build = Command::new("docker")
-        .args(["build", "--quiet", "--tag", image, "-"])
+        .args(["buildx", "build", "--load", "--quiet", "--tag", image, "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -511,7 +511,7 @@ fn sshd(dir: &Path, callback_port: u16) -> (Container, std::process::Child, u16)
     crate::tests::require_docker();
     let image = "bettertest-test-sshd";
     let mut build = Command::new("docker")
-        .args(["build", "--quiet", "--tag", image, "-"])
+        .args(["buildx", "build", "--load", "--quiet", "--tag", image, "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
