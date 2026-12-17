@@ -339,27 +339,22 @@ span[role="cell"] {
 }
 
 /* Tasks sit 2px apart and stages 10px, or a tenth of a column if that is less, so no number of
-   stages pushes the grid past the screen: padding the cell's color stays out of, and in a row the
-   cells' own stripes (see .cell). A stage too narrow for gaps runs its tasks together into one
-   rectangle. */
+   stages pushes the grid past the screen: padding the cell's color stays out of (see .first). A
+   stage too narrow for gaps runs its tasks together into one rectangle. */
 .task {
     padding-left: 2px;
 }
 
 /* Hidden, the names still have their size, for measuring, but take no room: a row of only hidden
    names is no taller than nothing. */
-.dense {
+.task.dense {
     height: 0;
     padding-left: 0;
     overflow: hidden;
 }
 
-.dense span {
+.task.dense span {
     visibility: hidden;
-}
-
-.first {
-    padding-left: min(10px, 10% / var(--span, 1));
 }
 
 /* A line under each stage, its tasks' width, past the gap before it: a margin, not padding. */
@@ -418,16 +413,22 @@ span[role="cell"] {
 }
 
 /* A cell is a link that lights up and presses like a button. A skipped task has no link, so its
-   cell stays still. It stands for tasks alike side by side (`run_row`), across their columns, with
-   a stripe of ground before each. */
+   cell stays still. In a dense stage, it stands for tasks alike side by side (`run_row`), across
+   their columns, with no gaps between them. */
 .cell {
     --fill: var(--surface);
-    --span: 1;
-    --gap: 2px;
-    grid-column: span var(--span);
-    background:
-        repeating-linear-gradient(90deg, var(--background) 0 var(--gap), transparent 0 calc(100% / var(--span))) border-box,
-        var(--fill) content-box;
+    padding-left: 2px;
+    background: var(--fill) content-box;
+}
+
+.dense > .cell {
+    padding-left: 0;
+    grid-column: span var(--span, 1);
+}
+
+/* After .dense > .cell, so a dense stage keeps its gap before it too. */
+.grid .first {
+    padding-left: min(10px, 10% / var(--span, 1));
 }
 
 .cell.pass {
@@ -1042,8 +1043,7 @@ select {
 
     .grid .most {
         --span: 1 !important;
-        --gap: 2px !important;
-        padding-left: 0 !important;
+        padding-left: 2px !important;
     }
 
     .grid .stage {
