@@ -194,29 +194,17 @@ impl Vms {
 
     /// Reboots the vm cleanly and waits until it has finished booting again.
     pub async fn reboot(&self, id: &str) -> Result<(), String> {
-        let found = (lock(&self.running).get(id))
-            .map(|vm| (ssh_options(vm), vm.dir.join("console.log"), vm.boot_timeout));
-        let (options, console, timeout) = found.ok_or_else(|| format!("no vm {id}"))?;
+        let found =
+            (lock(&self.running).get(id)).map(|vm| (vm.dir.join("console.log"), vm.boot_timeout));
+        let (console, timeout) = found.ok_or_else(|| format!("no vm {id}"))?;
         let booted = self.wait_for_boot(id);
         // --no-block returns once systemd has queued the reboot. Without it, systemctl waits out
         // the shutdown and the ssh session dies with the guest. Dropping that wait kills ssh,
         // and a signal on that session can cancel the reboot before it happens.
-        let reboot = Command::new(tools::path("ssh")?)
-            .args(options.split_whitespace())
-            .args(["bt@127.0.0.1", "sudo systemctl reboot --no-block"])
-            .stdin(Stdio::null())
-            .output();
+        let reboot = self.as_root(id, "systemctl reboot --no-block", "").await;
         // Only the vm calling from its next boot says it rebooted. A shutdown can end the session
         // before sshd sends the exit status (Fedora's often does): ssh exits 255 mid-reboot.
-        let ssh = match tokio::time::timeout(Duration::from_secs(60), reboot).await {
-            Ok(Ok(out)) => format!(
-                "ssh {}\n{}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr)
-            ),
-            Ok(Err(e)) => format!("could not run ssh: {e}"),
-            Err(_) => "ssh did not return within 60s".into(),
-        };
+        let ssh = reboot.err().unwrap_or_default();
         tokio::select! {
             r = booted => r.map_err(|_| format!("vm {id} was deleted or rebooted again")),
             _ = sleep(timeout) => {
@@ -242,21 +230,8 @@ impl Vms {
         fs::remove_dir_all(&vm.dir).map_err(text)
     }
 
-    /// Writes a task's secrets (`yaml`) into vm `id`, as /run/secrets/bettertest.yaml: root's, and
-    /// read-only for everyone else, in /run, which does not outlive the vm's next boot.
-    pub async fn put_secrets(&self, id: &str, yaml: &str) -> Result<(), String> {
-        let script = "mkdir -p /run/secrets && rm -f /run/secrets/bettertest.yaml && umask 0222 \
-                      && cat > /run/secrets/bettertest.yaml";
-        self.as_root(id, script, yaml).await
-    }
-
-    pub async fn remove_secrets(&self, id: &str) -> Result<(), String> {
-        self.as_root(id, "rm -f /run/secrets/bettertest.yaml", "")
-            .await
-    }
-
     /// Runs `script` as root in vm `id`, with `input` on its stdin.
-    async fn as_root(&self, id: &str, script: &str, input: &str) -> Result<(), String> {
+    pub async fn as_root(&self, id: &str, script: &str, input: &str) -> Result<(), String> {
         let options = self.ssh(id).ok_or_else(|| format!("no vm {id}"))?;
         let mut ssh = Command::new(tools::path("ssh")?);
         ssh.args(options.split_whitespace())

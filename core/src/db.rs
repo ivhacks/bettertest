@@ -51,15 +51,13 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
     Ok(prepare(conn)?)
 }
 
-/// Turns on foreign keys, and gives a new db the schema. An older db, kept through an upgrade, gets
-/// what it predates: the test counts (0.2.0's), the failed tests' names, the table logs are packed
-/// into, Playwright's traces, and secrets.
+/// Turns on foreign keys, and gives the db the schema: all of it to a new db, and to an older one,
+/// kept through an upgrade, the tables it predates. Such a db gets the columns it predates too: the
+/// test counts (0.2.0's) and the failed tests' names.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
     let has = |sql: &str| conn.prepare(sql).is_ok();
-    if !has("SELECT 1 FROM task_runs") {
-        conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
-    }
     for (column, kind) in [
         ("tests", "INTEGER"),
         ("tests_failed", "INTEGER"),
@@ -69,20 +67,6 @@ pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
             conn.execute(&format!("ALTER TABLE task_runs ADD {column} {kind}"), [])?;
         }
     }
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS logs (
-             task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
-             packed      BLOB NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS playwright_traces (
-             task_run_id TEXT PRIMARY KEY REFERENCES task_runs(id) ON DELETE CASCADE,
-             trace       TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS secrets (
-             name        TEXT PRIMARY KEY,
-             value       TEXT NOT NULL
-         );",
-    )?;
     // Before traces, the report was an artifact and its page opened at a test. Those tasks show
     // their report, no longer among their artifacts.
     if has("SELECT 1 FROM playwright_tests") {
@@ -392,16 +376,13 @@ impl Db {
 
     pub fn set_playwright_trace(&self, task: Uuid, trace: &str) -> rusqlite::Result<()> {
         let sql = "INSERT OR REPLACE INTO playwright_traces (task_run_id, trace) VALUES (?1, ?2)";
-        self.conn.execute(sql, (task.to_string(), trace))?;
-        Ok(())
+        self.write(sql, (task.to_string(), trace))
     }
 
     /// The trace a task's page opens in the Playwright report it kept ('' for the report itself).
     pub fn playwright_trace(&self, task: Uuid) -> rusqlite::Result<Option<String>> {
         let sql = "SELECT trace FROM playwright_traces WHERE task_run_id = ?1";
-        self.conn
-            .query_row(sql, [task.to_string()], |row| row.get(0))
-            .optional()
+        self.one(sql, [task.to_string()], |row| row.get(0))
     }
 
     pub fn run(&self, id: Uuid) -> rusqlite::Result<Option<Run>> {

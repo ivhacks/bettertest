@@ -23,8 +23,7 @@ pub(super) async fn set_secret(
         let why = format!("{:?} cannot be a secret's name: {SECRET_NAMES}", set.name);
         return Err(bad_request(why));
     }
-    let set = boss.db().set_secret(&set.name, &set.value);
-    set.map(|()| StatusCode::NO_CONTENT).map_err(internal)
+    no_content(boss.db().set_secret(&set.name, &set.value))
 }
 
 #[derive(Deserialize)]
@@ -36,6 +35,5 @@ pub(super) async fn remove_secret(
     State(boss): State<Shared>,
     Json(Name { name }): Json<Name>,
 ) -> Result<StatusCode, Failure> {
-    let removed = boss.db().remove_secret(&name);
-    removed.map(|()| StatusCode::NO_CONTENT).map_err(internal)
+    no_content(boss.db().remove_secret(&name))
 }

@@ -1742,6 +1742,11 @@ fn the_secrets_file_reads_back_as_it_was_sent() {
     let out = python.wait_with_output().unwrap();
     let back: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(back, awkward_secrets());
+    // A name is quoted the same way: the worker takes the boss's names as they come, and no name
+    // can break the file or add a key.
+    let names = BTreeMap::from([("A: \"b\"\n\"C\": d".to_string(), "v".to_string())]);
+    let yaml = secrets_yaml(&names);
+    assert_eq!(yaml, "\"A: \\\"b\\\"\\u000a\\\"C\\\": d\": \"v\"\n");
 }
 
 /// A container task's secrets are a file its commands find at BETTERTEST_SECRETS, which not even

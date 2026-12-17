@@ -1095,11 +1095,11 @@ fn users_show_how_each_can_log_in() {
 fn secrets_are_names_with_actions() {
     let names = ["API_KEY".to_string(), "TOKEN".to_string()];
     assert_eq!(
-        to_html(&secrets(&names, &Callback::noop(), &Callback::noop())),
+        to_html(&secrets(&names, &Callback::noop())),
         concat!(
             r#"<table class="users"><thead><tr><th>Secret</th><th></th></tr></thead><tbody>"#,
-            r#"<tr><td class="name"><code>API_KEY</code></td><td class="actions"><button class="small">Set Value</button><button class="small">Remove</button></td></tr>"#,
-            r#"<tr><td class="name"><code>TOKEN</code></td><td class="actions"><button class="small">Set Value</button><button class="small">Remove</button></td></tr>"#,
+            r#"<tr><td class="name"><code>API_KEY</code></td><td class="actions"><button class="small">Remove</button></td></tr>"#,
+            r#"<tr><td class="name"><code>TOKEN</code></td><td class="actions"><button class="small">Remove</button></td></tr>"#,
             r#"</tbody></table>"#,
         )
     );

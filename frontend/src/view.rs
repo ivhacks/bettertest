@@ -711,22 +711,19 @@ pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
     }
 }
 
-/// One row per secret, by name: its value is the boss's and the tasks' alone. `set` and `remove`
-/// get a secret's name. Laid out as the users table is.
-pub fn secrets(names: &[String], set: &Callback<String>, remove: &Callback<String>) -> Html {
+/// One row per secret, by name: its value is the boss's and the tasks' alone. `remove` gets a
+/// secret's name. Laid out as the users table is.
+pub fn secrets(names: &[String], remove: &Callback<String>) -> Html {
     html! {
         <table class="users">
             { head(&["Secret", ""]) }
             <tbody>
                 { for names.iter().map(|name| {
-                    let button = |act: &Callback<String>, label: &'static str| {
-                        let name = name.clone();
-                        html! { <button class="small" onclick={act.reform(move |_| name.clone())}>{ label }</button> }
-                    };
+                    let named = name.clone();
                     html! {
                         <tr>
                             <td class="name"><code>{ name }</code></td>
-                            <td class="actions">{ button(set, "Set Value") }{ button(remove, "Remove") }</td>
+                            <td class="actions"><button class="small" onclick={remove.reform(move |_| named.clone())}>{ "Remove" }</button></td>
                         </tr>
                     }
                 }) }
