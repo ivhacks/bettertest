@@ -56,20 +56,18 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
 /// into, and Playwright's traces.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    let has = |sql| conn.prepare(sql).is_ok();
+    let has = |sql: &str| conn.prepare(sql).is_ok();
     if !has("SELECT 1 FROM task_runs") {
         conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
     }
-    if !has("SELECT tests FROM task_runs") {
-        conn.execute_batch(
-            "BEGIN;
-             ALTER TABLE task_runs ADD tests INTEGER;
-             ALTER TABLE task_runs ADD tests_failed INTEGER;
-             COMMIT;",
-        )?;
-    }
-    if !has("SELECT failures FROM task_runs") {
-        conn.execute("ALTER TABLE task_runs ADD failures TEXT", [])?;
+    for (column, kind) in [
+        ("tests", "INTEGER"),
+        ("tests_failed", "INTEGER"),
+        ("failures", "TEXT"),
+    ] {
+        if !has(&format!("SELECT {column} FROM task_runs")) {
+            conn.execute(&format!("ALTER TABLE task_runs ADD {column} {kind}"), [])?;
+        }
     }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS logs (
