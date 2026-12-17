@@ -1710,7 +1710,12 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
 /// shows, and a run's task ids follow one another, so they gzip. That took it from 17.2 MB, 3.6 MB
 /// gzipped, to 13.8 MB, 1.9 MB gzipped; its runs in short form (shared's compact), and gzip at its
 /// default level rather than its fastest, to 3.8 MB, 0.94 MB gzipped. Sorting the rows, which sqlite no longer has to, and
-/// reading each row's ids took it from 213 ms to 127 ms; loaded, it takes up to twice as long.
+/// reading each row's ids took it from 213 ms to 127 ms.
+///
+/// Its time is held against work of the same kind and size done on the same thread just before
+/// (`reference`), not against a number of milliseconds: on a busy machine the thread may get an
+/// efficiency core, or a cache other processes keep emptying, and a snapshot of 127 ms idle took
+/// 306 ms with its waiting for a CPU already taken out. The reference slows the same way.
 #[tokio::test]
 async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
     let file = std::env::temp_dir().join(format!("sqlite-{}.py", Uuid::new_v4()));
@@ -1741,11 +1746,17 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         }
         db.set_run_state(run.id, RunState::Pass).expect("state");
     }
-    let mut quickest = Duration::MAX;
-    for _ in 0..3 {
+    let (_, _, first, _) = first_snapshot(&boss, "sqlite").await;
+    let (mut quickest, mut quickest_reference) = (Duration::MAX, Duration::MAX);
+    for _ in 0..5 {
+        let reference = reference(&first);
         let (took, wire, json, snapshot) = first_snapshot(&boss, "sqlite").await;
-        eprintln!("{} bytes, {wire} on the wire, in {took:?}", json.len());
+        eprintln!(
+            "{} bytes, {wire} on the wire, in {took:?}, the reference in {reference:?}",
+            json.len()
+        );
         quickest = quickest.min(took);
+        quickest_reference = quickest_reference.min(reference);
         assert!(
             json.len() < 4_000_000,
             "the snapshot is {} bytes",
@@ -1768,11 +1779,32 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         assert_eq!(task.tests.map(|t| t.total), Some(2520));
     }
     std::fs::remove_file(&file).expect("remove pipedef");
-    eprintln!("the snapshot took {quickest:?}");
+    // The quickest of a few against the quickest reference, each taken just before a snapshot, so
+    // both had the same machine: 1.2 idle, on a performance or an efficiency core alike (171 ms or
+    // 405 ms), and 1.14 to 1.43 with twelve processes copying memory on eight CPUs. A snapshot twice
+    // as slow is 2.17 to 2.44 either way. One snapshot against the reference just before it would
+    // not do: loaded, the thread moves between kinds of core, and one pair was 0.84, another 2.47.
+    let ratio = quickest.as_secs_f64() / quickest_reference.as_secs_f64();
+    eprintln!("the snapshot took {quickest:?}, {ratio:.2} times the reference");
     assert!(
-        quickest < Duration::from_millis(300),
-        "the snapshot took {quickest:?}"
+        ratio < 1.8,
+        "the snapshot took {quickest:?}, {ratio:.2} times the reference's {quickest_reference:?}"
     );
+}
+
+/// How long this thread takes, leaving out its waiting for a CPU, to do the kind of work a
+/// snapshot is with none of the boss's code: read `json` into values, write them out again, and
+/// gzip that at the default level, as a stream does.
+fn reference(json: &str) -> Duration {
+    use std::io::Write;
+    let (started, waited) = (std::time::Instant::now(), waited_for_cpu());
+    let value: serde_json::Value = serde_json::from_str(json).expect("json");
+    let text = serde_json::to_string(&value).expect("json");
+    let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+    gzip.write_all(text.as_bytes()).expect("gzip");
+    let gzipped = gzip.finish().expect("gzip");
+    assert!(!gzipped.is_empty());
+    started.elapsed() - (waited_for_cpu() - waited)
 }
 
 /// A browser tab loads the workers and every pipeline in one stream (a browser opens at most six

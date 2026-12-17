@@ -1160,9 +1160,9 @@ fn secrets_are_names_with_actions() {
     assert_eq!(
         to_html(&secrets(&names, &Callback::noop())),
         concat!(
-            r#"<table class="users"><tbody>"#,
-            r#"<tr><td class="name"><code>API_KEY</code></td><td class="actions"><button class="small">Remove</button></td></tr>"#,
-            r#"<tr><td class="name"><code>TOKEN</code></td><td class="actions"><button class="small">Remove</button></td></tr>"#,
+            r#"<table class="users secrets"><tbody>"#,
+            r#"<tr><td><code>API_KEY</code></td><td class="actions"><button class="small">Remove</button></td></tr>"#,
+            r#"<tr><td><code>TOKEN</code></td><td class="actions"><button class="small">Remove</button></td></tr>"#,
             r#"</tbody></table>"#,
         )
     );

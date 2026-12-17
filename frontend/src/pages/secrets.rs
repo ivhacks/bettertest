@@ -88,7 +88,7 @@ impl Component for SecretsPage {
                 <>
                     { set }
                     { view::secrets(names, &link.callback(SecretsMsg::Remove)) }
-                    <p class="hint">{ "A task gets the secrets it names, @task(secrets=[\"NAME\"]), in the file BETTERTEST_SECRETS names." }</p>
+                    <p class="hint"><code>{ "@task(secrets=[\"NAME\"])" }</code>{ " gives a task the secrets it names, in the file " }<code>{ "$BETTERTEST_SECRETS" }</code>{ "." }</p>
                 </>
             },
             None if self.notice.is_none() => view::loading(),
