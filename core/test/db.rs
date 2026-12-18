@@ -681,3 +681,20 @@ fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
     assert_eq!((count(&db, "log_lines"), count(&db, "logs")), (0, 1));
     assert_eq!(db.log(id).unwrap(), lines);
 }
+
+#[test]
+fn a_packed_log_unpacks_to_its_lines_and_garbage_is_an_error() {
+    let lines = vec![
+        LogLine {
+            stream: LogStream::Stdout,
+            line: "ok 1 \"quoted\"".into(),
+        },
+        LogLine {
+            stream: LogStream::Bettertest,
+            line: "exit code 0".into(),
+        },
+    ];
+    assert_eq!(unpack(&pack(&lines).unwrap()).unwrap(), lines);
+    assert_eq!(unpack(&pack(&[]).unwrap()).unwrap(), vec![]);
+    assert!(unpack(b"not deflate").is_err());
+}
