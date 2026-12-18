@@ -2306,12 +2306,12 @@ fn names_tilt_from_diagonal_to_upright_as_tasks_close_in() {
     }
     assert!((before - 90.0).abs() < 1e-9);
     assert!((strip(1280.0, 40, 0.0).angle - (24.0f64 / 32.0).asin().to_degrees()).abs() < 1e-9);
-    // Upright, a name is as tall as it is long, with its state's edge and room either end; flat
-    // across, its line. At 45° the last task's name reaches past its own place by the rest.
-    assert_eq!(packed.height(100.0), 116.0);
+    // Upright, a name is as tall as it is long, with room either end; flat across, its line. At
+    // 45° the last task's name reaches past its own place by the rest.
+    assert_eq!(packed.height(100.0), 112.0);
     assert_eq!(packed.overhang(100.0), 6.0);
     let half = std::f64::consts::FRAC_1_SQRT_2;
-    assert_eq!(roomy.height(100.0), (16.0 + 124.0 * half).round());
+    assert_eq!(roomy.height(100.0), (12.0 + 124.0 * half).round());
     assert_eq!(
         strip(1280.0, 37, 0.0).overhang(100.0),
         (124.0 * half + 6.0 - 1280.0 / 37.0).round()

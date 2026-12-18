@@ -16,7 +16,7 @@ use gloo_net::http::Request;
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::js_sys;
-use web_sys::{Element, HtmlElement};
+use web_sys::{Element, HtmlElement, KeyboardEvent, Node};
 use yew::prelude::*;
 
 pub struct PipelinePage {
@@ -40,6 +40,9 @@ pub struct PipelinePage {
     reveal: Option<String>,
     // Over a packed stage the pointer is on: its tasks, side by side (see RunRow).
     popup: Rc<Popup>,
+    // A press or Escape anywhere may close the popup (see Popup::pressed and Popup::key).
+    _press: EventListener,
+    _keys: EventListener,
     _resize: EventListener,
     _fonts: EventListener,
     all: Option<crate::Followed>,
@@ -73,6 +76,8 @@ impl Component for PipelinePage {
         // Names are measured in the embedded font, which may arrive after the first render.
         let fonts_loaded = resized.clone();
         let fonts = document().fonts();
+        let popup = Rc::<Popup>::default();
+        let (pressed, keyed) = (popup.clone(), popup.clone());
         Self {
             pipelines: HashMap::new(),
             layouts: HashMap::new(),
@@ -83,7 +88,9 @@ impl Component for PipelinePage {
             grid: NodeRef::default(),
             run: ctx.props().run.clone(),
             reveal: ctx.props().stage.clone(),
-            popup: Rc::default(),
+            popup,
+            _press: EventListener::new(&document(), "pointerdown", move |e| pressed.pressed(e)),
+            _keys: EventListener::new(&document(), "keydown", move |e| keyed.key(e)),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
             all: follow_all(ctx),
@@ -523,13 +530,28 @@ impl Component for RunRow {
         let props = ctx.props();
         let (pipeline, run) = (props.pipeline.clone(), props.run.clone());
         let (packings, popup) = (props.packings.clone(), props.popup.clone());
-        let point = Callback::from(move |event: PointerEvent| {
-            point(&popup, &event, &pipeline, &run, &packings)
+        let moved = Callback::from(move |event: PointerEvent| {
+            point(&popup, &event, &pipeline, &run, &packings);
         });
-        // A press opens the stage's results, where the pointer is no longer over it.
-        let press = props.popup.on(|p| p.hide());
+        // A right click on a packed stage pins its popup, in place of the browser's menu.
+        let (pipeline, run) = (props.pipeline.clone(), props.run.clone());
+        let (packings, popup) = (props.packings.clone(), props.popup.clone());
+        let menu = Callback::from(move |event: MouseEvent| {
+            if let Some(bar) = point(&popup, &event, &pipeline, &run, &packings) {
+                event.prevent_default();
+                popup.scrub.borrow_mut().pinned = Some(bar);
+            }
+        });
+        // A press opens the stage's results, where the pointer is no longer over it. A right press
+        // is the start of a right click, which opens the popup instead.
+        let popup = props.popup.clone();
+        let press = Callback::from(move |event: PointerEvent| {
+            if event.button() != RIGHT_BUTTON {
+                popup.hide();
+            }
+        });
         html! {
-            <div role="row" onpointermove={point} onpointerleave={props.popup.on(close_soon)} onpointerdown={press}>
+            <div role="row" onpointermove={moved} onpointerleave={props.popup.on(close_soon)} onpointerdown={press} oncontextmenu={menu}>
                 { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run, &props.packings).into()) }
             </div>
         }
@@ -539,7 +561,9 @@ impl Component for RunRow {
 /// The page's one popup over packed stages: the tasks of the one the pointer is over, side by
 /// side across the window, each a link to its task. It stands flush against the stage, above or
 /// below it, so the pointer goes straight from anywhere on the stage into it. Moving along the
-/// stage glides its tasks along under the pointer; in it, they hold still to be clicked.
+/// stage glides its tasks along under the pointer; in it, they hold still to be clicked. A right
+/// click on the stage pins it: it stays until a press elsewhere, Escape, a scroll or another stage's
+/// popup.
 #[derive(Default)]
 pub struct Popup {
     node: NodeRef,
@@ -566,6 +590,8 @@ struct Scrub {
     last: Option<f64>,
     // The popup goes when this goes off, unless the pointer comes back first.
     closing: Option<Timeout>,
+    // The packed stage a right click pinned the popup to, if it did.
+    pinned: Option<Element>,
 }
 
 /// The packed stage the popup shows, of which run, laid out how.
@@ -600,6 +626,9 @@ impl Shows {
 /// a corner on the way from one to the other.
 const CLOSE_MS: u32 = 150;
 
+/// `MouseEvent::button` of a right press.
+const RIGHT_BUTTON: i16 = 2;
+
 impl Popup {
     fn view(self: &Rc<Self>) -> Html {
         html! {
@@ -631,29 +660,62 @@ impl Popup {
         scrub.last = None;
         scrub.target = scrub.shown;
     }
+
+    /// A press anywhere: one outside a pinned popup and its stage closes it. A right press on a
+    /// packed stage leaves it to the right click, which moves the popup there.
+    fn pressed(&self, event: &web_sys::Event) {
+        let Some(bar) = self.scrub.borrow().pinned.clone() else {
+            return;
+        };
+        let Some(target) = event.target().and_then(|t| t.dyn_into::<Node>().ok()) else {
+            return;
+        };
+        let right = event
+            .dyn_ref::<PointerEvent>()
+            .is_some_and(|e| e.button() == RIGHT_BUTTON);
+        let on_bar = (target.dyn_ref::<Element>())
+            .and_then(|e| e.closest("a.bar").ok().flatten())
+            .is_some();
+        let popup = self.node.get();
+        let inside =
+            bar.contains(Some(&target)) || popup.is_some_and(|popup| popup.contains(Some(&target)));
+        if !inside && !(right && on_bar) {
+            self.hide();
+        }
+    }
+
+    /// A key pressed anywhere: Escape closes the popup.
+    fn key(&self, event: &web_sys::Event) {
+        let escape = event
+            .dyn_ref::<KeyboardEvent>()
+            .is_some_and(|e| e.key() == "Escape");
+        if escape && self.scrub.borrow().shows.is_some() {
+            self.hide();
+        }
+    }
 }
 
-/// Hides `popup` once the pointer has been off both it and the stage for CLOSE_MS.
+/// Hides `popup` once the pointer has been off both it and the stage for CLOSE_MS, unless a right
+/// click pinned it.
 fn close_soon(popup: &Rc<Popup>) {
     let mut scrub = popup.scrub.borrow_mut();
-    if scrub.closing.is_none() && scrub.shows.is_some() {
+    if scrub.closing.is_none() && scrub.shows.is_some() && scrub.pinned.is_none() {
         let popup = popup.clone();
         scrub.closing = Some(Timeout::new(CLOSE_MS, move || popup.hide()));
     }
 }
 
 /// Shows `popup` over the packed stage of `run` under the pointer, if it is over one, its tasks
-/// gliding to where the pointer is along it. Elsewhere in the row, the popup soon goes.
+/// gliding to where the pointer is along it, and returns that stage. Elsewhere in the row, the popup
+/// soon goes. Another stage's popup takes the place of one pinned.
 fn point(
     popup: &Rc<Popup>,
-    event: &PointerEvent,
+    event: &MouseEvent,
     pipeline: &Arc<Pipeline>,
     run: &Arc<Run>,
     packings: &[view::Packing],
-) {
-    let Some(element) = popup.node.cast::<HtmlElement>() else {
-        return;
-    };
+) -> Option<Element> {
+    let element = popup.node.cast::<HtmlElement>()?;
     let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
     let bar = target.and_then(|t| t.closest("a.bar").ok().flatten());
     let s = bar
@@ -667,7 +729,7 @@ fn point(
         s.and_then(|s| packings.get(s)),
     ) else {
         close_soon(popup);
-        return;
+        return None;
     };
     let wide = document()
         .document_element()
@@ -682,6 +744,9 @@ fn point(
             || shows.packing != packing
             || shows.wide != wide
     });
+    // A run that changed while its popup was pinned keeps it pinned, to the stage as drawn now.
+    let pinned = scrub.pinned.is_some()
+        && (scrub.shows.as_ref()).is_some_and(|shows| shows.run.id == run.id && shows.stage == s);
     if new {
         *scrub = Scrub {
             shows: Some(Shows {
@@ -692,6 +757,7 @@ fn point(
                 strip: view::strip(wide, stage.tasks.len(), 0.0),
                 wide,
             }),
+            pinned: pinned.then(|| bar.clone()),
             ..Scrub::default()
         };
         // Flush against the stage, on the side with more room, and no taller than that room.
@@ -738,6 +804,7 @@ fn point(
         let next = popup.clone();
         scrub.frame = Some(request_animation_frame(move |now| glide(&next, now)));
     }
+    Some(bar)
 }
 
 /// Moves the popup's tasks a frame's worth further toward where the pointer asks, and asks for

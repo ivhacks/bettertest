@@ -25,7 +25,9 @@ and a dozen tabs:
   its right side its bottom one; over a summary's red, a failed task. Moving along the stage glides
   the tasks there (at once where motion is reduced); in the popup they hold still. The pointer goes
   from anywhere on the stage into it, straight or slanting, and it stays; clicking a task opens its
-  page; once the pointer has left both, it goes;
+  page; once the pointer has left both, it goes. Each name is in its state's color, readable in dark
+  and light, with nothing along its edge. A right click opens it pinned, in place of the browser's
+  menu, until Escape, a press elsewhere or another stage's popup;
 - clicking it opens the run's results at that stage, open and in view; each stage there closes and
   opens from its heading, its # link opens and goes to it, and a URL naming a stage opens there;
 - run ids are muted text, not link-colored;
@@ -1631,10 +1633,10 @@ SLIDES = """(frames) => new Promise(done => {
 })"""
 
 
-def packed_page(browser, base, width, height, suffix="", **options):
+def packed_page(browser, base, width, height, suffix="", scheme="dark", **options):
     """A page of the packed pipeline (its names ending in `suffix`), settled."""
     shell.PIPELINES = {"packed": shell.part("Pipeline", packed(suffix))}
-    page = browser.new_page(viewport={"width": width, "height": height}, color_scheme="dark", **options)
+    page = browser.new_page(viewport={"width": width, "height": height}, color_scheme=scheme, **options)
     settle(page, f"{base}/pipeline/packed", ".grid a.bar")
     return page
 
@@ -1997,6 +1999,242 @@ def the_popup_is_links_edge_to_edge(browser, base):
         page.mouse.click(x, y)
         page.wait_for_function("(href) => location.pathname === href", arg=under["href"])
         print(f"  clicked {under['name']}: {page.url}")
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
+
+# Each task's name in the popup: its state, the color its name is drawn in (with the opacity it is
+# drawn at), whether anything is drawn along its edge, and its ground over the popup's.
+NAME_COLORS = """() => {
+    const popup = document.querySelector('.page:not([hidden]) .popup');
+    return {popup: getComputedStyle(popup).backgroundColor,
+            chips: [...popup.querySelectorAll('.track > .chip')].map(chip => {
+                const name = chip.querySelector('span');
+                const edge = ['::before', '::after'].map(at => getComputedStyle(chip, at).content);
+                return {name: name.textContent, state: chip.className.replace('chip', '').trim(),
+                        at: chip.classList.contains('at'), color: getComputedStyle(name).color,
+                        opacity: Number(getComputedStyle(name).opacity), edge,
+                        ground: getComputedStyle(chip).backgroundColor};
+            })};
+}"""
+
+
+def rgba(css):
+    """A computed color, rgb(), rgba() or color(srgb …), as red, green, blue (0 to 1) and alpha."""
+    r, g, b, *alpha = [float(n) for n in re.findall(r"[\d.]+", css.replace("srgb", ""))]
+    if not css.startswith("color("):
+        r, g, b = r / 255, g / 255, b / 255
+    return r, g, b, alpha[0] if alpha else 1.0
+
+
+def over(top, ground):
+    """Color `top` (r, g, b, alpha) laid over opaque `ground` (r, g, b)."""
+    *rgb, alpha = top
+    return tuple(alpha * c + (1 - alpha) * g for c, g in zip(rgb, ground))
+
+
+def contrast(a, b):
+    """WCAG's contrast ratio between two opaque colors (r, g, b, 0 to 1)."""
+    def luminance(rgb):
+        lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    high, low = sorted((luminance(a), luminance(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def hue_of(rgb):
+    """Which of the states' colors `rgb` reads as: green, red, orange or gray."""
+    r, g, b = rgb
+    if max(rgb) - min(rgb) < 0.05:
+        return "gray"
+    if g > r and g > b:
+        return "green"
+    if r > g > b and g > 0.25 * r:
+        return "orange"
+    if r > g and r > b:
+        return "red"
+    return "other"
+
+
+HUES = {"pass": "green", "fail": "red", "running": "orange"}
+
+
+def popup_names_are_colored_by_state(browser, base):
+    """In the popup each task's name is drawn in its state's color: passed green, failed red,
+    running orange, any other muted gray, a skipped or carried one faded. Nothing is drawn along a
+    task's edge any more. Each name reads, 4.5:1 or more against the popup's ground, in dark and in
+    light, and so does the one lit up under the pointer along the stage, whose ground lights up;
+    hovered in the popup, a task's ground lights up too, its name still in its state's color."""
+    global_pipelines = shell.PIPELINES
+    failures = []
+    try:
+        for scheme in ("dark", "light"):
+            page = packed_page(browser, base, 1280, 800, scheme=scheme)
+            try:
+                point_at(page, "Forty", 0.5)
+                drawn = page.evaluate(NAME_COLORS)
+                ground = rgba(drawn["popup"])[:3]
+                seen = set()
+                for chip in drawn["chips"]:
+                    where = f"{scheme}: {chip['name']} ({chip['state']})"
+                    state = chip["state"].split(" ")[0] if chip["state"] else ""
+                    color = over(rgba(chip["color"]), over(rgba(chip["ground"]), ground))
+                    want = HUES.get(state, "gray")
+                    seen.add(state)
+                    if hue_of(color) != want:
+                        failures.append(f"{where}: its name is {chip['color']}, not {want}")
+                    if chip["edge"] != ["none", "none"]:
+                        failures.append(f"{where}: something is drawn along its edge, {chip['edge']}")
+                    faded = state == "skipped" or "carried" in chip["state"]
+                    if faded != (chip["opacity"] < 1):
+                        failures.append(f"{where}: its name's opacity is {chip['opacity']}")
+                    lit = over(rgba(chip["ground"]), ground)
+                    if chip["at"] and lit == ground:
+                        failures.append(f"{where}: under the pointer along the stage, its ground stays {chip['ground']}")
+                    if not faded and contrast(color, lit) < 4.5:
+                        failures.append(f"{where}: {chip['color']} on {lit} is {contrast(color, lit):.2f}:1")
+                if not {"pass", "fail", "running", "pending"} <= seen:
+                    failures.append(f"{scheme}: the popup shows only {seen}")
+                # Each state's name lit up in the popup, hovered, still reads in its color.
+                for state in ("pass", "fail", "running"):
+                    box = page.evaluate("""(state) => {
+                        const chip = [...document.querySelectorAll('.page:not([hidden]) .popup .track > a.chip')]
+                            .find(chip => chip.classList.contains(state) && !chip.classList.contains('carried')
+                                && chip.getBoundingClientRect().left >= 0 && chip.getBoundingClientRect().right <= innerWidth);
+                        const r = chip.getBoundingClientRect();
+                        return [r.left, r.top, r.right, r.bottom];
+                    }""", state)
+                    page.mouse.move((box[0] + box[2]) / 2, box[3] - 4, steps=4)
+                    lit = page.evaluate("""([x, y]) => {
+                        const chip = document.elementFromPoint(x, y).closest('.chip');
+                        return {state: chip.className, color: getComputedStyle(chip.querySelector('span')).color,
+                                ground: getComputedStyle(chip).backgroundColor};
+                    }""", [(box[0] + box[2]) / 2, box[3] - 4])
+                    ground_lit = over(rgba(lit["ground"]), ground)
+                    color = over(rgba(lit["color"]), ground_lit)
+                    where = f"{scheme}: hovered {lit['state']}"
+                    if ground_lit == ground:
+                        failures.append(f"{where}: its ground stays {lit['ground']}")
+                    if hue_of(color) != HUES[state] or contrast(color, ground_lit) < 4.5:
+                        failures.append(f"{where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.2f}:1")
+                    print(f"  {where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.1f}:1")
+                close(page)
+            finally:
+                page.close()
+    finally:
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
+
+
+# Records whether each contextmenu event's default was prevented, once the page has handled it.
+MENUS = """() => {
+    window.__menus = [];
+    if (!window.__hearsMenus) window.addEventListener('contextmenu', e => window.__menus.push(e.defaultPrevented));
+    window.__hearsMenus = true;
+}"""
+# Which stage the popup names, or null while it is hidden.
+POPUP_STAGE = """() => {
+    const popup = document.querySelector('.page:not([hidden]) .popup');
+    return !popup.hidden && popup.checkVisibility() ? popup.querySelector('.counts b').textContent : null;
+}"""
+
+
+def right_click(page, name, across=0.5, run=2):
+    l, t, r, b = stage_box(page, name, run)
+    page.mouse.click(l + (r - l) * across, (t + b) / 2, button="right")
+    page.wait_for_timeout(50)
+
+
+def a_right_click_pins_the_popup(browser, base):
+    """A right click on a packed stage opens its popup in place of the browser's menu, and pins it:
+    it stays with the pointer gone from both it and the stage, longer than the hover's grace, or
+    scrubbing along the stage, and its tasks still open their pages. Escape closes it, and so does a
+    press anywhere else; a right click on another stage moves it there, a hover over another stage
+    replaces it. A right click on a stage already open by hover keeps the same popup, made once. A
+    right click anywhere but a packed stage leaves the browser's menu alone. Once it has closed, the
+    hover opens and closes the popup as before."""
+    global_pipelines = shell.PIPELINES
+    page = packed_page(browser, base, 1280, 800)
+    failures = []
+
+    def expect(what, want):
+        page.wait_for_timeout(CLOSED_MS)
+        if (now := page.evaluate(POPUP_STAGE)) != want:
+            failures.append(f"{what}: the popup shows {now}, not {want}")
+
+    try:
+        page.evaluate(MENUS)
+        right_click(page, "Many")
+        if page.evaluate("() => window.__menus") != [True]:
+            failures.append(f"right-clicked, the browser's menu was {page.evaluate('() => window.__menus')}")
+        expect("right-clicked Many", "Many")
+        page.mouse.move(5, 300, steps=5)
+        page.wait_for_timeout(CLOSED_MS)
+        expect("pinned, the pointer gone", "Many")
+        # Along the stage, then off it: still there.
+        l, t, r, b = stage_box(page, "Many")
+        page.mouse.move(l + 2, (t + b) / 2, steps=5)
+        page.mouse.move(r - 2, (t + b) / 2, steps=20)
+        page.mouse.move(r + 300, b + 300, steps=5)
+        expect("pinned, scrubbed and left", "Many")
+        page.keyboard.press("Escape")
+        expect("Escape", None)
+        # A press elsewhere, on nothing that opens anything, closes it.
+        right_click(page, "Many")
+        expect("right-clicked again", "Many")
+        nowhere = page.evaluate("""() => {
+            for (let y = innerHeight - 1; y > 0; y -= 7) for (let x = innerWidth - 1; x > 0; x -= 31) {
+                const at = document.elementFromPoint(x, y);
+                if (at && !at.closest('a, button, .popup, [role=row], .tabs, header, input, summary')) return [x, y];
+            }
+        }""")
+        page.mouse.click(*nowhere)
+        expect(f"a press at {nowhere}", None)
+        # Pinned, a right click on another stage moves it, and the hover over a third replaces it.
+        right_click(page, "Many")
+        right_click(page, "Thousand")
+        expect("right-clicked Thousand after Many", "Thousand")
+        page.mouse.move(5, 300, steps=5)
+        expect("Thousand pinned, the pointer gone", "Thousand")
+        point_at(page, "Forty", 0.5)
+        expect("hovering Forty", "Forty")
+        close(page)
+        expect("off Forty, opened by hover", None)
+        # Open by hover, then right-clicked: the same popup, its tasks made once, pinned.
+        point_at(page, "Forty", 0.5)
+        page.evaluate("() => document.querySelector('.page:not([hidden]) .popup .track > .chip').__mark = 1")
+        right_click(page, "Forty")
+        kept = page.evaluate("() => document.querySelector('.page:not([hidden]) .popup .track > .chip').__mark === 1")
+        if not kept:
+            failures.append("right-clicked while open by hover, the popup was made anew")
+        page.mouse.move(5, 300, steps=5)
+        expect("hovered, then right-clicked, then left", "Forty")
+        # Pinned, its tasks still open their pages.
+        popup = page.evaluate(POPUP)
+        link = next(chip for chip in popup["chips"]
+                    if chip["tag"] == "a" and chip["box"][0] >= 0 and chip["box"][2] <= popup["wide"])
+        l, t, r, b = link["box"]
+        page.mouse.move((l + r) / 2, b - 4, steps=10)
+        page.wait_for_timeout(CLOSED_MS)
+        page.mouse.click((l + r) / 2, b - 4)
+        page.wait_for_function("(href) => location.pathname === href", arg=link["href"])
+        print(f"  pinned, clicked {link['name']}: {page.url}")
+        page.go_back()
+        page.wait_for_selector(".grid a.bar")
+        # Off a packed stage, the browser's menu is left alone.
+        page.evaluate(MENUS)
+        l, t, r, b = stage_box(page, "Pair")
+        page.mouse.click(5, (t + b) / 2, button="right")
+        page.keyboard.press("Escape")
+        if page.evaluate("() => window.__menus") != [False]:
+            failures.append(f"right-clicked off the stages, the browser's menu was {page.evaluate('() => window.__menus')}")
+        expect("right-clicked off the stages", None)
+        # The hover goes on as before.
+        point_at(page, "Many", 0.5)
+        expect("hovering Many again", "Many")
+        close(page)
+        expect("off Many again", None)
     finally:
         page.close()
         shell.PIPELINES = global_pipelines
@@ -2448,6 +2686,8 @@ def main():
                 the_popup_glides_then_holds_for_the_pointer,
                 the_pointer_goes_from_anywhere_on_the_stage_into_the_popup,
                 the_popup_is_links_edge_to_edge,
+                popup_names_are_colored_by_state,
+                a_right_click_pins_the_popup,
                 a_packed_stage_opens_its_place_in_the_results,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,

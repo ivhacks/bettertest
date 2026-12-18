@@ -517,8 +517,8 @@ span[role="cell"] {
 
 /* Over a packed stage, its tasks side by side across the whole window, flush against the stage on
    the side with more room (see Popup in pipeline.rs): each a link, edge to edge with the next, its
-   state at the edge by the stage and its name tilted (view::Strip), from 45 degrees up to upright
-   as they close in. Its stage's name and counts are on the far side. */
+   name in its state's color and tilted (view::Strip), from 45 degrees up to upright as they close
+   in. Its stage's name and counts are on the far side. */
 .popup {
     position: fixed;
     left: 0;
@@ -571,33 +571,18 @@ span[role="cell"] {
     inset: 0;
 }
 
-/* No ground of its own: tilted, the names before it cross its place, and show through. */
+/* No ground of its own: tilted, the names before it cross its place, and show through. Its name is
+   in its state's color, or muted for none, with as much of the text's color as keeps it 4.5:1 to
+   its ground (see below). */
 .chip {
-    --fill: var(--line);
+    --fill: var(--muted);
+    --ink: 100%;
     position: absolute;
     top: 0;
     bottom: 0;
     box-sizing: border-box;
-    color: var(--muted);
+    color: color-mix(in srgb, var(--fill) var(--ink), var(--text));
     text-decoration: none;
-}
-
-/* Its state, a strip along the edge by the stage. */
-.chip::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
-    height: 4px;
-    background: var(--fill);
-}
-
-.below .chip::before {
-    top: 0;
-}
-
-.above .chip::before {
-    bottom: 0;
 }
 
 /* Its name, tilted from its corner by the stage, as far in as its line stands out the other way,
@@ -611,13 +596,13 @@ span[role="cell"] {
 }
 
 .below .chip span {
-    top: 10px;
+    top: 6px;
     transform-origin: 0 0;
     transform: rotate(var(--angle));
 }
 
 .above .chip span {
-    bottom: 10px;
+    bottom: 6px;
     transform-origin: 0 100%;
     transform: rotate(calc(-1 * var(--angle)));
 }
@@ -626,17 +611,31 @@ span[role="cell"] {
     visibility: hidden;
 }
 
-/* The one the pointer is over along the stage lights up too, until the pointer is in the popup. */
+/* The one the pointer is over along the stage lights up too, until the pointer is in the popup: a
+   wash of the text's color, its name a little nearer the text's so it still reads on it. */
 a.chip:hover,
 a.chip:focus-visible,
 .popup:not(:hover) .chip.at {
+    --ink: 75%;
     outline: none;
-    background: rgb(255 255 255 / 22%);
-    color: var(--text);
+    background: color-mix(in srgb, var(--text) 12%, transparent);
 }
 
-.chip:is(.skipped, .cancelled, .carried) span,
-.chip:is(.skipped, .cancelled, .carried)::before {
+/* On a light ground pass green and running orange read too faint as text: darkened by the text's
+   color, they stay theirs. */
+@media (prefers-color-scheme: light) {
+    .chip {
+        --ink: 70%;
+    }
+
+    a.chip:hover,
+    a.chip:focus-visible,
+    .popup:not(:hover) .chip.at {
+        --ink: 60%;
+    }
+}
+
+.chip:is(.skipped, .cancelled, .carried) span {
     opacity: 0.55;
 }
 

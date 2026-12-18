@@ -511,8 +511,6 @@ const NAME_LINE: f64 = 24.0;
 /// The most of a task's name the popup shows. Longer, it is cut short there: no test is named
 /// that long but by accident.
 const LONGEST_NAME: usize = 96;
-/// How thick a task's state is drawn at the edge of its place in the popup, next to the stage.
-const STATE_EDGE: f64 = 4.0;
 /// The room between a name and its place's ends, in the popup.
 const NAME_ROOM: f64 = 6.0;
 
@@ -552,12 +550,12 @@ pub fn strip(wide: f64, tasks: usize, longest: f64) -> Strip {
 }
 
 impl Strip {
-    /// How tall the tasks stand, their state's edge and their names, the longest `longest` px long
+    /// How tall the tasks stand, their names with room either end, the longest `longest` px long
     /// lying flat: tilted, a name rises its length times the sine, and its line times the cosine.
     pub fn height(&self, longest: f64) -> f64 {
         let angle = self.angle.to_radians();
         let names = longest * angle.sin() + NAME_LINE * angle.cos();
-        (STATE_EDGE + 2.0 * NAME_ROOM + names).round()
+        (2.0 * NAME_ROOM + names).round()
     }
 
     /// How far a name `longest` px long reaches past the right edge of its own task, tilted: the
@@ -624,8 +622,8 @@ pub fn popup_tasks<'a>(
 
 /// The popup over packed stage `stage`, as HTML: its name and how many of its `tasks` (see
 /// `popup_tasks`) are in each state, then the tasks `shown` of them, each a link to its task
-/// `strip.width` wide, placed by where it is among them on a track that slides along under the pointer. Each shows its state
-/// at its edge and its name tilted `strip.angle`; the last is wider by `--tail`, room for its name.
+/// `strip.width` wide, placed by where it is among them on a track that slides along under the pointer. Each shows its
+/// name in its state's color, tilted `strip.angle`; the last is wider by `--tail`, room for its name.
 /// A task with no page (skipped, or one the run predates) is the same place, opening nothing.
 pub fn popup(
     stage: &str,
