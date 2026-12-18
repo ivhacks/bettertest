@@ -360,7 +360,7 @@ async fn cached_image(url: &str) -> Result<PathBuf, String> {
 
     let response = client::check(url, reqwest::get(url).await).await?;
     // A half-written image is never mistaken for a cached one.
-    client::save(response, url, &path)
+    client::save(response, &path)
         .await
         .map_err(|e| format!("could not download {url}: {e}"))?;
     Ok(path)
