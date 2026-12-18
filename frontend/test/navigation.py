@@ -822,10 +822,7 @@ def test_a_press_across_a_reload_of_the_users_still_clicks(browser, base, device
 
 
 def main():
-    if shell.dist_stale():
-        raise SystemExit(
-            "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
-        )
+    shell.require_fresh_dist()
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 

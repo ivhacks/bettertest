@@ -2117,10 +2117,7 @@ def pages_load_without_complaints(engines, base):
 
 
 def main():
-    if shell.dist_stale():
-        raise SystemExit(
-            "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
-        )
+    shell.require_fresh_dist()
     shell.PIPELINES["selftest"] = shell.part("Pipeline", body())
     shell.PIPELINES["many_stages"] = shell.part("Pipeline", pipeline_page.body())
     shell.PIPELINES["cancelled"] = shell.part("Pipeline", cancelled())

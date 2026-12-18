@@ -14,6 +14,9 @@ use std::{
     process::Command,
 };
 
+#[path = "dist_fresh.rs"]
+mod dist_fresh;
+
 fn main() -> Result<(), Box<dyn Error>> {
     let dist = Path::new("../frontend/dist");
     println!("cargo:rerun-if-changed={}", dist.display());
@@ -23,7 +26,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     fs::create_dir_all(&web)?;
     // A checkout that has not built the frontend yet still builds; its boss serves no UI.
+    // One that has, but from before the frontend or shared changed, would serve a page that
+    // cannot read the boss. Trunk rewrites index.html, so that file's time is the build's.
     if dist.is_dir() {
+        ensure_fresh(dist)?;
         copy(dist, &web)?;
     }
 
@@ -39,6 +45,48 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(format!("tools.sh {arch} failed").into());
     }
     Ok(())
+}
+
+fn ensure_fresh(dist: &Path) -> Result<(), Box<dyn Error>> {
+    let index = dist.join("index.html");
+    if !index.is_file() {
+        return Err(
+            "frontend/dist has no index.html: run ./build.sh (or frontend/build.sh)".into(),
+        );
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .canonicalize()?;
+    let inputs = dist_fresh::wasm_inputs(&repo)?;
+    for path in &inputs {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let stale = dist_fresh::newer_than(&index, &inputs)?;
+    if stale.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<String> = stale
+        .iter()
+        .take(8)
+        .map(|path| {
+            path.strip_prefix(&repo)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        })
+        .collect();
+    let more = stale.len().saturating_sub(shown.len());
+    let extra = if more == 0 {
+        String::new()
+    } else {
+        format!(" and {more} more")
+    };
+    Err(format!(
+        "frontend/dist is older than {}{}: run ./build.sh (or frontend/build.sh) before building bettertest",
+        shown.join(", "),
+        extra
+    )
+    .into())
 }
 
 fn copy(from: &Path, to: &Path) -> Result<(), Box<dyn Error>> {

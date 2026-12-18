@@ -505,15 +505,42 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+# What trunk compiles into frontend/dist. The same set as core/dist_fresh.rs: the frontend,
+# shared (the wasm deserializes the boss with it), and the workspace Cargo.toml and Cargo.lock
+# (the release profile and the crate versions). Tests are left out: trunk builds with cfg(test) off.
+DIST_STALE = (
+    "frontend/dist is missing or older than the frontend or shared "
+    "(or Cargo.toml / Cargo.lock): run ./build.sh (or frontend/build.sh) first"
+)
+
+
+def dist_inputs():
+    repo = ROOT.parent
+    files = [
+        repo / "Cargo.toml",
+        repo / "Cargo.lock",
+        ROOT / "Cargo.toml",
+        ROOT / "Trunk.toml",
+        ROOT / "index.html",
+        ROOT / "style.css",
+        repo / "shared" / "Cargo.toml",
+    ]
+    for folder in (ROOT / "src", ROOT / "assets", repo / "shared" / "src"):
+        files.extend(path for path in folder.rglob("*") if path.is_file())
+    return files
+
+
 def dist_stale():
     index = DIST / "index.html"
     if not index.exists():
         return True
     built = index.stat().st_mtime
-    watched = [ROOT / "index.html", ROOT / "style.css", ROOT / "Cargo.toml"]
-    for folder in (ROOT / "src", ROOT / "assets"):
-        watched.extend(p for p in folder.rglob("*") if p.is_file())
-    return any(path.stat().st_mtime > built for path in watched if path.exists())
+    return any(path.stat().st_mtime > built for path in dist_inputs() if path.exists())
+
+
+def require_fresh_dist():
+    if dist_stale():
+        raise SystemExit(DIST_STALE)
 
 
 def start_server(tls=False):
@@ -1484,8 +1511,7 @@ TESTS = [
 
 def main(only=()):
     # The browser side runs in Playwright's image, which has no trunk.
-    if dist_stale():
-        raise SystemExit("frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first")
+    require_fresh_dist()
     server, base = start_server()
     tls_server, tls_base = start_server(tls=True)
     from playwright.sync_api import sync_playwright

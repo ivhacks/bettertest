@@ -15,6 +15,37 @@ use std::{
 /// debian:trixie with python3, which the boss parses pipedefs with and the worker runs tasks in.
 const IMAGE: &str = "bettertest-test-python";
 const LOCAL_WORKER: &str = "http://[::1]:7358";
+const PLAYWRIGHT: &str = include_str!("../../.bettertest/playwright.Dockerfile");
+
+/// An artifact image on the wire: a JSON object, beside a docker image name, which stays a string.
+const ARTIFACT_IMAGE: &str = r#""image":{"stage":"Build","task":"app_image","name":"app.tar"}"#;
+const NAME_IMAGE: &str = r#""image":"debian:trixie""#;
+
+const ARTIFACT_PIPEDEF: &str = r#"from bettertest import Artifact, Labels, Sandbox, Stage, task
+
+
+class Label(Labels):
+    x86 = "x86"
+
+
+class Build(Stage):
+    @task(labels=[Label.x86], image="debian:trixie")
+    def app_image():
+        pass
+
+
+BOX = Sandbox(labels=[Label.x86], image=Artifact(Build.app_image, "app.tar"))
+
+
+class Package(Stage):
+    @task(labels=[Label.x86], image=Artifact(Build.app_image, "app.tar"))
+    def boot():
+        pass
+
+    @task(sandbox=BOX)
+    def in_box():
+        pass
+"#;
 
 fn arch_label() -> &'static str {
     if cfg!(target_arch = "aarch64") {
@@ -22,6 +53,22 @@ fn arch_label() -> &'static str {
     } else {
         "x86"
     }
+}
+
+/// Docker is the one thing the tests need from the machine. Without it this fails saying so.
+fn require_docker() {
+    let info = Command::new("docker")
+        .args(["info", "--format", "{{.ServerVersion}}"])
+        .output();
+    let why = match info {
+        Ok(out) if out.status.success() => return,
+        Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        Err(e) => format!("could not run docker: {e}"),
+    };
+    panic!(
+        "this test needs docker, the one thing the tests need from the machine: install it and \
+         start its daemon, as the cloud VM's start script does. docker info said: {why}"
+    );
 }
 
 fn docker(args: &[&str]) -> String {
@@ -121,6 +168,18 @@ struct Container(String);
 
 impl Container {
     fn start(network: &Network, alias: &str, pipedefs: &Path, args: &[&str]) -> Self {
+        Self::start_with(network, alias, pipedefs, args, &[])
+    }
+
+    /// `volumes` are extra `--volume` arguments. A debug build reads the web UI from its build
+    /// directory (the files a release build embeds), so a test of that UI mounts the directory there.
+    fn start_with(
+        network: &Network,
+        alias: &str,
+        pipedefs: &Path,
+        args: &[&str],
+        volumes: &[&str],
+    ) -> Self {
         let name = format!("bettertest-unified-{}", uuid::Uuid::new_v4());
         let binary = format!(
             "{}:/usr/bin/bettertest:ro",
@@ -146,9 +205,13 @@ impl Container {
             &binary,
             "--volume",
             &pipedefs,
-            IMAGE,
-            "bettertest",
         ];
+        for volume in volumes {
+            run.push("--volume");
+            run.push(volume);
+        }
+        run.push(IMAGE);
+        run.push("bettertest");
         run.extend_from_slice(args);
         docker(&run);
         Container(name)
@@ -847,5 +910,172 @@ async fn a_leftover_container_that_will_not_die_does_not_hold_up_the_worker() {
     assert!(
         logs.contains("rm rm --force --volumes 0123456789ab"),
         "{logs}"
+    );
+}
+
+fn repo_root() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Playwright's image, the one the frontend's browser tests use.
+fn playwright_image() {
+    let mut build = Command::new("docker")
+        .args([
+            "buildx",
+            "build",
+            "--load",
+            "--quiet",
+            "--tag",
+            "bettertest-test-playwright",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    build
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(PLAYWRIGHT.as_bytes())
+        .unwrap();
+    let out = build.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "could not build the playwright image: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn artifact_pipedef_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bettertest-artifact-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("artifact.py"), ARTIFACT_PIPEDEF).unwrap();
+    dir
+}
+
+async fn wait_for_pipelines(container: &Container) -> String {
+    let url = container.boss();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        match reqwest::get(format!("{url}/api/pipelines")).await {
+            Ok(reply) => {
+                last = reply.text().await.unwrap_or_default();
+                if last.contains("artifact") {
+                    return url;
+                }
+            }
+            Err(e) => last = e.to_string(),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!(
+        "boss never listed artifact; last: {last}\n{}",
+        container.logs()
+    );
+}
+
+async fn pipeline_events(boss: &str) -> String {
+    let mut response = reqwest::Client::new()
+        .get(format!("{boss}/api/events?first=artifact"))
+        .header("accept-encoding", "identity")
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success(), "{response:?} {boss}");
+    let mut body = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if Instant::now() >= deadline || body.windows(7).any(|window| window == b"app.tar") {
+            break;
+        }
+        let chunk = tokio::time::timeout(Duration::from_secs(5), response.chunk())
+            .await
+            .expect("the pipeline snapshot did not arrive");
+        let Some(chunk) = chunk.unwrap() else { break };
+        if chunk.is_empty() {
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    String::from_utf8_lossy(&body).into_owned()
+}
+
+/// An artifact image is a JSON object on the wire, and a name is a string. The page draws that
+/// pipeline from the wasm this build took from frontend/dist: embedded in a release build, read
+/// from the build directory in a debug one. A frontend built when an image was only a string stops
+/// at "could not read a message from the boss".
+#[tokio::test]
+async fn the_page_reads_an_artifact_image_from_the_boss() {
+    require_docker();
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/dist/index.html");
+    assert!(
+        dist.is_file(),
+        "frontend/dist is missing: run ./build.sh (or frontend/build.sh) first"
+    );
+    build_image();
+    playwright_image();
+    let pipedefs = artifact_pipedef_dir();
+    let network = Network::new();
+    // Debug builds read the UI from the build directory instead of embedding it. That directory
+    // is the copy of frontend/dist a release build embeds, so the page is that wasm.
+    let target = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../target")
+        .canonicalize()
+        .unwrap();
+    let ui = format!("{}:{}:ro,z", target.display(), target.display());
+    let boss = Container::start_with(
+        &network,
+        "artifact",
+        &pipedefs,
+        &["boss", "/pipedefs"],
+        &[&ui],
+    );
+    let url = wait_for_pipelines(&boss).await;
+    let events = pipeline_events(&url).await;
+    assert!(
+        events.contains(ARTIFACT_IMAGE),
+        "the boss did not send an artifact image as a JSON object, so a frontend that still \
+         expects a string would not fail here\n{events}"
+    );
+    assert!(
+        events.contains(NAME_IMAGE),
+        "the boss did not send a plain image name\n{events}"
+    );
+    // The boss is published on the host's loopback. The browser runs in its own container and
+    // reaches that port on the host's network.
+    let mount = format!("{}:/repo:ro,z", repo_root());
+    let status = Command::new("timeout")
+        .args([
+            "180",
+            "docker",
+            "run",
+            "--rm",
+            "--init",
+            "--network",
+            "host",
+        ])
+        .args(["--volume", &mount, "--workdir", "/repo"])
+        .args([
+            "bettertest-test-playwright",
+            "python3",
+            "frontend/test/artifact_image.py",
+            &url,
+        ])
+        .status()
+        .unwrap();
+    let _ = fs::remove_dir_all(&pipedefs);
+    assert!(
+        status.success(),
+        "the page did not read the artifact image ({status})\n{}",
+        boss.logs()
     );
 }

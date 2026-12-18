@@ -1452,10 +1452,7 @@ def switching_tabs_never_flickers(chromium, webkit, base):
 
 def main():
     # The browser side runs in Playwright's image, which has no trunk.
-    if shell.dist_stale():
-        raise SystemExit(
-            "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
-        )
+    shell.require_fresh_dist()
     shell.PIPELINES["many_stages"] = shell.part("Pipeline", body())
     shell.PIPELINES["big_ish"] = shell.part("Pipeline", big_ish())
     server, base = shell.start_server()
