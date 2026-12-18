@@ -104,6 +104,8 @@ struct Boss {
     port: u16,
     // Where the files tasks published are served, in an origin of their own.
     artifact_port: u16,
+    // Where the binaries a worker updates to are (DL_DIR, which tests replace).
+    dl: PathBuf,
 }
 
 /// A pipeline as its page shows it, the default branch's or the file as it is now: parsed, and kept
@@ -200,6 +202,7 @@ pub async fn entry(
         tls,
         port,
         artifact_port,
+        dl: PathBuf::from(DL_DIR),
     });
     // Unified's own worker. enroll does nothing when this url is already known, so a restart, or
     // adding the same url on the workers page, leaves one row.
@@ -302,6 +305,7 @@ fn router(boss: Shared) -> Router {
         .route("/api/add-worker", post(add_worker))
         .route("/api/forget-worker", post(forget_worker))
         .route("/api/sweep-worker", post(sweep_worker))
+        .route("/api/update-worker", post(update_worker))
         .route("/api/run/{id}", get(get_run))
         .route("/api/run/{id}/events", get(run_events))
         .route("/api/run/{id}/source.tar", get(get_source))

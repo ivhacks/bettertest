@@ -1033,6 +1033,7 @@ fn workers_show_what_runs_where() {
             problem: Some("could not reach http://worker-b:7358/events".into()),
             tasks: vec![],
             stats: None,
+            updating: false,
         },
         Worker {
             url: "http://worker-a:7358".into(),
@@ -1063,6 +1064,7 @@ fn workers_show_what_runs_where() {
                     freed: 3_200_000_000,
                 }),
             }),
+            updating: false,
         },
     ];
     // Each heading an icon, named; uptime and the buttons have none.
@@ -1095,6 +1097,7 @@ fn workers_show_what_runs_where() {
     };
     let forget = button("Forget", super::BIN);
     let sweep_button = button("Sweep", super::BROOM);
+    let update_button = button("Update and reboot", super::UPDATE);
     // Down, a worker is its url; up, the name it gives itself. Its IP is where the boss reaches it.
     let rows = concat!(
         r#"<tr class="down"><td title="http://worker-b:7358" class="worker">http://worker-b:7358</td><td class="address">worker-b</td>"#,
@@ -1112,26 +1115,31 @@ fn workers_show_what_runs_where() {
         r#"<td class="buttons">"#,
     );
     let end = "</td></tr></tbody></table>";
-    // Not an admin: no Sweep. The disk cell says how the last sweep went short; its title, whole.
+    // Not an admin: no Sweep, no Update and Reboot. The disk cell says how the last sweep went short; its title, whole.
     let swept = r#"<td title="41.2 GB of 250.0 GB free, swept 1m 23s ago, 3.2 GB freed">41.2/250.0 GB <span class="swept">swept 1m 23s ago</span></td>"#;
     assert_eq!(
         to_html(&super::workers(
             &workers,
             1_083_000,
             &Callback::noop(),
+            None,
             None
         )),
         [&head, rows, &forget, up, swept, tail, &forget, end].concat()
     );
-    // An admin sweeps a worker that is up and not sweeping already.
-    let sweep = Callback::noop();
-    assert_eq!(
+    // An admin sweeps a worker that is up and not sweeping already, and updates one that is up.
+    let (sweep, update) = (Callback::noop(), Callback::noop());
+    let admin = |workers: &[Worker]| {
         to_html(&super::workers(
-            &workers,
+            workers,
             1_083_000,
             &Callback::noop(),
-            Some(&sweep)
-        )),
+            Some(&sweep),
+            Some(&update),
+        ))
+    };
+    assert_eq!(
+        admin(&workers),
         [
             &head,
             rows,
@@ -1140,8 +1148,23 @@ fn workers_show_what_runs_where() {
             swept,
             tail,
             &sweep_button,
+            &update_button,
             &forget,
             end
+        ]
+        .concat()
+    );
+    // While it updates, it says so, and there is nothing to do with it but forget it; down, its
+    // reboot under way, it still says so.
+    let mut updating = workers.clone();
+    for worker in &mut updating {
+        worker.updating = true;
+    }
+    let says = r#"<span class="updating">updating</span>"#;
+    assert_eq!(
+        admin(&updating),
+        [
+            &head, rows, says, &forget, up, swept, tail, says, &forget, end
         ]
         .concat()
     );
@@ -1150,7 +1173,7 @@ fn workers_show_what_runs_where() {
     let stats = low[1].stats.as_mut().unwrap();
     (stats.disk_available, stats.sweep) = (9_000_000_000, SweepState::Sweeping);
     assert_eq!(
-        to_html(&super::workers(&low, 1_083_000, &Callback::noop(), Some(&sweep))),
+        admin(&low),
         [
             &head,
             rows,
@@ -1158,6 +1181,7 @@ fn workers_show_what_runs_where() {
             up,
             r#"<td title="9.0 GB of 250.0 GB free, sweeping"><span class="state low">low</span> 9.0/250.0 GB <span class="swept">sweeping</span></td>"#,
             tail,
+            &update_button,
             &forget,
             end,
         ]
@@ -1166,7 +1190,7 @@ fn workers_show_what_runs_where() {
     // Asked to sweep, it waits for the runs that use it to end.
     low[1].stats.as_mut().unwrap().sweep = SweepState::Waiting;
     assert_eq!(
-        to_html(&super::workers(&low, 1_083_000, &Callback::noop(), Some(&sweep))),
+        admin(&low),
         [
             &head,
             rows,
@@ -1174,6 +1198,7 @@ fn workers_show_what_runs_where() {
             up,
             r#"<td title="9.0 GB of 250.0 GB free, sweeping once its runs end"><span class="state low">low</span> 9.0/250.0 GB <span class="swept">waiting to sweep</span></td>"#,
             tail,
+            &update_button,
             &forget,
             end,
         ]
@@ -1188,12 +1213,13 @@ fn workers_show_what_runs_where() {
             &nameless,
             1_083_000,
             &Callback::noop(),
+            None,
             None
         )),
         [&head, rows, &forget, &up, swept, tail, &forget, end].concat()
     );
     assert_eq!(
-        to_html(&super::workers(&[], 0, &Callback::noop(), None)),
+        to_html(&super::workers(&[], 0, &Callback::noop(), None, None)),
         r#"<p class="empty">No workers yet. A pipedef that names one adds it.</p>"#
     );
 }
@@ -1224,6 +1250,22 @@ fn forgetting_a_worker_asks_first() {
             r#"<div class="backdrop"><div role="dialog" class="window"><h2>Forget Worker?</h2>"#,
             r#"<p>http://worker-03:7358 stops getting tasks. A pipedef that names it will add it back.</p>"#,
             r#"<div class="buttons"><button>Cancel</button><button class="primary">Forget</button></div></div></div>"#,
+        )
+    );
+}
+
+#[test]
+fn updating_a_worker_asks_first() {
+    assert_eq!(
+        to_html(&update_window(
+            "http://worker-03:7358",
+            Callback::noop(),
+            Callback::noop()
+        )),
+        concat!(
+            r#"<div class="backdrop"><div role="dialog" class="window"><h2>Update and Reboot Worker?</h2>"#,
+            r#"<p>http://worker-03:7358 gets this boss's bettertest binary once its running tasks end, then reboots its machine.</p>"#,
+            r#"<div class="buttons"><button>Cancel</button><button class="primary">Update & Reboot</button></div></div></div>"#,
         )
     );
 }

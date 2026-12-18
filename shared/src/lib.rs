@@ -561,6 +561,10 @@ pub struct Worker {
     pub tasks: Vec<WorkerTask>,
     // Its machine's memory and disk, as it last measured them. None while the boss cannot reach it.
     pub stats: Option<WorkerStats>,
+    // The boss is sending it a new bettertest binary, which it installs once its tasks end, then
+    // reboots. Meanwhile it gets no task.
+    #[serde(default)]
+    pub updating: bool,
 }
 
 /// What a worker measures of its machine, every minute and after each sweep, in bytes.

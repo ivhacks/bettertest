@@ -14,6 +14,8 @@ pub struct WorkersPage {
     notice: Option<String>,
     // The worker the forget window asks about, while it is open.
     forgetting: Option<String>,
+    // The worker the update window asks about, while it is open.
+    updating: Option<String>,
     _tick: Interval,
 }
 
@@ -25,6 +27,8 @@ pub enum WorkersMsg {
     Forgetting(Option<String>),
     Forget,
     Sweep(String),
+    Updating(Option<String>),
+    Update,
 }
 
 // Fed by the pipeline page's stream, the tab's one, from the start.
@@ -41,6 +45,7 @@ impl Component for WorkersPage {
             clock: BossClock::default(),
             notice: None,
             forgetting: None,
+            updating: None,
             _tick: Interval::new(1_000, move || tick.emit(())),
         }
     }
@@ -48,6 +53,7 @@ impl Component for WorkersPage {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             WorkersMsg::Forgetting(url) => self.forgetting = url,
+            WorkersMsg::Updating(url) => self.updating = url,
             WorkersMsg::Live(Live::Snapshot(snapshot)) => {
                 self.clock = BossClock::new(snapshot.now);
                 self.snapshot = Some(snapshot);
@@ -80,6 +86,16 @@ impl Component for WorkersPage {
                 act(request, "could not sweep it", notice);
                 return false;
             }
+            WorkersMsg::Update => {
+                let Some(url) = self.updating.take() else {
+                    return false;
+                };
+                // The boss answers once the worker has installed the binary, which waits for its
+                // tasks; meanwhile the row says it is updating, through the live stream.
+                let request = Request::post("/api/update-worker").json(&json!({ "url": url }));
+                let notice = ctx.link().callback(WorkersMsg::Notice);
+                act(request, "could not update it", notice);
+            }
             WorkersMsg::Forget => {
                 let Some(url) = self.forgetting.take() else {
                     return false;
@@ -96,15 +112,20 @@ impl Component for WorkersPage {
     fn view(&self, ctx: &Context<Self>) -> Html {
         let now = self.clock.now();
         let link = ctx.link();
-        let window = self.forgetting.as_ref().map(|url| {
+        let forget_window = self.forgetting.as_ref().map(|url| {
             let cancel = link.callback(|_| WorkersMsg::Forgetting(None));
             view::forget_window(url, cancel, link.callback(|_| WorkersMsg::Forget))
+        });
+        let update_window = self.updating.as_ref().map(|url| {
+            let cancel = link.callback(|_| WorkersMsg::Updating(None));
+            view::update_window(url, cancel, link.callback(|_| WorkersMsg::Update))
         });
         let forget = link.callback(|url| WorkersMsg::Forgetting(Some(url)));
         let admin = crate::me().is_some_and(|me| me.role == Role::Admin);
         let sweep = admin.then(|| link.callback(WorkersMsg::Sweep));
+        let update = admin.then(|| link.callback(|url| WorkersMsg::Updating(Some(url))));
         let body = (self.snapshot.as_ref()).map_or_else(view::loading, |s| {
-            view::workers(&s.workers, now, &forget, sweep.as_ref())
+            view::workers(&s.workers, now, &forget, sweep.as_ref(), update.as_ref())
         });
         // Above the list, as on the users page: in the header, a phone had no room for it.
         html! {
@@ -116,7 +137,8 @@ impl Component for WorkersPage {
                     </div>
                     { body }
                 </main>
-                { for window }
+                { for forget_window }
+                { for update_window }
             </>
         }
     }

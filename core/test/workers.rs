@@ -38,6 +38,7 @@ fn known(boss: &Boss, url: &str) {
         problem: None,
         tasks: vec![],
         stats: None,
+        updating: false,
     };
     let watched = Watched {
         worker,
@@ -440,4 +441,230 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
     until_holds(&holds, 1).await;
     drop(r);
     until_holds(&holds, 0).await;
+}
+
+/// The boss knows `url`, connected, as an x86_64 worker.
+fn connected(boss: &Boss, url: &str) {
+    known(boss, url);
+    lock(&boss.workers).get_mut(url).unwrap().worker.info = Some(info());
+}
+
+/// What a stand-in worker's /update was sent: its sha256 header and its body.
+type Sent = Arc<Mutex<Vec<(Option<String>, Vec<u8>)>>>;
+
+/// A stand-in worker whose /update notes what it was sent, waits for `go` (if any), then answers
+/// `status`.
+async fn updated_worker(status: StatusCode, go: Option<Arc<Notify>>) -> (String, Sent) {
+    let sent: Sent = Arc::default();
+    let noted = sent.clone();
+    let update = move |headers: HeaderMap, body: axum::body::Bytes| async move {
+        let sha256 = headers
+            .get(client::SHA256_HEADER)
+            .map(|v| v.to_str().unwrap().to_string());
+        lock(&noted).push((sha256, body.to_vec()));
+        if let Some(go) = go {
+            go.notified().await;
+        }
+        (status, "this worker is updating already")
+    };
+    let app = Router::new().route("/update", post(update));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, sent)
+}
+
+/// A worker updates to `bettertest-<its arch>` of the boss's download directory, or, of the boss's
+/// own architecture, to the boss's own binary. No other.
+#[test]
+fn a_worker_updates_to_the_binary_for_its_architecture() {
+    let dl = workdir::dir(&format!("dl-{}", Uuid::new_v4())).unwrap();
+    let (native, other) = match crate::vm::NATIVE {
+        Arch::X86_64 => (Arch::X86_64, Arch::Aarch64),
+        Arch::Aarch64 => (Arch::Aarch64, Arch::X86_64),
+    };
+    let own = std::env::current_exe().unwrap();
+    assert_eq!(update_binary(&dl, native), Ok(own));
+    let missing = update_binary(&dl, other).unwrap_err();
+    let name = format!("bettertest-{}", other.as_str());
+    assert_eq!(
+        missing,
+        format!(
+            "no {name} binary available on this boss: put one in {}",
+            dl.display()
+        )
+    );
+    for arch in [native, other] {
+        let file = dl.join(format!("bettertest-{}", arch.as_str()));
+        fs::write(&file, "binary").unwrap();
+        assert_eq!(update_binary(&dl, arch), Ok(file));
+    }
+    fs::remove_dir_all(dl).unwrap();
+}
+
+/// Updating is for an admin, as sweeping is: logged out on a locked-down boss is told to log in,
+/// someone of a lower role is refused, and so is a running task, though logged out be admin.
+#[tokio::test]
+async fn updating_a_worker_is_for_an_admin_only() {
+    let (boss, url) = served().await;
+    fs::create_dir_all(&boss.dl).unwrap();
+    fs::write(boss.dl.join("bettertest-x86_64"), "new binary").unwrap();
+    let (worker, sent) = updated_worker(StatusCode::OK, None).await;
+    connected(&boss, &worker);
+    let anyone = Caller::anyone(&url);
+    let body = json!({ "url": worker });
+
+    lock(&boss.task_tokens).insert(auth::token_hash("task-token"));
+    let task = anyone.with_token("task-token");
+    let refused = task.post("/api/update-worker", body.clone()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+
+    // Logged out is admin on a boss nobody locked down.
+    let updated = anyone.post("/api/update-worker", body.clone()).await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    let unknown = json!({ "url": "http://nowhere:7358" });
+    let missing = anyone.post("/api/update-worker", unknown).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+
+    assert_eq!(
+        add_user(&anyone, "root", "admin").await.status,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        add_user(&anyone, "dev", "write").await.status,
+        StatusCode::CREATED
+    );
+    let admin = anyone.log_in("root", "correct horse").await;
+    let dev = anyone.log_in("dev", "correct horse").await;
+    let locked = admin
+        .post("/api/set-role", json!({"id": 0, "role": "read"}))
+        .await;
+    assert_eq!(locked.status, StatusCode::NO_CONTENT, "{}", locked.body);
+    let logged_out = anyone.post("/api/update-worker", body.clone()).await;
+    assert_eq!(
+        logged_out.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        logged_out.body
+    );
+    let writer = dev.post("/api/update-worker", body.clone()).await;
+    assert_eq!(writer.status, StatusCode::FORBIDDEN, "{}", writer.body);
+    let updated = admin.post("/api/update-worker", body).await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+
+    // Each time the binary, and its sha256 to check it by.
+    let sha256 = auth::hex(&openssl::sha::sha256(b"new binary"));
+    let expected = (Some(sha256), b"new binary".to_vec());
+    assert_eq!(*lock(&sent), vec![expected.clone(), expected]);
+    fs::remove_dir_all(&boss.dl).unwrap();
+}
+
+/// While a worker updates, the workers page says so and it gets no task; once the update is
+/// answered, it may get tasks again. A worker not connected, one updating already, and one of an
+/// architecture the boss has no binary for are refused, and a failed update says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_updating_worker_gets_no_task() {
+    let (boss, url) = served().await;
+    fs::create_dir_all(&boss.dl).unwrap();
+    fs::write(boss.dl.join("bettertest-x86_64"), "new binary").unwrap();
+    let go = Arc::new(Notify::new());
+    let (rig, sent) = updated_worker(StatusCode::OK, Some(go.clone())).await;
+    connected(&boss, &rig);
+    let anyone = Caller::anyone(&url);
+    let body = json!({ "url": rig });
+    let mut events = boss.events.subscribe();
+
+    let updating = spawn({
+        let anyone = anyone.clone();
+        let body = body.clone();
+        async move { anyone.post("/api/update-worker", body).await }
+    });
+    let said = timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(Event::Worker(w)) = events.recv().await
+                && w.url == rig
+            {
+                return w;
+            }
+        }
+    });
+    assert!(said.await.unwrap().updating);
+    while lock(&sent).is_empty() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    let pick = |named: Option<&str>| {
+        let labels = ["x86".to_string()];
+        let labels: &[String] = if named.is_some() { &[] } else { &labels };
+        pick_worker(
+            &lock(&boss.workers),
+            named,
+            labels,
+            now(),
+            &[],
+            &BTreeSet::new(),
+        )
+    };
+    let named = pick(Some(&rig));
+    assert!(matches!(named, Ok(Pick::Busy(why)) if why == format!("{rig} is updating")));
+    assert!(matches!(pick(None), Ok(Pick::Busy(_))));
+    let again = anyone.post("/api/update-worker", body.clone()).await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    assert!(again.body.contains("is updating already"), "{}", again.body);
+
+    go.notify_one();
+    let updated = updating.await.unwrap();
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    assert!(!worker(&boss, &rig).updating);
+    assert!(matches!(pick(None), Ok(Pick::Worker(w)) if w == rig));
+
+    // A worker that refuses says why, and is not left updating.
+    let (failing, _) = updated_worker(StatusCode::CONFLICT, None).await;
+    connected(&boss, &failing);
+    let refused = anyone
+        .post("/api/update-worker", json!({ "url": failing }))
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(
+        refused.body.contains("this worker is updating already"),
+        "{}",
+        refused.body
+    );
+    assert!(!worker(&boss, &failing).updating);
+
+    // Down, a worker cannot take an update.
+    known(&boss, "http://down:7358");
+    let down = anyone
+        .post("/api/update-worker", json!({ "url": "http://down:7358" }))
+        .await;
+    assert_eq!(down.status, StatusCode::CONFLICT, "{}", down.body);
+    assert!(down.body.contains("is not connected"), "{}", down.body);
+
+    // Nor one of an architecture the boss has no binary for.
+    let (arm, arm_sent) = updated_worker(StatusCode::OK, None).await;
+    connected(&boss, &arm);
+    let other = match crate::vm::NATIVE {
+        Arch::X86_64 => Arch::Aarch64,
+        Arch::Aarch64 => Arch::X86_64,
+    };
+    fs::remove_file(boss.dl.join("bettertest-x86_64")).unwrap();
+    lock(&boss.workers)
+        .get_mut(&arm)
+        .unwrap()
+        .worker
+        .info
+        .as_mut()
+        .unwrap()
+        .arch = other;
+    let none = anyone
+        .post("/api/update-worker", json!({ "url": arm }))
+        .await;
+    assert_eq!(none.status, StatusCode::CONFLICT, "{}", none.body);
+    let name = format!(
+        "no bettertest-{} binary available on this boss",
+        other.as_str()
+    );
+    assert!(none.body.contains(&name), "{}", none.body);
+    assert!(lock(&arm_sent).is_empty());
+    assert!(!worker(&boss, &arm).updating);
+    fs::remove_dir_all(&boss.dl).unwrap();
 }

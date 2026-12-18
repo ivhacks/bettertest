@@ -45,6 +45,7 @@ pub fn needed(method: &str, path: &str) -> Option<Role> {
         "/api/revoke-credential",
         "/api/settings",
         "/api/sweep-worker",
+        "/api/update-worker",
         "/api/secrets",
         "/api/set-secret",
         "/api/remove-secret",

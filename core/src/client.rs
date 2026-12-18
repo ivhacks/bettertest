@@ -473,6 +473,10 @@ pub async fn save(mut response: Response, url: &str, path: &Path) -> Result<u64,
 /// The type of a directory artifact on the wire: a tar stream of what is in it.
 pub const TAR: &str = "application/x-tar";
 
+/// The header a boss sends a worker's update in: the sha256 of the binary, in hex, which the worker
+/// checks before installing it.
+pub const SHA256_HEADER: &str = "x-bettertest-sha256";
+
 /// Unpacks the tar stream of `response`, from `url`, into a new directory at `path`, through a
 /// partial one beside it, so that `path` never holds half of it. Ok is the size of its files.
 async fn unpack(response: Response, url: &str, path: &Path) -> Result<u64, String> {

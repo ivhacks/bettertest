@@ -304,7 +304,7 @@ pub(super) enum Pick {
 /// random. Err says why no connected worker matches, for the task's log. A worker the task did not
 /// ask for is never returned. `now` is the time, for workers that went away (see back_by). A worker
 /// that the tasks of `older` runs are waiting for is theirs first. `held` are the workers the run
-/// holds (see `sweeping`).
+/// holds (see `sweeping`). A worker that is updating gets no task.
 pub(super) fn pick_worker(
     workers: &BTreeMap<String, Watched>,
     named: Option<&str>,
@@ -323,7 +323,7 @@ pub(super) fn pick_worker(
             Some(url) => worker_key(url) == w.worker.url,
             None => has(w, &wants.labels),
         });
-        w.worker.tasks.len() >= capacity || wanted || sweeping(w, held)
+        w.worker.tasks.len() >= capacity || wanted || sweeping(w, held) || w.worker.updating
     };
     // The boss's first try at reaching a worker is still under way (it takes at most QUIET), or the
     // worker went away so recently it may be restarting: until it says how many tasks it takes, or
@@ -338,6 +338,7 @@ pub(super) fn pick_worker(
         return Ok(match workers.get(url) {
             Some(w) if connecting(w) => Pick::Busy(format!("{url} is connecting")),
             Some(w) if sweeping(w, held) => Pick::Busy(format!("{url} is sweeping")),
+            Some(w) if w.worker.updating => Pick::Busy(format!("{url} is updating")),
             Some(w) if w.worker.info.is_some() && full(w) => {
                 Pick::Busy(format!("{url} is running as many tasks as it takes"))
             }
@@ -491,6 +492,8 @@ pub(super) async fn follow_worker(boss: &Boss, url: &str) -> String {
                     }
                     w.info = Some(info);
                     w.problem = None;
+                    // Back from the reboot an update ended in, if it went while being updated.
+                    w.updating = false;
                 }),
                 Err(e) => return format!("{url} said something odd about itself: {e}"),
             }
@@ -561,4 +564,77 @@ pub(super) async fn sweep_worker(
         Err(why) if already => Err(conflict(why)),
         Err(why) => Err(internal(why)),
     }
+}
+
+/// Has worker `url` update: the boss sends it the bettertest binary for its architecture, which it
+/// installs over its own once the tasks it runs have ended, then reboots its machine. Meanwhile the
+/// boss starts no task there. Answers once the worker has installed it; the reboot comes after.
+pub(super) async fn update_worker(
+    State(boss): State<Shared>,
+    Json(WorkerUrl { url }): Json<WorkerUrl>,
+) -> Result<StatusCode, Failure> {
+    let url = worker_key(&url);
+    let arch = boss.change_workers(|_, workers| {
+        let watched = workers
+            .get_mut(url)
+            .ok_or_else(|| not_found(format!("worker {url}")))?;
+        let worker = &mut watched.worker;
+        let Some(info) = &worker.info else {
+            return Err(conflict(format!("{url} is not connected")));
+        };
+        if worker.updating {
+            return Err(conflict(format!("{url} is updating already")));
+        }
+        let arch = info.arch;
+        worker.updating = true;
+        Ok((Some(Event::Worker(Box::new(worker.clone()))), arch))
+    })?;
+    let updated = send_update(&boss, url, arch).await;
+    // Tasks may go there again: a worker that installed it refuses them until it reboots. One that
+    // went meanwhile, its reboot under way, is updating until it is back (see follow_worker).
+    boss.change_worker(url, |w| {
+        if w.info.is_some() {
+            w.updating = false;
+        }
+    });
+    updated.map(|()| StatusCode::OK)
+}
+
+/// Sends worker `url`, of architecture `arch`, the binary it updates to.
+async fn send_update(boss: &Boss, url: &str, arch: Arch) -> Result<(), Failure> {
+    let path = update_binary(&boss.dl, arch).map_err(conflict)?;
+    let binary = tokio::fs::read(&path)
+        .await
+        .map_err(|e| internal(format!("could not read {}: {e}", path.display())))?;
+    let sha256 = auth::hex(&openssl::sha::sha256(&binary));
+    let update = format!("{url}/update");
+    let request = boss
+        .http
+        .post(&update)
+        .header(client::SHA256_HEADER, sha256);
+    let sent = request.body(binary).send().await;
+    let already = matches!(&sent, Ok(r) if r.status() == StatusCode::CONFLICT);
+    match client::check(&update, sent).await {
+        Ok(_) => Ok(()),
+        Err(why) if already => Err(conflict(why)),
+        Err(why) => Err(internal(why)),
+    }
+}
+
+/// The bettertest binary a worker of architecture `arch` updates to: `bettertest-<arch>` in `dl`,
+/// where deploy puts the ones install.sh serves, or else, for a worker of the boss's own
+/// architecture, the boss's own binary.
+pub(super) fn update_binary(dl: &Path, arch: Arch) -> Result<PathBuf, String> {
+    let name = format!("bettertest-{}", arch.as_str());
+    let file = dl.join(&name);
+    if file.is_file() {
+        return Ok(file);
+    }
+    if arch == crate::vm::NATIVE {
+        return std::env::current_exe().map_err(|e| format!("could not find this binary: {e}"));
+    }
+    Err(format!(
+        "no {name} binary available on this boss: put one in {}",
+        dl.display()
+    ))
 }
