@@ -111,15 +111,14 @@ impl Tls {
 
 /// Accepts connections on `listener` and shakes hands with each, on its own, so a slow one blocks
 /// nobody.
-pub fn listen(mut listener: TcpListener, tls: &Tls) -> io::Result<HttpsListener> {
+pub fn listen(listener: TcpListener, tls: &Tls) -> io::Result<HttpsListener> {
     let local = listener.local_addr()?;
+    let mut listener = PlainListener(listener);
     let acceptor = tls.acceptor.clone();
     let (tx, rx) = mpsc::channel(64);
     spawn(async move {
         loop {
-            // axum's own accept, which waits out running out of file descriptors and the like.
-            let (mut stream, addr) = Listener::accept(&mut listener).await;
-            crate::no_delay(&mut stream);
+            let (stream, addr) = listener.accept().await;
             let (acceptor, tx) = (acceptor.clone(), tx.clone());
             spawn(async move {
                 // None for a client that could not shake hands (plain HTTP, say).
@@ -154,14 +153,15 @@ impl Connected<IncomingStream<'_, HttpsListener>> for Peer {
     }
 }
 
-/// Plain HTTP: TCP, each socket set to no delay. (axum's `tap_io` would do, but then no
-/// `Connected` for `Peer` can be written for it.)
+/// TCP, each socket set to no delay, for plain HTTP and HTTPS alike. (axum's `tap_io` would do,
+/// but then no `Connected` for `Peer` can be written for it.)
 pub struct PlainListener(pub TcpListener);
 
 impl Listener for PlainListener {
     type Io = TcpStream;
     type Addr = SocketAddr;
 
+    // axum's own accept, which waits out running out of file descriptors and the like.
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         let (mut stream, addr) = Listener::accept(&mut self.0).await;
         crate::no_delay(&mut stream);
