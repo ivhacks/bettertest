@@ -227,8 +227,7 @@ impl Boss {
                 .values()
                 .any(|up| worker_key(&up.worker) == url);
             if (runs.contains(id) || sandbox_there) && going.cancel.borrow().is_none() {
-                going.interrupted = true;
-                going.cancel.send_replace(Some(reason.clone()));
+                going.stop(reason.clone(), true);
             }
         }
     }

@@ -12,6 +12,14 @@ pub(super) struct Going {
     pub(super) spanning: Spanning,
 }
 
+impl Going {
+    /// Cancels the run for `reason`, and says whether it is `interrupted`.
+    pub(super) fn stop(&mut self, reason: String, interrupted: bool) {
+        self.interrupted = interrupted;
+        self.cancel.send_replace(Some(reason));
+    }
+}
+
 /// Reads the pipedef fresh every time, so edits show up without restarting the boss, and parses it
 /// unless the page shows it already. A pipedef in a repo is read at `commit`, or else from the
 /// default branch as of the last fetch. A pipedef file has no history: it is read as it is now.
@@ -205,8 +213,7 @@ pub(super) fn begin_run(
             let replaced =
                 other.run.pipeline == run.pipeline && other.run.commit.as_ref().is_some_and(older);
             if replaced {
-                other.interrupted = false;
-                other.cancel.send_replace(Some(reason.clone()));
+                other.stop(reason.clone(), false);
             }
         }
     }
@@ -404,30 +411,29 @@ pub(super) async fn push_hook(
     let repo = found.ok_or_else(|| not_found(format!("repo {pushed}")))?;
     boss.fetch(repo).await;
 
+    let commit = Commit {
+        sha: push.after,
+        branch: branch.to_string(),
+    };
     let mut runs = vec![];
-    let found = repo.pipelines(&push.after).await.map_err(internal)?;
+    let found = repo.pipelines(&commit.sha).await.map_err(internal)?;
     for name in found {
         // Only pipelines this repo owns: another source may have claimed the name.
         if !boss.pipedef(&name).is_ok_and(|pipedef| pipedef.is_in(repo)) {
             continue;
         }
-        let commit = Commit {
-            sha: push.after.clone(),
-            branch: branch.to_string(),
-        };
         let link = link(&boss, &headers, &name);
         let (source, pipeline) = match load_pipeline(&boss, &name, Some(&commit)).await? {
             Ok(loaded) => loaded,
             Err(e) => {
                 eprintln!("{name} at {}: the pipedef is broken: {e}", commit.label());
                 let broken = "the pipedef is broken";
-                let commit = Some(&commit);
-                boss.report(&name, commit, "failure", broken, link.as_deref())
+                boss.report(&name, Some(&commit), "failure", broken, link.as_deref())
                     .await;
                 continue;
             }
         };
-        let (commit, carried) = (Some(commit), BTreeMap::new());
+        let (commit, carried) = (Some(commit.clone()), BTreeMap::new());
         runs.push(begin_run(
             &boss, &name, source, pipeline, commit, &carried, link,
         )?);
@@ -453,8 +459,7 @@ pub(super) async fn cancel_run(
     };
     match lock(&boss.going).get_mut(&id) {
         Some(going) => {
-            going.interrupted = false;
-            going.cancel.send_replace(Some(reason));
+            going.stop(reason, false);
             Ok(StatusCode::NO_CONTENT)
         }
         None => Err(conflict(format!("run {run} is not running"))),
@@ -925,28 +930,27 @@ pub(super) async fn run_shared_stage(
     sandbox: &Sandbox,
     stage_run: &StageRun,
 ) -> bool {
-    let fresh: Vec<_> = (stage.tasks.iter())
+    let fresh: Vec<(&Task, Uuid)> = (stage.tasks.iter())
         .zip(&stage_run.tasks)
         .filter(|(_, task_run)| task_run.state == TaskState::Pending)
+        .map(|(task, task_run)| (task, task_run.id))
         .collect();
     // No Sandbox of the pipeline's has a name with a space in it.
     let name = format!("stage {}", stage.name);
     if !sandbox.parallel {
-        let group = fresh
-            .iter()
-            .map(|(task, task_run)| ((*task).clone(), task_run.id));
+        let group = fresh.iter().map(|(task, id)| ((*task).clone(), *id));
         return run_in_sandbox(r, &stage.name, &name, sandbox, group.collect(), true).await;
     }
-    let Some((_, first)) = fresh.first() else {
+    let Some(&(_, first)) = fresh.first() else {
         return true;
     };
-    match r.bring_up(first.id, &name, sandbox).await {
+    match r.bring_up(first, &name, sandbox).await {
         Ok(up) => run_together(r, &stage.name, &fresh, &up).await,
         // Nothing can run when the sandbox cannot: the first task says why, and the rest are skipped.
         Err(e) => {
-            r.refuse(first.id, e);
-            for (_, task_run) in fresh.iter().skip(1) {
-                r.skip(task_run.id);
+            r.refuse(first, e);
+            for (_, id) in fresh.iter().skip(1) {
+                r.skip(*id);
             }
             false
         }
@@ -957,7 +961,7 @@ pub(super) async fn run_shared_stage(
 /// slot of its worker while it runs (the first has one: it started the sandbox), so a
 /// worker that takes fewer tasks at once runs them a few at a time, in the order the pipedef
 /// defines them. A failed task fails the stage but stops none of the others.
-async fn run_together(r: &Running, stage: &str, tasks_here: &[(&Task, &TaskRun)], up: &Up) -> bool {
+async fn run_together(r: &Running, stage: &str, tasks_here: &[(&Task, Uuid)], up: &Up) -> bool {
     let Up {
         worker,
         target,
@@ -965,8 +969,7 @@ async fn run_together(r: &Running, stage: &str, tasks_here: &[(&Task, &TaskRun)]
     } = up;
     let mut tasks = JoinSet::new();
     let mut passed = true;
-    for (task, task_run) in tasks_here {
-        let id = task_run.id;
+    for &(task, id) in tasks_here {
         // One claim at a time, so slots go to the tasks in order, and a freed slot wakes one
         // waiting task rather than all of them.
         if id != *first
@@ -976,7 +979,7 @@ async fn run_together(r: &Running, stage: &str, tasks_here: &[(&Task, &TaskRun)]
             passed = false;
             continue;
         }
-        let (r, stage, task) = (r.clone(), stage.to_string(), (*task).clone());
+        let (r, stage, task) = (r.clone(), stage.to_string(), task.clone());
         let (worker, target) = (worker.to_string(), target.clone());
         tasks.spawn(async move {
             let passed = r.run_task(id, &worker, &stage, &task, &target).await;

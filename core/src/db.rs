@@ -119,6 +119,23 @@ fn user(row: &Row) -> rusqlite::Result<(i64, String, Role)> {
     Ok((row.get(0)?, row.get(1)?, text(row, 2, Role::parse)?))
 }
 
+/// A log as one row of logs keeps it: its lines as JSON, deflated. Compressed whole: through the
+/// encoder a token at a time, it took ten times as long.
+fn pack(lines: &[LogLine]) -> io::Result<Vec<u8>> {
+    let json = serde_json::to_vec(lines)?;
+    let mut packed = vec![];
+    DeflateEncoder::new(&*json, Compression::fast()).read_to_end(&mut packed)?;
+    Ok(packed)
+}
+
+/// The lines `pack` packed.
+fn unpack(packed: &[u8]) -> io::Result<Vec<LogLine>> {
+    // Read whole, then parsed: serde_json reads a reader a byte at a time.
+    let mut json = vec![];
+    DeflateDecoder::new(packed).read_to_end(&mut json)?;
+    Ok(serde_json::from_slice(&json)?)
+}
+
 /// Deletes the rows of `task`'s artifacts, and of the trace its page opens in one of them.
 fn delete_artifacts(tx: &rusqlite::Transaction, task: &str) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [task])?;
@@ -164,13 +181,7 @@ impl Db {
     fn log_of(&self, task: &str) -> rusqlite::Result<Vec<LogLine>> {
         let sql = "SELECT packed FROM logs WHERE task_run_id = ?1";
         let packed: Option<Vec<u8>> = self.one(sql, [task], |row| row.get(0))?;
-        let unpack = |packed: Vec<u8>| -> io::Result<Vec<LogLine>> {
-            // Read whole, then parsed: serde_json reads a reader a byte at a time.
-            let mut json = vec![];
-            DeflateDecoder::new(&*packed).read_to_end(&mut json)?;
-            Ok(serde_json::from_slice(&json)?)
-        };
-        let mut lines = (packed.map(unpack).transpose())
+        let mut lines = (packed.as_deref().map(unpack).transpose())
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, e.into()))?
             .unwrap_or_default();
         let sql = "SELECT stream, line FROM log_lines WHERE task_run_id = ?1 ORDER BY rowid";
@@ -190,13 +201,7 @@ impl Db {
         if lines.is_empty() {
             return Ok(());
         }
-        // Compressed whole: through the encoder a token at a time, it took ten times as long.
-        let json = serde_json::to_vec(&lines).map_err(io::Error::from);
-        let mut packed = vec![];
-        json.and_then(|json| {
-            DeflateEncoder::new(&*json, Compression::fast()).read_to_end(&mut packed)
-        })
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+        let packed = pack(&lines).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
         let sql = "INSERT OR REPLACE INTO logs (task_run_id, packed) VALUES (?1, ?2)";
         self.write(sql, (task, packed))?;
         self.write("DELETE FROM log_lines WHERE task_run_id = ?1", [task])
@@ -724,7 +729,7 @@ impl Db {
         self.write(sql, (token_hash, user, to_sql(expires)))
     }
 
-    /// The user of an unexpired session, as (name, role, expires).
+    /// The user of an unexpired session, as (id, name, role, expires).
     pub fn session(
         &self,
         token_hash: &str,
