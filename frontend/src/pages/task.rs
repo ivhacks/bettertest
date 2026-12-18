@@ -120,17 +120,12 @@ impl Component for TaskPage {
                 Some(_) => html! { <a href="/">{ "Back to Pipelines" }</a> },
                 None => view::loading(),
             };
-            return html! {
-                <>
-                    { top(html! {}, html! {}, self.notice.as_deref()) }
-                    <main>{ body }</main>
-                </>
-            };
+            return crate::plain(self.notice.as_deref(), body);
         };
         // Only a run that is over can be restarted.
         let button = match snapshot.run.state {
             RunState::Running => view::cancel_button(
-                &snapshot.run,
+                snapshot.run.id.to_string(),
                 &cancel_run(ctx.link().callback(TaskMsg::Notice)),
             ),
             _ => view::restart_buttons(

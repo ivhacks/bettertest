@@ -85,7 +85,7 @@ impl Component for SecretsPage {
                     <p class="hint"><code>{ "@task(secrets=[\"NAME\"])" }</code>{ " gives a task the secrets it names, in the file " }<code>{ "$BETTERTEST_SECRETS" }</code>{ "." }</p>
                 </>
             },
-            None => crate::not_loaded(&self.notice, "/secrets"),
+            None => crate::not_loaded(self.notice.is_some(), "/secrets"),
         };
         crate::plain(self.notice.as_deref(), body)
     }

@@ -395,12 +395,12 @@ fn admin_only<C: Component>(link: &yew::html::Scope<C>, load: C::Message) -> Opt
     refused
 }
 
-/// What such a page shows until its data arrives: Loading, or once refused (`notice`), under why
-/// not, the way to log in back to `page`, where logging in could help.
-fn not_loaded(notice: &Option<String>, page: &str) -> Html {
-    match notice {
-        None => view::loading(),
-        Some(_) => html! {
+/// What such a page shows until its data arrives: Loading, or once `refused`, under why not, the
+/// way to log in back to `page`, where logging in could help.
+fn not_loaded(refused: bool, page: &str) -> Html {
+    match refused {
+        false => view::loading(),
+        true => html! {
             if me().is_some_and(|me| !me.logged_in) {
                 <a href={format!("/login?next={page}")}>{ "Log In" }</a>
             }

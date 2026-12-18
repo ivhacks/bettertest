@@ -1666,6 +1666,7 @@ WORKERS_TABLE = """() => {
         room: table.parentElement.clientWidth,
     };
 }"""
+RUNNING = "bettertest 5e1f7e Build.packages"
 HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
 # On a phone, what each worker shows, whole, by its cell's place: its name, memory, disk, uptime,
 # what runs on it; or, down, its name, why and since when.
@@ -1700,7 +1701,7 @@ def workers_fit(engines, base):
                     failures += one_line_a_worker(got, where)
                 else:
                     failures += whole_on_a_phone(got, where)
-                if not running["shown"] or running["text"] != "selftest 5e1f7e Check.every_page_loads_within_its_time_limit_on_a_cold_cache":
+                if not running["shown"] or running["text"] != RUNNING:
                     failures.append(f"{where}: running {running}")
                 if got["width"] > got["room"] + 0.5:
                     failures.append(f"{where}: the table is {got['width']}px wide in {got['room']}px")
@@ -1721,9 +1722,10 @@ def one_line_a_worker(got, where):
         failures.append(f"{where}: the worker up is {up['cells'][:2]}")
     if [down["cells"][0]["text"], down["cells"][1]["text"]] != ["http://10.20.0.7:7358", "10.20.0.7"]:
         failures.append(f"{where}: the worker down is {down['cells'][:2]}")
-    # The running tasks run long; long enough to be cut short.
-    if not up["cells"][9]["cut"]:
-        failures.append(f"{where}: the running tasks fit, so nothing here is cut short")
+    # A running task shows whole at 1280px, where the 12/18 QA found it cut to "betterte…" (Running
+    # had 75px), and is cut short at 640px.
+    if up["cells"][9]["cut"] != where.endswith("640px"):
+        failures.append(f"{where}: the running task is {'' if up['cells'][9]['cut'] else 'not '}cut short")
     heights = [row["height"] for row in got["rows"]]
     if max(heights) - min(heights) > 0.5 or max(heights) > got["line"] + 0.5:
         failures.append(f"{where}: rows {heights}px tall, a line {got['line']}px")
@@ -1892,10 +1894,10 @@ WORKERS = {
             "tasks": [
                 {
                     "id": FINISHED,
-                    "pipeline": "selftest",
+                    "pipeline": "bettertest",
                     "run": RUN,
-                    "stage": "Check",
-                    "task": "every_page_loads_within_its_time_limit_on_a_cold_cache",
+                    "stage": "Build",
+                    "task": "packages",
                 },
             ],
             "stats": {
