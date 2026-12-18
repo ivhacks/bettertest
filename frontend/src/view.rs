@@ -600,6 +600,34 @@ pub fn glide(shown: f64, target: f64, ms: f64, reduced: bool) -> f64 {
     }
 }
 
+/// How far a wheel's line goes, in px, for a wheel that counts in lines (Firefox's, three a notch).
+const WHEEL_LINE: f64 = 32.0;
+
+/// How far a turn of the wheel over the popup moves its tasks along, in px, later tasks for more:
+/// the axis it moved more along (down, or right on a trackpad, is forward), its `delta_x` and
+/// `delta_y` counted in `mode` (WheelEvent's pixels, lines or pages, a page `page` px).
+pub fn wheel(delta_x: f64, delta_y: f64, mode: u32, page: f64) -> f64 {
+    let delta = if delta_x.abs() > delta_y.abs() {
+        delta_x
+    } else {
+        delta_y
+    };
+    let unit = match mode {
+        1 => WHEEL_LINE,
+        2 => page,
+        _ => 1.0,
+    };
+    let px = delta * unit;
+    if px.is_finite() { px } else { 0.0 }
+}
+
+/// Where the popup's track of tasks goes from `target` once the wheel moves it `forward` px on, as
+/// far as its ends: 0, its start, and `least`, where its end meets the window's right edge.
+pub fn wheeled(target: f64, forward: f64, least: f64) -> f64 {
+    // min: never above 0, nor NaN, either of which would make clamp panic.
+    (target - forward).clamp(least.min(0.0), 0.0)
+}
+
 /// The tasks of packed stage `stage` of `run` in the order the popup shows them, and the pointer
 /// goes through them (see `scrub`): the pipedef's, or a summary's, by state.
 pub fn popup_tasks<'a>(
