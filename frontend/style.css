@@ -972,17 +972,14 @@ select {
     }
 
     /* The workers keep the columns that tell them apart and what they are doing; the rest stand
-       at no width, their cells still there. */
-    .workers col:is(.arch, .labels, .version, .busy, .memory, .since) {
+       at no width, their cells still there. The IP goes too: at 320px it left the tasks column,
+       beside three buttons, 6px. */
+    .workers col:is(.address, .arch, .labels, .version, .busy, .memory, .since) {
         width: 0;
     }
 
     .workers col.worker {
-        width: 18%;
-    }
-
-    .workers col.address {
-        width: 12%;
+        width: 16%;
     }
 
     .workers :is(th, td) {
@@ -1077,12 +1074,13 @@ select {
         vertical-align: middle;
     }
 
+    /* Three buttons side by side, each its own 44px. */
     .workers col.buttons {
-        width: 140px;
+        width: 132px;
     }
 
     .workers :is(.glyph, .updating) + .glyph {
-        margin-left: 4px;
+        margin-left: 0;
     }
 
     .workers .glyph {
