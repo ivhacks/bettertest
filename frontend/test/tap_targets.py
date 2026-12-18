@@ -1,5 +1,7 @@
 """Every page on a phone, at 320 and 390px in Chromium and WebKit: each link, button and field takes
-a finger, at least 44 by 44px of hit area, and nothing scrolls sideways.
+a finger, at least 44 by 44px of hit area, and nothing scrolls sideways. With a mouse, at 1280px,
+each takes the pointer in 24 by 24px at least: a grid cell in a column narrower than that (a stage
+of one task, among 41) takes it across its whole column instead, and the row's full 24px.
 
 Hit area is what the browser hit-tests, not the element's box: how many whole pixels across and
 down, in one unbroken run through the target, a tap lands on it. So padding and pseudo-elements
@@ -69,6 +71,8 @@ HIT_AREAS = """([finger, scope]) => {
             target: target.outerHTML.slice(0, 80),
             width,
             height,
+            // A grid cell's column, which may be narrower than any target ought to be.
+            column: cell || target.closest('.grid') ? Math.floor(box.width) : null,
         });
     }
     return found;
@@ -112,6 +116,37 @@ def pages():
 def too_small(area):
     # A hit area is whole pixels found one at a time; a box of 43.6px gives 43 of them.
     return min(area["width"], area["height"]) < FINGER - 1
+
+
+# The least hit area a mouse's pointer needs, across and down.
+POINTER = 24
+
+
+def pointer_too_small(area):
+    # A grid cell narrower than a pointer's target takes it across all of its column.
+    across = POINTER if area["column"] is None else min(POINTER, area["column"])
+    return area["width"] < across - 1 or area["height"] < POINTER - 1
+
+
+def targets_take_a_pointer(browsers, base):
+    """With a mouse, at 1280px in Chromium and WebKit, every link, button and field of every page
+    takes the pointer in 24 by 24px or more."""
+    failures = []
+    for name, browser in browsers:
+        context = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = context.new_page()
+        for path, ready in pages():
+            pipeline_page.settle(page, base + path, ready)
+            where = f"{name} 1280px {path}"
+            areas = page.evaluate(HIT_AREAS, [POINTER, "body"])
+            if not areas:
+                failures.append(f"{where}: no targets")
+            for area in filter(pointer_too_small, areas):
+                failures.append(
+                    f"{where}: {area['target']} takes {area['width']}x{area['height']}px"
+                )
+        context.close()
+    assert not failures, "\n".join(failures)
 
 
 def tap_targets_take_a_finger(browsers, base):
@@ -370,6 +405,7 @@ def main():
             failed = False
             try:
                 tests = (
+                    targets_take_a_pointer,
                     tap_targets_take_a_finger,
                     grid_cells_stand_tall,
                     stages_fit_or_give_way,

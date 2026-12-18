@@ -27,8 +27,8 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - a link to a run the page no longer holds says so, naming the run;
 - a chart labels every bar at every width, and no label runs into another (the 12/11 QA could not
   read the names of half the bars on a phone);
-- every task's row of the results lays out alike: its outcome, stage and name on one line, how long
-  it took below;
+- every task's row of the results lays out alike: its outcome and name on one line, how long it
+  took below, under its stage's heading;
 - views leave no gap: each row of them fills the width, a lone view included;
 - a finished task's page (worker, time, three restart buttons, artifacts, notes and a log line
   longer than any phone) fits: nothing past the window's edge or cut off, nothing scrolls sideways;
@@ -954,8 +954,8 @@ def task_rows_lay_out_alike(browser, base):
                 failures.append(
                     f"{width}px: {row['text']!r} has its time beside its name, not below"
                 )
-            # Its outcome and stage need no labels, so they stand closer than a worker's fields:
-            # with the gap a worker's take, made_in_container fell to a line of its own at 320px.
+            # Its outcome needs no label, so it stands closer than a worker's fields: with the gap a
+            # worker's take, made_in_container fell to a line of its own at 320px.
             if row["nameLeft"] < 1:
                 failures.append(f"{width}px: {row['text']!r} has its name on a line of its own")
         page.close()
@@ -984,7 +984,7 @@ def a_tasks_time_reads_as_its_own(browser, base):
         rows = [row for row in page.evaluate(TIMES) if row["took"] and row["next"]]
         # The one the cancel cut short; the tasks it skipped never ran, and took no time.
         timed = [row["text"] for row in rows if row["text"].startswith(("cancelled", "skipped"))]
-        if timed != ["cancelled Build packages 27s"]:
+        if timed != ["cancelled packages 27s"]:
             failures.append(f"{width}px: the cancelled and skipped tasks with a time are {timed}")
         for row in rows:
             outcome, took, next = row["outcome"], row["took"], row["next"]

@@ -75,6 +75,16 @@ a {
     text-decoration: none;
 }
 
+/* With a mouse, every link, button and field takes the pointer in 24 by 24px or more; a finger
+   gets 44 (see the end). Padding stretches a link in words above and below its line, half of what
+   its letters leave of 24px, so it takes the pointer that tall without moving a line. Grid cells
+   and icons are sized whole. */
+@media not ((pointer: coarse) or (max-width: 640px)) {
+    a:not(.cell, .bar, .icon, .home, .tab) {
+        padding-block: calc(12px - 0.5em);
+    }
+}
+
 /* Each page lays out on its own, over the whole window. A page left stays in the document,
    hidden, so coming back to it paints at once: content-visibility: hidden keeps its style and
    layout, which display: none threw away, and lays it out when asked for a size. Behind the page
@@ -326,7 +336,7 @@ main {
 .grid {
     display: grid;
     grid-template-rows: auto auto;
-    grid-auto-rows: 22px;
+    grid-auto-rows: 24px;
     row-gap: 3px;
     color: var(--muted);
     font: 500 20px/1.2 var(--font);
@@ -340,7 +350,8 @@ span[role="cell"] {
 
 /* Tasks sit 2px apart and stages 10px, or a tenth of a column if that is less, so no number of
    stages pushes the grid past the screen: padding the cell's color stays out of (see .first). A
-   stage too narrow for gaps runs its tasks together into one rectangle. */
+   stage too narrow for a cell 24px wide a task is one link, its tasks drawn in it with no gaps
+   (.bar). */
 .task {
     padding-left: 2px;
 }
@@ -413,22 +424,182 @@ span[role="cell"] {
 }
 
 /* A cell is a link that lights up and presses like a button. A skipped task has no link, so its
-   cell stays still. In a dense stage, it stands for tasks alike side by side (`run_row`), across
-   their columns, with no gaps between them. */
+   cell stays still. */
 .cell {
     --fill: var(--surface);
     padding-left: 2px;
     background: var(--fill) content-box;
 }
 
-.dense > .cell {
-    padding-left: 0;
-    grid-column: span var(--span, 1);
+/* A packed stage (`run_row`): one link across all its columns, the run's row tall, its tasks tiles
+   or a summary edge to edge inside it. It lights up and presses whole, like a button. Tiles are an
+   SVG drawn without antialiasing, so tasks side by side or one above another share their edge
+   with no seam; a summary is a bar of states, each at least 2px, so a failure among thousands
+   still shows. */
+.bar {
+    --fill: var(--surface);
+    grid-column: span var(--span);
+    background: var(--fill) content-box;
 }
 
-/* After .dense > .cell, so a dense stage keeps its gap before it too. */
+.bar > * {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.summary {
+    display: flex;
+}
+
+.summary i {
+    flex: 1 1 0;
+    min-width: 2px;
+}
+
+.bar rect {
+    fill: var(--surface);
+}
+
+.bar .pass {
+    fill: var(--pass);
+    background: var(--pass);
+}
+
+.bar .fail {
+    fill: var(--fail);
+    background: var(--fail);
+}
+
+.bar .running {
+    fill: var(--running);
+    background: var(--running);
+    animation: pulse 1.2s ease-in-out infinite;
+}
+
+.bar .skipped {
+    opacity: 0.4;
+}
+
+.bar .carried {
+    opacity: 0.55;
+}
+
+.bar:hover > *,
+.bar:focus-visible > * {
+    outline: 2px solid var(--text);
+    outline-offset: -2px;
+    filter: brightness(1.3);
+}
+
+.bar:focus-visible {
+    outline: none;
+}
+
+.bar:active {
+    background-color: #ffffff;
+}
+
+.bar:active > * {
+    opacity: 0;
+}
+
+.bar.released > * {
+    animation: appear var(--fade) ease-out;
+}
+
+@keyframes appear {
+    from {
+        opacity: 0;
+    }
+}
+
+/* The cell a phone shows for a packed stage (see below). */
+@media (min-width: 641px) {
+    .packed > .cell {
+        display: none;
+    }
+}
+
+/* After .bar, so a packed stage keeps its gap before it too. */
 .grid .first {
     padding-left: min(10px, 10% / var(--span, 1));
+}
+
+/* Over a packed stage, the tasks under the pointer side by side, sliding along as it moves (see
+   view::popup): the one under it in the middle, over the tick. It never takes the pointer. */
+.popup {
+    position: fixed;
+    z-index: 10;
+    box-sizing: border-box;
+    width: min(480px, 100vw - 16px);
+    padding: 8px 0 12px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    font: 500 16px/24px var(--font);
+    font-stretch: 70%;
+    pointer-events: none;
+}
+
+.popup::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 4px;
+    width: 2px;
+    height: 6px;
+    background: var(--text);
+}
+
+.popup .counts {
+    display: flex;
+    gap: 12px;
+    margin: 0 12px 6px;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.popup b {
+    color: var(--text);
+}
+
+.popup .strip {
+    position: relative;
+    height: 24px;
+    overflow: hidden;
+}
+
+.chip {
+    position: absolute;
+    top: 0;
+    box-sizing: border-box;
+    width: 128px;
+    padding: 0 6px;
+    border-left: 4px solid var(--line);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.chip.at {
+    color: var(--text);
+}
+
+.chip.pass {
+    border-color: var(--pass);
+}
+
+.chip.fail {
+    border-color: var(--fail);
+}
+
+.chip.running {
+    border-color: var(--running);
+}
+
+.chip:is(.skipped, .cancelled, .carried) {
+    opacity: 0.55;
 }
 
 .cell.pass {
@@ -439,12 +610,10 @@ span[role="cell"] {
     --fill: var(--fail);
 }
 
-/* A failure is at least 10px wide past its gap, over its neighbours, so a stage of 1,500 tasks,
-   each under a pixel, still shows it, and a pointer can find it. */
+/* Over its neighbours, where a touch screen widens its taps (see below). */
 .grid .cell.fail {
     position: relative;
     z-index: 1;
-    margin-inline: min(0px, 50% - 6px);
 }
 
 .cell.running {
@@ -635,6 +804,74 @@ input:focus {
 
 .results .number {
     font-family: var(--mono);
+}
+
+/* A stage of a run's results: its heading opens and closes it, its link (#) is where the grid's
+   packed stages lead. Every stage's table has the same columns, so they line up. */
+.part {
+    margin-bottom: 24px;
+}
+
+.part summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 16px;
+    min-height: 24px;
+    margin-bottom: 8px;
+    cursor: pointer;
+    list-style: none;
+}
+
+.part summary::-webkit-details-marker {
+    display: none;
+}
+
+/* A triangle, pointing at the stage's tasks when open. */
+.part summary::before {
+    content: "";
+    width: 10px;
+    height: 12px;
+    background: var(--muted);
+    clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.part[open] > summary::before {
+    rotate: 90deg;
+}
+
+.part summary:hover::before,
+.part summary:focus-visible::before {
+    background: var(--text);
+}
+
+.part summary:focus-visible {
+    outline: 1px solid var(--text);
+}
+
+.part h2 {
+    margin: 0;
+}
+
+.part .anchor {
+    display: inline-grid;
+    place-items: center;
+    min-width: 24px;
+    min-height: 24px;
+    color: var(--muted);
+    text-decoration: none;
+}
+
+.results {
+    table-layout: fixed;
+}
+
+.results th:first-child {
+    width: 120px;
+}
+
+.results th:nth-child(n + 3) {
+    width: 120px;
 }
 
 code {
@@ -1037,7 +1274,6 @@ select {
     }
 
     .grid .most {
-        --span: 1 !important;
         padding-left: 2px !important;
     }
 
@@ -1055,6 +1291,7 @@ select {
     .artifacts a,
     .results a,
     .previous a,
+    .part .anchor,
     .grid .run a {
         display: inline-flex;
         align-items: center;
@@ -1067,6 +1304,10 @@ select {
     input,
     select {
         min-width: 44px;
+        min-height: 44px;
+    }
+
+    .part summary {
         min-height: 44px;
     }
 
@@ -1111,7 +1352,7 @@ select {
         display: block;
     }
 
-    .grid .cell {
+    .grid :is(.cell, .bar) {
         height: 32px;
         padding-block: 6px;
     }
