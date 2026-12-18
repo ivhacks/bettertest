@@ -936,12 +936,7 @@ impl Boss {
                 // Files first: should forgetting them fail, the next sweep deletes them again
                 // rather than leaving files nothing refers to.
                 for task in &tasks {
-                    let dir = task_artifacts_dir(*task)?;
-                    if let Err(e) = fs::remove_dir_all(&dir)
-                        && e.kind() != ErrorKind::NotFound
-                    {
-                        return Err(format!("could not delete {}: {e}", dir.display()).into());
-                    }
+                    delete_artifact_files(*task)?;
                 }
                 self.db().forget_artifacts(&tasks, now)?;
                 artifacts += tasks.len();

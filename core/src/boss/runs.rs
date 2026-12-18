@@ -308,10 +308,8 @@ pub(super) fn resume_from(run: &Run, pipeline: &Pipeline) -> Option<usize> {
 /// `why`.
 fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
     // Files first, as retention does: should forgetting them fail, nothing refers to them anyway.
-    if let Err(e) = task_artifacts_dir(task.id).and_then(fs::remove_dir_all)
-        && e.kind() != ErrorKind::NotFound
-    {
-        eprintln!("could not delete the artifacts of task {}: {e}", task.id);
+    if let Err(e) = delete_artifact_files(task.id) {
+        eprintln!("{e}");
     }
     boss.record_or_log(format_args!("task {} as pending", task.id), |db| {
         db.rewind_task(task.id)?;
