@@ -441,9 +441,9 @@ async fn save_artifact(
         .get(CONTENT_TYPE)
         .is_some_and(|kind| kind == TAR);
     let saved = if tar {
-        unpack(response, &url, &dir.join(name)).await
+        unpack(response, &dir.join(name)).await
     } else {
-        save(response, &url, &dir.join(name)).await
+        save(response, &dir.join(name)).await
     };
     let size = saved.map_err(failed)?;
     Ok(Artifact {
@@ -452,14 +452,15 @@ async fn save_artifact(
     })
 }
 
-/// Streams the body of `response`, from `url`, into a new file at `path`, through a partial one
-/// beside it, so that `path` never holds half a file. Ok is its size.
-pub async fn save(mut response: Response, url: &str, path: &Path) -> Result<u64, String> {
+/// Streams the body of `response` into a new file at `path`, through a partial one beside it, so
+/// that `path` never holds half a file. Ok is its size.
+pub async fn save(mut response: Response, path: &Path) -> Result<u64, String> {
     let partial = workdir::sibling(path, &Uuid::new_v4().simple().to_string());
     let file = workdir::new_shared_file(&partial).map_err(text)?;
     let partial = RemoveOnDrop(partial);
     let mut file = tokio::fs::File::from_std(file);
     let mut size = 0;
+    let url = response.url().clone();
     let lost = |e| format!("lost connection to {url}: {}", why(&e));
     while let Some(chunk) = response.chunk().await.map_err(lost)? {
         file.write_all(&chunk).await.map_err(text)?;
@@ -477,14 +478,14 @@ pub const TAR: &str = "application/x-tar";
 /// checks before installing it.
 pub const SHA256_HEADER: &str = "x-bettertest-sha256";
 
-/// Unpacks the tar stream of `response`, from `url`, into a new directory at `path`, through a
-/// partial one beside it, so that `path` never holds half of it. Ok is the size of its files.
-async fn unpack(response: Response, url: &str, path: &Path) -> Result<u64, String> {
+/// Unpacks the tar stream of `response` into a new directory at `path`, through a partial one
+/// beside it, so that `path` never holds half of it. Ok is the size of its files.
+async fn unpack(response: Response, path: &Path) -> Result<u64, String> {
     let partial = workdir::sibling(path, &Uuid::new_v4().simple().to_string());
     workdir::shared_dir(&partial).map_err(text)?;
     let mut tar = tokio::process::Command::new("tar");
     tar.arg("-x").arg("-C").arg(&partial);
-    let unpacked = crate::worker::output(&mut tar, Some((response, url))).await;
+    let unpacked = crate::worker::output(&mut tar, Some(response)).await;
     // Only files and directories, open to intern 2: a link could lead anywhere on the boss.
     let shared = unpacked.and_then(|_| workdir::share_tree(&partial).map_err(text));
     let renamed = shared.and_then(|size| fs::rename(&partial, path).map(|()| size).map_err(text));

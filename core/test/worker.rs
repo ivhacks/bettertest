@@ -869,6 +869,28 @@ async fn a_missing_program_is_named_as_not_installed() {
     );
 }
 
+/// A body cut short while it streams into a command names where it came from: the response's own
+/// url, since nobody passes one beside it.
+#[tokio::test]
+async fn a_body_cut_short_names_its_url() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        let _ = stream.read(&mut request).unwrap();
+        // Promises 100 bytes, sends 5, and hangs up.
+        let head = "HTTP/1.1 200 OK\r\ncontent-length: 100\r\nconnection: close\r\n\r\nhello";
+        stream.write_all(head.as_bytes()).unwrap();
+    });
+    let url = format!("http://127.0.0.1:{port}/image.tar");
+    let response = reqwest::get(&url).await.unwrap();
+    let mut cat = tokio::process::Command::new("cat");
+    let err = output(&mut cat, Some(response)).await.unwrap_err();
+    let said = format!("lost connection to {url}: ");
+    assert!(err.starts_with(&said), "{err}");
+}
+
 /// Tasks that start a process of their own and print its pid: one waits for it, one leaves it
 /// running, and one waits for it longer than its timeout lets it.
 const STARTS_A_PROCESS: &str = "

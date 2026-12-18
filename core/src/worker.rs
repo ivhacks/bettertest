@@ -597,11 +597,11 @@ async fn docker(args: &[&str]) -> Result<String, String> {
     output(Command::new("docker").args(args), None).await
 }
 
-/// Runs a command to completion, streaming the body of `response` from the url beside it, if any,
-/// into its stdin. Ok is its stdout; Err explains what went wrong.
+/// Runs a command to completion, streaming the body of `response`, if any, into its stdin. Ok is
+/// its stdout; Err explains what went wrong.
 pub async fn output(
     command: &mut Command,
-    response: Option<(reqwest::Response, &str)>,
+    response: Option<reqwest::Response>,
 ) -> Result<String, String> {
     let program = command.as_std().get_program().display().to_string();
     let mut child = command
@@ -613,7 +613,8 @@ pub async fn output(
             io::ErrorKind::NotFound => format!("{program} is not installed on this worker"),
             _ => format!("could not run {program}: {e}"),
         })?;
-    if let (Some((mut response, url)), Some(mut stdin)) = (response, child.stdin.take()) {
+    if let (Some(mut response), Some(mut stdin)) = (response, child.stdin.take()) {
+        let url = response.url().clone();
         let lost = |e: reqwest::Error| format!("lost connection to {url}: {}", client::why(&e));
         while let Some(chunk) = response.chunk().await.map_err(lost)? {
             (stdin.write_all(&chunk).await)
@@ -668,7 +669,7 @@ async fn load_image(name: &str, url: &str, request: reqwest::RequestBuilder) -> 
         return Ok(());
     }
     let response = client::check(url, request.send().await).await?;
-    let stdout = output(Command::new("docker").arg("load"), Some((response, url))).await?;
+    let stdout = output(Command::new("docker").arg("load"), Some(response)).await?;
     // docker load prints "Loaded image: <name>", or "Loaded image ID: <id>" for untagged images.
     let Some(loaded) = stdout.lines().find_map(|line| {
         line.strip_prefix("Loaded image: ")
@@ -825,7 +826,7 @@ async fn start_task(
             .map_err(internal)?;
         let mut tar = Command::new("tar");
         tar.args(["-x", "-C"]).arg(files.dir.join("src"));
-        output(&mut tar, Some((response, &url)))
+        output(&mut tar, Some(response))
             .await
             .map_err(|e| internal(format!("could not unpack {url}: {e}")))?;
     }
@@ -1170,22 +1171,23 @@ async fn update(
     let sha256 = headers.get(client::SHA256_HEADER);
     let Some(sha256) = sha256.and_then(|value| value.to_str().ok()) else {
         let why = format!("no {} header", client::SHA256_HEADER);
-        return refuse(body, bad_request(why)).await;
+        drain(body).await;
+        return Err(bad_request(why));
     };
     if shared.updating.swap(true, Ordering::SeqCst) {
-        return refuse(body, conflict("this worker is updating already")).await;
+        drain(body).await;
+        return Err(conflict("this worker is updating already"));
     }
     // In a task of its own, so a boss that hangs up meanwhile leaves no update half done.
     let updated = spawn(shared.update(sha256.to_string(), body)).await;
     updated.map_err(internal)?.map(|()| StatusCode::OK)
 }
 
-/// Refuses an update, saying `why`, once its `body` has all come: the boss, still sending, would
+/// Reads all of the `body` of an update about to be refused: the boss, still sending, would
 /// otherwise hear of a broken pipe rather than why.
-async fn refuse(body: Body, why: Failure) -> Result<StatusCode, Failure> {
+async fn drain(body: Body) {
     let mut chunks = body.into_data_stream();
     while let Some(Ok(_)) = chunks.next().await {}
-    Err(why)
 }
 
 /// How a worker reboots its machine: the first of these that works, for a worker that is root or
