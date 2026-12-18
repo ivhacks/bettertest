@@ -734,9 +734,8 @@ pub fn commit(run: &Run) -> Html {
 }
 
 /// Cancels all of a running run: `cancel` gets the run's id.
-pub fn cancel_button(run: &Run, cancel: &Callback<String>) -> Html {
-    let id = run.id.to_string();
-    html! { <button onclick={cancel.reform(move |_| id.clone())}>{ "Cancel Run" }</button> }
+pub fn cancel_button(run: String, cancel: &Callback<String>) -> Html {
+    html! { <button onclick={cancel.reform(move |_| run.clone())}>{ "Cancel Run" }</button> }
 }
 
 /// The path to a task. Its state shows unless it passed, the usual end.
@@ -783,7 +782,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
     html! {
         <>
             if run.state == RunState::Running {
-                <div class="add">{ cancel_button(run, cancel) }</div>
+                <div class="add">{ cancel_button(run.id.to_string(), cancel) }</div>
             }
             <p class="totals">{ totals(run, html! {}, html! { { for others } }) }</p>
             { for previous }

@@ -955,13 +955,14 @@ code {
 
 /* A line a row, whatever its cells hold: each column keeps the width its `col` gives it, and what
    does not fit ends in an ellipsis, the whole of it in the cell's title. Running takes what is
-   left. Widths are shares of the page, so however narrow it gets, they never add up past it. */
+   left, the most of any: at 1280px, a task's pipeline, run, stage and name whole. Widths are
+   shares of the page, so however narrow it gets, they never add up past it. */
 .workers {
     table-layout: fixed;
 }
 
 .workers col.worker {
-    width: 12%;
+    width: 11%;
 }
 
 .workers col.address {
@@ -973,7 +974,7 @@ code {
 }
 
 .workers col.labels {
-    width: 7%;
+    width: 6%;
 }
 
 .workers col.version {
@@ -985,15 +986,15 @@ code {
 }
 
 .workers col.memory {
-    width: 14%;
+    width: 9%;
 }
 
 .workers col.disk {
-    width: 19%;
+    width: 14%;
 }
 
 .workers col.since {
-    width: 8%;
+    width: 7%;
 }
 
 /* Three buttons: Sweep, Update and Reboot, Forget. */

@@ -203,7 +203,7 @@ impl Component for UsersPage {
                     <p class="hint">{ "To lock the boss down: add an admin with a password, then lower logged out." }</p>
                 </>
             },
-            true => crate::not_loaded(&self.notice, "/users"),
+            true => crate::not_loaded(self.notice.is_some(), "/users"),
         };
         html! {
             <>
