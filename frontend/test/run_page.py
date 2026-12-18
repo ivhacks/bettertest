@@ -1630,6 +1630,12 @@ WORKERS_TABLE = """() => {
         return new Set(rects.map(r => Math.round(r.top + r.height / 2))).size;
     };
     const shown = cell => cell.getBoundingClientRect().width > 0;
+    // Cut short: wider than its box and clipped, or ending in an ellipsis.
+    const cut = e => {
+        const style = getComputedStyle(e);
+        return (e.scrollWidth > e.clientWidth + 1 && style.overflowX !== 'visible') ||
+            (style.textOverflow === 'ellipsis' && style.whiteSpace === 'nowrap' && e.scrollWidth > e.clientWidth + 1);
+    };
     return {
         head: [...table.querySelectorAll('thead th')].map(th => ({
             name: th.getAttribute('aria-label'),
@@ -1641,10 +1647,12 @@ WORKERS_TABLE = """() => {
             height: row.getBoundingClientRect().height,
             cells: [...row.cells].map(cell => ({
                 text: cell.textContent,
+                // What a phone writes before it, naming it.
+                label: shown(cell) ? getComputedStyle(cell, '::before').content : 'none',
                 title: cell.getAttribute('title'),
                 shown: shown(cell),
                 lines: lines(cell),
-                cut: cell.scrollWidth > cell.clientWidth + 1,
+                cut: cut(cell) || [...cell.querySelectorAll('a')].some(cut),
             })),
         })),
         // A row as tall as its buttons and the padding around them: as tall as one line can make it.
@@ -1659,53 +1667,90 @@ WORKERS_TABLE = """() => {
     };
 }"""
 HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
+# On a phone, what each worker shows, whole, by its cell's place: its name, memory, disk, uptime,
+# what runs on it; or, down, its name, why and since when.
+PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "9.4/16.0 GB", 8: "up 2h 46m"}
+PHONE_DOWN = {0: "http://10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
 
 
-def workers_keep_to_a_line(engines, base):
-    """Each worker a line, its long text cut short with an ellipsis: the 12/17 workers page wrapped
-    the running tasks and the sweep's status onto lines of their own."""
+def workers_fit(engines, base):
+    """Wider than a phone, each worker a line, its long text cut short with an ellipsis: the 12/17
+    workers page wrapped the running tasks and the sweep's status onto lines of their own. On a
+    phone, each worker a block, nothing cut short: the 12/18 QA found the name, the disk and the
+    running task cut to "be…", "18.8/…" and "bett…" at 320px."""
     failures = []
     for name, engine in engines:
-        for width in PHONES + [1280]:
+        for width in PHONES + [640, 1280]:
             for touch in (False, True) if width in PHONES else (False,):
                 context = engine.new_context(
                     viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
                 )
                 page = context.new_page()
-                settle(page, f"{base}/workers", "table.workers .worker")
+                settle(page, f"{base}/workers", "table.workers td.worker")
                 got = page.evaluate(WORKERS_TABLE)
                 where = f"{name} {width}px{' touch' if touch else ''}"
                 names = [th["name"] for th in got["head"]]
                 if names != HEADINGS:
                     failures.append(f"{where}: headings {names}")
-                for th in got["head"]:
-                    # Every heading named is an icon, titled for the pointer, but uptime's.
-                    icon = th["name"] not in ("Uptime", None)
-                    if th["icon"] != icon or (icon and th["title"] != th["name"]):
-                        failures.append(f"{where}: heading {th}")
                 up, down = got["rows"]
-                if [up["cells"][0]["text"], up["cells"][1]["text"]] != ["ci-worker-03.lab.example.com", "10.20.0.5"]:
-                    failures.append(f"{where}: the worker up is {up['cells'][:2]}")
-                if [down["cells"][0]["text"], down["cells"][1]["text"]] != ["http://10.20.0.7:7358", "10.20.0.7"]:
-                    failures.append(f"{where}: the worker down is {down['cells'][:2]}")
-                # The running tasks and the disk run long anywhere; long enough to be cut short.
                 running, disk = up["cells"][9], up["cells"][7]
-                if not running["cut"]:
-                    failures.append(f"{where}: the running tasks fit, so nothing here is cut short")
                 if "low" not in disk["text"] or "swept" not in disk["text"] or "3.2 GB freed" not in disk["title"]:
                     failures.append(f"{where}: disk {disk}")
-                heights = [row["height"] for row in got["rows"]]
-                if max(heights) - min(heights) > 0.5 or max(heights) > got["line"] + 0.5:
-                    failures.append(f"{where}: rows {heights}px tall, a line {got['line']}px")
-                for row in got["rows"]:
-                    for cell in row["cells"]:
-                        if cell["shown"] and cell["lines"] > 1:
-                            failures.append(f"{where}: {cell['text']!r} takes {cell['lines']} lines")
+                if width > 640:
+                    failures += one_line_a_worker(got, where)
+                else:
+                    failures += whole_on_a_phone(got, where)
+                if not running["shown"] or running["text"] != "selftest 5e1f7e Check.every_page_loads_within_its_time_limit_on_a_cold_cache":
+                    failures.append(f"{where}: running {running}")
                 if got["width"] > got["room"] + 0.5:
                     failures.append(f"{where}: the table is {got['width']}px wide in {got['room']}px")
                 failures += [f"{where}: {m}" for m in page.evaluate(MISFITS)]
                 context.close()
     assert not failures, "\n".join(failures)
+
+
+def one_line_a_worker(got, where):
+    failures = []
+    for th in got["head"]:
+        # Every heading named is an icon, titled for the pointer, but uptime's.
+        icon = th["name"] not in ("Uptime", None)
+        if th["icon"] != icon or (icon and th["title"] != th["name"]):
+            failures.append(f"{where}: heading {th}")
+    up, down = got["rows"]
+    if [up["cells"][0]["text"], up["cells"][1]["text"]] != ["ci-worker-03.lab.example.com", "10.20.0.5"]:
+        failures.append(f"{where}: the worker up is {up['cells'][:2]}")
+    if [down["cells"][0]["text"], down["cells"][1]["text"]] != ["http://10.20.0.7:7358", "10.20.0.7"]:
+        failures.append(f"{where}: the worker down is {down['cells'][:2]}")
+    # The running tasks run long; long enough to be cut short.
+    if not up["cells"][9]["cut"]:
+        failures.append(f"{where}: the running tasks fit, so nothing here is cut short")
+    heights = [row["height"] for row in got["rows"]]
+    if max(heights) - min(heights) > 0.5 or max(heights) > got["line"] + 0.5:
+        failures.append(f"{where}: rows {heights}px tall, a line {got['line']}px")
+    for row in got["rows"]:
+        for cell in row["cells"]:
+            if cell["shown"] and cell["lines"] > 1:
+                failures.append(f"{where}: {cell['text']!r} takes {cell['lines']} lines")
+    return failures
+
+
+def whole_on_a_phone(got, where):
+    failures = []
+    up, down = got["rows"]
+    for row, expected in ((up, PHONE_UP), (down, PHONE_DOWN)):
+        for place, text in expected.items():
+            cell = row["cells"][place]
+            if not cell["shown"] or cell["text"] != text:
+                failures.append(f"{where}: cell {place} is {cell}, not {text!r}")
+    # Chromium gives `"memory "`, WebKit `"memory" " "`.
+    labels = [up["cells"][p]["label"].replace('"', "").strip() for p in (6, 7)]
+    if labels != ["memory", "disk"]:
+        failures.append(f"{where}: memory and disk are labelled {labels}")
+    for row in got["rows"]:
+        for cell in row["cells"]:
+            if cell["shown"] and cell["cut"]:
+                failures.append(f"{where}: {cell['text']!r} is cut short")
+    return failures
 
 
 # What sticks out past the log: the page or main scrolling sideways, or a line of the log past the
@@ -2170,7 +2215,7 @@ def main():
                 (failures_stand_out_on_a_phone, browser),
                 (buttons_sit_beside_the_icons_where_they_fit, browser),
                 (new_run_starts_the_header, browser),
-                (workers_keep_to_a_line, engines),
+                (workers_fit, engines),
                 (long_log_lines_wrap_in_the_log, engines),
                 (loading_says_so_until_the_runs_arrive, browser),
                 (no_page_is_cut_off_on_a_phone, browser),
