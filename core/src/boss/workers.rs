@@ -52,7 +52,8 @@ impl Running {
                             labels: labels.to_vec(),
                         };
                         queue.insert(waiting.key, wants);
-                        let wake = workers.values().filter_map(back_by).filter(|&by| by > at);
+                        let back = workers.values().filter_map(|w| back_by(&w.worker));
+                        let wake = back.filter(|&by| by > at);
                         (busy, wake.min().map(|by| Duration::from_millis(by - at)))
                     }
                 }
@@ -306,60 +307,61 @@ pub(super) fn pick_worker(
     older: &[&Wants],
     held: &BTreeSet<String>,
 ) -> Result<Pick, String> {
-    let has = |w: &Watched, labels: &[String]| {
-        let info = w.worker.info.as_ref();
+    let has = |w: &Worker, labels: &[String]| {
+        let info = w.info.as_ref();
         info.is_some_and(|info| labels.iter().all(|l| info.labels.contains(l)))
     };
-    let full = |w: &Watched| {
-        let capacity = w.worker.info.as_ref().map_or(0, |i| i.capacity as usize);
+    let full = |w: &Worker| {
+        let capacity = w.info.as_ref().map_or(0, |i| i.capacity as usize);
         let wanted = older.iter().any(|wants| match &wants.worker {
-            Some(url) => worker_key(url) == w.worker.url,
+            Some(url) => worker_key(url) == w.url,
             None => has(w, &wants.labels),
         });
-        w.worker.tasks.len() >= capacity || wanted || sweeping(w, held) || w.worker.updating
+        w.tasks.len() >= capacity || wanted || sweeping(w, held) || w.updating
     };
     // The boss's first try at reaching a worker is still under way (it takes at most QUIET), or the
     // worker went away so recently it may be restarting: until it says how many tasks it takes, or
     // why it cannot be reached, nothing is known.
-    let connecting = |w: &Watched| {
+    let connecting = |w: &Worker| {
         let waited_for = back_by(w).is_some_and(|by| now < by);
-        w.worker.info.is_none() && (w.worker.problem.is_none() || waited_for)
+        w.info.is_none() && (w.problem.is_none() || waited_for)
     };
+    let all = || workers.values().map(|w| &w.worker);
     if let Some(url) = named.map(worker_key) {
         // The pipedef named this worker, or the sandbox is already there. One the boss cannot
         // reach is tried anyway: the task then says what went wrong.
-        return Ok(match workers.get(url) {
+        return Ok(match workers.get(url).map(|w| &w.worker) {
             Some(w) if connecting(w) => Pick::Busy(format!("{url} is connecting")),
             Some(w) if sweeping(w, held) => Pick::Busy(format!("{url} is sweeping")),
-            Some(w) if w.worker.updating => Pick::Busy(format!("{url} is updating")),
-            Some(w) if w.worker.info.is_some() && full(w) => {
+            Some(w) if w.updating => Pick::Busy(format!("{url} is updating")),
+            Some(w) if w.info.is_some() && full(w) => {
                 Pick::Busy(format!("{url} is running as many tasks as it takes"))
             }
             _ => Pick::Worker(url.to_string()),
         });
     }
     let asked = labels.join(", ");
-    let mut fitting = workers.values().filter(|w| has(w, labels)).peekable();
+    let mut fitting = all().filter(|w| has(w, labels)).peekable();
     if fitting.peek().is_some() {
-        let free: Vec<&Watched> = fitting.filter(|w| !full(w)).collect();
+        let free: Vec<&Worker> = fitting.filter(|w| !full(w)).collect();
         return Ok(match fastrand::choice(free) {
-            Some(watched) => Pick::Worker(watched.worker.url.clone()),
+            Some(worker) => Pick::Worker(worker.url.clone()),
             None => Pick::Busy(format!(
                 "every worker with labels {asked} is running as many tasks as it takes"
             )),
         });
     }
     // A worker still connecting may be the one: the boss has just started, say.
-    if workers.values().any(connecting) {
+    if all().any(connecting) {
         return Ok(Pick::Busy(format!(
             "no connected worker has labels {asked} yet, and some are still connecting"
         )));
     }
-    let described = |w: &Watched| {
-        let info = w.worker.info.as_ref()?;
-        Some(format!("{} ({})", w.worker.url, info.labels.join(", ")))
+    let described = |w: &Worker| {
+        let info = w.info.as_ref()?;
+        Some(format!("{} ({})", w.url, info.labels.join(", ")))
     };
-    let up: Vec<String> = workers.values().filter_map(described).collect();
+    let up: Vec<String> = all().filter_map(described).collect();
     let up = if up.is_empty() {
         "none".into()
     } else {
@@ -368,7 +370,7 @@ pub(super) fn pick_worker(
     // A label nobody has is most often a typo, of the pipedef's or of a worker's --label.
     let mut similar = vec![];
     for wanted in labels {
-        for Worker { url, info, .. } in workers.values().map(|w| &w.worker) {
+        for Worker { url, info, .. } in all() {
             let Some(info) = info.as_ref().filter(|i| !i.labels.contains(wanted)) else {
                 continue;
             };
@@ -387,9 +389,9 @@ pub(super) fn pick_worker(
 /// Whether worker `w` is sweeping, for a run that holds the workers `held`: once under way, it
 /// starts no task until it is done; while it waits for the runs that hold it to end, it takes only
 /// theirs, so the wait ends.
-fn sweeping(w: &Watched, held: &BTreeSet<String>) -> bool {
-    match w.worker.stats.as_ref().map(|stats| stats.sweep) {
-        Some(SweepState::Waiting) => !held.contains(&w.worker.url),
+fn sweeping(w: &Worker, held: &BTreeSet<String>) -> bool {
+    match w.stats.as_ref().map(|stats| stats.sweep) {
+        Some(SweepState::Waiting) => !held.contains(&w.url),
         Some(SweepState::Sweeping) => true,
         _ => false,
     }
@@ -398,9 +400,9 @@ fn sweeping(w: &Watched, held: &BTreeSet<String>) -> bool {
 /// Until when tasks that need a worker that went away wait for it, if it has: it may be restarting
 /// (a deploy, say), so for COMEBACK after it was last heard from, the boss waits for it rather than
 /// fail them.
-pub(super) fn back_by(w: &Watched) -> Option<u64> {
-    let gone = w.worker.info.is_none() && w.worker.problem.is_some();
-    gone.then(|| w.worker.since.saturating_add(COMEBACK))
+pub(super) fn back_by(w: &Worker) -> Option<u64> {
+    let gone = w.info.is_none() && w.problem.is_some();
+    gone.then(|| w.since.saturating_add(COMEBACK))
 }
 
 /// Milliseconds: a worker restarts in a few seconds, its machine in a minute or so.
@@ -585,7 +587,7 @@ pub(super) async fn update_worker(
         worker.updating = true;
         Ok((Some(Event::Worker(Box::new(worker.clone()))), arch))
     })?;
-    let updated = send_update(&boss, url, arch).await;
+    let updated = send_update(&boss.http, &boss.dl, url, arch).await;
     // Tasks may go there again: a worker that installed it refuses them until it reboots. One that
     // went meanwhile, its reboot under way, is updating until it is back (see follow_worker).
     boss.change_worker(url, |w| {
@@ -596,18 +598,20 @@ pub(super) async fn update_worker(
     updated.map(|()| StatusCode::OK)
 }
 
-/// Sends worker `url`, of architecture `arch`, the binary it updates to.
-async fn send_update(boss: &Boss, url: &str, arch: Arch) -> Result<(), Failure> {
-    let path = update_binary(&boss.dl, arch).map_err(conflict)?;
+/// Sends worker `url`, of architecture `arch`, the binary it updates to (see update_binary).
+async fn send_update(
+    http: &reqwest::Client,
+    dl: &Path,
+    url: &str,
+    arch: Arch,
+) -> Result<(), Failure> {
+    let path = update_binary(dl, arch).map_err(conflict)?;
     let binary = tokio::fs::read(&path)
         .await
         .map_err(|e| internal(format!("could not read {}: {e}", path.display())))?;
     let sha256 = auth::hex(&openssl::sha::sha256(&binary));
     let update = format!("{url}/update");
-    let request = boss
-        .http
-        .post(&update)
-        .header(client::SHA256_HEADER, sha256);
+    let request = http.post(&update).header(client::SHA256_HEADER, sha256);
     let sent = request.body(binary).send().await;
     answered(&update, sent).await
 }
