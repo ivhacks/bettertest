@@ -27,6 +27,9 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - a link to a run the page no longer holds says so, naming the run;
 - a chart labels every bar at every width, and no label runs into another (the 12/11 QA could not
   read the names of half the bars on a phone);
+- a chart's labels stay inside its box at 320, 390 and 1280px, in Chromium and WebKit: upright,
+  they never run out below it into what follows (the 12/18 QA reported the cold load chart's
+  doing so at 320px);
 - every task's row of the results lays out alike: its outcome and name on one line, how long it
   took below, under its stage's heading;
 - views leave no gap: each row of them fills the width, a lone view included;
@@ -841,9 +844,10 @@ def grid_scrollbar_keeps_its_own_lane(scrollbars, base):
     assert not failures, "\n".join(failures)
 
 
-# Each chart's x axis: its category labels' boxes, left to right.
+# Each chart's box, and its x axis's category labels' boxes, left to right.
 CHART_LABELS = """() => [...document.querySelectorAll('.view')].map(view => ({
     name: view.querySelector('figcaption').textContent,
+    chart: view.querySelector('.figure').getBoundingClientRect().toJSON(),
     boxes: [...view.querySelectorAll('.xtick text')].map(t => t.getBoundingClientRect())
         .map(({left, right, top, bottom}) => ({left, right, top, bottom}))
         .sort((a, b) => a.left - b.left),
@@ -868,6 +872,28 @@ def charts_name_every_bar(browser, base):
             if len(boxes) != categories:
                 failures.append(f"{where}: {len(boxes)} labels for {categories} bars")
         page.close()
+    assert not failures, "\n".join(failures)
+
+
+def chart_labels_stay_in_their_chart(engines, base):
+    failures = []
+    for name, engine in engines:
+        for width in PHONES + [1280]:
+            page = engine.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/pipeline/selftest?run={RUN}", ".view .xtick")
+            for chart in page.evaluate(CHART_LABELS):
+                box = chart["chart"]
+                for label in chart["boxes"]:
+                    inside = (
+                        label["bottom"] <= box["bottom"] + 0.5
+                        and label["left"] >= box["left"] - 0.5
+                        and label["right"] <= box["right"] + 0.5
+                    )
+                    if not inside:
+                        failures.append(
+                            f"{name} {width}px {chart['name']}: a label at {label} runs out of the chart at {box}"
+                        )
+            page.close()
     assert not failures, "\n".join(failures)
 
 
@@ -2208,6 +2234,7 @@ def main():
                 (only_failures_are_badges, browser),
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
                 (charts_name_every_bar, browser),
+                (chart_labels_stay_in_their_chart, engines),
                 (charts_say_each_time_once, browser),
                 (chart_text_reads_on_a_phone, browser),
                 (unknown_runs_say_why, browser),
