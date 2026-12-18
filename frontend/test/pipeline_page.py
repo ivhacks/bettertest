@@ -16,11 +16,16 @@ and a dozen tabs:
   stage's width and 24px tall, its tasks tiles down each column in 2 to 12 rows, down to 2px
   squares, or past those a summary, a bar of each state as wide as its share; no pixel inside it is
   the page's black, and each tile shows its task's state where column order puts it;
-- a packed stage takes the pointer across its whole rectangle, and lights up, presses and fades
-  back whole;
-- over it a popup shows its tasks side by side, sliding smoothly as the pointer moves: a column's
-  left side its top task, its right side its bottom one; over a summary's red, a failed task; it
-  never takes the pointer, nor reaches past the window, and goes once the pointer does;
+- a packed stage takes the pointer across its whole rectangle, and lights up gently (a little white
+  over its colors, no outline), presses and fades back whole;
+- over it a popup spans the window, flush against the stage on the side with more room (below near
+  the top, above near the bottom), and shows its tasks side by side, each a link to its task 24px
+  square or more, edge to edge with no gap, its name whole and tilted: 45 degrees with room, upright
+  packed tight. The task under the pointer lies under it; a column's left side is its top task,
+  its right side its bottom one; over a summary's red, a failed task. Moving along the stage glides
+  the tasks there (at once where motion is reduced); in the popup they hold still. The pointer goes
+  from anywhere on the stage into it, straight or slanting, and it stays; clicking a task opens its
+  page; once the pointer has left both, it goes;
 - clicking it opens the run's results at that stage, open and in view; each stage there closes and
   opens from its heading, its # link opens and goes to it, and a URL naming a stage opens there;
 - run ids are muted text, not link-colored;
@@ -1195,8 +1200,8 @@ PACKED_WIDTHS = [1920, 1600, 1280, 1024, 800, 700]
 MOST_ROWS = 12
 # The least a pointer may aim at, and a run's row's height.
 TARGET = 24
-# How wide a task is in the popup over a packed stage (view::CHIP_WIDTH).
-CHIP = 132
+# How long the popup stays once the pointer has left it and its stage (CLOSE_MS), with some to spare.
+CLOSED_MS = 300
 
 
 def packing(width, tasks):
@@ -1224,12 +1229,13 @@ def packed_run_id(number):
     return f"{number:08x}-3333-4000-8000-000000000000"
 
 
-def packed():
+def packed(suffix=""):
+    """The packed pipeline, each task's name ending in `suffix`."""
     task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     stages = [
         {"name": name, "sandbox": None,
-         "tasks": [{"name": f"{name.lower()}_{t}", **task} for t in range(n)]}
+         "tasks": [{"name": f"{name.lower()}_{t}{suffix}", **task} for t in range(n)]}
         for name, n in PACKED_STAGES
     ]
 
@@ -1244,7 +1250,7 @@ def packed():
             "commit": None,
             "stages": [
                 {"name": name, "tasks": [
-                    {"id": f"{number:08x}-0000-4000-8{s:03x}-{t:012x}", "name": f"{name.lower()}_{t}",
+                    {"id": f"{number:08x}-0000-4000-8{s:03x}-{t:012x}", "name": f"{name.lower()}_{t}{suffix}",
                      "state": state(t), "started": None if state(t) in ("pending", "skipped") else 1_000,
                      "ended": 2_000 if state(t) in ("pass", "fail") else None}
                     for t in range(n - 1 if mixed and n > 1 else n)]}
@@ -1497,11 +1503,15 @@ def packed_stages_have_no_gaps(browser, base):
     assert not failures, "\n".join(failures[:40])
 
 
-# The bar's drawing as it looks now: its outline, filter and opacity, and the bar's own background.
+# The bar's drawing as it looks now: its outline, shadow, filter and opacity, what lies over it, and
+# the bar's own background and outline.
 BAR_LOOK = """(bar) => {
     const drawn = getComputedStyle(bar.firstElementChild);
-    return {outline: drawn.outlineStyle, filter: drawn.filter, opacity: drawn.opacity,
-            background: getComputedStyle(bar).backgroundColor, animation: drawn.animationName,
+    const own = getComputedStyle(bar);
+    const over = getComputedStyle(bar, '::after');
+    return {outline: [own.outlineStyle, drawn.outlineStyle], shadow: [own.boxShadow, drawn.boxShadow],
+            filter: drawn.filter, opacity: drawn.opacity, over: over.content === 'none' ? null : over.backgroundColor,
+            background: own.backgroundColor, animation: drawn.animationName,
             released: bar.classList.contains('released')};
 }"""
 # The points, a whole pixel apart and every one wholly inside `bar`'s rectangle, that do not take the
@@ -1516,12 +1526,15 @@ BAR_HIT = """(bar) => {
     }
     return misses;
 }"""
+# A cell's light: a fifth of white over it, as a hovered cell mixes in.
+LIT = "rgba(255, 255, 255, 0.22)"
 
 
 def packed_stages_light_up_whole(browser, base):
     """A packed stage is one target: every pixel of its rectangle takes the pointer as its link, and
-    hovered anywhere in it the whole stage lights up (outlined, brightened), no other; pressed, it
-    turns white, and fades back once released, like a button."""
+    hovered anywhere in it the whole stage lights up gently, as a cell does (a fifth of white over
+    its colors), with no outline or white edge, and no other stage lights; pressed, it turns white,
+    and fades back once released, like a button."""
     global_pipelines = shell.PIPELINES
     shell.PIPELINES = {"packed": shell.part("Pipeline", packed())}
     page = browser.new_page(viewport={"width": 1280, "height": 800}, color_scheme="dark")
@@ -1535,23 +1548,38 @@ def packed_stages_light_up_whole(browser, base):
         page.mouse.move(0, 0)
         rest = [bars.nth(i).evaluate(BAR_LOOK) for i in range(count)]
         for i in range(count):
-            bar = bars.nth(i)
-            misses = bar.evaluate(BAR_HIT)
+            misses = bars.nth(i).evaluate(BAR_HIT)
             if misses:
                 failures.append(f"bar {i}: {len(misses)} points in it miss it, first {misses[0]}")
+        for i, look in enumerate(rest):
+            if look["over"] is not None or look["outline"] != ["none", "none"]:
+                failures.append(f"bar {i} at rest looks {look}")
+        for i in range(count):
+            # The popup of the stage before may lie over this one's row until it goes.
+            page.mouse.move(0, 0)
+            page.wait_for_timeout(CLOSED_MS)
+            bar = bars.nth(i)
             box = bar.bounding_box()
             for across in (0.02, 0.5, 0.98):
-                page.mouse.move(box["x"] + box["width"] * across, box["y"] + box["height"] * 0.8)
+                # A pixel and a half in from either end: the next stage's drawing takes the pointer
+                # a fraction of a pixel before its box starts.
+                x = min(max(box["width"] * across, 1.5), box["width"] - 1.5)
+                page.mouse.move(box["x"] + x, box["y"] + box["height"] * 0.8)
                 looks = [bars.nth(j).evaluate(BAR_LOOK) for j in range(count)]
                 lit = [j for j, (now, was) in enumerate(zip(looks, rest)) if now != was]
-                if lit != [i] or looks[i]["outline"] != "solid" or "brightness" not in looks[i]["filter"]:
-                    failures.append(f"pointing {across:.0%} across bar {i} lights {lit}: {looks[i]}")
+                look = looks[i]
+                white_edge = any("255, 255, 255" in shadow for shadow in look["shadow"])
+                if (lit != [i] or look["over"] != LIT or look["outline"] != ["none", "none"] or white_edge
+                        or "brightness" in look["filter"]):
+                    failures.append(f"pointing {across:.0%} across bar {i} lights {lit}: {look}")
+        page.mouse.move(0, 0)
+        page.wait_for_timeout(CLOSED_MS)
         bar = bars.nth(2)
         box = bar.bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         page.mouse.down()
         pressed = bar.evaluate(BAR_LOOK)
-        if pressed["background"] != WHITE or pressed["opacity"] != "0":
+        if pressed["background"] != WHITE or pressed["opacity"] != "0" or pressed["over"] is not None:
             failures.append(f"a pressed bar looks {pressed}")
         page.mouse.move(0, 0)
         page.mouse.up()
@@ -1564,41 +1592,88 @@ def packed_stages_light_up_whole(browser, base):
     assert not failures, "\n".join(failures)
 
 
-# The popup as it is: shown or not, its box, whether it takes the pointer, the task marked in it,
-# and how far that task's start is from the middle of the strip of tasks.
+# The popup as it is: shown or not, which side of its stage, its box, whether it takes the pointer,
+# the task marked in it (the one the pointer is over along the stage), how far its track of tasks
+# is slid, and each task in it: its element, link, box, name, the name's box and tilt, and whether
+# anything would cut the name short.
 POPUP = """() => {
     const popup = document.querySelector('.page:not([hidden]) .popup');
+    const box = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
     const at = popup.querySelector('.chip.at');
-    const box = popup.getBoundingClientRect();
-    const strip = popup.querySelector('.strip')?.getBoundingClientRect();
-    return {shown: !popup.hidden && popup.checkVisibility(), box: [box.left, box.top, box.right, box.bottom],
-            events: getComputedStyle(popup).pointerEvents, counts: popup.querySelector('.counts')?.textContent,
-            at: at?.textContent, state: at?.className,
-            offset: at ? at.getBoundingClientRect().left - (strip.left + strip.width / 2) : null,
-            chips: [...popup.querySelectorAll('.chip')].map(c => c.textContent)};
+    const track = popup.querySelector('.track');
+    const strip = popup.querySelector('.strip');
+    const chips = [...popup.querySelectorAll('.track > .chip')].map(chip => {
+        const name = chip.querySelector('span');
+        const look = getComputedStyle(chip), named = getComputedStyle(name);
+        const turn = new DOMMatrix(named.transform);
+        return {tag: chip.tagName.toLowerCase(), href: chip.getAttribute('href'), box: box(chip),
+                name: name.textContent, title: chip.title, state: chip.className, nameBox: box(name),
+                angle: Math.atan2(turn.b, turn.a) * 180 / Math.PI, ground: look.backgroundColor,
+                cut: [look.textOverflow, named.textOverflow, named.overflow, look.overflow]};
+    });
+    return {shown: !popup.hidden && popup.checkVisibility(),
+            side: ['above', 'below'].find(side => popup.classList.contains(side)) ?? null,
+            box: box(popup), events: getComputedStyle(popup).pointerEvents,
+            counts: popup.querySelector('.counts')?.textContent,
+            at: at?.querySelector('span').textContent, state: at?.className, atBox: at ? box(at) : null,
+            shift: track ? new DOMMatrix(getComputedStyle(track).transform).e : null,
+            strip: strip ? box(strip) : null, chips, wide: innerWidth, high: innerHeight};
 }"""
+# The track's slide on each of the next `frames` frames.
+SLIDES = """(frames) => new Promise(done => {
+    const shifts = [];
+    const track = () => document.querySelector('.page:not([hidden]) .popup .track');
+    const look = () => {
+        shifts.push(new DOMMatrix(getComputedStyle(track()).transform).e);
+        if (shifts.length < frames) requestAnimationFrame(look); else done(shifts);
+    };
+    requestAnimationFrame(look);
+})"""
 
 
-def where_in_stage(popup, names):
-    """How far through the stage the popup stands: the marked task's place, and how far past it."""
-    return names.index(popup["at"]) - popup["offset"] / CHIP
+def packed_page(browser, base, width, height, suffix="", **options):
+    """A page of the packed pipeline (its names ending in `suffix`), settled."""
+    shell.PIPELINES = {"packed": shell.part("Pipeline", packed(suffix))}
+    page = browser.new_page(viewport={"width": width, "height": height}, color_scheme="dark", **options)
+    settle(page, f"{base}/pipeline/packed", ".grid a.bar")
+    return page
+
+
+def stage_box(page, name, run=2):
+    """Where packed stage `name` of run `run` draws its tasks: left, top, right, bottom."""
+    stages = page.evaluate(STAGES_OF, packed_run_id(run))
+    s = [stage for stage, _ in PACKED_STAGES].index(name)
+    return stages[s]["drawn"]
+
+
+def point_at(page, name, across, run=2, wait=600):
+    """Points `across` (0 to 1) stage `name`, at its middle, and returns the popup once its tasks
+    have glided there."""
+    l, t, r, b = stage_box(page, name, run)
+    page.mouse.move(l + (r - l) * across, (t + b) / 2)
+    page.wait_for_timeout(wait)
+    return page.evaluate(POPUP)
+
+
+def close(page):
+    """Takes the pointer off every stage and the popup, and waits for it to go."""
+    page.mouse.move(5, 5)
+    page.wait_for_timeout(CLOSED_MS)
 
 
 def the_popup_scrubs_through_a_stage(browser, base):
-    """Over a packed stage a popup shows its tasks side by side, never taking the pointer and never
-    past the window. Moved across the stage a pixel at a time, the tasks slide along smoothly: the
-    place it stands at never goes back, and moves at most as many tasks as a pixel covers. Over a
-    column of tiles, its left side shows the column's top task and its right side the bottom one.
-    Over a summary, it goes through the tasks by state, so over the red it shows a failed one. Off
-    the stage, it goes."""
+    """Over a packed stage a popup shows its tasks side by side, taking the pointer and spanning the
+    window. Moved across the stage a pixel at a time (motion reduced, so each move shows at once),
+    the task it marks never goes back, and lies under the pointer wherever the tasks are not at
+    their ends. Over a column of tiles, its left side marks the column's top task and its right side
+    the bottom one. Over a summary, it goes through the tasks by state, so over the red it marks a
+    failed one. Off the stage, it goes."""
     global_pipelines = shell.PIPELINES
-    shell.PIPELINES = {"packed": shell.part("Pipeline", packed())}
-    page = browser.new_page(viewport={"width": 1280, "height": 800}, color_scheme="dark")
+    page = packed_page(browser, base, 1280, 800, reduced_motion="reduce")
     failures = []
     try:
-        settle(page, f"{base}/pipeline/packed", ".grid a.bar")
         stages = page.evaluate(STAGES_OF, packed_run_id(2))
-        for s, ((name, n), stage) in enumerate(zip(PACKED_STAGES, stages)):
+        for (name, n), stage in zip(PACKED_STAGES, stages):
             rows = packing(stage["head"][2] - stage["head"][0], n)
             if rows in ("cells", "summary") or name not in ("Six", "Forty", "Many"):
                 continue
@@ -1607,20 +1682,27 @@ def the_popup_scrubs_through_a_stage(browser, base):
             y = (t + b) / 2
             columns = -(-n // rows)
             width = (r - l) / columns
-            before, steps = None, 0
+            before, steps, under = None, 0, 0
             x = l + 0.5
             while x < r - 0.5:
                 page.mouse.move(x, y)
                 popup = page.evaluate(POPUP)
-                if not popup["shown"] or popup["events"] != "none":
-                    failures.append(f"{name} at {x:.1f}: the popup is {popup}")
+                if not popup["shown"] or popup["events"] == "none":
+                    failures.append(f"{name} at {x:.1f}: the popup is {popup['shown']}, {popup['events']}")
                     break
                 left, top, right, bottom = popup["box"]
-                if left < 7.5 or right > 1280 - 7.5 or top < 0 or bottom > b + 0.5 and top < b:
+                if left > 0.5 or right < 1280 - 0.5 or top < 0 or bottom > 800:
                     failures.append(f"{name} at {x:.1f}: the popup is at {popup['box']}")
-                now = where_in_stage(popup, names)
-                if before is not None and not (-0.01 <= now - before <= rows / width + 0.02):
-                    failures.append(f"{name}: from {x - 1:.1f} to {x:.1f}px it moves {now - before:.3f} tasks")
+                now = names.index(popup["at"])
+                if before is not None and now < before:
+                    failures.append(f"{name}: from {x - 1:.1f} to {x:.1f}px it goes back from {before} to {now}")
+                ends = popup["chips"][-1]["box"][2] if popup["chips"] else 0
+                slid_inside = popup["shift"] < -0.5 and ends > 1280 + 0.5
+                if slid_inside:
+                    under += 1
+                    al, _, ar, _ = popup["atBox"]
+                    if not al - 0.5 <= x <= ar + 0.5:
+                        failures.append(f"{name} at {x:.1f}: {popup['at']} is at {al:.1f}..{ar:.1f}, not under it")
                 before, steps, x = now, steps + 1, x + 1
             # Each whole column's left side is its top task, its right side its bottom one.
             for column in range(min(columns - 1, 6)):
@@ -1629,7 +1711,7 @@ def the_popup_scrubs_through_a_stage(browser, base):
                     shown = page.evaluate(POPUP)["at"]
                     if shown != names[task]:
                         failures.append(f"{name}: {across:.0%} across column {column} shows {shown}, not {names[task]}")
-            print(f"  {name}: {n} tasks in {rows} rows, {steps} pointer moves across {r - l:.0f}px")
+            print(f"  {name}: {n} tasks in {rows} rows, {steps} pointer moves across {r - l:.0f}px, {under} with the task under it")
         # The summary, which Huge is at 800px: over its red, a failed task.
         page.set_viewport_size({"width": 800, "height": 800})
         page.wait_for_timeout(400)
@@ -1641,19 +1723,284 @@ def the_popup_scrubs_through_a_stage(browser, base):
             page.mouse.move((fl + fr) / 2, (ft + fb) / 2)
             popup = page.evaluate(POPUP)
             if "fail" not in (popup["state"] or "") or "failed" not in (popup["counts"] or ""):
-                failures.append(f"over Huge's red the popup shows {popup}")
-            # At the window's right edge it stays inside.
+                failures.append(f"over Huge's red the popup shows {popup['at']}, {popup['state']}, {popup['counts']}")
+            # At the window's right edge it is still the window's width, no more.
             page.mouse.move(huge["drawn"][2] - 1, (ft + fb) / 2)
             popup = page.evaluate(POPUP)
-            if popup["box"][2] > 800 - 7.5:
-                failures.append(f"at the right edge the popup reaches {popup['box'][2]}px")
-        page.mouse.move(5, 5)
+            if abs(popup["box"][0]) > 0.5 or abs(popup["box"][2] - 800) > 0.5:
+                failures.append(f"at the right edge the popup spans {popup['box']}")
+        close(page)
         if page.evaluate(POPUP)["shown"]:
             failures.append("off the stages the popup stays")
     finally:
         page.close()
         shell.PIPELINES = global_pipelines
     assert not failures, "\n".join(failures[:40])
+
+
+def the_popup_spans_the_window_flush_against_the_stage(browser, base):
+    """The popup is the window's whole width, edge to edge, and lies against its stage with no gap:
+    under it where the window has more room below (a stage near the top), over it where it has more
+    above (near the bottom), never past the window either way."""
+    global_pipelines = shell.PIPELINES
+    page = packed_page(browser, base, 1280, 800)
+    failures = []
+    try:
+        for name in ("Forty", "Thousand"):
+            for run in (2, 1):
+                l, t, r, b = stage_box(page, name, run)
+                popup = point_at(page, name, 0.5, run)
+                left, top, right, bottom = popup["box"]
+                where = f"{name} of run {run} at 800px tall"
+                if right - left < popup["wide"] - 2 or left > 0.5:
+                    failures.append(f"{where}: the popup spans {left:.1f}..{right:.1f} of {popup['wide']}")
+                if popup["side"] != "below" or abs(top - b) > 0.5 or bottom > 800.5:
+                    failures.append(f"{where}: the popup is {popup['side']} at {popup['box']}, the stage ends at {b:.1f}")
+                close(page)
+        # So short a window that the rows are near its bottom.
+        l, t, r, b = stage_box(page, "Thousand", 1)
+        high = int(b + 40)
+        page.set_viewport_size({"width": 1280, "height": high})
+        page.wait_for_timeout(400)
+        for name in ("Forty", "Thousand"):
+            for run in (2, 1):
+                l, t, r, b = stage_box(page, name, run)
+                popup = point_at(page, name, 0.5, run)
+                left, top, right, bottom = popup["box"]
+                where = f"{name} of run {run} at {high}px tall"
+                if t < high - b:
+                    failures.append(f"{where}: the stage at {t:.1f}..{b:.1f} has more room below")
+                if right - left < popup["wide"] - 2 or left > 0.5:
+                    failures.append(f"{where}: the popup spans {left:.1f}..{right:.1f} of {popup['wide']}")
+                if popup["side"] != "above" or abs(bottom - t) > 0.5 or top < -0.5:
+                    failures.append(f"{where}: the popup is {popup['side']} at {popup['box']}, the stage starts at {t:.1f}")
+                close(page)
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
+
+
+# Long enough to be a real test's name: 60 characters.
+LONG = "_checks_the_scheduler_hands_a_slot_to_the_oldest_run"
+
+
+def names_tilt_from_diagonal_to_upright(browser, base):
+    """Each task's name in the popup shows whole, with no ellipsis or anything cutting it short,
+    inside the popup, starting inside its own task's place, and no task's ground hides the names
+    that cross it. Tilted 45 degrees where the tasks have
+    room (Forty's 40 across 1920px), more as they close in (40 across 1280px), upright once they are
+    24px (Many's 150, Thousand's 1000), and the same angle for every task of a stage. At a stage's
+    right end the last name shows whole, inside the window."""
+    global_pipelines = shell.PIPELINES
+    failures, angles = [], {}
+    try:
+        # Long names make the header tall, so the rows are low and the popup goes above them; short
+        # ones leave them high, and it goes below.
+        for suffix, wide, name, want in ((LONG, 1920, "Forty", "45"), (LONG, 1280, "Forty", "between"),
+                                         (LONG, 1280, "Many", "90"), (LONG, 1280, "Thousand", "90"),
+                                         ("", 1920, "Forty", "45"), ("", 1280, "Thousand", "90")):
+            page = packed_page(browser, base, wide, 800, suffix, reduced_motion="reduce")
+            try:
+                for across in (0.5, 0.97):
+                    popup = point_at(page, name, across)
+                    where = f"{name} at {wide}px, {across:.0%} across"
+                    chips = popup["chips"]
+                    if not chips:
+                        failures.append(f"{where}: no tasks in the popup")
+                        continue
+                    tilts = {round(chip["angle"], 1) for chip in chips}
+                    # Under the stage a name reads down from it, clockwise; over it, up toward it.
+                    angle = chips[0]["angle"] * {"below": 1, "above": -1}.get(popup["side"], 0)
+                    angles[f"{name}{suffix and ' (long)'} at {wide}px, {popup['side']}"] = angle
+                    if len(tilts) != 1:
+                        failures.append(f"{where}: names at {tilts}")
+                    ok = {"45": abs(angle - 45) < 0.5, "90": abs(angle - 90) < 0.5,
+                          "between": 45.5 < angle < 89.5}[want]
+                    if not ok:
+                        failures.append(f"{where}: names at {angle:.1f} degrees, not {want}")
+                    left, top, right, bottom = popup["box"]
+                    for chip in chips:
+                        if not chip["name"].endswith(suffix) or chip["name"] not in chip["title"]:
+                            failures.append(f"{where}: a task's name is {chip['name']!r}")
+                        if "ellipsis" in chip["cut"] or chip["cut"][2] != "visible":
+                            failures.append(f"{where}: {chip['name']} could be cut short: {chip['cut']}")
+                        # The names before it cross its place: nothing of it may hide them.
+                        if " at" not in chip["state"] and chip["ground"] != "rgba(0, 0, 0, 0)":
+                            failures.append(f"{where}: {chip['name']} hides the names crossing it: {chip['ground']}")
+                        nl, nt, nr, nb = chip["nameBox"]
+                        cl, _, cr, _ = chip["box"]
+                        if nt < top - 0.5 or nb > bottom + 0.5:
+                            failures.append(f"{where}: {chip['name']} at {nt:.1f}..{nb:.1f}, the popup {top:.1f}..{bottom:.1f}")
+                        if cl >= 0 and cr <= popup["wide"] and nl < cl - 0.5:
+                            failures.append(f"{where}: {chip['name']} starts at {nl:.1f}, its task at {cl:.1f}")
+                        fits = wide == 1920 or across > 0.9 and chip is chips[-1]
+                        if fits and (nl < -0.5 or nr > popup["wide"] + 0.5):
+                            failures.append(f"{where}: {chip['name']} at {nl:.1f}..{nr:.1f}, past the window")
+                    if bottom > 800.5 or top < -0.5:
+                        failures.append(f"{where}: the popup is at {popup['box']}")
+                    close(page)
+            finally:
+                page.close()
+    finally:
+        shell.PIPELINES = global_pipelines
+    print("  " + ", ".join(f"{k}: {v:.1f} degrees" for k, v in angles.items()))
+    assert not failures, "\n".join(failures[:40])
+
+
+def the_popup_glides_then_holds_for_the_pointer(browser, base):
+    """Moved along a stage, the popup's tasks glide to where the pointer is over several frames,
+    each a little nearer, never past it, and arrive; where motion is reduced they are there at once.
+    Once the pointer goes into the popup they stop where they are, mid-glide too, and stay put."""
+    global_pipelines = shell.PIPELINES
+    failures = []
+    try:
+        page = packed_page(browser, base, 1280, 800)
+        try:
+            start = point_at(page, "Thousand", 0.1)["shift"]
+            end = point_at(page, "Thousand", 0.12)["shift"]
+            point_at(page, "Thousand", 0.1)
+            l, t, r, b = stage_box(page, "Thousand")
+            page.mouse.move(l + (r - l) * 0.12, (t + b) / 2)
+            shifts = page.evaluate(SLIDES, 40)
+            between = [s for s in shifts if abs(s - start) > 0.5 and abs(s - end) > 0.5]
+            steps = [b - a for a, b in zip(shifts, shifts[1:])]
+            print(f"  from {start:.0f} to {end:.0f}px: {', '.join(f'{s:.0f}' for s in shifts[:12])}, …")
+            if len(between) < 4:
+                failures.append(f"from {start} to {end} it went {shifts}: no glide")
+            if any(step * (end - start) < -0.01 for step in steps) or abs(shifts[-1] - end) > 0.5:
+                failures.append(f"from {start} to {end} it went {shifts}")
+            # Into the popup mid-glide: the tasks stop and stay.
+            page.mouse.move(l + (r - l) * 0.1, (t + b) / 2)
+            page.wait_for_timeout(30)
+            popup = page.evaluate(POPUP)
+            page.mouse.move(l + (r - l) * 0.1, popup["strip"][1] + 30)
+            held = page.evaluate(POPUP)
+            page.wait_for_timeout(500)
+            later = page.evaluate(POPUP)
+            if not later["shown"] or abs(later["shift"] - held["shift"]) > 0.5:
+                failures.append(f"in the popup its tasks went from {held['shift']} to {later['shift']} ({later['shown']})")
+            if abs(later["shift"] - start) < 1:
+                failures.append(f"in the popup mid-glide it went on to {later['shift']}, as if never entered")
+            close(page)
+        finally:
+            page.close()
+        page = packed_page(browser, base, 1280, 800, reduced_motion="reduce")
+        try:
+            point_at(page, "Thousand", 0.1)
+            l, t, r, b = stage_box(page, "Thousand")
+            page.mouse.move(l + (r - l) * 0.12, (t + b) / 2)
+            shifts = page.evaluate(SLIDES, 3)
+            settled = page.evaluate(POPUP)["shift"]
+            if any(abs(s - settled) > 0.5 for s in shifts) or abs(settled - end) > 0.5:
+                failures.append(f"with motion reduced it went {shifts}, then {settled}, to {end}")
+        finally:
+            page.close()
+    finally:
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
+
+
+def the_pointer_goes_from_anywhere_on_the_stage_into_the_popup(browser, base):
+    """From the left, middle or right of a packed stage, at its top, middle or bottom, the pointer
+    goes into the popup, straight down or slanting either way, a step at a time, and the popup stays,
+    with a task under the pointer. Off both, it goes."""
+    global_pipelines = shell.PIPELINES
+    page = packed_page(browser, base, 1280, 800)
+    failures, tries = [], 0
+    try:
+        for name in ("Forty", "Thousand"):
+            l, t, r, b = stage_box(page, name)
+            for across in (0.02, 0.5, 0.98):
+                x = l + (r - l) * across
+                for y, slant in ((t + 1, 0), ((t + b) / 2, 0), (b - 1, 0), ((t + b) / 2, -40), ((t + b) / 2, 40)):
+                    where = f"{name} from {across:.0%} across, {y - t:.0f}px down, slanting {slant}px"
+                    page.mouse.move(x, y)
+                    page.wait_for_timeout(50)
+                    popup = page.evaluate(POPUP)
+                    if not popup["shown"]:
+                        failures.append(f"{where}: no popup")
+                        continue
+                    into = (x + slant, popup["strip"][1] + 30)
+                    page.mouse.move(*into, steps=10)
+                    page.wait_for_timeout(CLOSED_MS)
+                    popup = page.evaluate(POPUP)
+                    under = page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.closest('.popup .chip')?.className ?? null", list(into))
+                    tries += 1
+                    if not popup["shown"] or under is None:
+                        failures.append(f"{where}: in the popup it is {popup['shown']}, under the pointer {under}")
+                    close(page)
+                    if page.evaluate(POPUP)["shown"]:
+                        failures.append(f"{where}: off it and the stage, the popup stays")
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    print(f"  {tries} ways into the popup")
+    assert not failures, "\n".join(failures)
+
+
+def the_popup_is_links_edge_to_edge(browser, base):
+    """The popup's tasks are rectangles side by side, each 24px square or more, every one sharing an
+    edge with the next, and every point across the popup's strip of them takes the pointer as one:
+    no gap. Each with a page is a link to it, as its cell would be (a skipped task or one the run
+    predates has none). Hovered, one lights up; clicked, it opens its task's page."""
+    global_pipelines = shell.PIPELINES
+    page = packed_page(browser, base, 1280, 800)
+    failures = []
+    try:
+        for name in ("Forty", "Many", "Thousand"):
+            popup = point_at(page, name, 0.5)
+            sl, st, sr, sb = popup["strip"]
+            chips = sorted(popup["chips"], key=lambda chip: chip["box"][0])
+            seen = [chip for chip in chips if chip["box"][2] > 0 and chip["box"][0] < popup["wide"]]
+            if seen[0]["box"][0] > 0.5 or seen[-1]["box"][2] < popup["wide"] - 0.5:
+                failures.append(f"{name}: the tasks span {seen[0]['box'][0]:.1f}..{seen[-1]['box'][2]:.1f}")
+            for chip in chips:
+                l, t, r, b = chip["box"]
+                if r - l < TARGET - 0.01 or b - t < TARGET - 0.01 or abs(t - st) > 0.5 or abs(b - sb) > 0.5:
+                    failures.append(f"{name}: {chip['name']} is {chip['box']}, the strip {popup['strip']}")
+                linked = "skipped" not in chip["state"] and chip["state"].strip() != "chip"
+                if linked != (chip["tag"] == "a") or linked and not re.fullmatch(r"/task/[0-9a-f-]{36}", chip["href"] or ""):
+                    failures.append(f"{name}: {chip['name']} ({chip['state']}) is <{chip['tag']} href={chip['href']}>")
+            for a, b in zip(chips, chips[1:]):
+                if abs(b["box"][0] - a["box"][2]) > 0.05:
+                    failures.append(f"{name}: {a['name']} ends at {a['box'][2]:.2f}, {b['name']} starts at {b['box'][0]:.2f}")
+            misses = page.evaluate("""([top, bottom, wide]) => {
+                const misses = [];
+                for (let x = 0.5; x < wide; x += 2) {
+                    for (const y of [top + 1, (top + bottom) / 2, bottom - 1]) {
+                        if (!document.elementFromPoint(x, y)?.closest('.popup .chip')) misses.push([x, y]);
+                    }
+                }
+                return misses;
+            }""", [st, sb, popup["wide"]])
+            if misses:
+                failures.append(f"{name}: {len(misses)} points of the strip take no task, first {misses[:3]}")
+            close(page)
+        # Into the popup over Many, onto a link: it lights up, and opens its task.
+        popup = point_at(page, "Many", 0.5)
+        l, t, r, b = stage_box(page, "Many")
+        x, y = (l + r) / 2, popup["strip"][1] + 40
+        page.mouse.move(x, y, steps=5)
+        UNDER = """([x, y]) => {
+            const chip = document.elementFromPoint(x, y).closest('.chip');
+            return {href: chip.getAttribute('href'), name: chip.textContent, lit: getComputedStyle(chip).backgroundColor,
+                    rest: getComputedStyle(document.querySelector('.page:not([hidden]) .popup')).backgroundColor};
+        }"""
+        under = page.evaluate(UNDER, [x, y])
+        if under["href"] is None:
+            x += TARGET
+            page.mouse.move(x, y)
+            under = page.evaluate(UNDER, [x, y])
+        if under["lit"] == under["rest"]:
+            failures.append(f"hovered, {under['name']} stays {under['lit']}")
+        page.mouse.click(x, y)
+        page.wait_for_function("(href) => location.pathname === href", arg=under["href"])
+        print(f"  clicked {under['name']}: {page.url}")
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
 
 
 # Stage `name`'s section of the results: open or not, its table shown, and its top against main's.
@@ -2096,6 +2443,11 @@ def main():
                 packed_stages_have_no_gaps,
                 packed_stages_light_up_whole,
                 the_popup_scrubs_through_a_stage,
+                the_popup_spans_the_window_flush_against_the_stage,
+                names_tilt_from_diagonal_to_upright,
+                the_popup_glides_then_holds_for_the_pointer,
+                the_pointer_goes_from_anywhere_on_the_stage_into_the_popup,
+                the_popup_is_links_edge_to_edge,
                 a_packed_stage_opens_its_place_in_the_results,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,

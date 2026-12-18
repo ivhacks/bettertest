@@ -80,7 +80,7 @@ a {
    its letters leave of 24px, so it takes the pointer that tall without moving a line. Grid cells
    and icons are sized whole. */
 @media not ((pointer: coarse) or (max-width: 640px)) {
-    a:not(.cell, .bar, .icon, .home, .tab) {
+    a:not(.cell, .bar, .chip, .icon, .home, .tab) {
         padding-block: calc(12px - 0.5em);
     }
 }
@@ -438,6 +438,7 @@ span[role="cell"] {
    still shows. */
 .bar {
     --fill: var(--surface);
+    position: relative;
     grid-column: span var(--span);
     background: var(--fill) content-box;
 }
@@ -485,15 +486,23 @@ span[role="cell"] {
     opacity: 0.55;
 }
 
-.bar:hover > *,
-.bar:focus-visible > * {
-    outline: 2px solid var(--text);
-    outline-offset: -2px;
-    filter: brightness(1.3);
+/* Hovered, it lights up as a cell does, a little white over every color it draws: a layer over its
+   drawing, past the gap before the stage (the same as .first's padding, against the same width). */
+.bar:hover::after,
+.bar:focus-visible::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 0 min(10px, 10% / var(--span, 1));
+    background: rgb(255 255 255 / 22%);
+    pointer-events: none;
 }
 
 .bar:focus-visible {
     outline: none;
+}
+
+.bar:active::after {
+    content: none;
 }
 
 .bar:active {
@@ -526,37 +535,44 @@ span[role="cell"] {
     padding-left: min(10px, 10% / var(--span, 1));
 }
 
-/* Over a packed stage, the tasks under the pointer side by side, sliding along as it moves (see
-   view::popup): the one under it in the middle, over the tick. It never takes the pointer. */
+/* Over a packed stage, its tasks side by side across the whole window, flush against the stage on
+   the side with more room (see Popup in pipeline.rs): each a link, edge to edge with the next, its
+   state at the edge by the stage and its name tilted (view::Strip), from 45 degrees up to upright
+   as they close in. Its stage's name and counts are on the far side. */
 .popup {
     position: fixed;
+    left: 0;
+    right: 0;
     z-index: 10;
-    box-sizing: border-box;
-    width: min(480px, 100vw - 16px);
-    padding: 8px 0 12px;
-    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-block: 1px solid var(--line);
     background: var(--surface);
     color: var(--muted);
     font: 500 16px/24px var(--font);
     font-stretch: 70%;
-    pointer-events: none;
 }
 
-.popup::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    bottom: 4px;
-    width: 2px;
-    height: 6px;
-    background: var(--text);
+.popup[hidden] {
+    display: none;
+}
+
+.popup.below {
+    flex-direction: column-reverse;
+    border-top: none;
+}
+
+.popup.above {
+    border-bottom: none;
 }
 
 .popup .counts {
     display: flex;
+    flex: none;
     gap: 12px;
-    margin: 0 12px 6px;
-    overflow: hidden;
+    margin: 0;
+    padding: 0 12px;
     white-space: nowrap;
 }
 
@@ -566,39 +582,93 @@ span[role="cell"] {
 
 .popup .strip {
     position: relative;
-    height: 24px;
-    overflow: hidden;
+    flex: 0 1 var(--names, 48px);
+    min-height: 24px;
 }
 
+.popup .track {
+    position: absolute;
+    inset: 0;
+}
+
+/* No ground of its own: tilted, the names before it cross its place, and show through. */
 .chip {
+    --edge: var(--line);
     position: absolute;
     top: 0;
+    bottom: 0;
     box-sizing: border-box;
-    width: 128px;
-    padding: 0 6px;
-    border-left: 4px solid var(--line);
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    color: var(--muted);
+    text-decoration: none;
 }
 
-.chip.at {
+/* Its state, a strip along the edge by the stage. */
+.chip::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: var(--edge);
+}
+
+.below .chip::before {
+    top: 0;
+}
+
+.above .chip::before {
+    bottom: 0;
+}
+
+/* Its name, tilted from its corner by the stage, as far in as its line stands out the other way,
+   so it starts inside its own place. It takes no pointer: the place it stands over does. */
+.chip span,
+.popup .measure {
+    position: absolute;
+    left: calc(24px * sin(var(--angle)));
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.below .chip span {
+    top: 10px;
+    transform-origin: 0 0;
+    transform: rotate(var(--angle));
+}
+
+.above .chip span {
+    bottom: 10px;
+    transform-origin: 0 100%;
+    transform: rotate(calc(-1 * var(--angle)));
+}
+
+.popup .measure {
+    visibility: hidden;
+}
+
+/* The one the pointer is over along the stage lights up too, until the pointer is in the popup. */
+a.chip:hover,
+a.chip:focus-visible,
+.popup:not(:hover) .chip.at {
+    outline: none;
+    background: rgb(255 255 255 / 22%);
     color: var(--text);
 }
 
 .chip.pass {
-    border-color: var(--pass);
+    --edge: var(--pass);
 }
 
 .chip.fail {
-    border-color: var(--fail);
+    --edge: var(--fail);
 }
 
 .chip.running {
-    border-color: var(--running);
+    --edge: var(--running);
 }
 
-.chip:is(.skipped, .cancelled, .carried) {
+.chip:is(.skipped, .cancelled, .carried) span,
+.chip:is(.skipped, .cancelled, .carried)::before {
     opacity: 0.55;
 }
 

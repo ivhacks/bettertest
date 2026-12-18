@@ -2217,61 +2217,160 @@ fn a_packed_stage_is_one_link() {
     );
 }
 
-/// The popup over a packed stage names it and counts its states, then shows its tasks side by side,
-/// each 132px along from the last, placed by where the pointer is: the task under it marked, its
-/// start as far left of the middle as the pointer is past it. Moving right slides them left, a pixel
-/// at a time. In a column of tiles the left side shows its top task, the right side its bottom one.
+/// The popup over a packed stage names it and counts its states, then shows the tasks asked for, each
+/// a link to its task as a cell is, the strip's width wide and placed by its place among them, its
+/// name whole. The last one is wider by the room its tilted name needs; a task with no page is the
+/// same place, linking nothing. The longest name is there unseen, so the popup is as tall as it.
 #[test]
-fn popup_shows_the_tasks_under_the_pointer() {
+fn popup_shows_the_tasks_as_links_side_by_side() {
     let (pipeline, run) = packed_pipeline_and_run();
     let test = &pipeline.stages[0];
-    let chip = |class: &str, left: i64, name: &str| {
-        format!(r#"<span class="chip {class}" style="left: calc(50% + {left}px)">{name}</span>"#)
+    let tasks = popup_tasks(test, &run, Packing::Tiles(2));
+    let strip = Strip {
+        width: 30.0,
+        angle: 53.13,
     };
-    let head = r#"<p class="counts"><b>Test</b><span>5 passed</span><span>1 running</span><span>1 failed</span></p><div class="strip">"#;
-    // 2 rows of 4 columns: the left quarter of the second column is t2, at its top, a quarter of
-    // the way through it.
+    let link = |class: &str, left: &str, t: u128, title: &str| {
+        format!(
+            r#"<a class="chip {class}" style="left: {left}px; width: 30.000px" href="/task/00000000-0000-0000-0000-{:012x}" draggable="false" title="{title}"><span>t{t}</span></a>"#,
+            t + 2
+        )
+    };
     assert_eq!(
-        popup(test, &run, Packing::Tiles(2), 1.125 / 4.0),
+        popup(test, &run, &tasks, strip, 2..8),
         [
-            head.to_string(),
-            chip("pass", -297, "t0"),
-            chip("pass", -165, "t1"),
-            chip("fail at", -33, "t2"),
-            chip("running", 99, "t3"),
-            chip("pass carried", 231, "t4"),
-            chip("pass carried", 363, "t5"),
-            chip("pass", 495, "t6"),
-            "</div>".to_string(),
+            r#"<p class="counts"><b>Test</b><span>5 passed</span><span>1 running</span><span>1 failed</span></p>"#,
+            r#"<div class="strip" style="--angle: 53.13deg"><div class="track">"#,
+            &link("fail", "60.000", 2, "t2: fail"),
+            &link("running", "90.000", 3, "t3: running"),
+            &link("pass carried", "120.000", 4, "t4: pass, carried over"),
+            &link("pass carried", "150.000", 5, "t5: pass, carried over"),
+            &link("pass", "180.000", 6, "t6: pass"),
+            r#"<span class="chip " style="left: 210.000px; width: calc(30.000px + var(--tail, 0px))" title="t7"><span>t7</span></span>"#,
+            r#"</div><span class="measure">t7</span></div>"#,
         ]
         .concat()
     );
-    // Its right quarter is t3, at its bottom.
-    let right = popup(test, &run, Packing::Tiles(2), 1.875 / 4.0);
-    assert!(right.contains(&chip("running at", -99, "t3")), "{right}");
-    // A pixel further, everything a pixel further left.
-    let further = popup(
-        test,
-        &run,
-        Packing::Tiles(2),
-        (1.875 + 1.0 / 132.0 / 2.0) / 4.0,
+    // A summary goes through its tasks as it draws them: passed, running, failed, then t7.
+    let names = |packing| -> Vec<&str> {
+        popup_tasks(test, &run, packing)
+            .iter()
+            .map(|(name, _)| *name)
+            .collect()
+    };
+    assert_eq!(
+        names(Packing::Summary),
+        ["t0", "t1", "t4", "t5", "t6", "t3", "t2", "t7"]
     );
+    assert_eq!(
+        names(Packing::Tiles(2)),
+        ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"]
+    );
+}
+
+/// A name no test has but by accident is cut short at 96 characters; any other shows whole.
+#[test]
+fn only_a_silly_name_is_cut_short() {
+    let normal = "test_the_scheduler_hands_a_freed_slot_to_the_oldest_waiting_run";
+    assert_eq!(short_name(normal), normal);
+    let silly = "x".repeat(200);
+    assert_eq!(short_name(&silly), format!("{}…", "x".repeat(96)));
+    assert_eq!(short_name(&"é".repeat(96)), "é".repeat(96));
+}
+
+/// Each task of the popup is the window shared, but never under 24px. Its name tilts 45° while it
+/// has room, then, as the tasks close in, more, smoothly, to upright at 24px: just enough that names
+/// side by side stand a line apart across.
+#[test]
+fn names_tilt_from_diagonal_to_upright_as_tasks_close_in() {
+    let roomy = strip(1280.0, 6, 0.0);
+    assert!((roomy.width - 1280.0 / 6.0).abs() < 1e-9);
+    assert!((roomy.angle - 45.0).abs() < 1e-9, "{roomy:?}");
+    assert!((strip(1280.0, 37, 0.0).angle - 45.0).abs() < 1e-9);
+    let packed = strip(1280.0, 1520, 0.0);
+    assert_eq!(packed.width, 24.0);
+    assert!((packed.angle - 90.0).abs() < 1e-9, "{packed:?}");
+    // In between it rises steadily, never jumping, from 45° to 90°, as the window narrows (here
+    // a pixel at a time, for 40 tasks).
+    let mut before = 45.0;
+    for wide in (900..=1400).rev() {
+        let now = strip(f64::from(wide), 40, 0.0);
+        let across = now.width * now.angle.to_radians().sin();
+        assert!(now.angle >= before - 1e-9, "{wide}: {before} then {now:?}");
+        assert!(now.angle - before < 3.0, "{wide}: {before} then {now:?}");
+        assert!((45.0..=90.0).contains(&now.angle), "{now:?}");
+        assert!(across >= 24.0 - 1e-9, "{wide}: names {across}px apart");
+        before = now.angle;
+    }
+    assert!((before - 90.0).abs() < 1e-9);
+    assert!((strip(1280.0, 40, 0.0).angle - (24.0f64 / 32.0).asin().to_degrees()).abs() < 1e-9);
+    // Upright, a name is as tall as it is long, with its state's edge and room either end; flat
+    // across, its line. At 45° the last task's name reaches past its own place by the rest.
+    assert_eq!(packed.height(100.0), 116.0);
+    assert_eq!(packed.overhang(100.0), 6.0);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    assert_eq!(roomy.height(100.0), (16.0 + 124.0 * half).round());
+    assert_eq!(
+        strip(1280.0, 37, 0.0).overhang(100.0),
+        (124.0 * half + 6.0 - 1280.0 / 37.0).round()
+    );
+    // A short name reaches nowhere past a wide task.
+    assert_eq!(roomy.overhang(10.0), 0.0);
+    // Where they all fit, the tasks leave the room the last name needs, so all of it shows.
+    let fits = strip(1920.0, 40, 60.0);
+    assert!(fits.width < 48.0 && fits.width > 46.0, "{fits:?}");
     assert!(
-        further.contains(&chip("running at", -100, "t3")),
-        "{further}"
+        40.0 * fits.width + fits.overhang(60.0) <= 1920.0,
+        "{fits:?}"
     );
-    // Far along, only the four before and the four after show; t7, which the run predates, is the
-    // pipedef's name in no state.
-    let end = popup(test, &run, Packing::Tiles(2), 1.0);
-    assert!(
-        end.ends_with(&format!("{}</div>", chip(" at", -132, "t7"))),
-        "{end}"
-    );
-    assert!(!end.contains(">t2<"), "{end}");
-    // A summary goes through its tasks as it draws them: the passed ones, running, failed, then t7.
-    // In that order t2 is the seventh, so the pointer halfway through it is 6.5 tasks along.
-    let summary = popup(test, &run, Packing::Summary, 6.5 / 8.0);
-    assert!(summary.contains(&chip("fail at", -66, "t2")), "{summary}");
-    assert!(summary.contains(&chip("running", -198, "t3")), "{summary}");
-    assert!(summary.contains(&chip("", 66, "t7")), "{summary}");
+    assert!((fits.angle - 45.0).abs() < 1e-9, "{fits:?}");
+    // Packed tight, they are 24px whatever the names, and slide.
+    assert_eq!(strip(1280.0, 1520, 300.0), packed);
+}
+
+/// The popup goes on the side of the stage with more of the window: below near the top, above near
+/// the bottom, below when they are even.
+#[test]
+fn the_popup_goes_where_there_is_more_room() {
+    assert_eq!(side(100.0, 124.0, 800.0), Side::Below);
+    assert_eq!(side(700.0, 724.0, 800.0), Side::Above);
+    assert_eq!(side(388.0, 412.0, 800.0), Side::Below);
+    assert_eq!(side(389.0, 413.0, 800.0), Side::Above);
+}
+
+/// The popup's tasks glide toward where the pointer asks: the gap shrinks by the same share each
+/// moment, never past it, and once under half a pixel they are there. Reduced motion goes at once.
+#[test]
+fn the_popup_glides_smoothly_to_the_pointer() {
+    let mut shown = 0.0;
+    let mut gap = 300.0;
+    let mut frames = 0;
+    while shown != 300.0 {
+        shown = glide(shown, 300.0, 16.0, false);
+        let now = 300.0 - shown;
+        assert!(now < gap && now >= 0.0, "{gap} then {now}");
+        gap = now;
+        frames += 1;
+    }
+    // About a quarter of a second at 60 frames a second.
+    assert!((10..=30).contains(&frames), "{frames} frames");
+    // A frame closes the same share of any gap, either way.
+    let step = |from: f64, to: f64| (glide(from, to, 16.0, false) - from) / (to - from);
+    assert!((step(0.0, 300.0) - step(-50.0, -1000.0)).abs() < 1e-9);
+    assert!((step(0.0, 300.0) - (1.0 - (-16.0f64 / 60.0).exp())).abs() < 1e-9);
+    // No time, no move; within half a pixel, there.
+    assert_eq!(glide(10.0, 300.0, 0.0, false), 10.0);
+    assert_eq!(glide(299.6, 300.0, 0.0, false), 300.0);
+    assert_eq!(glide(-5.0, -5.4, 0.0, false), -5.4);
+    // Reduced motion: there at once.
+    assert_eq!(glide(0.0, 300.0, 0.0, true), 300.0);
+    assert_eq!(glide(0.0, -300.0, 16.0, true), -300.0);
+}
+
+/// A length in px as CSS takes it, a hundredth at most, below 0 too.
+#[test]
+fn px_is_css() {
+    assert_eq!(px(12.0), "12.00px");
+    assert_eq!(px(-1234.567), "-1234.57px");
+    assert_eq!(px(0.004), "0.00px");
 }
