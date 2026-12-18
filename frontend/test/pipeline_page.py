@@ -9,8 +9,20 @@ and a dozen tabs:
 - a skipped task's cell is no link and does not answer the pointer;
 - every other run cell lights up when hovered, turns white when pressed and fades back once
   released, like a button (brand guide, "Hover, press, release");
-- in a stage with gaps between its tasks, each task is a cell of its own, and hovering or pressing
-  one lights it alone, however alike its neighbours;
+- with a mouse a run's row is 24px tall, every cell and packed stage in it as tall;
+- in a stage whose tasks are 24px wide or more, each task is a cell of its own, 24px square or
+  wider, and hovering or pressing one lights it alone, however alike its neighbours;
+- narrower, a stage packs (view::packing), whatever the width, resized or not: one link, the
+  stage's width and 24px tall, its tasks tiles down each column in 2 to 12 rows, down to 2px
+  squares, or past those a summary, a bar of each state as wide as its share; no pixel inside it is
+  the page's black, and each tile shows its task's state where column order puts it;
+- a packed stage takes the pointer across its whole rectangle, and lights up, presses and fades
+  back whole;
+- over it a popup shows its tasks side by side, sliding smoothly as the pointer moves: a column's
+  left side its top task, its right side its bottom one; over a summary's red, a failed task; it
+  never takes the pointer, nor reaches past the window, and goes once the pointer does;
+- clicking it opens the run's results at that stage, open and in view; each stage there closes and
+  opens from its heading, its # link opens and goes to it, and a URL naming a stage opens there;
 - run ids are muted text, not link-colored;
 - a pipeline of six stages with no runs yet shows its stage names at 320px, where runs would be one
   cell each; at 1280px a long stage name tilts by the angle that keeps it inside the grid's right
@@ -26,9 +38,9 @@ and a dozen tabs:
   frame and fetches nothing;
 - a pipeline's grid stays once shown: going back to its tab shows the same rows, restyling none of
   them (SQLite's 50 runs of 1,521 tasks took 0.7 s to draw again on every switch);
-- a failure among 1,520 tasks, each column under a pixel, is 10px wide or more at 1280px, over its
-  neighbours, and takes the pointer, which its tooltip names (the 12/16 SQLite run showed one as a
-  line under a pixel, and another not at all);
+- a failure among 1,520 tasks, each column under a pixel, shows at 1280px as a red tile of its
+  stage, 2px square or more, which the popup names where the pointer is over it (the 12/16 SQLite
+  run showed one as a line under a pixel, and another not at all);
 - SQLite's grid, 50 runs of 1,521 tasks, shows again from its tab in under twice the time big_ish's
   does on the same machine, its rows a few elements a stage (each cell an element, it took 3.6
   times as long);
@@ -224,7 +236,8 @@ def big_ish():
             "stages": [
                 {"name": f"Step{s}",
                  "tasks": [{"id": f"{r:08x}-0000-4000-8{s:03x}-{t:012x}", "name": f"job_{s}_{t}",
-                            "state": "fail" if (r + t) % 7 == 0 else "pass",
+                            "state": "running" if (r, s, t) == (1, 1, 3)
+                            else "fail" if (r + t) % 7 == 0 else "pass",
                             "started": 1_000 + r,
                             "ended": 2_500 + r * t} for t in range(BIG_TASKS)]}
                 for s in range(BIG_STAGES)
@@ -299,12 +312,16 @@ LIVE = """([run, ids]) => new Promise(done => {
     const pass = (task) => window.__btStream.dispatchEvent(new MessageEvent('message', {
         data: JSON.stringify({Event: {TaskState: {pipeline: 'many_stages', run, task, state: 'pass', at: 3000}}}),
     }));
-    // How many of the stage's two tasks still run: the columns its running cells span (one each,
-    // where the stage is not dense).
-    const running = () => [...[...document.querySelectorAll('.grid [role=row]')]
-        .find(row => row.querySelector(`.run a[href$="${run}"]`))
-        .querySelectorAll('[aria-colspan]')[5].querySelectorAll('.cell.running')]
-        .reduce((n, cell) => n + Number(cell.style.getPropertyValue('--span') || 1), 0);
+    // How many of the stage's two tasks still run: its running cells, or what its link says of a
+    // packed stage's.
+    const running = () => {
+        const stage = [...document.querySelectorAll('.grid [role=row]')]
+            .find(row => row.querySelector(`.run a[href$="${run}"]`))
+            .querySelectorAll('[aria-colspan]')[5];
+        const bar = stage.querySelector('a.bar');
+        return bar ? Number(bar.ariaLabel.match(/(\\d+) running/)?.[1] ?? 0)
+            : stage.querySelectorAll('.cell.running').length;
+    };
     const passed = (task) => running() === (task === ids[0] ? 1 : 0);
     const start = performance.now();
     const seen = {};
@@ -336,7 +353,7 @@ def live_changes_show_at_once_then_wait_a_second(browser, base):
     try:
         page.add_init_script(STREAM)
         page.goto(f"{base}/pipeline/many_stages")
-        page.wait_for_selector(".grid .cell.running")
+        page.wait_for_selector(".grid .running >> visible=true")
         ids = [task_run(3, 5, t, "running")["id"] for t in range(2)]
         seen = page.evaluate(LIVE, [run_id(3), ids])
         print(f"live changes showed after {seen} ms")
@@ -671,42 +688,46 @@ def sqlite_like(runs=3):
     }
 
 
-FAILED_CELLS = """() => [...document.querySelectorAll('.page:not([hidden]) main:not([hidden]) .grid :not(.whole) > a.cell.fail')]
-    .map(cell => {
-        const box = cell.getBoundingClientRect();
-        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-        return {title: cell.title, width: box.width, color: getComputedStyle(cell).backgroundColor,
-                hit: hit === cell, x: box.left + box.width / 2, y: box.top + box.height / 2};
-    })"""
-
-
 def a_failure_among_a_thousand_tasks_shows(browser, base):
+    """SQLite's Test, 1,520 tasks each column under a pixel at 1280px, is packed into tiles: one link
+    to the stage in its run's results, on which each failed task's tile is red, 2px square or more,
+    and the popup names it with the pointer over it."""
     global_pipelines = shell.PIPELINES
     shell.PIPELINES = {"sqlite_like": shell.part("Pipeline", sqlite_like())}
-    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page = browser.new_page(viewport={"width": 1280, "height": 800}, color_scheme="dark")
     failures = []
     try:
-        page.goto(f"{base}/pipeline/sqlite_like")
-        page.wait_for_selector(".grid a.cell.fail")
-        page.evaluate("document.fonts.ready")
-        page.wait_for_timeout(200)
+        settle(page, f"{base}/pipeline/sqlite_like", ".grid a.bar")
         column = page.evaluate("document.querySelector('.grid .task:not(.first) ~ .task').getBoundingClientRect().width")
         if column >= 1:
             failures.append(f"Test's columns are {column}px: the stage is not as dense as SQLite's")
-        cells = page.evaluate(FAILED_CELLS)
-        titles = [cell["title"] for cell in cells]
-        if titles != ["script7: fail in 60ms", "script900: fail in 60ms", "script1519: fail in 60ms"]:
-            failures.append(f"failed cells: {titles}")
-        for cell in cells:
-            if cell["width"] < 10:
-                failures.append(f"{cell['title']} is {cell['width']:.2f}px wide")
-            if not cell["hit"]:
-                failures.append(f"{cell['title']} does not take the pointer at its middle")
-        if cells:
-            page.mouse.move(cells[0]["x"], cells[0]["y"])
-            hovered = page.evaluate("document.querySelector('a.cell:hover')?.title")
-            if hovered != cells[0]["title"]:
-                failures.append(f"hovering {cells[0]['title']} hovers {hovered}")
+        test = page.evaluate(STAGES_OF, "00000003-2222-4000-8000-000000000000")[1]
+        rows = packing(test["head"][2] - test["head"][0], 1520)
+        if [link["href"] for link in test["links"]] != [
+            "/pipeline/sqlite_like?run=00000003-2222-4000-8000-000000000000#stage-Test"
+        ] or not isinstance(rows, int):
+            failures.append(f"Test is {rows}, its links {test['links']}")
+        else:
+            middles = tile_middles(test["drawn"], 1520, rows)
+            l, t, r, b = test["drawn"]
+            size = ((r - l) / -(-1520 // rows), (b - t) / rows)
+            if min(size) < 2:
+                failures.append(f"a tile is {size}px")
+            failed = [7, 900]
+            page.mouse.move(0, 0)
+            colors = pixels(page, [middles[script] for script in failed], [])["colors"]
+            for script, color in zip(failed, colors):
+                if any(abs(a - b) > 3 for a, b in zip(color, COLORS["fail"])):
+                    failures.append(f"script{script}'s tile is {color}")
+            for script in failed:
+                # The pointer on its tile, toward the column's side its row is on.
+                x, y = middles[script]
+                column_left = l + (script // rows) * size[0]
+                across = ((script % rows) + 0.5) / rows
+                page.mouse.move(column_left + across * size[0], y)
+                popup = page.evaluate(POPUP)
+                if popup["at"] != f"script{script}" or "fail" not in popup["state"]:
+                    failures.append(f"over script{script}'s tile the popup shows {popup['at']} ({popup['state']})")
     finally:
         page.close()
         shell.PIPELINES = global_pipelines
@@ -738,8 +759,8 @@ SQLITE_SHOW_RATIO = 2.0
 def sqlite_s_grid_shows_as_quickly_as_a_small_one(browser, base):
     """SQLite's grid, 50 runs of 1,521 tasks (76,050 cells), shows again from its tab about as quickly
     as big_ish's 2,500 cells: the quickest of 7 shows of each, taking turns on one page, so a busy
-    or slow machine slows both alike. Its rows hold a cell a stretch of tasks alike, not one a task
-    (155,000 elements, painted on every show)."""
+    or slow machine slows both alike. Its rows hold a rectangle a stretch of tasks alike, not an
+    element a task (155,000 elements, painted on every show)."""
     global_pipelines = shell.PIPELINES
     names = ["big_ish", "sqlite_like"]
     shell.PIPELINES = {
@@ -773,9 +794,11 @@ def sqlite_s_grid_shows_as_quickly_as_a_small_one(browser, base):
             f"SQLite's grid took {sqlite / small:.2f} times as long as big_ish's to show "
             f"({sorted(times['sqlite_like'])} ms against {sorted(times['big_ish'])})"
         )
-    # A row: the run's id and its link; Build's cell and its link; Test's cell and the stretches
-    # around and between its failures (at most two), the run's one cell and its link, and what failed.
-    if elements > RECENT_RUNS * (2 + 2 + 1 + 5 + 2 + 1):
+    # A row: the run's id and its link; Build's cell and its link; Test's cell, its link, its drawing
+    # and the rectangles of the stretches around and between its failures (at most two, so five
+    # stretches of at most four rectangles), and the cell a phone shows; the run's one cell and its
+    # link, and what failed.
+    if elements > RECENT_RUNS * (2 + 2 + 1 + 1 + 1 + 5 * 4 + 1 + 2 + 1):
         failures.append(f"SQLite's rows hold {elements} elements")
     assert not failures, "\n".join(failures)
 
@@ -1038,6 +1061,10 @@ def background(locator):
     return locator.evaluate("e => getComputedStyle(e).backgroundColor")
 
 
+# The cells of stages that show a cell a task, not packed ones (whose own a phone shows alone).
+CELLS = ".page:not([hidden]) main:not([hidden]) .grid [aria-colspan]:not(.packed) > .cell"
+
+
 def cells_answer_like_buttons(browser, base):
     page = browser.new_page(
         viewport={"width": 1440, "height": 800}, color_scheme="dark"
@@ -1048,13 +1075,17 @@ def cells_answer_like_buttons(browser, base):
     color = run_ids.first.evaluate("e => getComputedStyle(e).color")
     assert color == MUTED, f"run id is {color}, not muted {MUTED}"
 
-    # The skipped tasks' cells cover them all.
-    skipped = page.locator(".cell.skipped")
-    covered = skipped.evaluate_all("cells => cells.reduce((n, c) => n + Number(c.style.getPropertyValue('--span') || 1), 0)")
+    # The skipped tasks: a cell each, or counted in their packed stage's link.
+    covered = page.evaluate("""() => {
+        const cells = document.querySelectorAll('%s.skipped').length;
+        const packed = [...document.querySelectorAll('.page:not([hidden]) .grid a.bar')]
+            .map(bar => Number(bar.ariaLabel.match(/(\\d+) skipped/)?.[1] ?? 0));
+        return cells + packed.reduce((a, b) => a + b, 0);
+    }""" % CELLS)
     want = sum(tasks_in(s) for s in range(FAILS_AT + 1, STAGES))
     assert covered == want, f"skipped cells cover {covered} tasks, not {want}"
     assert page.locator("a.cell.skipped").count() == 0, "a skipped cell is a link"
-    cell = skipped.first
+    cell = page.locator(f"{CELLS}.skipped").first
     cursor = cell.evaluate("e => getComputedStyle(e).cursor")
     assert cursor != "pointer", "a skipped cell shows the pointer cursor"
     still = background(cell)
@@ -1063,9 +1094,15 @@ def cells_answer_like_buttons(browser, base):
     page.mouse.down()
     assert background(cell) == still, "a pressed skipped cell changes"
     page.mouse.up()
+    page.close()
 
+    # big_ish at 1920px shows a cell a task, of every state but skipped.
+    page = browser.new_page(
+        viewport={"width": 1920, "height": 800}, color_scheme="dark"
+    )
+    settle(page, base + "/pipeline/big_ish", ".grid .cell")
     for state in ["pass", "fail", "running"]:
-        link = page.locator(f"a.cell.{state}").first
+        link = page.locator(f"{CELLS}.{state}").first
         page.mouse.move(0, 0)
         rest = background(link)
         link.hover()
@@ -1083,17 +1120,6 @@ def cells_answer_like_buttons(browser, base):
         # A running cell, its own link now, keeps pulsing as it fades.
         want = "released, pulse" if state == "running" else "released"
         assert fade == want, f"a released {state} cell does not fade back ({fade})"
-
-    # A cell that stands for tasks alike in a dense stage (stage 7's 150) names, and opens, the one
-    # under the pointer.
-    alike = page.locator(".grid a.cell[data-task]").first
-    first = int(alike.get_attribute("data-task"))
-    span = int(alike.evaluate("e => e.style.getPropertyValue('--span')"))
-    box = alike.bounding_box()
-    for t in range(span):
-        page.mouse.move(box["x"] + box["width"] * (t + 0.5) / span, box["y"] + box["height"] / 2)
-        title = alike.get_attribute("title")
-        assert title.startswith(f"check_{first + t}: "), f"the pointer on task {t} of {span} names {title}"
     page.close()
 
 
@@ -1104,17 +1130,17 @@ STAGE_CELLS = """([run, stage]) => {
         .find(row => row.querySelector(`.run a[href$="${run}"]`));
     return [...row.querySelectorAll('[aria-colspan]')[stage].children].map(cell => ({
         title: cell.title,
-        span: cell.style.getPropertyValue('--span') || null,
+        box: [cell.getBoundingClientRect().width, cell.getBoundingClientRect().height],
         color: getComputedStyle(cell).backgroundColor,
     }));
 }"""
 
 
 def hovering_a_task_highlights_only_that_task(browser, base):
-    """In a stage with gaps between its tasks (big_ish's Step0 at 1920px, its ten tasks 30px
-    wide or more), every task is a cell of its own: hovering or pressing one lights it alone, and
-    moving off leaves it as it was. Before, tasks alike side by side were one cell in every stage,
-    so hovering any but the first of a passed stage lit all the rest."""
+    """In a stage whose tasks are 24px wide or more (big_ish's Step0 at 1920px, its ten tasks 30px
+    wide or more), every task is a cell of its own, 24px square or wider: hovering or pressing one
+    lights it alone, and moving off leaves it as it was. Before, tasks alike side by side were one
+    cell in every stage, so hovering any but the first of a passed stage lit all the rest."""
     page = browser.new_page(viewport={"width": 1920, "height": 800}, color_scheme="dark")
     failures = []
     try:
@@ -1126,8 +1152,12 @@ def hovering_a_task_highlights_only_that_task(browser, base):
         where = [run, stage]
         rest = page.evaluate(STAGE_CELLS, where)
         titles = [cell["title"].split(":")[0] for cell in rest]
-        if titles != [f"job_0_{t}" for t in range(BIG_TASKS)] or any(cell["span"] for cell in rest):
+        if titles != [f"job_0_{t}" for t in range(BIG_TASKS)]:
             failures.append(f"Step0's {BIG_TASKS} tasks are cells {rest}")
+        # Each its own target, 24px square or more.
+        small = [cell["box"] for cell in rest if cell["box"][0] < TARGET - 0.5 or abs(cell["box"][1] - TARGET) > 0.5]
+        if small:
+            failures.append(f"Step0's cells are {small}px")
         resting = [cell["color"] for cell in rest]
         row = page.locator(".grid [role=row]", has=page.locator(f'.run a[href$="{run}"]'))
         links = row.locator("[aria-colspan]").nth(stage).locator("a.cell")
@@ -1152,6 +1182,581 @@ def hovering_a_task_highlights_only_that_task(browser, base):
                 failures.append(f"off job_0_{t}, the cells are {after}, not {resting}")
     finally:
         page.close()
+    assert not failures, "\n".join(failures)
+
+
+# A pipeline whose stages pack every way somewhere between 700 and 1920px: one task, which is its
+# cell however narrow; a few, tiled in 2 or 3 rows; more, in more rows, down to 2px squares; and
+# thousands, a summary. Run 2 has every state, and lacks each stage's last task (the pipedef added
+# it since); run 1 passed.
+PACKED_STAGES = [("Lone", 1), ("Pair", 2), ("Six", 6), ("Forty", 40), ("Many", 150),
+                 ("Thousand", 1000), ("Huge", 3000)]
+PACKED_WIDTHS = [1920, 1600, 1280, 1024, 800, 700]
+MOST_ROWS = 12
+# The least a pointer may aim at, and a run's row's height.
+TARGET = 24
+# How wide a task is in the popup over a packed stage (view::CHIP_WIDTH).
+CHIP = 132
+
+
+def packing(width, tasks):
+    """view::packing, to hold the page to: "cells", a number of rows of tiles, or "summary"."""
+    if tasks <= 1 or width / tasks >= TARGET:
+        return "cells"
+    for rows in range(2, MOST_ROWS + 1):
+        if width / -(-tasks // rows) >= TARGET / rows:
+            return rows
+    return "summary"
+
+
+def column_height(tasks, rows):
+    return rows * max(1, tasks % rows)
+
+
+def packed_state(t):
+    for every, at, state in ((11, 3, "fail"), (13, 5, "running"), (7, 0, "pending"), (17, 9, "skipped")):
+        if t % every == at:
+            return state
+    return "pass"
+
+
+def packed_run_id(number):
+    return f"{number:08x}-3333-4000-8000-000000000000"
+
+
+def packed():
+    task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+            "timeout": None, "sandbox": None, "needs": [], "secrets": []}
+    stages = [
+        {"name": name, "sandbox": None,
+         "tasks": [{"name": f"{name.lower()}_{t}", **task} for t in range(n)]}
+        for name, n in PACKED_STAGES
+    ]
+
+    def one_run(number, mixed):
+        def state(t):
+            return packed_state(t) if mixed else "pass"
+
+        return {
+            "id": packed_run_id(number),
+            "pipeline": "packed",
+            "state": "running" if mixed else "pass",
+            "commit": None,
+            "stages": [
+                {"name": name, "tasks": [
+                    {"id": f"{number:08x}-0000-4000-8{s:03x}-{t:012x}", "name": f"{name.lower()}_{t}",
+                     "state": state(t), "started": None if state(t) in ("pending", "skipped") else 1_000,
+                     "ended": 2_000 if state(t) in ("pass", "fail") else None}
+                    for t in range(n - 1 if mixed and n > 1 else n)]}
+                for s, (name, n) in enumerate(PACKED_STAGES)
+            ],
+        }
+
+    return {
+        "name": "packed",
+        "pipelines": ["packed"],
+        "pipeline": {"Ok": {"stages": stages, "sandboxes": {}}},
+        "runs": [one_run(2, True), one_run(1, False)],
+    }
+
+
+def packed_states(name, n):
+    """Stage `name`'s states in the mixed run, in the pipedef's order: None for the task it lacks."""
+    return [packed_state(t) for t in range(n - 1)] + [None] if n > 1 else ["pass"]
+
+
+# Each stage of run `run`'s row: its header's box, the links shown in it, and what its bar draws.
+STAGES_OF = """(run) => {
+    const scope = '.page:not([hidden]) main:not([hidden]) .grid';
+    const heads = [...document.querySelectorAll(`${scope} .stage`)];
+    const row = [...document.querySelectorAll(`${scope} > [role=row]`)]
+        .find(row => row.querySelector(`.run a[href$="${run}"]`));
+    const box = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+    return [...row.querySelectorAll('[aria-colspan]')].map((stage, s) => {
+        const bar = stage.querySelector('a.bar');
+        const svg = bar?.querySelector('svg');
+        const summary = bar?.querySelector('.summary');
+        return {
+            head: box(heads[s]),
+            links: [...stage.querySelectorAll('a')].filter(a => a.checkVisibility())
+                .map(a => ({bar: a.matches('.bar'), box: box(a), href: a.getAttribute('href')})),
+            drawn: bar ? box(bar.firstElementChild) : null,
+            viewBox: svg?.getAttribute('viewBox') ?? null,
+            rects: svg ? [...svg.querySelectorAll('rect')].map(r =>
+                [r.getAttribute('class'), ...['x', 'y', 'width', 'height'].map(k => Number(r.getAttribute(k)))]) : [],
+            summary: summary ? [...summary.children].map(i => [i.className, box(i)]) : null,
+        };
+    });
+}"""
+
+
+def tiled_states(rects, n, rows):
+    """The state each task of a stage of `n` tiled in `rows` rows has, read back from the rectangles
+    its bar draws: a whole column's task is `column_height / rows` units tall, the last column's
+    share it. None where nothing is drawn."""
+    height = column_height(n, rows)
+    whole = n - n % rows
+    states = [None] * n
+    for state, x, y, w, h in rects:
+        for column in range(int(x), int(x + w)):
+            for unit in range(int(y), int(y + h)):
+                if column * rows < whole:
+                    t = column * rows + unit // (height // rows)
+                else:
+                    t = whole + unit // rows
+                states[t] = state.split()[0]
+    return states
+
+
+def check_stage(where, name, n, stage, states):
+    """What is wrong with how stage `name`, of `n` tasks, shows, against packing() of its width."""
+    failures = []
+    left, top, right, bottom = stage["head"]
+    want = packing(right - left, n)
+    links = stage["links"]
+    if want == "cells":
+        if any(link["bar"] for link in links):
+            failures.append(f"{where} {name}: {right - left:.1f}px for {n}, packed, not a cell a task")
+        for link in links:
+            l, t, r, b = link["box"]
+            if n > 1 and r - l < TARGET - 0.5 or abs(b - t - TARGET) > 0.5:
+                failures.append(f"{where} {name}: a cell takes {r - l:.1f}x{b - t:.1f}px")
+        return want, failures
+    if [link["bar"] for link in links] != [True]:
+        failures.append(f"{where} {name}: {want} for {right - left:.1f}px, but its links are {links}")
+        return want, failures
+    l, t, r, b = stage["drawn"]
+    bl, bt, br, bb = links[0]["box"]
+    # One rectangle across the whole stage, the row's height, past the gap before it.
+    if abs(l - left) > 0.5 or abs(r - right) > 0.5 or abs(br - right) > 0.5 or bl > left:
+        failures.append(f"{where} {name}: draws {l:.1f}..{r:.1f}, the stage is {left:.1f}..{right:.1f}")
+    if abs(b - t - TARGET) > 0.5 or abs(bb - bt - TARGET) > 0.5:
+        failures.append(f"{where} {name}: {b - t:.1f}px tall")
+    if want == "summary":
+        sections = stage["summary"] or []
+        drawn = [(cls, sr - sl) for cls, (sl, _, sr, _) in sections]
+        edges = [l] + [sr for _, (_, _, sr, _) in sections]
+        starts = [sl for _, (sl, _, _, _) in sections] + [r]
+        if any(abs(a - b) > 0.05 for a, b in zip(edges, starts)):
+            failures.append(f"{where} {name}: its summary leaves gaps: {sections}")
+        order = ["pass", "running", "fail", "pending", "skipped", ""]
+        counts = {state: [s or "" for s in states].count(state) for state in order}
+        want_sections = [(state, counts[state]) for state in order if counts[state]]
+        if [cls for cls, _ in drawn] != [state for state, _ in want_sections]:
+            failures.append(f"{where} {name}: its summary is {drawn}")
+        for (cls, width), (_, count) in zip(drawn, want_sections):
+            share = (r - l) * count / n
+            if width < 2 - 0.05 or width - max(share, 2) > 0.05 or share - width > 2 * len(drawn):
+                failures.append(f"{where} {name}: {cls} is {width:.2f}px for {count} of {n}")
+        return want, failures
+    rows = want
+    columns = -(-n // rows)
+    if stage["viewBox"] != f"0 0 {columns} {column_height(n, rows)}":
+        failures.append(f"{where} {name}: {stage['viewBox']} for {n} in {rows} rows")
+    # Each tile no narrower than it is tall: down to 2px squares.
+    if (r - l) / columns < TARGET / rows - 0.01:
+        failures.append(f"{where} {name}: tiles {(r - l) / columns:.2f}px wide, {TARGET / rows:.2f} tall")
+    if len(stage["rects"]) > 4 * (len(set(map(str, states))) + n // 5):
+        failures.append(f"{where} {name}: {len(stage['rects'])} rectangles for {n} tasks")
+    drawn = tiled_states(stage["rects"], n, rows)
+    want_states = [s if s != "pending" else s for s in states]
+    if drawn != want_states:
+        failures.append(f"{where} {name}: tiles read {drawn}, not {want_states}")
+    return want, failures
+
+
+def stages_pack_by_their_width(browser, base):
+    """At each width from 1920 down to 700px, resizing the one page: each stage of each run shows
+    as view::packing says of its width as the page lays it out. A cell each where each is 24px wide;
+    else one link, the stage's width and the row's 24px tall, its tasks tiles in 2 to 12 rows, down
+    the columns, as the run has them (a task the run lacks is drawn as nothing), or a summary, each
+    state as wide as its share, edge to edge. Every way shows somewhere, 2px squares included."""
+    global_pipelines = shell.PIPELINES
+    shell.PIPELINES = {"packed": shell.part("Pipeline", packed())}
+    page = browser.new_page(viewport={"width": PACKED_WIDTHS[0], "height": 800})
+    failures, seen = [], set()
+    try:
+        settle(page, f"{base}/pipeline/packed", ".grid .run a")
+        for width in PACKED_WIDTHS:
+            page.set_viewport_size({"width": width, "height": 800})
+            page.wait_for_timeout(400)
+            for number, mixed in ((2, True), (1, False)):
+                stages = page.evaluate(STAGES_OF, packed_run_id(number))
+                for (name, n), stage in zip(PACKED_STAGES, stages):
+                    states = packed_states(name, n) if mixed else ["pass"] * n
+                    want, wrong = check_stage(f"{width}px run {number}", name, n, stage, states)
+                    seen.add(want)
+                    failures += wrong
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    print(f"  stages packed as {sorted(seen, key=str)}")
+    for way in ["cells", 2, 3, MOST_ROWS, "summary"]:
+        if way not in seen:
+            failures.append(f"no stage packed as {way} at any width, so this checks little")
+    assert not failures, "\n".join(failures[:40])
+
+
+# The page in a screenshot `png` (base64): the color at each of `points`, and how many whole pixels
+# of each of `boxes` are the page's own ground, `ground`.
+PIXELS = """async ([png, points, boxes, ground]) => {
+    const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    const data = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    const at = (x, y) => {
+        const i = (Math.floor(y) * bitmap.width + Math.floor(x)) * 4;
+        return [data[i], data[i + 1], data[i + 2]];
+    };
+    const holes = boxes.map(([l, t, r, b]) => {
+        let n = 0;
+        for (let y = Math.ceil(t); y < Math.floor(b); y++) {
+            for (let x = Math.ceil(l); x < Math.floor(r); x++) {
+                n += at(x, y).every((v, k) => Math.abs(v - ground[k]) <= 2);
+            }
+        }
+        return n;
+    });
+    return {colors: points.map(([x, y]) => at(x, y)), holes};
+}"""
+# Dark, as the brand draws it: the page's ground, and each state's fill.
+GROUND = [0, 0, 0]
+COLORS = {"pass": [46, 164, 79], "fail": [229, 72, 77], "running": [255, 110, 0],
+          "pending": [17, 17, 17], "skipped": [17, 17, 17], None: [17, 17, 17]}
+
+
+def pixels(page, points, boxes):
+    import base64
+
+    png = base64.b64encode(page.screenshot(animations="disabled")).decode()
+    return page.evaluate(PIXELS, [png, points, boxes, GROUND])
+
+
+def tile_middles(drawn, n, rows):
+    """Where the middle of each task's tile is on screen, task by task, down each column."""
+    l, t, r, b = drawn
+    columns = -(-n // rows)
+    whole = n - n % rows
+    middles = []
+    for task in range(n):
+        column = task // rows
+        if task < whole:
+            share, at = rows, task % rows
+        else:
+            share, at = n - whole, task - whole
+        middles.append([l + (column + 0.5) * (r - l) / columns, t + (at + 0.5) * (b - t) / share])
+    return middles
+
+
+def packed_stages_have_no_gaps(browser, base):
+    """On screen, in the dark: no pixel inside any packed stage's rectangle is the page's black, in
+    any row, at 1920, 1280 or 800px, tiles or summary; and each task's tile is its state's color
+    where the column-major order puts it (the first task top left, the second under it), down to
+    2px squares."""
+    global_pipelines = shell.PIPELINES
+    shell.PIPELINES = {"packed": shell.part("Pipeline", packed())}
+    page = browser.new_page(viewport={"width": 1920, "height": 800}, color_scheme="dark")
+    failures, checked = [], 0
+    try:
+        settle(page, f"{base}/pipeline/packed", ".grid .run a")
+        for width in (1920, 1280, 800):
+            page.set_viewport_size({"width": width, "height": 800})
+            page.wait_for_timeout(400)
+            page.mouse.move(0, 0)
+            boxes, points, expected = [], [], []
+            for number, mixed in ((2, True), (1, False)):
+                stages = page.evaluate(STAGES_OF, packed_run_id(number))
+                for (name, n), stage in zip(PACKED_STAGES, stages):
+                    if stage["drawn"] is None:
+                        continue
+                    l, t, r, b = stage["drawn"]
+                    boxes.append([l + 1, t + 1, r - 1, b - 1])
+                    rows = packing(stage["head"][2] - stage["head"][0], n)
+                    if rows in ("cells", "summary"):
+                        continue
+                    states = packed_states(name, n) if mixed else ["pass"] * n
+                    for task, middle in enumerate(tile_middles(stage["drawn"], n, rows)):
+                        points.append(middle)
+                        expected.append((f"{width}px run {number} {name}_{task} in {rows} rows", states[task]))
+            found = pixels(page, points, boxes)
+            for box, holes in zip(boxes, found["holes"]):
+                if holes:
+                    failures.append(f"{width}px: {holes} black pixels inside the stage at {box}")
+            for (what, state), color in zip(expected, found["colors"]):
+                checked += 1
+                if any(abs(a - b) > 3 for a, b in zip(color, COLORS[state])):
+                    failures.append(f"{what}: {color}, not {state}'s {COLORS[state]}")
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    print(f"  {checked} tiles' colors checked")
+    if checked < 100:
+        failures.append(f"only {checked} tiles checked")
+    assert not failures, "\n".join(failures[:40])
+
+
+# The bar's drawing as it looks now: its outline, filter and opacity, and the bar's own background.
+BAR_LOOK = """(bar) => {
+    const drawn = getComputedStyle(bar.firstElementChild);
+    return {outline: drawn.outlineStyle, filter: drawn.filter, opacity: drawn.opacity,
+            background: getComputedStyle(bar).backgroundColor, animation: drawn.animationName,
+            released: bar.classList.contains('released')};
+}"""
+# The points, a whole pixel apart and every one wholly inside `bar`'s rectangle, that do not take the
+# pointer as the bar. (A pixel its edge cuts is its neighbour's as often as its own.)
+BAR_HIT = """(bar) => {
+    const box = bar.getBoundingClientRect();
+    const misses = [];
+    for (let x = Math.ceil(box.left); x + 1 <= box.right; x++) {
+        for (let y = Math.ceil(box.top); y + 1 <= box.bottom; y += 4) {
+            if (document.elementFromPoint(x, y)?.closest('a') !== bar) misses.push([x, y]);
+        }
+    }
+    return misses;
+}"""
+
+
+def packed_stages_light_up_whole(browser, base):
+    """A packed stage is one target: every pixel of its rectangle takes the pointer as its link, and
+    hovered anywhere in it the whole stage lights up (outlined, brightened), no other; pressed, it
+    turns white, and fades back once released, like a button."""
+    global_pipelines = shell.PIPELINES
+    shell.PIPELINES = {"packed": shell.part("Pipeline", packed())}
+    page = browser.new_page(viewport={"width": 1280, "height": 800}, color_scheme="dark")
+    failures = []
+    try:
+        settle(page, f"{base}/pipeline/packed", ".grid a.bar")
+        bars = page.locator(".page:not([hidden]) main:not([hidden]) .grid a.bar")
+        count = bars.count()
+        if count < 6:
+            failures.append(f"only {count} packed stages at 1280px")
+        page.mouse.move(0, 0)
+        rest = [bars.nth(i).evaluate(BAR_LOOK) for i in range(count)]
+        for i in range(count):
+            bar = bars.nth(i)
+            misses = bar.evaluate(BAR_HIT)
+            if misses:
+                failures.append(f"bar {i}: {len(misses)} points in it miss it, first {misses[0]}")
+            box = bar.bounding_box()
+            for across in (0.02, 0.5, 0.98):
+                page.mouse.move(box["x"] + box["width"] * across, box["y"] + box["height"] * 0.8)
+                looks = [bars.nth(j).evaluate(BAR_LOOK) for j in range(count)]
+                lit = [j for j, (now, was) in enumerate(zip(looks, rest)) if now != was]
+                if lit != [i] or looks[i]["outline"] != "solid" or "brightness" not in looks[i]["filter"]:
+                    failures.append(f"pointing {across:.0%} across bar {i} lights {lit}: {looks[i]}")
+        bar = bars.nth(2)
+        box = bar.bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        pressed = bar.evaluate(BAR_LOOK)
+        if pressed["background"] != WHITE or pressed["opacity"] != "0":
+            failures.append(f"a pressed bar looks {pressed}")
+        page.mouse.move(0, 0)
+        page.mouse.up()
+        released = bar.evaluate(BAR_LOOK)
+        if not released["released"] or released["animation"] != "appear":
+            failures.append(f"a released bar looks {released}")
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
+
+
+# The popup as it is: shown or not, its box, whether it takes the pointer, the task marked in it,
+# and how far that task's start is from the middle of the strip of tasks.
+POPUP = """() => {
+    const popup = document.querySelector('.page:not([hidden]) .popup');
+    const at = popup.querySelector('.chip.at');
+    const box = popup.getBoundingClientRect();
+    const strip = popup.querySelector('.strip')?.getBoundingClientRect();
+    return {shown: !popup.hidden && popup.checkVisibility(), box: [box.left, box.top, box.right, box.bottom],
+            events: getComputedStyle(popup).pointerEvents, counts: popup.querySelector('.counts')?.textContent,
+            at: at?.textContent, state: at?.className,
+            offset: at ? at.getBoundingClientRect().left - (strip.left + strip.width / 2) : null,
+            chips: [...popup.querySelectorAll('.chip')].map(c => c.textContent)};
+}"""
+
+
+def where_in_stage(popup, names):
+    """How far through the stage the popup stands: the marked task's place, and how far past it."""
+    return names.index(popup["at"]) - popup["offset"] / CHIP
+
+
+def the_popup_scrubs_through_a_stage(browser, base):
+    """Over a packed stage a popup shows its tasks side by side, never taking the pointer and never
+    past the window. Moved across the stage a pixel at a time, the tasks slide along smoothly: the
+    place it stands at never goes back, and moves at most as many tasks as a pixel covers. Over a
+    column of tiles, its left side shows the column's top task and its right side the bottom one.
+    Over a summary, it goes through the tasks by state, so over the red it shows a failed one. Off
+    the stage, it goes."""
+    global_pipelines = shell.PIPELINES
+    shell.PIPELINES = {"packed": shell.part("Pipeline", packed())}
+    page = browser.new_page(viewport={"width": 1280, "height": 800}, color_scheme="dark")
+    failures = []
+    try:
+        settle(page, f"{base}/pipeline/packed", ".grid a.bar")
+        stages = page.evaluate(STAGES_OF, packed_run_id(2))
+        for s, ((name, n), stage) in enumerate(zip(PACKED_STAGES, stages)):
+            rows = packing(stage["head"][2] - stage["head"][0], n)
+            if rows in ("cells", "summary") or name not in ("Six", "Forty", "Many"):
+                continue
+            names = [f"{name.lower()}_{t}" for t in range(n)]
+            l, t, r, b = stage["drawn"]
+            y = (t + b) / 2
+            columns = -(-n // rows)
+            width = (r - l) / columns
+            before, steps = None, 0
+            x = l + 0.5
+            while x < r - 0.5:
+                page.mouse.move(x, y)
+                popup = page.evaluate(POPUP)
+                if not popup["shown"] or popup["events"] != "none":
+                    failures.append(f"{name} at {x:.1f}: the popup is {popup}")
+                    break
+                left, top, right, bottom = popup["box"]
+                if left < 7.5 or right > 1280 - 7.5 or top < 0 or bottom > b + 0.5 and top < b:
+                    failures.append(f"{name} at {x:.1f}: the popup is at {popup['box']}")
+                now = where_in_stage(popup, names)
+                if before is not None and not (-0.01 <= now - before <= rows / width + 0.02):
+                    failures.append(f"{name}: from {x - 1:.1f} to {x:.1f}px it moves {now - before:.3f} tasks")
+                before, steps, x = now, steps + 1, x + 1
+            # Each whole column's left side is its top task, its right side its bottom one.
+            for column in range(min(columns - 1, 6)):
+                for across, task in ((0.1, column * rows), (0.9, column * rows + rows - 1)):
+                    page.mouse.move(l + (column + across) * width, y)
+                    shown = page.evaluate(POPUP)["at"]
+                    if shown != names[task]:
+                        failures.append(f"{name}: {across:.0%} across column {column} shows {shown}, not {names[task]}")
+            print(f"  {name}: {n} tasks in {rows} rows, {steps} pointer moves across {r - l:.0f}px")
+        # The summary, which Huge is at 800px: over its red, a failed task.
+        page.set_viewport_size({"width": 800, "height": 800})
+        page.wait_for_timeout(400)
+        huge = page.evaluate(STAGES_OF, packed_run_id(2))[-1]
+        if huge["summary"] is None:
+            failures.append(f"Huge is not a summary at 800px: {huge['viewBox']}")
+        else:
+            (_, (fl, ft, fr, fb)), = [s for s in huge["summary"] if s[0] == "fail"]
+            page.mouse.move((fl + fr) / 2, (ft + fb) / 2)
+            popup = page.evaluate(POPUP)
+            if "fail" not in (popup["state"] or "") or "failed" not in (popup["counts"] or ""):
+                failures.append(f"over Huge's red the popup shows {popup}")
+            # At the window's right edge it stays inside.
+            page.mouse.move(huge["drawn"][2] - 1, (ft + fb) / 2)
+            popup = page.evaluate(POPUP)
+            if popup["box"][2] > 800 - 7.5:
+                failures.append(f"at the right edge the popup reaches {popup['box'][2]}px")
+        page.mouse.move(5, 5)
+        if page.evaluate(POPUP)["shown"]:
+            failures.append("off the stages the popup stays")
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures[:40])
+
+
+# Stage `name`'s section of the results: open or not, its table shown, and its top against main's.
+SECTION = """(name) => {
+    const part = document.getElementById('stage-' + name);
+    if (!part) return null;
+    const main = part.closest('main').getBoundingClientRect();
+    const box = part.getBoundingClientRect();
+    return {open: part.open, table: part.querySelector('table').checkVisibility(),
+            top: box.top - main.top, inView: box.top >= main.top - 1 && box.top < main.bottom - 40};
+}"""
+
+
+def a_packed_stage_opens_its_place_in_the_results(browser, base):
+    """Clicking a packed stage opens its run's results at that stage: the URL names it (#stage-),
+    and its section is open and in view. Every stage's section closes and opens again from its
+    heading, a 24px target or more. A stage's # link opens it and goes to it, closed or not; back
+    goes back. Opened cold, a URL naming a stage far down opens there; one naming none opens at
+    the top with every stage open."""
+    global_pipelines = shell.PIPELINES
+    shell.PIPELINES = {"packed": shell.part("Pipeline", packed()),
+                       "many_stages": shell.part("Pipeline", body())}
+    page = browser.new_page(viewport={"width": 1280, "height": 600})
+    failures = []
+    try:
+        settle(page, f"{base}/pipeline/packed", ".grid a.bar")
+        bar = page.locator(f'.page:not([hidden]) .grid a.bar[href$="#stage-Thousand"][href*="{packed_run_id(2)}"]')
+        bar.click()
+        page.wait_for_url(f"**/pipeline/packed?run={packed_run_id(2)}#stage-Thousand")
+        page.wait_for_timeout(300)
+        section = page.evaluate(SECTION, "Thousand")
+        if not section or not section["open"] or not section["inView"]:
+            failures.append(f"the stage clicked shows as {section}")
+        # Each stage closes and opens again from its heading.
+        for name, _ in PACKED_STAGES:
+            summary = page.locator(f"#stage-{name} > summary")
+            box = summary.bounding_box()
+            if box["height"] < TARGET - 0.5:
+                failures.append(f"{name}'s heading is {box['height']}px tall")
+            summary.click(position={"x": 4, "y": box["height"] / 2})
+            closed = page.evaluate(SECTION, name)
+            summary.click(position={"x": 4, "y": box["height"] / 2})
+            opened = page.evaluate(SECTION, name)
+            if closed["open"] or closed["table"] or not opened["open"] or not opened["table"]:
+                failures.append(f"{name}: closed {closed}, opened again {opened}")
+        # Its # link, with the stage closed, opens it and goes there.
+        page.locator("#stage-Lone > summary").click(position={"x": 4, "y": 8})
+        page.locator("#stage-Thousand > summary").click(position={"x": 4, "y": 8})
+        page.locator("#stage-Thousand a.anchor").click()
+        page.wait_for_url("**#stage-Thousand")
+        page.locator("#stage-Lone a.anchor").click()
+        page.wait_for_url("**#stage-Lone")
+        page.wait_for_timeout(200)
+        section = page.evaluate(SECTION, "Lone")
+        if not section["open"] or not section["inView"]:
+            failures.append(f"Lone's # link left it {section}")
+        page.go_back()
+        page.wait_for_url("**#stage-Thousand")
+        page.go_back()
+        page.wait_for_url(f"**/pipeline/packed")
+        if not page.locator(".page:not([hidden]) main:not([hidden]) .grid a.bar").first.is_visible():
+            failures.append("back from the results, the grid does not show")
+        # Opened cold, far down a run of 41 stages.
+        far = "VerifyEverythingInStep35"
+        settle(page, f"{base}/pipeline/many_stages?run={run_id(2)}#stage-{far}", f"#stage-{far}")
+        section = page.evaluate(SECTION, far)
+        if not section["open"] or not section["inView"] or section["top"] < 200 - 600:
+            failures.append(f"opened cold at {far}: {section}")
+        if page.evaluate(SECTION, "VerifyEverythingInStep00")["inView"]:
+            failures.append(f"opened cold at {far}, the first stage still shows")
+        settle(page, f"{base}/pipeline/many_stages?run={run_id(2)}", "#stage-VerifyEverythingInStep00")
+        parts = page.evaluate("[...document.querySelectorAll('.page:not([hidden]) details.part')].map(d => d.open)")
+        top = page.evaluate(SECTION, "VerifyEverythingInStep00")
+        if parts != [True] * STAGES or not top["inView"]:
+            failures.append(f"opened with no stage named: {parts.count(True)} of {len(parts)} open, the first {top}")
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
+
+
+# Each visible cell's and packed stage's height, and the tops of the rows' run ids.
+ROW_HEIGHTS = """() => {
+    const scope = '.page:not([hidden]) main:not([hidden]) .grid';
+    const shown = [...document.querySelectorAll(`${scope} :is(a.cell, span.cell, a.bar)`)].filter(e => e.checkVisibility());
+    return {heights: [...new Set(shown.map(e => Math.round(e.getBoundingClientRect().height * 100) / 100))],
+            tops: [...document.querySelectorAll(`${scope} .run a`)].map(a => a.closest('.run').getBoundingClientRect().top)};
+}"""
+
+
+def run_rows_are_24px_tall(browser, base):
+    """With a mouse, each run's row is 24px tall, every cell and packed stage in it the row's whole
+    height, rows 3px apart; on a touch screen, 44 (see tap_targets.py)."""
+    failures = []
+    for name in ("many_stages", "big_ish"):
+        for width in (768, 1440):
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/pipeline/{name}", ".grid .run a")
+            rows = page.evaluate(ROW_HEIGHTS)
+            steps = {round(b - a, 2) for a, b in zip(rows["tops"], rows["tops"][1:])}
+            if rows["heights"] != [TARGET] or steps != {TARGET + 3}:
+                failures.append(f"{name} {width}px: cells {rows['heights']}px tall, rows {steps}px apart")
+            page.close()
     assert not failures, "\n".join(failures)
 
 
@@ -1486,6 +2091,12 @@ def main():
                 showing_the_grid_restyles_none_of_it,
                 cells_answer_like_buttons,
                 hovering_a_task_highlights_only_that_task,
+                run_rows_are_24px_tall,
+                stages_pack_by_their_width,
+                packed_stages_have_no_gaps,
+                packed_stages_light_up_whole,
+                the_popup_scrubs_through_a_stage,
+                a_packed_stage_opens_its_place_in_the_results,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,
                 loaded_tabs_switch_from_memory,

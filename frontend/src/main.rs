@@ -97,9 +97,14 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
     Some(match segments.as_slice() {
         [""] => view::notice("no pipelines"),
         ["pipeline", name] => {
-            // `?run=<id>`: the results to show instead of the grid.
-            let run = url.split_once("?run=").map(|(_, run)| run.to_string());
-            html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} {live} /> }
+            // `?run=<id>`: the results to show instead of the grid; `#stage-<name>`, the stage of
+            // them to open and show.
+            let (rest, fragment) = url.split_once('#').unwrap_or((url, ""));
+            let run = rest.split_once("?run=").map(|(_, run)| run.to_string());
+            let stage = view::linked_stage(fragment)
+                .and_then(|stage| js_sys::decode_uri_component(stage).ok())
+                .map(String::from);
+            html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {stage} {shown} {live} /> }
         }
         ["task", id] => html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> },
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },
@@ -117,10 +122,12 @@ fn kind(url: &str) -> &str {
     path.split(['/', '?', '#']).next().unwrap_or_default()
 }
 
-/// The path and query in the address bar.
+/// The path, query and fragment in the address bar.
 fn here() -> String {
     let location = window().location();
-    location.pathname().unwrap_or_default() + &location.search().unwrap_or_default()
+    location.pathname().unwrap_or_default()
+        + &location.search().unwrap_or_default()
+        + &location.hash().unwrap_or_default()
 }
 
 /// Where the artifacts of `task` are: the boss's host, at the port that serves them in an origin of
@@ -185,7 +192,7 @@ fn app_link(event: &Event) -> Option<String> {
         return None;
     }
     mouse.prevent_default();
-    Some(anchor.pathname() + &anchor.search())
+    Some(anchor.pathname() + &anchor.search() + &anchor.hash())
 }
 
 struct App {
@@ -313,7 +320,7 @@ impl App {
         let (mut url, entry) = redirect(&url).map_or((url, entry), |to| (to, Entry::Replace));
         if let (Some(first), "") = (first(), kind(&url)) {
             let grid = self.pages.iter().find(|page| kind(page) == "pipeline");
-            let grid = grid.and_then(|page| page.split('?').next());
+            let grid = grid.and_then(|page| page.split(['?', '#']).next());
             url = grid.map_or(format!("/pipeline/{first}"), String::from);
         }
         self.show(url, entry);
@@ -448,7 +455,7 @@ fn fade_released_buttons() {
     let down = pressed.clone();
     EventListener::new(&document, "pointerdown", move |event| {
         let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
-        let button = target.and_then(|e| e.closest("button, .icon, a.cell").ok().flatten());
+        let button = target.and_then(|e| e.closest("button, .icon, a.cell, a.bar").ok().flatten());
         if let Some(button) = &button {
             let _ = button.class_list().remove_1("released");
         }
@@ -463,13 +470,16 @@ fn fade_released_buttons() {
     .forget();
 }
 
-/// What the URL names (a pipeline or task, and `?run=`), and whether the page is in sight.
+/// What the URL names (a pipeline or task, `?run=` and `#stage-`), and whether the page is in sight.
 #[derive(Properties, PartialEq)]
 pub struct PageProps {
     #[prop_or_default]
     pub id: String,
     #[prop_or_default]
     pub run: Option<String>,
+    // The stage of the run's results to open and show.
+    #[prop_or_default]
+    pub stage: Option<String>,
     pub shown: bool,
     // Whether to follow the tab's stream: while the tab is in sight.
     #[prop_or_default]

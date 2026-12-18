@@ -10,6 +10,7 @@ use gloo::{events::EventListener, timers::callback::Timeout, utils::window};
 use gloo_net::http::Request;
 use std::{collections::HashMap, sync::Arc};
 use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::js_sys;
 use web_sys::{Element, HtmlElement};
 use yew::prelude::*;
 
@@ -30,6 +31,10 @@ pub struct PipelinePage {
     grid: NodeRef,
     // The run whose results show instead of the grid.
     run: Option<String>,
+    // The stage of the run's results to open and scroll to once they are drawn.
+    reveal: Option<String>,
+    // Over a packed stage the pointer is on: its tasks, side by side (see RunRow).
+    popup: NodeRef,
     _resize: EventListener,
     _fonts: EventListener,
     all: Option<crate::Followed>,
@@ -72,6 +77,8 @@ impl Component for PipelinePage {
             measure: true,
             grid: NodeRef::default(),
             run: ctx.props().run.clone(),
+            reveal: ctx.props().stage.clone(),
+            popup: NodeRef::default(),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
             all: follow_all(ctx),
@@ -90,6 +97,10 @@ impl Component for PipelinePage {
         }
         if ctx.props().run != old.run {
             self.open_run(ctx);
+            return true;
+        }
+        if ctx.props().stage != old.stage {
+            self.reveal = ctx.props().stage.clone();
             return true;
         }
         // Drawn and measured while hidden, the page shows as it is.
@@ -169,6 +180,7 @@ impl Component for PipelinePage {
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
+        self.show_stage();
         let Some(grid) = self.grid.cast::<Element>() else {
             return;
         };
@@ -186,7 +198,7 @@ impl Component for PipelinePage {
         let moved = self.layouts.get(name).is_none_or(|old| {
             moved(layout.stages, old.stages)
                 || moved(layout.tasks, old.tasks)
-                || layout.dense != old.dense
+                || layout.packings != old.packings
         });
         if moved {
             ctx.link()
@@ -246,8 +258,9 @@ impl Component for PipelinePage {
                     } else {
                         NodeRef::default()
                     };
+                    let popup = self.popup.clone();
                     html! {
-                        <main key={snapshot.name.as_str()} hidden={!shown || results.is_some()}>
+                        <main key={snapshot.name.as_str()} hidden={!shown || results.is_some()} onscroll={move |_| hide(&popup)}>
                             { self.draw_grid(snapshot, &node) }
                         </main>
                     }
@@ -263,6 +276,7 @@ impl Component for PipelinePage {
                 // end, and would take the grid's main for the results' and make it anew.
                 { results.unwrap_or_default() }
                 { for tabs }
+                <div class="popup" ref={self.popup.clone()} hidden=true aria-hidden="true"></div>
             </>
         }
     }
@@ -279,7 +293,7 @@ impl PipelinePage {
         let rows = layout.into_iter().flat_map(|layout| {
             snapshot.runs.iter().map(|run| {
                 html! {
-                    <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} dense={layout.dense.clone()} />
+                    <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} packings={layout.packings.clone()} popup={self.popup.clone()} />
                 }
             })
         });
@@ -323,10 +337,29 @@ impl PipelinePage {
     /// Shows the results of the run the URL names, if any, or the grid.
     fn open_run(&mut self, ctx: &Context<Self>) {
         self.run = ctx.props().run.clone();
+        self.reveal = ctx.props().stage.clone();
+        // The pointer that clicked a stage is no longer over it.
+        hide(&self.popup);
         self.views.clear();
         if let Some(run) = &self.run {
             draw_views(ctx, run);
         }
+    }
+}
+
+impl PipelinePage {
+    /// Opens the stage of the run's results the URL names, and scrolls to it, once it is drawn.
+    fn show_stage(&mut self) {
+        let Some(stage) = self.run.as_ref().and(self.reveal.as_ref()) else {
+            return;
+        };
+        let anchor = view::stage_anchor(stage);
+        let Some(section) = gloo::utils::document().get_element_by_id(&anchor) else {
+            return;
+        };
+        let _ = section.set_attribute("open", "");
+        section.scroll_into_view();
+        self.reveal = None;
     }
 }
 
@@ -355,31 +388,33 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     };
     let columns = sizes(".task", &|e| e.get_bounding_client_rect().width());
     let labels = sizes(".task span", &|e| e.offset_width().into());
+    let widths = sizes(".stage", &|e| e.get_bounding_client_rect().width());
     // Stage names are as tall as task names, which a phone hides.
     let line = sizes(".head span", &|e| e.offset_height().into());
     let line = line.into_iter().fold(0.0, f64::max);
-    // A stage whose columns are narrower than a line cannot show its tasks' names, even
-    // upright: its tasks run together and leave their names to the tooltips.
-    let mut dense = vec![];
+    // A stage too narrow for a cell a task 24px wide is one link, and cannot show its tasks'
+    // names, even upright: the popup over it names them.
+    let mut packings = vec![];
     let mut shown = vec![];
     let mut at = 0;
-    for stage in &pipeline.stages {
-        let packed = columns.get(at).is_some_and(|width| *width < line);
-        dense.push(packed);
+    for (s, stage) in pipeline.stages.iter().enumerate() {
+        let packing = view::packing(widths.get(s).copied().unwrap_or(0.0), stage.tasks.len());
+        packings.push(packing);
         let names = labels.iter().skip(at).take(stage.tasks.len());
+        let packed = packing != view::Packing::Cells;
         shown.extend(names.map(|&label| if packed { 0.0 } else { label }));
         at += stage.tasks.len();
     }
     view::GridLayout {
         // A stage's name rises from where the stage starts.
         stages: view::label_layout(
-            &sizes(".stage", &|e| e.get_bounding_client_rect().width()),
+            &widths,
             &rooms(".stage", 0.0),
             &sizes(".stage span", &|e| e.offset_width().into()),
             line,
         ),
         tasks: view::label_layout(&columns, &rooms(".task", 0.5), &shown, line),
-        dense,
+        packings,
     }
 }
 
@@ -453,17 +488,19 @@ struct RunRow;
 struct RunRowProps {
     pipeline: Arc<Pipeline>,
     run: Arc<Run>,
-    // By stage: whether its tasks run together, so tasks alike side by side share a cell.
-    dense: Vec<bool>,
+    // By stage: how its tasks show (see view::packing).
+    packings: Vec<view::Packing>,
+    // The page's one popup, which the pointer over a packed stage fills.
+    popup: NodeRef,
 }
 
 impl PartialEq for RunRowProps {
     fn eq(&self, other: &Self) -> bool {
         // The snapshot replaces a run that changes, so the pointer says whether it did.
-        // A new tilt alone draws no row again; a stage packed or unpacked does.
+        // A new tilt alone draws no row again; a stage packed another way does.
         Arc::ptr_eq(&self.pipeline, &other.pipeline)
             && Arc::ptr_eq(&self.run, &other.run)
-            && self.dense == other.dense
+            && self.packings == other.packings
     }
 }
 
@@ -479,46 +516,80 @@ impl Component for RunRow {
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
         let (pipeline, run) = (props.pipeline.clone(), props.run.clone());
-        let point = Callback::from(move |event: PointerEvent| point(&event, &pipeline, &run));
+        let (packings, popup) = (props.packings.clone(), props.popup.clone());
+        let point = Callback::from(move |event: PointerEvent| {
+            point(&event, &pipeline, &run, &packings, &popup)
+        });
+        let popup = props.popup.clone();
+        let leave = Callback::from(move |_: PointerEvent| hide(&popup));
         html! {
-            <div role="row" onpointermove={point.clone()} onpointerdown={point}>
-                { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run, &props.dense).into()) }
+            <div role="row" onpointermove={point} onpointerleave={leave.clone()} onpointerdown={leave}>
+                { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run, &props.packings).into()) }
             </div>
         }
     }
 }
 
-/// Points a cell that stands for several tasks alike in a dense stage at the one under the pointer: the cell opens
-/// that task and names it in its tooltip.
-fn point(event: &PointerEvent, pipeline: &Pipeline, run: &Run) {
-    let Some(cell) = event
-        .target()
-        .and_then(|t| t.dyn_into::<HtmlElement>().ok())
-    else {
+/// Fills `popup` with the tasks of the packed stage under the pointer, the one under it in the
+/// middle, and puts it over the stage, beside the pointer and inside the window. Elsewhere it hides.
+fn point(
+    event: &PointerEvent,
+    pipeline: &Pipeline,
+    run: &Run,
+    packings: &[view::Packing],
+    popup: &NodeRef,
+) {
+    let Some(element) = popup.cast::<HtmlElement>() else {
         return;
     };
-    let number = |name: &str| cell.get_attribute(name)?.parse::<usize>().ok();
-    let (Some(s), Some(first)) = (number("data-stage"), number("data-task")) else {
+    let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
+    let bar = target.and_then(|t| t.closest("a.bar").ok().flatten());
+    let stage = bar.as_ref().and_then(|bar| bar.get_attribute("data-stage"));
+    let s = stage.and_then(|s| s.parse::<usize>().ok());
+    let (Some(bar), Some(stage), Some(packing)) = (
+        bar,
+        s.and_then(|s| pipeline.stages.get(s)),
+        s.and_then(|s| packings.get(s)),
+    ) else {
+        hide(popup);
         return;
     };
-    // The columns it covers on screen: on a phone one, for the task the cell opens there (`most`).
-    let style = gloo::utils::window()
-        .get_computed_style(&cell)
+    // Across what it draws, past the gap before the stage.
+    let drawn = bar.first_element_child().unwrap_or_else(|| bar.clone());
+    let area = drawn.get_bounding_client_rect();
+    // A pointer's position has fractions of a pixel, which web_sys's MouseEvent rounds away: in a
+    // stage of thousands, a pixel is a task or more, and the popup would move in steps.
+    let x = js_sys::Reflect::get(event, &"clientX".into())
         .ok()
-        .flatten();
-    let span = (style.and_then(|style| style.get_property_value("--span").ok()))
-        .and_then(|span| span.trim().parse::<usize>().ok())
-        .unwrap_or(1);
-    let across = f64::from(event.offset_x()) / f64::from(cell.client_width().max(1));
-    let t = first + ((across * span as f64) as usize).min(span.saturating_sub(1));
-    let Some(stage) = pipeline.stages.get(s) else {
-        return;
+        .and_then(|x| x.as_f64())
+        .unwrap_or_else(|| f64::from(event.client_x()));
+    let across = (x - area.left()) / area.width().max(1.0);
+    element.set_inner_html(&view::popup(stage, run, *packing, across));
+    element.set_hidden(false);
+    let window = gloo::utils::window();
+    let size = |value: Result<wasm_bindgen::JsValue, _>| {
+        value.ok().and_then(|v| v.as_f64()).unwrap_or_default()
     };
-    let task_run = (stage.tasks.get(t))
-        .zip(run.stages.iter().find(|r| r.name == stage.name))
-        .and_then(|(task, stage_run)| stage_run.tasks.iter().find(|r| r.name == task.name));
-    if let Some((href, title)) = task_run.and_then(view::cell_link) {
-        let _ = cell.set_attribute("href", &href);
-        cell.set_title(&title);
+    let (wide, high) = (size(window.inner_width()), size(window.inner_height()));
+    let (width, height) = (
+        f64::from(element.offset_width()),
+        f64::from(element.offset_height()),
+    );
+    let left = (x - width / 2.0).min(wide - width - 8.0).max(8.0);
+    let over = bar.get_bounding_client_rect();
+    // Above the stage, or under it where the window has no room above.
+    let top = match over.top() - height - 6.0 {
+        above if above >= 8.0 => above,
+        _ => (over.bottom() + 6.0).min(high - height - 8.0).max(0.0),
+    };
+    let style = element.style();
+    let _ = style.set_property("left", &format!("{}px", left.round() as i64));
+    let _ = style.set_property("top", &format!("{}px", top.round() as i64));
+}
+
+/// Hides the popup over packed stages.
+fn hide(popup: &NodeRef) {
+    if let Some(element) = popup.cast::<HtmlElement>() {
+        element.set_hidden(true);
     }
 }
