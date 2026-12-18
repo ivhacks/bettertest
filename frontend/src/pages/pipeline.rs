@@ -350,9 +350,7 @@ impl PipelinePage {
             draw_views(ctx, run);
         }
     }
-}
 
-impl PipelinePage {
     /// Opens the stage of the run's results the URL names, and scrolls to it, once it is drawn.
     fn show_stage(&mut self) {
         let Some(stage) = self.run.as_ref().and(self.reveal.as_ref()) else {
