@@ -540,12 +540,16 @@ class C(Stage):
 
 /// A command's stdout and stderr come through pipes of their own, and python gathers each one's
 /// lines for a moment, but a line of the other stream goes in its place: the log keeps the order
-/// the command printed them in.
+/// the command printed them in. Two pipes keep no order between them, so lines of each printed a
+/// moment apart can reach the worker together, which then cannot tell which came first: under load,
+/// 10 ms apart did. So the command prints each stream's turn only once the last has come through
+/// (it waits for a file this test makes in its channel, mounted at /.bettertest).
 #[tokio::test]
 async fn a_command_s_stdout_and_stderr_keep_their_order() {
     let url = worker(1).await;
     let client = reqwest::Client::new();
     let id = start_container(&client, &url, "debian:trixie").await;
+    let channel = channel(&id).unwrap();
     let pipedef = "\
 from bettertest import Stage, run, task
 
@@ -553,23 +557,47 @@ from bettertest import Stage, run, task
 class C(Stage):
     @task()
     def commands():
-        run('for i in 0 1 2 3 4; do echo out $i; echo more $i; sleep 0.01; echo err $i >&2; sleep 0.01; done')
+        run('seen() { until [ -e /.bettertest/seen-$1 ]; do sleep 0.01; done; }; '
+            'for i in 0 1 2 3 4; do echo out $i; echo more $i; seen more-$i; '
+            'echo err $i >&2; seen err-$i; done')
 ";
-    let log = run_in_container(&client, &url, &id, pipedef).await;
-    let printed: Vec<String> = (log.split("\n\n"))
-        .filter_map(|e| {
-            e.strip_prefix("event: stdout\n")
-                .or(e.strip_prefix("event: stderr\n"))
-        })
-        .flat_map(|e| e.lines().filter_map(|l| l.strip_prefix("data: ")))
-        .skip(1) // The command itself.
-        .map(str::to_string)
-        .collect();
+    let form = reqwest::multipart::Form::new()
+        .text("pipedef", pipedef)
+        .text("stage", "C")
+        .text("task", "commands")
+        .text("target", format!("container:{id}"));
+    let response = client.post(format!("{url}/start-task")).multipart(form);
+    let mut response = response.send().await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    let mut decoder = client::SseDecoder::default();
+    let mut printed = vec![];
+    let mut exit = None;
+    while exit.is_none() {
+        let chunk = timeout(Duration::from_secs(20), response.chunk()).await;
+        let chunk = chunk.expect("the command's next line").unwrap();
+        let chunk = chunk.unwrap_or_else(|| panic!("no exit after {printed:?}"));
+        for event in decoder.feed(&chunk) {
+            match event.event.as_str() {
+                "stdout" | "stderr" => {
+                    for line in event.data.lines() {
+                        // The first is the command itself.
+                        if !printed.is_empty() {
+                            let seen = format!("seen-{}", line.replace(' ', "-"));
+                            fs::write(channel.join(seen), "").unwrap();
+                        }
+                        printed.push(line.to_string());
+                    }
+                }
+                "exit" => exit = Some(event.data),
+                _ => {}
+            }
+        }
+    }
     let expected: Vec<String> = (0..5)
         .flat_map(|i| [format!("out {i}"), format!("more {i}"), format!("err {i}")])
         .collect();
-    assert_eq!(printed, expected, "{log}");
-    assert_eq!(events(&log, "exit"), ["0"]);
+    assert_eq!(printed[1..], expected);
+    assert_eq!(exit.unwrap(), "0");
     client
         .delete(format!("{url}/container/{id}"))
         .send()
@@ -2021,13 +2049,19 @@ async fn a_sweep_waits_for_running_tasks_then_prunes_and_says_so() {
         .await
         .unwrap();
     assert!(running.status().is_success(), "{}", running.status());
+    // Held, as a run's boss holds it, so the sweep waits however long the task took to start: the
+    // grace since the worker started may be over already, and a sweep only waiting that long
+    // starts before /events says it waits.
+    let hold = client.get(format!("{url}/hold")).send().await.unwrap();
+    assert!(hold.status().is_success(), "{}", hold.status());
     let sweep = client.post(format!("{url}/sweep")).send().await.unwrap();
     assert_eq!(sweep.status(), StatusCode::ACCEPTED);
     let waiting = next_stats(&mut events, &mut decoder).await;
     assert_eq!(waiting.sweep, SweepState::Waiting);
     let again = client.post(format!("{url}/sweep")).send().await.unwrap();
     assert_eq!(again.status(), StatusCode::CONFLICT);
-    // Nothing holds this worker: the sweep starts once the grace is over.
+    // Once nothing holds this worker, the sweep starts when the grace is over.
+    drop(hold);
     let mut stats = next_stats(&mut events, &mut decoder).await;
     while stats.sweep != SweepState::Sweeping {
         stats = next_stats(&mut events, &mut decoder).await;
@@ -2383,6 +2417,10 @@ async fn an_update_waits_for_running_tasks_then_replaces_the_binary_and_reboots(
     let updating = spawn(post(binary.clone(), &sha256));
     // Received, and waiting for the task.
     while !new.exists() {
+        if updating.is_finished() {
+            let answer = updating.await.unwrap().unwrap();
+            panic!("{}: {}", answer.status(), answer.text().await.unwrap());
+        }
         sleep(Duration::from_millis(20)).await;
     }
     let again = post(binary.clone(), &sha256).await.unwrap();

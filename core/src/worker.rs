@@ -26,6 +26,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     convert::Infallible,
     error::Error,
+    ffi::OsString,
     fs, io,
     net::SocketAddr,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
@@ -1266,39 +1267,49 @@ impl Shared {
 }
 
 /// Writes `body` to a new executable file at `path`, all of it on the disk, and returns its sha256
-/// in hex.
+/// in hex. dd writes it, not the worker: a process the worker starts meanwhile holds a copy of each
+/// file the worker has open until it execs, and running a file someone holds open for writing
+/// fails, "Text file busy".
 async fn receive(body: Body, path: &FsPath) -> Result<String, Failure> {
     let write = |e: io::Error| internal(format!("could not write {}: {e}", path.display()));
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o755)
-        .open(path)
-        .await
-        .map_err(write)?;
-    // Whatever the umask.
-    file.set_permissions(fs::Permissions::from_mode(0o755))
-        .await
-        .map_err(write)?;
-    let mut hash = openssl::sha::Sha256::new();
-    let mut size = 0;
-    let mut chunks = body.into_data_stream();
-    while let Some(chunk) = chunks.next().await {
-        let chunk = chunk.map_err(|e| bad_request(format!("lost the binary on the way: {e}")))?;
-        size += chunk.len() as u64;
-        if size > MOST_UPDATE_BYTES {
-            return Err(bad_request("that is too big to be a bettertest binary"));
+    let mut of = OsString::from("of=");
+    of.push(path);
+    let mut dd = Command::new("dd");
+    dd.arg(of).args(["conv=fsync", "status=none"]);
+    let mut dd = (dd.stdin(Stdio::piped()).kill_on_drop(true).spawn()).map_err(write)?;
+    let mut file = dd.stdin.take().ok_or_else(|| internal("dd has no stdin"))?;
+    // Ends with `file`, so dd has all there is and ends too, even when this fails: waiting for it
+    // leaves no file to appear after the caller has removed it.
+    let received = async move {
+        let mut hash = openssl::sha::Sha256::new();
+        let mut size = 0;
+        let mut chunks = body.into_data_stream();
+        while let Some(chunk) = chunks.next().await {
+            let chunk =
+                chunk.map_err(|e| bad_request(format!("lost the binary on the way: {e}")))?;
+            size += chunk.len() as u64;
+            if size > MOST_UPDATE_BYTES {
+                return Err(bad_request("that is too big to be a bettertest binary"));
+            }
+            hash.update(&chunk);
+            file.write_all(&chunk).await.map_err(write)?;
         }
-        hash.update(&chunk);
-        file.write_all(&chunk).await.map_err(write)?;
+        if size == 0 {
+            return Err(bad_request("no binary came"));
+        }
+        Ok(crate::auth::hex(&hash.finish()))
+    };
+    let received = received.await;
+    // conv=fsync: on the disk before the reboot.
+    let written = dd.wait().await.map_err(write)?;
+    let sha256 = received?;
+    if !written.success() {
+        return Err(internal(format!("dd could not write {}", path.display())));
     }
-    if size == 0 {
-        return Err(bad_request("no binary came"));
-    }
-    // On the disk before the reboot.
-    file.sync_all().await.map_err(write)?;
-    Ok(crate::auth::hex(&hash.finish()))
+    // Whatever the umask.
+    let executable = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(path, executable).map_err(write)?;
+    Ok(sha256)
 }
 
 /// The holds on a worker: how many there are, and since when there have been none (or since the
