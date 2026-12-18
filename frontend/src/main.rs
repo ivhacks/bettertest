@@ -663,21 +663,21 @@ fn load<C: Component, T: DeserializeOwned + 'static>(
     });
 }
 
-/// Waits for `sent`, a change the boss may refuse, then has `link`'s component load what it shows
-/// again, having first told it through `refused` why the boss refused, if it did. The page may show
+/// Waits for `sent`, a change the boss may refuse, then sends `link`'s component `reload`, having
+/// first told it through `refused` why the boss refused, if it did. The page may show
 /// a choice the boss refused: it then shows what really is.
 fn change<C: Component>(
     link: &yew::html::Scope<C>,
     sent: impl Future<Output = Result<String, String>> + 'static,
     refused: fn(String) -> C::Message,
-    reload: fn() -> C::Message,
+    reload: C::Message,
 ) {
     let link = link.clone();
     spawn_local(async move {
         if let Err(e) = sent.await {
             link.send_message(refused(e));
         }
-        link.send_message(reload());
+        link.send_message(reload);
     });
 }
 

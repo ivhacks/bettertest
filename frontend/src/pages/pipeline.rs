@@ -10,7 +10,7 @@ use gloo::{
     events::EventListener,
     render::{AnimationFrame, request_animation_frame},
     timers::callback::Timeout,
-    utils::window,
+    utils::{document, window},
 };
 use gloo_net::http::Request;
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
@@ -72,7 +72,7 @@ impl Component for PipelinePage {
         let resized = link.callback(|()| PipelineMsg::Resized);
         // Names are measured in the embedded font, which may arrive after the first render.
         let fonts_loaded = resized.clone();
-        let fonts = gloo::utils::document().fonts();
+        let fonts = document().fonts();
         Self {
             pipelines: HashMap::new(),
             layouts: HashMap::new(),
@@ -263,9 +263,8 @@ impl Component for PipelinePage {
                     } else {
                         NodeRef::default()
                     };
-                    let popup = self.popup.clone();
                     html! {
-                        <main key={snapshot.name.as_str()} hidden={!shown || results.is_some()} onscroll={move |_| popup.hide()}>
+                        <main key={snapshot.name.as_str()} hidden={!shown || results.is_some()} onscroll={self.popup.on(|p| p.hide())}>
                             { self.draw_grid(snapshot, &node) }
                         </main>
                     }
@@ -357,7 +356,7 @@ impl PipelinePage {
             return;
         };
         let anchor = view::stage_anchor(stage);
-        let Some(section) = gloo::utils::document().get_element_by_id(&anchor) else {
+        let Some(section) = document().get_element_by_id(&anchor) else {
             return;
         };
         let _ = section.set_attribute("open", "");
@@ -373,13 +372,7 @@ const REDRAW_MS: u32 = 1000;
 /// flat sizes whatever the angle.
 fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
     let sizes = |selector: &str, size: &dyn Fn(&HtmlElement) -> f64| -> Vec<f64> {
-        let Ok(list) = root.query_selector_all(selector) else {
-            return vec![];
-        };
-        (0..list.length())
-            .filter_map(|i| list.item(i)?.dyn_into::<HtmlElement>().ok())
-            .map(|e| size(&e))
-            .collect()
+        elements(root, selector).iter().map(size).collect()
     };
     // From `from` across each column to the grid's right edge, where a phone's lines of stages end.
     let edge = root.get_bounding_client_rect().right();
@@ -419,6 +412,16 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
         tasks: view::label_layout(&columns, &rooms(".task", 0.5), &shown, line),
         packings,
     }
+}
+
+/// The elements under `root` that `selector` finds.
+fn elements(root: &Element, selector: &str) -> Vec<HtmlElement> {
+    let Ok(list) = root.query_selector_all(selector) else {
+        return vec![];
+    };
+    (0..list.length())
+        .filter_map(|i| list.item(i)?.dyn_into().ok())
+        .collect()
 }
 
 /// The tab's stream, when the page is live: the workers, then every pipeline, the page's first.
@@ -523,13 +526,10 @@ impl Component for RunRow {
         let point = Callback::from(move |event: PointerEvent| {
             point(&popup, &event, &pipeline, &run, &packings)
         });
-        let popup = props.popup.clone();
-        let leave = Callback::from(move |_: PointerEvent| close_soon(&popup));
         // A press opens the stage's results, where the pointer is no longer over it.
-        let popup = props.popup.clone();
-        let press = Callback::from(move |_: PointerEvent| popup.hide());
+        let press = props.popup.on(|p| p.hide());
         html! {
-            <div role="row" onpointermove={point} onpointerleave={leave} onpointerdown={press}>
+            <div role="row" onpointermove={point} onpointerleave={props.popup.on(close_soon)} onpointerdown={press}>
                 { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run, &props.packings).into()) }
             </div>
         }
@@ -579,9 +579,13 @@ struct Shows {
 }
 
 impl Shows {
+    fn stage(&self) -> Option<&Stage> {
+        self.pipeline.stages.get(self.stage)
+    }
+
     /// How many tasks the stage has.
     fn tasks(&self) -> usize {
-        (self.pipeline.stages.get(self.stage)).map_or(0, |stage| stage.tasks.len())
+        self.stage().map_or(0, |stage| stage.tasks.len())
     }
 
     /// How much wider the last task is than the others, its name `longest` px long at most: room
@@ -598,15 +602,15 @@ const CLOSE_MS: u32 = 150;
 
 impl Popup {
     fn view(self: &Rc<Self>) -> Html {
-        let popup = self.clone();
-        let hold = Callback::from(move |_: PointerEvent| popup.hold());
-        let popup = self.clone();
-        let leave = Callback::from(move |_: PointerEvent| close_soon(&popup));
-        let popup = self.clone();
-        let click = Callback::from(move |_: MouseEvent| popup.hide());
         html! {
-            <div class="popup" ref={self.node.clone()} hidden=true onpointerenter={hold} onpointerleave={leave} onclick={click}></div>
+            <div class="popup" ref={self.node.clone()} hidden=true onpointerenter={self.on(|p| p.hold())} onpointerleave={self.on(close_soon)} onclick={self.on(|p| p.hide())}></div>
         }
+    }
+
+    /// A callback that does `act` to the popup, whatever the event.
+    fn on<E>(self: &Rc<Self>, act: fn(&Rc<Popup>)) -> Callback<E> {
+        let popup = self.clone();
+        Callback::from(move |_| act(&popup))
     }
 
     /// Hides the popup at once.
@@ -665,14 +669,11 @@ fn point(
         close_soon(popup);
         return;
     };
-    let window = gloo::utils::window();
-    let size = |value: Result<wasm_bindgen::JsValue, _>| {
-        value.ok().and_then(|v| v.as_f64()).unwrap_or_default()
-    };
-    let wide = gloo::utils::document()
+    let wide = document()
         .document_element()
         .map_or(0.0, |root| f64::from(root.client_width()));
-    let high = size(window.inner_height());
+    let high = window().inner_height().ok().and_then(|h| h.as_f64());
+    let high = high.unwrap_or_default();
     let mut scrub = popup.scrub.borrow_mut();
     scrub.closing = None;
     let new = scrub.shows.as_ref().is_none_or(|shows| {
@@ -797,40 +798,36 @@ fn make(scrub: &mut Scrub, element: &HtmlElement) {
     let Some(shows) = &scrub.shows else {
         return;
     };
-    let (Some(stage), width, wide) = (
-        shows.pipeline.stages.get(shows.stage),
-        shows.strip.width,
-        shows.wide,
-    ) else {
+    let Some(stage) = shows.stage() else {
         return;
     };
+    let (width, wide) = (shows.strip.width, shows.wide);
     let tasks = stage.tasks.len();
     let (left, right) = (scrub.shown.min(scrub.target), scrub.shown.max(scrub.target));
     let index = |px: f64| ((px / width).max(0.0) as usize).min(tasks);
     let needed = index(-right)..(index(wide - left) + 1).min(tasks);
-    let fresh = !(scrub.drawn.start <= needed.start && needed.end <= scrub.drawn.end);
-    if fresh {
-        let half = index(wide / 2.0);
-        let shown = needed.start.saturating_sub(half)..(needed.end + half).min(tasks);
-        let in_order = view::popup_tasks(stage, &shows.run, shows.packing);
-        element.set_inner_html(&view::popup(
-            &stage.name,
-            &in_order,
-            shows.strip,
-            shown.clone(),
-        ));
-        scrub.drawn = shown;
-        // Rotation leaves offset sizes alone: these are the names' flat lengths.
-        let names = element.query_selector_all(".strip span").ok();
-        let longest = (0..names.as_ref().map_or(0, |n| n.length()))
-            .filter_map(|i| names.as_ref()?.item(i)?.dyn_into::<HtmlElement>().ok())
-            .map(|name| f64::from(name.offset_width()))
-            .fold(scrub.longest, f64::max);
-        scrub.longest = longest;
-        let style = element.style();
-        let _ = style.set_property("--tail", &view::px(shows.tail(longest)));
-        let _ = style.set_property("--names", &view::px(shows.strip.height(longest)));
+    if scrub.drawn.start <= needed.start && needed.end <= scrub.drawn.end {
+        return;
     }
+    let half = index(wide / 2.0);
+    let shown = needed.start.saturating_sub(half)..(needed.end + half).min(tasks);
+    let in_order = view::popup_tasks(stage, &shows.run, shows.packing);
+    element.set_inner_html(&view::popup(
+        &stage.name,
+        &in_order,
+        shows.strip,
+        shown.clone(),
+    ));
+    // Rotation leaves offset sizes alone: these are the names' flat lengths.
+    let names = elements(element, ".strip span");
+    let longest = (names.iter())
+        .map(|name| f64::from(name.offset_width()))
+        .fold(scrub.longest, f64::max);
+    let style = element.style();
+    let _ = style.set_property("--tail", &view::px(shows.tail(longest)));
+    let _ = style.set_property("--names", &view::px(shows.strip.height(longest)));
+    scrub.drawn = shown;
+    scrub.longest = longest;
 }
 
 /// Slides the popup's track to where `scrub` has it, and marks the task the pointer is over.
@@ -857,7 +854,7 @@ fn slide(scrub: &Scrub, element: &HtmlElement) {
 
 /// Whether the reader asked for less motion, so the popup's tasks go where they go at once.
 fn reduced_motion() -> bool {
-    gloo::utils::window()
+    window()
         .match_media("(prefers-reduced-motion: reduce)")
         .ok()
         .flatten()

@@ -49,7 +49,7 @@ impl UsersPage {
         sent: impl Future<Output = Result<String, String>> + 'static,
     ) {
         self.notice = None;
-        crate::change(ctx.link(), sent, UsersMsg::Notice, || UsersMsg::Load);
+        crate::change(ctx.link(), sent, UsersMsg::Notice, UsersMsg::Load);
     }
 
     fn name(&self, id: i64) -> &str {

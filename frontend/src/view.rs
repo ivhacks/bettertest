@@ -349,7 +349,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
                 row,
                 r#"<span role="cell" class="packed" aria-colspan="{n}">"#
             );
-            bar(&mut row, run, stage, s, &tasks, packing);
+            bar(&mut row, run, &stage.name, s, &tasks, packing);
             // A phone shows the stage as the one cell; elsewhere it stays hidden (see style.css).
             if let Some(t) = most {
                 cell(&mut row, tasks.get(t).copied().flatten(), t == 0, true);
@@ -425,7 +425,7 @@ const SUMMARY: [&str; 6] = ["pass", "running", "fail", "pending", "skipped", ""]
 fn bar(
     row: &mut String,
     run: &Run,
-    stage: &Stage,
+    stage: &str,
     s: usize,
     tasks: &[Option<&TaskRun>],
     packing: Packing,
@@ -435,10 +435,10 @@ fn bar(
         row,
         r#"<a class="bar first" style="--span: {n}" data-stage="{s}" href=""#
     );
-    escape(row, &stage_href(run, &stage.name));
+    escape(row, &stage_href(run, stage));
     row.push_str(r#"" aria-label=""#);
-    escape(row, &stage.name);
-    for (number, words) in counts(tasks) {
+    escape(row, stage);
+    for (number, words) in counts(tasks.iter().flatten().copied()) {
         let _ = write!(row, ", {} {words}", count(number as u64));
     }
     row.push_str(r#"" draggable="false">"#);
@@ -487,7 +487,7 @@ fn bar(
 }
 
 /// How many of `tasks` are in each state that has any, in words: "passed", "failed" and so on.
-fn counts(tasks: &[Option<&TaskRun>]) -> Vec<(usize, &'static str)> {
+fn counts<'a>(tasks: impl Iterator<Item = &'a TaskRun> + Clone) -> Vec<(usize, &'static str)> {
     let words = [
         ("pass", "passed"),
         ("running", "running"),
@@ -498,7 +498,7 @@ fn counts(tasks: &[Option<&TaskRun>]) -> Vec<(usize, &'static str)> {
     ];
     (words.into_iter())
         .map(|(state, words)| {
-            let of = tasks.iter().flatten().filter(|t| state_name(t) == state);
+            let of = tasks.clone().filter(|t| state_name(t) == state);
             (of.count(), words)
         })
         .filter(|(count, _)| *count > 0)
@@ -636,8 +636,7 @@ pub fn popup(
     let mut html = String::from(r#"<p class="counts"><b>"#);
     escape(&mut html, stage);
     html.push_str("</b>");
-    let ran: Vec<Option<&TaskRun>> = tasks.iter().map(|(_, task_run)| *task_run).collect();
-    for (number, words) in counts(&ran) {
+    for (number, words) in counts(tasks.iter().filter_map(|(_, task_run)| *task_run)) {
         let _ = write!(html, "<span>{} {words}</span>", count(number as u64));
     }
     let _ = write!(
@@ -1205,43 +1204,43 @@ pub fn window(title: &str, body: Html) -> Html {
     }
 }
 
-/// Asks before forgetting worker `url`.
-pub fn forget_window(
-    url: &str,
-    cancel: Callback<MouseEvent>,
-    forget: Callback<MouseEvent>,
-) -> Html {
-    let body = html! {
-        <>
-            <p>{ format!("{url} stops getting tasks. A pipedef that names it will add it back.") }</p>
-            <div class="buttons">
-                <button onclick={cancel}>{ "Cancel" }</button>
-                <button class="primary" onclick={forget}>{ "Forget" }</button>
-            </div>
-        </>
-    };
-    window("Forget Worker?", body)
+/// What the workers page asks before doing it to a worker.
+#[derive(Clone, Copy)]
+pub enum Ask {
+    Forget,
+    Update,
 }
 
-/// Asks before updating worker `url`.
-pub fn update_window(
+/// Asks before doing `ask` to worker `url`; `confirm` does it.
+pub fn ask_window(
+    ask: Ask,
     url: &str,
     cancel: Callback<MouseEvent>,
-    update: Callback<MouseEvent>,
+    confirm: Callback<MouseEvent>,
 ) -> Html {
+    let (title, text, action) = match ask {
+        Ask::Forget => (
+            "Forget Worker?",
+            "stops getting tasks. A pipedef that names it will add it back.",
+            "Forget",
+        ),
+        Ask::Update => (
+            "Update and Reboot Worker?",
+            "gets this boss's bettertest binary once its running tasks end, then reboots its \
+             machine.",
+            "Update & Reboot",
+        ),
+    };
     let body = html! {
         <>
-            <p>{ format!(
-                "{url} gets this boss's bettertest binary once its running tasks end, then reboots \
-                 its machine."
-            ) }</p>
+            <p>{ format!("{url} {text}") }</p>
             <div class="buttons">
                 <button onclick={cancel}>{ "Cancel" }</button>
-                <button class="primary" onclick={update}>{ "Update & Reboot" }</button>
+                <button class="primary" onclick={confirm}>{ action }</button>
             </div>
         </>
     };
-    window("Update and Reboot Worker?", body)
+    window(title, body)
 }
 
 /// Links to the files and directories the task published, served at `files`. Nothing at all when

@@ -29,7 +29,7 @@ impl SecretsPage {
     fn change(&mut self, ctx: &Context<Self>, url: &'static str, body: serde_json::Value) {
         self.notice = None;
         let sent = send(Request::post(url).json(&body));
-        change(ctx.link(), sent, SecretsMsg::Notice, || SecretsMsg::Load);
+        change(ctx.link(), sent, SecretsMsg::Notice, SecretsMsg::Load);
     }
 }
 

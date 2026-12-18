@@ -1,6 +1,9 @@
 // The workers page: every worker the boss knows, up or down, and what runs on it.
 
-use crate::{BossClock, act, view};
+use crate::{
+    BossClock, act,
+    view::{self, Ask},
+};
 use bettertest_shared::*;
 use gloo::timers::callback::Interval;
 use gloo_net::http::Request;
@@ -12,10 +15,8 @@ pub struct WorkersPage {
     // The boss's clock as of the snapshot, as on the task page.
     clock: BossClock,
     notice: Option<String>,
-    // The worker the forget window asks about, while it is open.
-    forgetting: Option<String>,
-    // The worker the update window asks about, while it is open.
-    updating: Option<String>,
+    // What a window asks before doing to a worker, while it is open.
+    asking: Option<(Ask, String)>,
     _tick: Interval,
 }
 
@@ -24,11 +25,10 @@ pub enum WorkersMsg {
     Notice(String),
     Tick,
     Add,
-    Forgetting(Option<String>),
-    Forget,
     Sweep(String),
-    Updating(Option<String>),
-    Update,
+    Ask(Option<(Ask, String)>),
+    // Does what the window asked about.
+    Confirm,
 }
 
 // Fed by the pipeline page's stream, the tab's one, from the start.
@@ -44,16 +44,14 @@ impl Component for WorkersPage {
             snapshot: None,
             clock: BossClock::default(),
             notice: None,
-            forgetting: None,
-            updating: None,
+            asking: None,
             _tick: Interval::new(1_000, move || tick.emit(())),
         }
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
-            WorkersMsg::Forgetting(url) => self.forgetting = url,
-            WorkersMsg::Updating(url) => self.updating = url,
+            WorkersMsg::Ask(asking) => self.asking = asking,
             WorkersMsg::Live(Live::Snapshot(snapshot)) => {
                 self.clock = BossClock::new(snapshot.now);
                 self.snapshot = Some(snapshot);
@@ -80,21 +78,18 @@ impl Component for WorkersPage {
                 post(ctx, "/api/sweep-worker", url, "could not sweep it");
                 return false;
             }
-            WorkersMsg::Update => {
-                let Some(url) = self.updating.take() else {
-                    return false;
-                };
+            // The window closes now.
+            WorkersMsg::Confirm => match self.asking.take() {
+                Some((Ask::Forget, url)) => {
+                    post(ctx, "/api/forget-worker", url, "could not forget it");
+                }
                 // The boss answers once the worker has installed the binary, which waits for its
                 // tasks; meanwhile the row says it is updating.
-                post(ctx, "/api/update-worker", url, "could not update it");
-            }
-            WorkersMsg::Forget => {
-                let Some(url) = self.forgetting.take() else {
-                    return false;
-                };
-                post(ctx, "/api/forget-worker", url, "could not forget it");
-                // The window closes now.
-            }
+                Some((Ask::Update, url)) => {
+                    post(ctx, "/api/update-worker", url, "could not update it");
+                }
+                None => return false,
+            },
         }
         true
     }
@@ -102,18 +97,15 @@ impl Component for WorkersPage {
     fn view(&self, ctx: &Context<Self>) -> Html {
         let now = self.clock.now();
         let link = ctx.link();
-        let forget_window = self.forgetting.as_ref().map(|url| {
-            let cancel = link.callback(|_| WorkersMsg::Forgetting(None));
-            view::forget_window(url, cancel, link.callback(|_| WorkersMsg::Forget))
+        let window = self.asking.as_ref().map(|(ask, url)| {
+            let cancel = link.callback(|_| WorkersMsg::Ask(None));
+            let confirm = link.callback(|_| WorkersMsg::Confirm);
+            view::ask_window(*ask, url, cancel, confirm)
         });
-        let update_window = self.updating.as_ref().map(|url| {
-            let cancel = link.callback(|_| WorkersMsg::Updating(None));
-            view::update_window(url, cancel, link.callback(|_| WorkersMsg::Update))
-        });
-        let forget = link.callback(|url| WorkersMsg::Forgetting(Some(url)));
+        let forget = link.callback(|url| WorkersMsg::Ask(Some((Ask::Forget, url))));
         let admin = crate::me().is_some_and(|me| me.role == Role::Admin);
         let sweep = admin.then(|| link.callback(WorkersMsg::Sweep));
-        let update = admin.then(|| link.callback(|url| WorkersMsg::Updating(Some(url))));
+        let update = admin.then(|| link.callback(|url| WorkersMsg::Ask(Some((Ask::Update, url)))));
         let body = (self.snapshot.as_ref()).map_or_else(view::loading, |s| {
             view::workers(&s.workers, now, &forget, sweep.as_ref(), update.as_ref())
         });
@@ -129,8 +121,7 @@ impl Component for WorkersPage {
         html! {
             <>
                 { crate::plain(self.notice.as_deref(), main) }
-                { for forget_window }
-                { for update_window }
+                { for window }
             </>
         }
     }
