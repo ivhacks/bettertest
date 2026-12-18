@@ -548,12 +548,12 @@ impl SecretsFile {
                     .map_err(text)?
                     .join(id)
                     .join(format!("{task}.yaml"));
-                workdir::write_readonly(&file, &yaml, 0o444).map_err(text)?;
+                workdir::write_with_mode(&file, &yaml, 0o444).map_err(text)?;
                 (sandbox_secrets(task), SecretsPlace::Worker(file))
             }
             _ => {
                 let file = secrets_dir().map_err(text)?.join(format!("{task}.yaml"));
-                workdir::write_readonly(&file, &yaml, 0o400).map_err(text)?;
+                workdir::write_with_mode(&file, &yaml, 0o400).map_err(text)?;
                 (file.display().to_string(), SecretsPlace::Worker(file))
             }
         };

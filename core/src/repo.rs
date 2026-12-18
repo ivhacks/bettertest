@@ -253,7 +253,7 @@ fn secret(text: &str) -> std::io::Result<RemoveOnDrop> {
     let path =
         workdir::dir("repos")?.join(format!(".credentials-{}", uuid::Uuid::new_v4().simple()));
     let secret = RemoveOnDrop(path);
-    workdir::write_readonly(&secret.0, text, 0o600)?;
+    workdir::write_with_mode(&secret.0, text, 0o600)?;
     Ok(secret)
 }
 

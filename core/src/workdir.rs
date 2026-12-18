@@ -63,7 +63,7 @@ pub fn new_shared_file(path: &Path) -> io::Result<File> {
 }
 
 /// Writes `text` into a new file at `path` that has `mode`, replacing any there.
-pub fn write_readonly(path: &Path, text: &str, mode: u32) -> io::Result<()> {
+pub fn write_with_mode(path: &Path, text: &str, mode: u32) -> io::Result<()> {
     let _ = fs::remove_file(path);
     let mut file = fs::OpenOptions::new()
         .write(true)
