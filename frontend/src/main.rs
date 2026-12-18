@@ -431,11 +431,7 @@ fn menu() -> Html {
     let passkey = Callback::from(|_: MouseEvent| {
         spawn_local(async {
             let said = match passkey::add(None).await {
-                Ok(reply) => {
-                    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
-                    let label = reply["label"].as_str().unwrap_or_default();
-                    format!("Added passkey {label}.")
-                }
+                Ok(label) => format!("Added passkey {label}."),
                 Err(e) => format!("No passkey added: {e}"),
             };
             gloo::dialogs::alert(&said);

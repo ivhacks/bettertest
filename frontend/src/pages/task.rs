@@ -167,16 +167,11 @@ impl Component for TaskPage {
 }
 
 fn follow_task(ctx: &Context<TaskPage>) -> Option<crate::Followed> {
-    let url = format!("/api/task/{}/events", ctx.props().id);
-    let live = |live| TaskMsg::Live(Box::new(live));
     ctx.props().shown.then(|| {
-        follow(
-            ctx.link(),
-            &url,
-            live,
-            TaskMsg::Notice,
-            Some("There is no such task."),
-        )
+        let url = format!("/api/task/{}/events", ctx.props().id);
+        let live = |live| TaskMsg::Live(Box::new(live));
+        let missing = Some("There is no such task.");
+        follow(ctx.link(), &url, live, TaskMsg::Notice, missing)
     })
 }
 
