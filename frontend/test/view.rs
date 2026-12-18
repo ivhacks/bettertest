@@ -2412,3 +2412,28 @@ fn px_is_css() {
     assert_eq!(px(-1234.567), "-1234.57px");
     assert_eq!(px(0.004), "0.00px");
 }
+
+/// The wheel over the popup moves its tasks along the way it turned most, down or right to later
+/// ones, a line or a page counted in px.
+#[test]
+fn the_wheel_moves_the_popup_along() {
+    // Pixels, lines and pages.
+    assert_eq!(wheel(0.0, 100.0, 0, 1280.0), 100.0);
+    assert_eq!(wheel(0.0, -3.0, 1, 1280.0), -96.0);
+    assert_eq!(wheel(0.0, 1.0, 2, 1280.0), 1280.0);
+    // A trackpad's sideways swipe, and the axis moved along more.
+    assert_eq!(wheel(40.0, 0.0, 0, 1280.0), 40.0);
+    assert_eq!(wheel(-40.0, 10.0, 0, 1280.0), -40.0);
+    assert_eq!(wheel(5.0, -20.0, 0, 1280.0), -20.0);
+    assert_eq!(wheel(0.0, 0.0, 0, 1280.0), 0.0);
+    assert_eq!(wheel(f64::NAN, f64::INFINITY, 0, 1280.0), 0.0);
+    // On to later tasks moves the track left, as far as its end; back, as far as its start.
+    assert_eq!(wheeled(0.0, 100.0, -5000.0), -100.0);
+    assert_eq!(wheeled(-100.0, -40.0, -5000.0), -60.0);
+    assert_eq!(wheeled(-4950.0, 100.0, -5000.0), -5000.0);
+    assert_eq!(wheeled(-50.0, -100.0, -5000.0), 0.0);
+    // Where every task fits, the track stays at its start.
+    assert_eq!(wheeled(0.0, 300.0, 0.0), 0.0);
+    assert_eq!(wheeled(0.0, -300.0, 0.0), 0.0);
+    assert_eq!(wheeled(0.0, 300.0, f64::NAN), 0.0);
+}

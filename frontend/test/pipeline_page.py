@@ -18,16 +18,18 @@ and a dozen tabs:
   the page's black, and each tile shows its task's state where column order puts it;
 - a packed stage takes the pointer across its whole rectangle, and lights up gently (a little white
   over its colors, no outline), presses and fades back whole;
-- over it a popup spans the window, flush against the stage on the side with more room (below near
-  the top, above near the bottom), and shows its tasks side by side, each a link to its task 24px
-  square or more, edge to edge with no gap, its name whole and tilted: 45 degrees with room, upright
-  packed tight. The task under the pointer lies under it; a column's left side is its top task,
-  its right side its bottom one; over a summary's red, a failed task. Moving along the stage glides
-  the tasks there (at once where motion is reduced); in the popup they hold still. The pointer goes
-  from anywhere on the stage into it, straight or slanting, and it stays; clicking a task opens its
-  page; once the pointer has left both, it goes. Each name is in its state's color, readable in dark
-  and light, with nothing along its edge. A right click opens it pinned, in place of the browser's
-  menu, until Escape, a press elsewhere or another stage's popup;
+- hovering it opens nothing; a right click opens a popup over it, in place of the browser's menu,
+  which spans the window, flush against the stage on the side with more room (below near the top,
+  above near the bottom), and shows its tasks side by side, each a link to its task 24px square or
+  more, edge to edge with no gap, its name whole and tilted: 45 degrees with room, upright packed
+  tight. The task under the pointer lies under it; a column's left side is its top task, its right
+  side its bottom one; over a summary's red, a failed task. Moving along the stage glides the tasks
+  there (at once where motion is reduced); in the popup they hold still, and the wheel moves them
+  along, as far as they reach; back on the stage they glide back under the pointer. The pointer
+  goes from anywhere on the stage into it, straight or slanting, and it stays; clicking a task opens
+  its page. It stays until Escape, a press elsewhere, a click on a stage or a right click on another
+  stage, which moves it there; hovering another stage leaves it be. Each name is in its state's
+  color, readable in dark and light, with nothing along its edge;
 - clicking it opens the run's results at that stage, open and in view; each stage there closes and
   opens from its heading, its # link opens and goes to it, and a URL naming a stage opens there;
 - run ids are muted text, not link-colored;
@@ -698,7 +700,7 @@ def sqlite_like(runs=3):
 def a_failure_among_a_thousand_tasks_shows(browser, base):
     """SQLite's Test, 1,520 tasks each column under a pixel at 1280px, is packed into tiles: one link
     to the stage in its run's results, on which each failed task's tile is red, 2px square or more,
-    and the popup names it with the pointer over it."""
+    and the popup a right click opens names it with the pointer over it."""
     global_pipelines = shell.PIPELINES
     shell.PIPELINES = {"sqlite_like": shell.part("Pipeline", sqlite_like())}
     page = browser.new_page(viewport={"width": 1280, "height": 800}, color_scheme="dark")
@@ -726,6 +728,7 @@ def a_failure_among_a_thousand_tasks_shows(browser, base):
             for script, color in zip(failed, colors):
                 if any(abs(a - b) > 3 for a, b in zip(color, COLORS["fail"])):
                     failures.append(f"script{script}'s tile is {color}")
+            page.mouse.click(*middles[failed[0]], button="right")
             for script in failed:
                 # The pointer on its tile, toward the column's side its row is on.
                 x, y = middles[script]
@@ -1202,8 +1205,8 @@ PACKED_WIDTHS = [1920, 1600, 1280, 1024, 800, 700]
 MOST_ROWS = 12
 # The least a pointer may aim at, and a run's row's height.
 TARGET = 24
-# How long the popup stays once the pointer has left it and its stage (CLOSE_MS), with some to spare.
-CLOSED_MS = 300
+# Long enough for the page to answer the pointer, with some to spare.
+SETTLE_MS = 300
 
 
 def packing(width, tasks):
@@ -1557,9 +1560,7 @@ def packed_stages_light_up_whole(browser, base):
             if look["over"] is not None or look["outline"] != ["none", "none"]:
                 failures.append(f"bar {i} at rest looks {look}")
         for i in range(count):
-            # The popup of the stage before may lie over this one's row until it goes.
             page.mouse.move(0, 0)
-            page.wait_for_timeout(CLOSED_MS)
             bar = bars.nth(i)
             box = bar.bounding_box()
             for across in (0.02, 0.5, 0.98):
@@ -1575,7 +1576,7 @@ def packed_stages_light_up_whole(browser, base):
                         or "brightness" in look["filter"]):
                     failures.append(f"pointing {across:.0%} across bar {i} lights {lit}: {look}")
         page.mouse.move(0, 0)
-        page.wait_for_timeout(CLOSED_MS)
+        page.wait_for_timeout(SETTLE_MS)
         bar = bars.nth(2)
         box = bar.bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -1649,27 +1650,35 @@ def stage_box(page, name, run=2):
 
 
 def point_at(page, name, across, run=2, wait=600):
-    """Points `across` (0 to 1) stage `name`, at its middle, and returns the popup once its tasks
-    have glided there."""
+    """Right-clicks `across` (0 to 1) stage `name`, at its middle, which opens its popup there, and
+    returns the popup once its tasks have glided there."""
     l, t, r, b = stage_box(page, name, run)
-    page.mouse.move(l + (r - l) * across, (t + b) / 2)
+    page.mouse.click(l + (r - l) * across, (t + b) / 2, button="right")
+    page.wait_for_timeout(wait)
+    return page.evaluate(POPUP)
+
+
+def move_to(page, x, y, wait=600):
+    """Moves the pointer to `x`, `y` and returns the popup once its tasks have glided there."""
+    page.mouse.move(x, y)
     page.wait_for_timeout(wait)
     return page.evaluate(POPUP)
 
 
 def close(page):
-    """Takes the pointer off every stage and the popup, and waits for it to go."""
+    """Closes the popup with Escape, takes the pointer off every stage and the popup, and waits."""
+    page.keyboard.press("Escape")
     page.mouse.move(5, 5)
-    page.wait_for_timeout(CLOSED_MS)
+    page.wait_for_timeout(SETTLE_MS)
 
 
 def the_popup_scrubs_through_a_stage(browser, base):
-    """Over a packed stage a popup shows its tasks side by side, taking the pointer and spanning the
-    window. Moved across the stage a pixel at a time (motion reduced, so each move shows at once),
+    """Right-clicked, a packed stage's popup shows its tasks side by side, taking the pointer and
+    spanning the window. Moved across the stage a pixel at a time (motion reduced, so each move shows at once),
     the task it marks never goes back, and lies under the pointer wherever the tasks are not at
     their ends. Over a column of tiles, its left side marks the column's top task and its right side
     the bottom one. Over a summary, it goes through the tasks by state, so over the red it marks a
-    failed one. Off the stage, it goes."""
+    failed one. Escape closes it."""
     global_pipelines = shell.PIPELINES
     page = packed_page(browser, base, 1280, 800, reduced_motion="reduce")
     failures = []
@@ -1686,6 +1695,7 @@ def the_popup_scrubs_through_a_stage(browser, base):
             width = (r - l) / columns
             before, steps, under = None, 0, 0
             x = l + 0.5
+            page.mouse.click(x, y, button="right")
             while x < r - 0.5:
                 page.mouse.move(x, y)
                 popup = page.evaluate(POPUP)
@@ -1722,7 +1732,7 @@ def the_popup_scrubs_through_a_stage(browser, base):
             failures.append(f"Huge is not a summary at 800px: {huge['viewBox']}")
         else:
             (_, (fl, ft, fr, fb)), = [s for s in huge["summary"] if s[0] == "fail"]
-            page.mouse.move((fl + fr) / 2, (ft + fb) / 2)
+            page.mouse.click((fl + fr) / 2, (ft + fb) / 2, button="right")
             popup = page.evaluate(POPUP)
             if "fail" not in (popup["state"] or "") or "failed" not in (popup["counts"] or ""):
                 failures.append(f"over Huge's red the popup shows {popup['at']}, {popup['state']}, {popup['counts']}")
@@ -1733,7 +1743,7 @@ def the_popup_scrubs_through_a_stage(browser, base):
                 failures.append(f"at the right edge the popup spans {popup['box']}")
         close(page)
         if page.evaluate(POPUP)["shown"]:
-            failures.append("off the stages the popup stays")
+            failures.append("after Escape the popup stays")
     finally:
         page.close()
         shell.PIPELINES = global_pipelines
@@ -1859,10 +1869,11 @@ def the_popup_glides_then_holds_for_the_pointer(browser, base):
     try:
         page = packed_page(browser, base, 1280, 800)
         try:
-            start = point_at(page, "Thousand", 0.1)["shift"]
-            end = point_at(page, "Thousand", 0.12)["shift"]
+            # A right click's position is whole pixels, a move's has fractions: so once open, moves.
             point_at(page, "Thousand", 0.1)
             l, t, r, b = stage_box(page, "Thousand")
+            end = move_to(page, l + (r - l) * 0.12, (t + b) / 2)["shift"]
+            start = move_to(page, l + (r - l) * 0.1, (t + b) / 2)["shift"]
             page.mouse.move(l + (r - l) * 0.12, (t + b) / 2)
             shifts = page.evaluate(SLIDES, 40)
             between = [s for s in shifts if abs(s - start) > 0.5 and abs(s - end) > 0.5]
@@ -1904,9 +1915,9 @@ def the_popup_glides_then_holds_for_the_pointer(browser, base):
 
 
 def the_pointer_goes_from_anywhere_on_the_stage_into_the_popup(browser, base):
-    """From the left, middle or right of a packed stage, at its top, middle or bottom, the pointer
-    goes into the popup, straight down or slanting either way, a step at a time, and the popup stays,
-    with a task under the pointer. Off both, it goes."""
+    """Right-clicked at the left, middle or right of a packed stage, at its top, middle or bottom, the
+    pointer goes into the popup, straight down or slanting either way, a step at a time, and the popup
+    stays, with a task under the pointer. Off both, it stays too, until Escape."""
     global_pipelines = shell.PIPELINES
     page = packed_page(browser, base, 1280, 800)
     failures, tries = [], 0
@@ -1917,7 +1928,7 @@ def the_pointer_goes_from_anywhere_on_the_stage_into_the_popup(browser, base):
                 x = l + (r - l) * across
                 for y, slant in ((t + 1, 0), ((t + b) / 2, 0), (b - 1, 0), ((t + b) / 2, -40), ((t + b) / 2, 40)):
                     where = f"{name} from {across:.0%} across, {y - t:.0f}px down, slanting {slant}px"
-                    page.mouse.move(x, y)
+                    page.mouse.click(x, y, button="right")
                     page.wait_for_timeout(50)
                     popup = page.evaluate(POPUP)
                     if not popup["shown"]:
@@ -1925,15 +1936,19 @@ def the_pointer_goes_from_anywhere_on_the_stage_into_the_popup(browser, base):
                         continue
                     into = (x + slant, popup["strip"][1] + 30)
                     page.mouse.move(*into, steps=10)
-                    page.wait_for_timeout(CLOSED_MS)
+                    page.wait_for_timeout(SETTLE_MS)
                     popup = page.evaluate(POPUP)
                     under = page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.closest('.popup .chip')?.className ?? null", list(into))
                     tries += 1
                     if not popup["shown"] or under is None:
                         failures.append(f"{where}: in the popup it is {popup['shown']}, under the pointer {under}")
+                    page.mouse.move(5, 5, steps=5)
+                    page.wait_for_timeout(SETTLE_MS)
+                    if not page.evaluate(POPUP)["shown"]:
+                        failures.append(f"{where}: off it and the stage, the popup goes")
                     close(page)
                     if page.evaluate(POPUP)["shown"]:
-                        failures.append(f"{where}: off it and the stage, the popup stays")
+                        failures.append(f"{where}: after Escape, the popup stays")
     finally:
         page.close()
         shell.PIPELINES = global_pipelines
@@ -2146,20 +2161,42 @@ def right_click(page, name, across=0.5, run=2):
     page.wait_for_timeout(50)
 
 
-def a_right_click_pins_the_popup(browser, base):
-    """A right click on a packed stage opens its popup in place of the browser's menu, and pins it:
-    it stays with the pointer gone from both it and the stage, longer than the hover's grace, or
-    scrubbing along the stage, and its tasks still open their pages. Escape closes it, and so does a
-    press anywhere else; a right click on another stage moves it there, a hover over another stage
-    replaces it. A right click on a stage already open by hover keeps the same popup, made once. A
-    right click anywhere but a packed stage leaves the browser's menu alone. Once it has closed, the
-    hover opens and closes the popup as before."""
+def hovering_opens_no_popup(browser, base):
+    """Moved over a packed stage, anywhere along it, and resting there, the pointer opens no popup:
+    only a right click does."""
+    global_pipelines = shell.PIPELINES
+    page = packed_page(browser, base, 1280, 800)
+    failures = []
+    try:
+        for name in ("Six", "Forty", "Many", "Thousand", "Huge"):
+            l, t, r, b = stage_box(page, name)
+            for across in (0.02, 0.5, 0.98):
+                page.mouse.move(l + (r - l) * across, (t + b) / 2, steps=5)
+                page.wait_for_timeout(150)
+                if (now := page.evaluate(POPUP_STAGE)) is not None:
+                    failures.append(f"hovering {name} {across:.0%} across, the popup shows {now}")
+        page.wait_for_timeout(SETTLE_MS)
+        if (now := page.evaluate(POPUP_STAGE)) is not None:
+            failures.append(f"after hovering, the popup shows {now}")
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
+
+
+def a_right_click_opens_the_popup(browser, base):
+    """A right click on a packed stage opens its popup in place of the browser's menu. It stays with
+    the pointer gone from both it and the stage, scrubbing along the stage, or over another stage,
+    and its tasks still open their pages. Escape closes it, and so does a press anywhere else or a
+    click on a stage, which opens its results; a right click on another stage moves it there, a
+    hover over another stage leaves it be. A right click on the stage it shows keeps the same popup,
+    made once. A right click anywhere but a packed stage leaves the browser's menu alone."""
     global_pipelines = shell.PIPELINES
     page = packed_page(browser, base, 1280, 800)
     failures = []
 
     def expect(what, want):
-        page.wait_for_timeout(CLOSED_MS)
+        page.wait_for_timeout(SETTLE_MS)
         if (now := page.evaluate(POPUP_STAGE)) != want:
             failures.append(f"{what}: the popup shows {now}, not {want}")
 
@@ -2170,14 +2207,17 @@ def a_right_click_pins_the_popup(browser, base):
             failures.append(f"right-clicked, the browser's menu was {page.evaluate('() => window.__menus')}")
         expect("right-clicked Many", "Many")
         page.mouse.move(5, 300, steps=5)
-        page.wait_for_timeout(CLOSED_MS)
-        expect("pinned, the pointer gone", "Many")
+        expect("the pointer gone", "Many")
         # Along the stage, then off it: still there.
         l, t, r, b = stage_box(page, "Many")
         page.mouse.move(l + 2, (t + b) / 2, steps=5)
         page.mouse.move(r - 2, (t + b) / 2, steps=20)
         page.mouse.move(r + 300, b + 300, steps=5)
-        expect("pinned, scrubbed and left", "Many")
+        expect("scrubbed and left", "Many")
+        # Over another stage: still Many's.
+        l, t, r, b = stage_box(page, "Thousand")
+        page.mouse.move((l + r) / 2, (t + b) / 2, steps=5)
+        expect("hovering Thousand", "Many")
         page.keyboard.press("Escape")
         expect("Escape", None)
         # A press elsewhere, on nothing that opens anything, closes it.
@@ -2191,35 +2231,39 @@ def a_right_click_pins_the_popup(browser, base):
         }""")
         page.mouse.click(*nowhere)
         expect(f"a press at {nowhere}", None)
-        # Pinned, a right click on another stage moves it, and the hover over a third replaces it.
+        # A right click on another stage moves it; a hover over a third leaves it be.
         right_click(page, "Many")
         right_click(page, "Thousand")
         expect("right-clicked Thousand after Many", "Thousand")
         page.mouse.move(5, 300, steps=5)
-        expect("Thousand pinned, the pointer gone", "Thousand")
-        point_at(page, "Forty", 0.5)
-        expect("hovering Forty", "Forty")
-        close(page)
-        expect("off Forty, opened by hover", None)
-        # Open by hover, then right-clicked: the same popup, its tasks made once, pinned.
-        point_at(page, "Forty", 0.5)
-        page.evaluate("() => document.querySelector('.page:not([hidden]) .popup .track > .chip').__mark = 1")
+        expect("Thousand, the pointer gone", "Thousand")
+        l, t, r, b = stage_box(page, "Forty")
+        page.mouse.move((l + r) / 2, (t + b) / 2, steps=5)
+        expect("hovering Forty", "Thousand")
+        # Right-clicked on the stage it shows: the same popup, its tasks made once.
         right_click(page, "Forty")
+        expect("right-clicked Forty", "Forty")
+        page.evaluate("() => document.querySelector('.page:not([hidden]) .popup .track > .chip').__mark = 1")
+        right_click(page, "Forty", 0.6)
         kept = page.evaluate("() => document.querySelector('.page:not([hidden]) .popup .track > .chip').__mark === 1")
         if not kept:
-            failures.append("right-clicked while open by hover, the popup was made anew")
+            failures.append("right-clicked again on its stage, the popup was made anew")
+        # From the stage into the popup, onto one of its tasks: it opens the task's page.
         page.mouse.move(5, 300, steps=5)
-        expect("hovered, then right-clicked, then left", "Forty")
-        # Pinned, its tasks still open their pages.
+        expect("right-clicked twice, then left", "Forty")
         popup = page.evaluate(POPUP)
         link = next(chip for chip in popup["chips"]
                     if chip["tag"] == "a" and chip["box"][0] >= 0 and chip["box"][2] <= popup["wide"])
         l, t, r, b = link["box"]
+        sl, st, sr, sb = stage_box(page, "Forty")
+        page.mouse.move((sl + sr) / 2, (st + sb) / 2, steps=5)
         page.mouse.move((l + r) / 2, b - 4, steps=10)
-        page.wait_for_timeout(CLOSED_MS)
+        page.wait_for_timeout(SETTLE_MS)
+        popup = page.evaluate(POPUP)
+        link = next(chip for chip in popup["chips"] if chip["box"][0] <= (l + r) / 2 <= chip["box"][2])
         page.mouse.click((l + r) / 2, b - 4)
         page.wait_for_function("(href) => location.pathname === href", arg=link["href"])
-        print(f"  pinned, clicked {link['name']}: {page.url}")
+        print(f"  from the stage into the popup, clicked {link['name']}: {page.url}")
         page.go_back()
         page.wait_for_selector(".grid a.bar")
         # Off a packed stage, the browser's menu is left alone.
@@ -2230,11 +2274,119 @@ def a_right_click_pins_the_popup(browser, base):
         if page.evaluate("() => window.__menus") != [False]:
             failures.append(f"right-clicked off the stages, the browser's menu was {page.evaluate('() => window.__menus')}")
         expect("right-clicked off the stages", None)
-        # The hover goes on as before.
-        point_at(page, "Many", 0.5)
-        expect("hovering Many again", "Many")
+        # A click on a stage opens its results, and the popup goes.
+        right_click(page, "Many")
+        l, t, r, b = stage_box(page, "Thousand")
+        page.mouse.click((l + r) / 2, (t + b) / 2)
+        page.wait_for_function("() => location.search.startsWith('?run=')")
+        expect("clicked Thousand", None)
+    finally:
+        page.close()
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
+
+
+# The popup's tasks drawn now, in order: each one's name and its left and right edges.
+SEEN_CHIPS = """() => [...document.querySelectorAll('.page:not([hidden]) .popup .track > .chip')].map(chip => {
+    const r = chip.getBoundingClientRect();
+    return [chip.querySelector('span').textContent, r.left, r.right];
+})"""
+# Records whether each wheel over the page had its default prevented, and how far the page scrolled.
+WHEELS = """() => {
+    window.__wheels = [];
+    if (!window.__hearsWheels) window.addEventListener('wheel', e => window.__wheels.push(e.defaultPrevented));
+    window.__hearsWheels = true;
+}"""
+PAGE_SCROLL = """() => [scrollX, scrollY, ...[...document.querySelectorAll('main')].map(main => main.scrollTop)]"""
+
+
+def the_wheel_scrolls_the_popup(browser, base):
+    """Over the popup the wheel moves its tasks along, not the page: down (or right, on a trackpad)
+    to later tasks, up to earlier ones, as far as they reach either way, with tasks drawn edge to
+    edge across the window wherever it stops, and the popup stays open. Where every task fits it
+    stays at its start. Back on the stage, the tasks glide back to the one under the pointer."""
+    global_pipelines = shell.PIPELINES
+    page = packed_page(browser, base, 1280, 800, reduced_motion="reduce")
+    failures = []
+
+    def wheel(dx, dy):
+        page.mouse.wheel(dx, dy)
+        page.wait_for_timeout(150)
+        return page.evaluate(POPUP)
+
+    def covered(where):
+        chips = page.evaluate(SEEN_CHIPS)
+        seen = [c for c in chips if c[2] > 0 and c[1] < 1280]
+        if not seen or seen[0][1] > 0.5 or seen[-1][2] < 1280 - 0.5 and seen[-1] is not chips[-1]:
+            failures.append(f"{where}: the tasks drawn span {seen[:1]}..{seen[-1:]}")
+        for a, b in zip(seen, seen[1:]):
+            if abs(b[1] - a[2]) > 0.05:
+                failures.append(f"{where}: {a[0]} ends at {a[2]:.2f}, {b[0]} starts at {b[1]:.2f}")
+        return seen
+
+    try:
+        page.evaluate(WHEELS)
+        scrolled = page.evaluate(PAGE_SCROLL)
+        l, t, r, b = stage_box(page, "Thousand")
+        y = (t + b) / 2
+        popup = point_at(page, "Thousand", 0.1)
+        page.mouse.move(l + (r - l) * 0.1, popup["strip"][1] + 30, steps=5)
+        page.wait_for_timeout(50)
+        start = page.evaluate(POPUP)["shift"]
+        first = covered("in the popup")[0][0]
+        on = wheel(0, 300)
+        if not on["shown"] or abs(on["shift"] - (start - 300)) > 0.5:
+            failures.append(f"down 300px from {start}: the popup is {on['shown']} at {on['shift']}")
+        now = covered("down 300px")[0][0]
+        if int(now.split("_")[1]) <= int(first.split("_")[1]):
+            failures.append(f"down 300px, the first task shown went from {first} to {now}")
+        back = wheel(0, -100)
+        if abs(back["shift"] - (on["shift"] + 100)) > 0.5:
+            failures.append(f"up 100px from {on['shift']}: {back['shift']}")
+        side = wheel(200, 0)
+        if abs(side["shift"] - (back["shift"] - 200)) > 0.5:
+            failures.append(f"right 200px from {back['shift']}: {side['shift']}")
+        # As far as the tasks go, and no further.
+        top = wheel(0, -100000)
+        if top["shift"] != 0:
+            failures.append(f"all the way up: {top['shift']}")
+        covered("at the start")
+        for _ in range(4):
+            end = wheel(0, 100000)
+        seen = covered("at the end")
+        if seen[-1][0] != "thousand_999" or abs(seen[-1][2] - 1280) > 1:
+            failures.append(f"all the way down the last task drawn is {seen[-1]}")
+        further = wheel(0, 300)
+        if further["shift"] != end["shift"]:
+            failures.append(f"past the end it went from {end['shift']} to {further['shift']}")
+        print(f"  Thousand: {start:.0f}px, down 300 to {on['shift']:.0f}, up 100 to {back['shift']:.0f}, "
+              f"right 200 to {side['shift']:.0f}, its ends 0 and {end['shift']:.0f}")
+        if not further["shown"]:
+            failures.append("wheeled, the popup closed")
+        wheels = page.evaluate("() => window.__wheels")
+        if not wheels or not all(wheels):
+            failures.append(f"over the popup, the wheel's default went {wheels}")
+        if page.evaluate(PAGE_SCROLL) != scrolled:
+            failures.append(f"the page scrolled from {scrolled} to {page.evaluate(PAGE_SCROLL)}")
+        # Back on the stage: the task under the pointer, under it again.
+        x = l + (r - l) * 0.5
+        page.mouse.move(l + (r - l) * 0.1, popup["strip"][1] + 30)
+        page.mouse.move(x, y, steps=5)
+        page.wait_for_timeout(150)
+        again = page.evaluate(POPUP)
+        al, _, ar, _ = again["atBox"] or (0, 0, 0, 0)
+        if not again["shown"] or not al - 0.5 <= x <= ar + 0.5:
+            failures.append(f"back on the stage at {x:.1f}, {again['at']} is at {al:.1f}..{ar:.1f}")
+        print(f"  back on the stage at {x:.0f}px: {again['at']} under it")
         close(page)
-        expect("off Many again", None)
+        # Every task of Forty fits: the wheel leaves them at their start, and the popup open.
+        popup = point_at(page, "Forty", 0.5)
+        l, t, r, b = stage_box(page, "Forty")
+        page.mouse.move((l + r) / 2, popup["strip"][1] + 30, steps=5)
+        for dy in (300, -300):
+            fits = wheel(0, dy)
+            if not fits["shown"] or fits["shift"] != 0:
+                failures.append(f"Forty, wheeled {dy}px: the popup is {fits['shown']} at {fits['shift']}")
     finally:
         page.close()
         shell.PIPELINES = global_pipelines
@@ -2687,7 +2839,9 @@ def main():
                 the_pointer_goes_from_anywhere_on_the_stage_into_the_popup,
                 the_popup_is_links_edge_to_edge,
                 popup_names_are_colored_by_state,
-                a_right_click_pins_the_popup,
+                hovering_opens_no_popup,
+                a_right_click_opens_the_popup,
+                the_wheel_scrolls_the_popup,
                 a_packed_stage_opens_its_place_in_the_results,
                 switching_pipelines_draws_at_once,
                 live_changes_show_at_once_then_wait_a_second,
