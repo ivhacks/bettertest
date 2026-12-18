@@ -266,6 +266,7 @@ pub async fn run_task(
     // A map of strings always serializes.
     let secrets =
         (!secrets.is_empty()).then(|| serde_json::to_string(&secrets).unwrap_or_default());
+    let target = (target.as_ref()).map(|Sandboxed { kind, id }| format!("{kind}:{id}"));
     let started = async {
         let mut said = false;
         loop {
@@ -273,26 +274,25 @@ pub async fn run_task(
                 .text("pipedef", pipedef.to_string())
                 .text("stage", stage.to_string())
                 .text("task", task.name.clone());
-            if let Some(Sandboxed { kind, id }) = target {
-                form = form.text("target", format!("{kind}:{id}"));
-            }
-            if let Some(secrets) = &secrets {
-                form = form.text("secrets", secrets.clone());
-            }
+            let mut optional = vec![
+                ("target", target.as_deref()),
+                ("secrets", secrets.as_deref()),
+            ];
             if let Some(boss) = io.boss() {
                 form = form
                     .text("pipeline", boss.run.pipeline.clone())
                     .text("run", boss.run.id.to_string())
                     .text("boss_port", boss.port.to_string());
                 let sha = boss.run.commit.as_ref().map(|commit| commit.sha.as_str());
-                for (field, value) in [
+                optional.extend([
                     ("commit", sha),
                     ("boss_token", boss.token),
                     ("boss_name", boss.name),
-                ] {
-                    if let Some(value) = value {
-                        form = form.text(field, value.to_string());
-                    }
+                ]);
+            }
+            for (field, value) in optional {
+                if let Some(value) = value {
+                    form = form.text(field, value.to_string());
                 }
             }
             let sent = http.post(&url).multipart(form).send().await;
