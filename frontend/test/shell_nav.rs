@@ -2,7 +2,7 @@
 // pipeline page (nothing scrolls sideways, grid cells answer like buttons). The browser runs in
 // Playwright's own image, so this needs nothing from the machine but docker. It tests the frontend
 // that frontend/build.sh built (./build.sh runs it), and fails saying so when that is missing or
-// older than the source. By hand, from the repo, once this test has built the image:
+// older than the frontend or shared. By hand, from the repo, once this test has built the image:
 //   docker run --rm --init -v "$PWD:/repo:ro,z" -w /repo bettertest-test-playwright \
 //     python3 frontend/test/shell.py    (or frontend/test/pipeline_page.py)
 

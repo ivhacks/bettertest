@@ -217,5 +217,9 @@ pub fn no_delay(stream: &mut tokio::net::TcpStream) {
 }
 
 #[cfg(test)]
+#[path = "../dist_fresh.rs"]
+mod dist_fresh;
+
+#[cfg(test)]
 #[path = "../test/main.rs"]
 mod tests;

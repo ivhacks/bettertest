@@ -351,10 +351,7 @@ def windows_take_a_finger(browsers, base):
 
 
 def main():
-    if shell.dist_stale():
-        raise SystemExit(
-            "frontend/dist is missing or older than frontend/: run ./build.sh (or frontend/build.sh) first"
-        )
+    shell.require_fresh_dist()
     shell.PIPELINES["many_stages"] = shell.part("Pipeline", pipeline_page.body())
     shell.PIPELINES["selftest"] = shell.part("Pipeline", run_page.body())
     # Rows, so their buttons are measured too: Forget on each worker, a user's on theirs.
