@@ -6,9 +6,14 @@
 
 use crate::{act, cancel_run, follow, load, top, view};
 use bettertest_shared::*;
-use gloo::{events::EventListener, timers::callback::Timeout, utils::window};
+use gloo::{
+    events::EventListener,
+    render::{AnimationFrame, request_animation_frame},
+    timers::callback::Timeout,
+    utils::window,
+};
 use gloo_net::http::Request;
-use std::{collections::HashMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::js_sys;
 use web_sys::{Element, HtmlElement};
@@ -34,7 +39,7 @@ pub struct PipelinePage {
     // The stage of the run's results to open and scroll to once they are drawn.
     reveal: Option<String>,
     // Over a packed stage the pointer is on: its tasks, side by side (see RunRow).
-    popup: NodeRef,
+    popup: Rc<Popup>,
     _resize: EventListener,
     _fonts: EventListener,
     all: Option<crate::Followed>,
@@ -78,7 +83,7 @@ impl Component for PipelinePage {
             grid: NodeRef::default(),
             run: ctx.props().run.clone(),
             reveal: ctx.props().stage.clone(),
-            popup: NodeRef::default(),
+            popup: Rc::default(),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
             all: follow_all(ctx),
@@ -260,7 +265,7 @@ impl Component for PipelinePage {
                     };
                     let popup = self.popup.clone();
                     html! {
-                        <main key={snapshot.name.as_str()} hidden={!shown || results.is_some()} onscroll={move |_| hide(&popup)}>
+                        <main key={snapshot.name.as_str()} hidden={!shown || results.is_some()} onscroll={move |_| popup.hide()}>
                             { self.draw_grid(snapshot, &node) }
                         </main>
                     }
@@ -276,7 +281,7 @@ impl Component for PipelinePage {
                 // end, and would take the grid's main for the results' and make it anew.
                 { results.unwrap_or_default() }
                 { for tabs }
-                <div class="popup" ref={self.popup.clone()} hidden=true aria-hidden="true"></div>
+                { self.popup.view() }
             </>
         }
     }
@@ -339,7 +344,7 @@ impl PipelinePage {
         self.run = ctx.props().run.clone();
         self.reveal = ctx.props().stage.clone();
         // The pointer that clicked a stage is no longer over it.
-        hide(&self.popup);
+        self.popup.hide();
         self.views.clear();
         if let Some(run) = &self.run {
             draw_views(ctx, run);
@@ -491,7 +496,7 @@ struct RunRowProps {
     // By stage: how its tasks show (see view::packing).
     packings: Vec<view::Packing>,
     // The page's one popup, which the pointer over a packed stage fills.
-    popup: NodeRef,
+    popup: Rc<Popup>,
 }
 
 impl PartialEq for RunRowProps {
@@ -518,42 +523,197 @@ impl Component for RunRow {
         let (pipeline, run) = (props.pipeline.clone(), props.run.clone());
         let (packings, popup) = (props.packings.clone(), props.popup.clone());
         let point = Callback::from(move |event: PointerEvent| {
-            point(&event, &pipeline, &run, &packings, &popup)
+            point(&popup, &event, &pipeline, &run, &packings)
         });
         let popup = props.popup.clone();
-        let leave = Callback::from(move |_: PointerEvent| hide(&popup));
+        let leave = Callback::from(move |_: PointerEvent| close_soon(&popup));
+        // A press opens the stage's results, where the pointer is no longer over it.
+        let popup = props.popup.clone();
+        let press = Callback::from(move |_: PointerEvent| popup.hide());
         html! {
-            <div role="row" onpointermove={point} onpointerleave={leave.clone()} onpointerdown={leave}>
+            <div role="row" onpointermove={point} onpointerleave={leave} onpointerdown={press}>
                 { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run, &props.packings).into()) }
             </div>
         }
     }
 }
 
-/// Fills `popup` with the tasks of the packed stage under the pointer, the one under it in the
-/// middle, and puts it over the stage, beside the pointer and inside the window. Elsewhere it hides.
+/// The page's one popup over packed stages: the tasks of the one the pointer is over, side by
+/// side across the window, each a link to its task. It stands flush against the stage, above or
+/// below it, so the pointer goes straight from anywhere on the stage into it. Moving along the
+/// stage glides its tasks along under the pointer; in it, they hold still to be clicked.
+#[derive(Default)]
+pub struct Popup {
+    node: NodeRef,
+    scrub: RefCell<Scrub>,
+}
+
+/// What the popup shows and where its tasks are.
+#[derive(Default)]
+struct Scrub {
+    shows: Option<Shows>,
+    // Where the left edge of the track of tasks is, in px from the window's: as drawn, and where
+    // the pointer asks for it.
+    shown: f64,
+    target: f64,
+    // Where the pointer is across the window, and how far through the tasks (view::scrub).
+    x: f64,
+    at: f64,
+    // The tasks in the popup now.
+    drawn: Range<usize>,
+    // The longest name of the stage drawn so far, lying flat, in px.
+    longest: f64,
+    // The next frame of a glide, and the time of the last.
+    frame: Option<AnimationFrame>,
+    last: Option<f64>,
+    // The popup goes when this goes off, unless the pointer comes back first.
+    closing: Option<Timeout>,
+}
+
+/// The packed stage the popup shows, of which run, laid out how.
+struct Shows {
+    pipeline: Arc<Pipeline>,
+    run: Arc<Run>,
+    stage: usize,
+    packing: view::Packing,
+    strip: view::Strip,
+    wide: f64,
+}
+
+impl Shows {
+    /// How many tasks the stage has.
+    fn tasks(&self) -> usize {
+        (self.pipeline.stages.get(self.stage)).map_or(0, |stage| stage.tasks.len())
+    }
+
+    /// How much wider the last task is than the others, its name `longest` px long at most: room
+    /// for its tilted name, or where they all fit, the rest of the window.
+    fn tail(&self, longest: f64) -> f64 {
+        let rest = self.wide - self.tasks() as f64 * self.strip.width;
+        self.strip.overhang(longest).max(rest)
+    }
+}
+
+/// How long the popup stays once the pointer has left both it and the stage: long enough to cross
+/// a corner on the way from one to the other.
+const CLOSE_MS: u32 = 150;
+
+impl Popup {
+    fn view(self: &Rc<Self>) -> Html {
+        let popup = self.clone();
+        let hold = Callback::from(move |_: PointerEvent| popup.hold());
+        let popup = self.clone();
+        let leave = Callback::from(move |_: PointerEvent| close_soon(&popup));
+        let popup = self.clone();
+        let click = Callback::from(move |_: MouseEvent| popup.hide());
+        html! {
+            <div class="popup" ref={self.node.clone()} hidden=true onpointerenter={hold} onpointerleave={leave} onclick={click}></div>
+        }
+    }
+
+    /// Hides the popup at once.
+    fn hide(&self) {
+        let mut scrub = self.scrub.borrow_mut();
+        *scrub = Scrub::default();
+        if let Some(element) = self.node.cast::<HtmlElement>() {
+            element.set_hidden(true);
+        }
+    }
+
+    /// The pointer is in the popup: it stays, and its tasks stop where they are, so the one the
+    /// pointer went for does not move away from it.
+    fn hold(&self) {
+        let mut scrub = self.scrub.borrow_mut();
+        scrub.closing = None;
+        scrub.frame = None;
+        scrub.last = None;
+        scrub.target = scrub.shown;
+    }
+}
+
+/// Hides `popup` once the pointer has been off both it and the stage for CLOSE_MS.
+fn close_soon(popup: &Rc<Popup>) {
+    let mut scrub = popup.scrub.borrow_mut();
+    if scrub.closing.is_none() && scrub.shows.is_some() {
+        let popup = popup.clone();
+        scrub.closing = Some(Timeout::new(CLOSE_MS, move || popup.hide()));
+    }
+}
+
+/// Shows `popup` over the packed stage of `run` under the pointer, if it is over one, its tasks
+/// gliding to where the pointer is along it. Elsewhere in the row, the popup soon goes.
 fn point(
+    popup: &Rc<Popup>,
     event: &PointerEvent,
-    pipeline: &Pipeline,
-    run: &Run,
+    pipeline: &Arc<Pipeline>,
+    run: &Arc<Run>,
     packings: &[view::Packing],
-    popup: &NodeRef,
 ) {
-    let Some(element) = popup.cast::<HtmlElement>() else {
+    let Some(element) = popup.node.cast::<HtmlElement>() else {
         return;
     };
     let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
     let bar = target.and_then(|t| t.closest("a.bar").ok().flatten());
-    let stage = bar.as_ref().and_then(|bar| bar.get_attribute("data-stage"));
-    let s = stage.and_then(|s| s.parse::<usize>().ok());
-    let (Some(bar), Some(stage), Some(packing)) = (
+    let s = bar
+        .as_ref()
+        .and_then(|bar| bar.get_attribute("data-stage"))
+        .and_then(|s| s.parse::<usize>().ok());
+    let (Some(bar), Some(s), Some(stage), Some(&packing)) = (
         bar,
+        s,
         s.and_then(|s| pipeline.stages.get(s)),
         s.and_then(|s| packings.get(s)),
     ) else {
-        hide(popup);
+        close_soon(popup);
         return;
     };
+    let window = gloo::utils::window();
+    let size = |value: Result<wasm_bindgen::JsValue, _>| {
+        value.ok().and_then(|v| v.as_f64()).unwrap_or_default()
+    };
+    let wide = gloo::utils::document()
+        .document_element()
+        .map_or(0.0, |root| f64::from(root.client_width()));
+    let high = size(window.inner_height());
+    let mut scrub = popup.scrub.borrow_mut();
+    scrub.closing = None;
+    let new = scrub.shows.as_ref().is_none_or(|shows| {
+        !Arc::ptr_eq(&shows.run, run)
+            || shows.stage != s
+            || shows.packing != packing
+            || shows.wide != wide
+    });
+    if new {
+        *scrub = Scrub {
+            shows: Some(Shows {
+                pipeline: pipeline.clone(),
+                run: run.clone(),
+                stage: s,
+                packing,
+                strip: view::strip(wide, stage.tasks.len(), 0.0),
+                wide,
+            }),
+            ..Scrub::default()
+        };
+        // Flush against the stage, on the side with more room, and no taller than that room.
+        let over = bar.get_bounding_client_rect();
+        let style = element.style();
+        let (edge, room) = match view::side(over.top(), over.bottom(), high) {
+            view::Side::Below => {
+                let _ = style.set_property("top", &view::px(over.bottom()));
+                let _ = style.remove_property("bottom");
+                ("below", high - over.bottom())
+            }
+            view::Side::Above => {
+                let _ = style.set_property("bottom", &view::px(high - over.top()));
+                let _ = style.remove_property("top");
+                ("above", over.top())
+            }
+        };
+        let _ = style.set_property("max-height", &view::px(room.max(0.0)));
+        element.set_class_name(&format!("popup {edge}"));
+        element.set_hidden(false);
+    }
     // Across what it draws, past the gap before the stage.
     let drawn = bar.first_element_child().unwrap_or_else(|| bar.clone());
     let area = drawn.get_bounding_client_rect();
@@ -564,32 +724,145 @@ fn point(
         .and_then(|x| x.as_f64())
         .unwrap_or_else(|| f64::from(event.client_x()));
     let across = (x - area.left()) / area.width().max(1.0);
-    element.set_inner_html(&view::popup(stage, run, *packing, across));
-    element.set_hidden(false);
-    let window = gloo::utils::window();
-    let size = |value: Result<wasm_bindgen::JsValue, _>| {
-        value.ok().and_then(|v| v.as_f64()).unwrap_or_default()
-    };
-    let (wide, high) = (size(window.inner_width()), size(window.inner_height()));
-    let (width, height) = (
-        f64::from(element.offset_width()),
-        f64::from(element.offset_height()),
-    );
-    let left = (x - width / 2.0).min(wide - width - 8.0).max(8.0);
-    let over = bar.get_bounding_client_rect();
-    // Above the stage, or under it where the window has no room above.
-    let top = match over.top() - height - 6.0 {
-        above if above >= 8.0 => above,
-        _ => (over.bottom() + 6.0).min(high - height - 8.0).max(0.0),
-    };
-    let style = element.style();
-    let _ = style.set_property("left", &format!("{}px", left.round() as i64));
-    let _ = style.set_property("top", &format!("{}px", top.round() as i64));
+    scrub.x = x;
+    scrub.at = view::scrub(across, stage.tasks.len(), packing);
+    aim(&mut scrub);
+    if new {
+        // Drawn once to measure its names, then where they put the tasks.
+        draw(&mut scrub, &element);
+        aim(&mut scrub);
+        scrub.shown = scrub.target;
+    }
+    scrub.shown = view::glide(scrub.shown, scrub.target, 0.0, reduced_motion());
+    draw(&mut scrub, &element);
+    if scrub.frame.is_none() && scrub.shown != scrub.target {
+        let next = popup.clone();
+        scrub.frame = Some(request_animation_frame(move |now| glide(&next, now)));
+    }
 }
 
-/// Hides the popup over packed stages.
-fn hide(popup: &NodeRef) {
-    if let Some(element) = popup.cast::<HtmlElement>() {
-        element.set_hidden(true);
+/// Moves the popup's tasks a frame's worth further toward where the pointer asks, and asks for
+/// another frame until they are there.
+fn glide(popup: &Rc<Popup>, now: f64) {
+    let Some(element) = popup.node.cast::<HtmlElement>() else {
+        return;
+    };
+    let mut scrub = popup.scrub.borrow_mut();
+    let ms = scrub.last.map_or(16.0, |last| now - last);
+    scrub.shown = view::glide(scrub.shown, scrub.target, ms, reduced_motion());
+    draw(&mut scrub, &element);
+    if scrub.shown == scrub.target {
+        scrub.frame = None;
+        scrub.last = None;
+        return;
     }
+    scrub.last = Some(now);
+    let next = popup.clone();
+    scrub.frame = Some(request_animation_frame(move |now| glide(&next, now)));
+}
+
+/// Where the track of tasks goes for where the pointer is: the task it is over right under it, as
+/// far as the tasks reach, so they always cover the window. A glide starts at most a window away,
+/// so the tasks it passes stay few.
+fn aim(scrub: &mut Scrub) {
+    let Some(shows) = &scrub.shows else {
+        return;
+    };
+    let (width, wide) = (shows.strip.width, shows.wide);
+    let length = shows.tasks() as f64 * width + shows.tail(scrub.longest);
+    scrub.target = (scrub.x - scrub.at * width).clamp((wide - length).min(0.0), 0.0);
+    scrub.shown = scrub.shown.clamp(scrub.target - wide, scrub.target + wide);
+}
+
+/// Draws the popup's tasks where `scrub` has them: makes them anew when the ones between where they
+/// are and where they go are not all there (with half a window more either side, so a glide makes
+/// them anew seldom), then slides the track and marks the task the pointer is over. A name longer
+/// than any before may lay the tasks out anew (view::strip): then they are made again.
+fn draw(scrub: &mut Scrub, element: &HtmlElement) {
+    make(scrub, element);
+    let Some(shows) = &mut scrub.shows else {
+        return;
+    };
+    let strip = view::strip(shows.wide, shows.tasks(), scrub.longest);
+    if strip != shows.strip {
+        shows.strip = strip;
+        scrub.drawn = 0..0;
+        aim(scrub);
+        make(scrub, element);
+    }
+    slide(scrub, element);
+}
+
+/// Makes the popup's tasks anew when the ones `scrub` needs are not all there, and measures their
+/// names.
+fn make(scrub: &mut Scrub, element: &HtmlElement) {
+    let Some(shows) = &scrub.shows else {
+        return;
+    };
+    let (Some(stage), width, wide) = (
+        shows.pipeline.stages.get(shows.stage),
+        shows.strip.width,
+        shows.wide,
+    ) else {
+        return;
+    };
+    let tasks = stage.tasks.len();
+    let (left, right) = (scrub.shown.min(scrub.target), scrub.shown.max(scrub.target));
+    let index = |px: f64| ((px / width).max(0.0) as usize).min(tasks);
+    let needed = index(-right)..(index(wide - left) + 1).min(tasks);
+    let fresh = !(scrub.drawn.start <= needed.start && needed.end <= scrub.drawn.end);
+    if fresh {
+        let half = index(wide / 2.0);
+        let shown = needed.start.saturating_sub(half)..(needed.end + half).min(tasks);
+        let in_order = view::popup_tasks(stage, &shows.run, shows.packing);
+        element.set_inner_html(&view::popup(
+            stage,
+            &shows.run,
+            &in_order,
+            shows.strip,
+            shown.clone(),
+        ));
+        scrub.drawn = shown;
+        // Rotation leaves offset sizes alone: these are the names' flat lengths.
+        let names = element.query_selector_all(".strip span").ok();
+        let longest = (0..names.as_ref().map_or(0, |n| n.length()))
+            .filter_map(|i| names.as_ref()?.item(i)?.dyn_into::<HtmlElement>().ok())
+            .map(|name| f64::from(name.offset_width()))
+            .fold(scrub.longest, f64::max);
+        scrub.longest = longest;
+        let style = element.style();
+        let _ = style.set_property("--tail", &view::px(shows.tail(longest)));
+        let _ = style.set_property("--names", &view::px(shows.strip.height(longest)));
+    }
+}
+
+/// Slides the popup's track to where `scrub` has it, and marks the task the pointer is over.
+fn slide(scrub: &Scrub, element: &HtmlElement) {
+    let Some(tasks) = scrub.shows.as_ref().map(Shows::tasks) else {
+        return;
+    };
+    let track = element.query_selector(".track").ok().flatten();
+    let Some(track) = track.and_then(|t| t.dyn_into::<HtmlElement>().ok()) else {
+        return;
+    };
+    let translate = format!("translateX({})", view::px(scrub.shown));
+    let _ = track.style().set_property("transform", &translate);
+    let pointed = (scrub.at as usize).min(tasks.saturating_sub(1));
+    if let Ok(Some(old)) = track.query_selector(".at") {
+        let _ = old.class_list().remove_1("at");
+    }
+    let place = pointed.checked_sub(scrub.drawn.start);
+    let chip = place.and_then(|p| track.children().item(p as u32));
+    if let Some(chip) = chip {
+        let _ = chip.class_list().add_1("at");
+    }
+}
+
+/// Whether the reader asked for less motion, so the popup's tasks go where they go at once.
+fn reduced_motion() -> bool {
+    gloo::utils::window()
+        .match_media("(prefers-reduced-motion: reduce)")
+        .ok()
+        .flatten()
+        .is_some_and(|query| query.matches())
 }

@@ -505,21 +505,113 @@ fn counts(tasks: &[Option<&TaskRun>]) -> Vec<(usize, &'static str)> {
         .collect()
 }
 
-/// How wide a task is in the popup over a packed stage, in px: its name, cut short past that.
-const CHIP_WIDTH: f64 = 132.0;
+/// How tall a task's name stands in the popup over a packed stage, across the line: names side by
+/// side stand at least this far apart, so none runs into its neighbour.
+const NAME_LINE: f64 = 24.0;
+/// The most of a task's name the popup shows. Longer, it is cut short there: no test is named
+/// that long but by accident.
+const LONGEST_NAME: usize = 96;
+/// How thick a task's state is drawn at the edge of its place in the popup, next to the stage.
+const STATE_EDGE: f64 = 4.0;
+/// The room between a name and its place's ends, in the popup.
+const NAME_ROOM: f64 = 6.0;
 
-/// The popup over packed stage `stage` of `run`, as HTML, with the pointer `across` (0 to 1) of the
-/// way across it, drawn as `packing`: the stage's name and its counts, then its tasks side by side,
-/// the one under the pointer in the middle, its neighbours either side, each placed by how far the
-/// pointer is past the task under it (`scrub`), so they slide along as it moves.
-pub fn popup(stage: &Stage, run: &Run, packing: Packing, across: f64) -> String {
-    use std::fmt::Write;
+/// How the popup over a packed stage lays out its tasks: side by side across the window, each a
+/// link its `width` wide, its name tilted `angle` degrees from flat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strip {
+    pub width: f64,
+    pub angle: f64,
+}
+
+/// The popup's layout for `tasks` tasks across a window `wide` px, the longest name `longest` px long
+/// lying flat: each as wide as the window shared among them, less the room the last one's name
+/// needs past it (`overhang`), but never under 24px (then they slide along under the pointer). Names
+/// side by side `width` apart and tilted by an angle stand width·sin(angle) apart across their
+/// lines, so they tilt as little as keeps that a line: 45° where there is room, rising to upright,
+/// 90°, as they close in to 24px.
+pub fn strip(wide: f64, tasks: usize, longest: f64) -> Strip {
+    let tasks = tasks.max(1) as f64;
+    let at = |width: f64| {
+        let sine = (NAME_LINE / width).clamp(std::f64::consts::FRAC_1_SQRT_2, 1.0);
+        Strip {
+            width,
+            angle: sine.asin().to_degrees(),
+        }
+    };
+    let mut strip = at((wide / tasks).max(TARGET));
+    // Narrower, a name tilts up and reaches less far past its task: a few rounds settle it.
+    for _ in 0..4 {
+        let fits = ((wide - strip.overhang(longest)) / tasks).max(TARGET);
+        if fits >= strip.width {
+            break;
+        }
+        strip = at(fits);
+    }
+    strip
+}
+
+impl Strip {
+    /// How tall the tasks stand, their state's edge and their names, the longest `longest` px long
+    /// lying flat: tilted, a name rises its length times the sine, and its line times the cosine.
+    pub fn height(&self, longest: f64) -> f64 {
+        let angle = self.angle.to_radians();
+        let names = longest * angle.sin() + NAME_LINE * angle.cos();
+        (STATE_EDGE + 2.0 * NAME_ROOM + names).round()
+    }
+
+    /// How far a name `longest` px long reaches past the right edge of its own task, tilted: the
+    /// last task's place is that much wider, so its name shows whole.
+    pub fn overhang(&self, longest: f64) -> f64 {
+        let angle = self.angle.to_radians();
+        let across = NAME_LINE * angle.sin() + longest * angle.cos();
+        (across + NAME_ROOM - self.width).max(0.0).round()
+    }
+}
+
+/// Which side of a stage the popup over it goes: the one with more of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Above,
+    Below,
+}
+
+/// The side of a stage from `top` to `bottom` px down a window `high` px tall with more room.
+pub fn side(top: f64, bottom: f64, high: f64) -> Side {
+    if high - bottom >= top {
+        Side::Below
+    } else {
+        Side::Above
+    }
+}
+
+/// How long the popup's tasks take to close a gap to where the pointer asks, to 1/e of it, in ms.
+const GLIDE_MS: f64 = 60.0;
+
+/// Where the popup's tasks are drawn, `ms` after they were drawn at `shown`, gliding toward
+/// `target`: a gap closes by the same share each moment, quickly and never past it, and once under
+/// half a pixel it closes. Where motion is reduced, they go there at once.
+pub fn glide(shown: f64, target: f64, ms: f64, reduced: bool) -> f64 {
+    let gap = (target - shown) * (-ms.max(0.0) / GLIDE_MS).exp();
+    if reduced || gap.abs() < 0.5 {
+        target
+    } else {
+        target - gap
+    }
+}
+
+/// The tasks of packed stage `stage` of `run` in the order the popup shows them, and the pointer
+/// goes through them (see `scrub`): the pipedef's, or a summary's, by state.
+pub fn popup_tasks<'a>(
+    stage: &'a Stage,
+    run: &'a Run,
+    packing: Packing,
+) -> Vec<(&'a str, Option<&'a TaskRun>)> {
     let ran = stage_tasks(stage, run);
-    let mut tasks: Vec<(&str, Option<&TaskRun>)> = (stage.tasks.iter())
+    let mut tasks: Vec<_> = (stage.tasks.iter())
         .map(|task| task.name.as_str())
-        .zip(ran.iter().copied())
+        .zip(ran)
         .collect();
-    // A summary draws its tasks by state; the pointer goes through them in that order.
     if packing == Packing::Summary {
         let rank = |t: &Option<&TaskRun>| {
             let state = t.map_or("", |t| t.state.as_str());
@@ -527,35 +619,80 @@ pub fn popup(stage: &Stage, run: &Run, packing: Packing, across: f64) -> String 
         };
         tasks.sort_by_key(|(_, t)| rank(t));
     }
-    let at = scrub(across, tasks.len(), packing);
+    tasks
+}
+
+/// The popup over packed stage `stage` of `run`, as HTML: the stage's name and counts, then its
+/// tasks `shown` of `tasks` (see `popup_tasks`), each a link to its task `strip.width` wide, placed
+/// by where it is among them on a track that slides along under the pointer. Each shows its state
+/// at its edge and its name tilted `strip.angle`; the last is wider by `--tail`, room for its name.
+/// A task with no page (skipped, or one the run predates) is the same place, opening nothing.
+pub fn popup(
+    stage: &Stage,
+    run: &Run,
+    tasks: &[(&str, Option<&TaskRun>)],
+    strip: Strip,
+    shown: std::ops::Range<usize>,
+) -> String {
+    use std::fmt::Write;
     let mut html = String::from(r#"<p class="counts"><b>"#);
     escape(&mut html, &stage.name);
     html.push_str("</b>");
-    for (number, words) in counts(&ran) {
+    for (number, words) in counts(&stage_tasks(stage, run)) {
         let _ = write!(html, "<span>{} {words}</span>", count(number as u64));
     }
-    html.push_str(r#"</p><div class="strip">"#);
-    let pointed = (at as usize).min(tasks.len().saturating_sub(1));
-    let from = (at - 4.0).max(0.0) as usize;
-    let to = ((at + 5.0) as usize).min(tasks.len());
-    for (t, (name, task_run)) in tasks.iter().enumerate().take(to).skip(from) {
+    let _ = write!(
+        html,
+        r#"</p><div class="strip" style="--angle: {}deg"><div class="track">"#,
+        decimal(strip.angle, 2)
+    );
+    let width = decimal(strip.width, 3);
+    for (t, (name, task_run)) in tasks.iter().enumerate().take(shown.end).skip(shown.start) {
         let state = task_run.map_or("", |t| state_name(t));
-        let carried = if task_run.is_some_and(|t| t.carried_from.is_some()) {
-            " carried"
-        } else {
-            ""
+        let carried = match task_run.is_some_and(|t| t.carried_from.is_some()) {
+            true => " carried",
+            false => "",
         };
-        let here = if t == pointed { " at" } else { "" };
-        let offset = ((t as f64 - at) * CHIP_WIDTH).round() as i64;
-        let _ = write!(
-            html,
-            r#"<span class="chip {state}{carried}{here}" style="left: calc(50% + {offset}px)">"#
-        );
-        escape(&mut html, name);
+        let left = decimal(t as f64 * strip.width, 3);
+        let width = match t + 1 == tasks.len() {
+            true => format!("calc({width}px + var(--tail, 0px))"),
+            false => format!("{width}px"),
+        };
+        let class =
+            format!(r#"class="chip {state}{carried}" style="left: {left}px; width: {width}""#);
+        let (tag, title) = match task_run.and_then(cell_link) {
+            Some((href, title)) => {
+                let _ = write!(html, r#"<a {class} href="{href}" draggable="false""#);
+                ("a", title)
+            }
+            None => {
+                let _ = write!(html, "<span {class}");
+                ("span", name.to_string())
+            }
+        };
+        html.push_str(r#" title=""#);
+        escape(&mut html, &title);
+        html.push_str(r#""><span>"#);
+        escape(&mut html, &short_name(name));
+        let _ = write!(html, "</span></{tag}>");
+    }
+    html.push_str("</div>");
+    // The longest name, unseen, so the popup is as tall as it, wherever along the stage it is.
+    if let Some((name, _)) = tasks.iter().max_by_key(|(name, _)| name.chars().count()) {
+        html.push_str(r#"<span class="measure">"#);
+        escape(&mut html, &short_name(name));
         html.push_str("</span>");
     }
     html.push_str("</div>");
     html
+}
+
+/// `name`, cut short past `LONGEST_NAME` characters.
+fn short_name(name: &str) -> String {
+    match name.char_indices().nth(LONGEST_NAME) {
+        Some((end, _)) => format!("{}…", &name[..end]),
+        None => name.to_string(),
+    }
 }
 
 /// Where a task's cell leads and what it says when pointed at, for a task that has a page: a
@@ -1358,6 +1495,12 @@ fn decimal(x: f64, places: u32) -> String {
     let scale = 10u64.pow(places);
     let n = (x * scale as f64).round() as u64;
     format!("{}.{:02$}", n / scale, n % scale, places as usize)
+}
+
+/// `x` px, to a hundredth, as CSS takes it, below 0 too.
+pub fn px(x: f64) -> String {
+    let sign = if x < 0.0 { "-" } else { "" };
+    format!("{sign}{}px", decimal(x.abs(), 2))
 }
 
 fn size(bytes: u64) -> String {
