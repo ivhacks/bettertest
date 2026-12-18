@@ -172,7 +172,7 @@ pub(super) async fn start_run(
 }
 
 /// Where people see pipeline `name`, as the one who called us reached us.
-pub(super) fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<String> {
+fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<String> {
     (boss.origin(headers).ok()).map(|origin| format!("{origin}/pipeline/{name}"))
 }
 
@@ -333,7 +333,7 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
 /// Ends `run`, which will not go on. A task the restart cut short fails, its log saying `why`, so
 /// a failed run shows where it failed; the tasks still to come are skipped. The run passed if every
 /// task did.
-async fn end_run(boss: &Shared, run: &Run, why: &str, link: Option<&str>) {
+async fn end_run(boss: &Boss, run: &Run, why: &str, link: Option<&str>) {
     for task in run.tasks() {
         // Started here, and neither passed nor failed: running, or skipped once a worker restarted.
         let cut_short = matches!(task.state, TaskState::Running | TaskState::Skipped)
@@ -410,7 +410,7 @@ pub(super) async fn push_hook(
     let found = repo.pipelines(&push.after).await.map_err(internal)?;
     for name in found {
         // Only pipelines this repo owns: another source may have claimed the name.
-        if !matches!(boss.pipedef(&name), Ok(Pipedef::Repo(owner)) if Arc::ptr_eq(&owner, repo)) {
+        if !boss.pipedef(&name).is_ok_and(|pipedef| pipedef.is_in(repo)) {
             continue;
         }
         let commit = Commit {
@@ -472,7 +472,7 @@ pub(super) async fn restart(
     headers: HeaderMap,
 ) -> Result<Json<Run>, Failure> {
     let mut parts = restart.split('/');
-    let earlier = find_run(&boss, parts.next().unwrap_or_default())?;
+    let earlier = find_run(&boss.db(), parts.next().unwrap_or_default())?;
     let (stage, task) = (parts.next(), parts.next());
     if earlier.state == RunState::Running {
         let short = short_id(earlier.id);
@@ -1084,11 +1084,11 @@ impl client::TaskIo for BossTask<'_> {
 
     fn artifact(&self, image: &ArtifactImage) -> Result<PathBuf, String> {
         // As the db has it now: the tasks that published it ran after this run started.
-        let boss = &self.r.boss;
-        let run = boss.db().run(self.r.run.id).map_err(text)?;
+        let db = self.r.boss.db();
+        let run = db.run(self.r.run.id).map_err(text)?;
         let run = run.ok_or_else(|| format!("run {} vanished", self.r.run.id))?;
         let ArtifactImage { stage, task, name } = image;
-        boss.find_artifact(&run, RunNamed::ThisRun, stage, task, name)
+        find_artifact(&db, &run, RunNamed::ThisRun, stage, task, name)
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {
@@ -1148,13 +1148,13 @@ pub(super) async fn get_run(
     State(boss): State<Shared>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Run>, Failure> {
-    find_run(&boss, &id).map(Json)
+    find_run(&boss.db(), &id).map(Json)
 }
 
 /// Run `id`, which has to be a uuid the db knows.
-pub(super) fn find_run(boss: &Boss, id: &str) -> Result<Run, Failure> {
+pub(super) fn find_run(db: &Db, id: &str) -> Result<Run, Failure> {
     let id = parse_id(id)?;
-    let run = boss.db().run(id).map_err(internal)?;
+    let run = db.run(id).map_err(internal)?;
     run.ok_or_else(|| not_found(format!("run {id}")))
 }
 
@@ -1164,7 +1164,7 @@ pub(super) async fn get_views(
     State(boss): State<Shared>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
-    let run = find_run(&boss, &id)?;
+    let run = find_run(&boss.db(), &id)?;
     let source = load_source(&boss, &run.pipeline, run.commit.as_ref()).await?;
     let log = |task| boss.db().log(task).map(log_text).map_err(text);
     let views = pipedef::ask("views", &source.map_err(unprocessable)?, Some(&run), log).await;
@@ -1192,7 +1192,7 @@ pub(super) async fn get_source(
     State(boss): State<Shared>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
-    let run = find_run(&boss, &id)?;
+    let run = find_run(&boss.db(), &id)?;
     let commit = run
         .commit
         .ok_or_else(|| not_found(format!("commit: run {} tests none", run.id)))?;
