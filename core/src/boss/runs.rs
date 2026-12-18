@@ -357,7 +357,14 @@ async fn finish(boss: &Boss, run: &Run, reason: Option<&str>, passed: bool, link
         None if passed => (RunState::Pass, "success", "passed"),
         None => (RunState::Fail, "failure", "failed"),
     };
-    boss.set_run_state(run, state);
+    boss.record_or_log(format_args!("run {} as {}", run.id, state.as_str()), |db| {
+        db.set_run_state(run.id, state)?;
+        Ok(Event::RunFinished {
+            pipeline: run.pipeline.clone(),
+            run: run.id,
+            state,
+        })
+    });
     let commit = run.commit.as_ref();
     boss.report(&run.pipeline, commit, status, said, link).await;
 }
@@ -936,7 +943,7 @@ pub(super) async fn run_shared_stage(
         return true;
     };
     match r.bring_up(first.id, &name, sandbox).await {
-        Ok(up) => run_together(r, &stage.name, &fresh, first.id, &up.worker, &up.target).await,
+        Ok(up) => run_together(r, &stage.name, &fresh, &up).await,
         // Nothing can run when the sandbox cannot: the first task says why, and the rest are skipped.
         Err(e) => {
             r.refuse(first.id, e);
@@ -948,25 +955,23 @@ pub(super) async fn run_shared_stage(
     }
 }
 
-/// The tasks of a `parallel` stage, all at once in its sandbox, which is up on `worker` already.
-/// Each holds a slot of that worker while it runs (the `first` has one: it started the sandbox), so a
+/// The tasks of a `parallel` stage, all at once in its sandbox, which is `up` already. Each holds a
+/// slot of its worker while it runs (the first has one: it started the sandbox), so a
 /// worker that takes fewer tasks at once runs them a few at a time, in the order the pipedef
 /// defines them. A failed task fails the stage but stops none of the others.
-async fn run_together(
-    r: &Running,
-    stage: &str,
-    tasks_here: &[(&Task, &TaskRun)],
-    first: Uuid,
-    worker: &str,
-    target: &client::Target,
-) -> bool {
+async fn run_together(r: &Running, stage: &str, tasks_here: &[(&Task, &TaskRun)], up: &Up) -> bool {
+    let Up {
+        worker,
+        target,
+        last: first,
+    } = up;
     let mut tasks = JoinSet::new();
     let mut passed = true;
     for (task, task_run) in tasks_here {
         let id = task_run.id;
         // One claim at a time, so slots go to the tasks in order, and a freed slot wakes one
         // waiting task rather than all of them.
-        if id != first
+        if id != *first
             && let Err(e) = r.claim(id, Some(worker), &[]).await
         {
             r.refuse(id, e);
@@ -981,7 +986,7 @@ async fn run_together(
             (id, passed)
         });
     }
-    let mut last = first;
+    let mut last = *first;
     while let Some(joined) = tasks.join_next().await {
         match joined {
             Ok((id, task_passed)) => {

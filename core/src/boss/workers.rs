@@ -1,6 +1,7 @@
 // Workers: the connection the boss keeps to each, and which one a task runs on.
 
 use super::*;
+use tokio_util::task::AbortOnDropHandle;
 
 impl Running {
     /// The worker for task `task`: `named` (a url from the pipedef, or the worker a sandbox of this
@@ -76,7 +77,7 @@ impl Running {
         let mut holds = lock(&self.holds);
         if !holds.contains_key(worker) {
             let holding = spawn(hold(self.boss.http.clone(), worker.to_string()));
-            holds.insert(worker.to_string(), AbortOnDrop(holding.abort_handle()));
+            holds.insert(worker.to_string(), AbortOnDropHandle::new(holding));
         }
     }
 
@@ -92,15 +93,7 @@ impl Running {
 
 /// The workers a run in progress holds, each with the task that keeps its hold. Dropped with the
 /// run's last `Running`, once it is over, which ends every hold.
-pub(super) type Holds = Arc<Mutex<BTreeMap<String, AbortOnDrop>>>;
-
-pub(super) struct AbortOnDrop(AbortHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
+pub(super) type Holds = Arc<Mutex<BTreeMap<String, AbortOnDropHandle<()>>>>;
 
 /// Keeps a hold on the worker at `url` (its /hold stream) until aborted, connecting again when it
 /// drops: the worker sweeps only once every hold on it has ended (see worker.rs).
@@ -470,32 +463,29 @@ pub(super) async fn follow_worker(boss: &Boss, url: &str) -> String {
             eprintln!("could not record a heartbeat of {url}: {e}");
         }
         for client::SseEvent { event, data } in decoder.feed(&chunk) {
-            if event == "stopping" {
-                // The worker waits for this hang-up before its tasks end.
-                boss.worker_stopping(url);
-                return format!("{url} is restarting");
-            }
-            if event == "stats" {
-                match serde_json::from_str::<WorkerStats>(&data) {
+            match event.as_str() {
+                "stopping" => {
+                    // The worker waits for this hang-up before its tasks end.
+                    boss.worker_stopping(url);
+                    return format!("{url} is restarting");
+                }
+                "stats" => match serde_json::from_str::<WorkerStats>(&data) {
                     Ok(stats) => boss.change_worker(url, |w| w.stats = Some(stats)),
                     Err(e) => return format!("{url} said something odd about its machine: {e}"),
-                }
-                continue;
-            }
-            if event != "worker" {
-                continue;
-            }
-            match serde_json::from_str::<WorkerInfo>(&data) {
-                Ok(info) => boss.change_worker(url, |w| {
-                    if w.info.is_none() {
-                        w.since = now();
-                    }
-                    w.info = Some(info);
-                    w.problem = None;
-                    // Back from the reboot an update ended in, if it went while being updated.
-                    w.updating = false;
-                }),
-                Err(e) => return format!("{url} said something odd about itself: {e}"),
+                },
+                "worker" => match serde_json::from_str::<WorkerInfo>(&data) {
+                    Ok(info) => boss.change_worker(url, |w| {
+                        if w.info.is_none() {
+                            w.since = now();
+                        }
+                        w.info = Some(info);
+                        w.problem = None;
+                        // Back from the reboot an update ended in, if it went while being updated.
+                        w.updating = false;
+                    }),
+                    Err(e) => return format!("{url} said something odd about itself: {e}"),
+                },
+                _ => {}
             }
         }
     }

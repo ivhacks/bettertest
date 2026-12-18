@@ -1,6 +1,6 @@
 // The users page: who may do what, and how each logs in.
 
-use crate::{load, passkey, send, submit, taken, top, value, view};
+use crate::{load, passkey, send, submit, taken, value, view};
 use bettertest_shared::*;
 use gloo_net::http::Request;
 use serde_json::json;
@@ -64,13 +64,8 @@ impl Component for UsersPage {
     // Users change rarely and mostly here: read as the tab opens and after each change. The boss
     // lists them for an admin alone, so anyone else hears why not as the boss would say it.
     fn create(ctx: &Context<Self>) -> Self {
-        let me = crate::me().filter(|me| me.role < Role::Admin);
-        let refused = me.map(|me| me.refused(Role::Admin));
-        if refused.is_none() {
-            ctx.link().send_message(UsersMsg::Load);
-        }
         Self {
-            notice: refused,
+            notice: crate::admin_only(ctx.link(), UsersMsg::Load),
             ..Self::default()
         }
     }
@@ -208,18 +203,11 @@ impl Component for UsersPage {
                     <p class="hint">{ "To lock the boss down: add an admin with a password, then lower logged out." }</p>
                 </>
             },
-            true if self.notice.is_none() => view::loading(),
-            // Under why not, the way on where logging in could help.
-            true => html! {
-                if crate::me().is_some_and(|me| !me.logged_in) {
-                    <a href="/login?next=/users">{ "Log In" }</a>
-                }
-            },
+            true => crate::not_loaded(&self.notice, "/users"),
         };
         html! {
             <>
-                { top(html! {}, html! {}, self.notice.as_deref()) }
-                <main>{ body }</main>
+                { crate::plain(self.notice.as_deref(), body) }
                 { for window }
                 { for secret_window }
             </>

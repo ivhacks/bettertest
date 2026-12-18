@@ -260,9 +260,18 @@ impl Vms {
         ran.unwrap_or_else(|_| Err(format!("ssh did not return within {limit:?}")))
     }
 
-    /// What ssh and scp are given to log in to vm `id` as `bt`, at its port on 127.0.0.1.
+    /// What ssh and scp are given to log in to vm `id` as `bt`, at its port on 127.0.0.1, a task's
+    /// run() and copy() too. They ignore ~/.ssh/config, agents and known_hosts: the vm is brand
+    /// new and only our key works.
     pub fn ssh(&self, id: &str) -> Option<String> {
-        lock(&self.running).get(id).map(ssh_options)
+        let running = lock(&self.running);
+        let vm = running.get(id)?;
+        Some(format!(
+            "-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=no \
+             -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i {} -o Port={}",
+            vm.dir.join("key").display(),
+            vm.ssh_port
+        ))
     }
 
     pub fn cloud_init(&self, id: &str, file: &str) -> Option<String> {
@@ -319,17 +328,6 @@ runcmd:
   - [systemctl, start, sshd]
   - [systemctl, enable, --now, bettertest-ready.service]
 "
-    )
-}
-
-/// What ssh and scp are given to reach `vm`, a task's run() and copy() too. They ignore
-/// ~/.ssh/config, agents and known_hosts: the vm is brand new and only our key works.
-fn ssh_options(vm: &Vm) -> String {
-    format!(
-        "-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=no \
-         -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i {} -o Port={}",
-        vm.dir.join("key").display(),
-        vm.ssh_port
     )
 }
 

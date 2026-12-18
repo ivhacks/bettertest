@@ -1152,10 +1152,8 @@ impl Shared {
         vm::remove_stale_temps("vm-images");
         vm::remove_stale_temps("tools");
         drop(drained);
+        self.measure();
         self.stats.send_modify(|stats| {
-            if let Err(e) = measure(stats) {
-                eprintln!("could not measure memory and disk: {e}");
-            }
             let freed = stats.disk_available.saturating_sub(before);
             println!("swept ({why}): {freed} bytes freed");
             stats.sweep = SweepState::Idle;

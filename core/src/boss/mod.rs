@@ -590,14 +590,10 @@ async fn install_sh(
     let arch = download_arch(uri.query()).map_err(bad_request)?;
     // bettertest.dev proxies this script here (site/vercel.json) and names itself in
     // X-Forwarded-Host, so the download it names stays on bettertest.dev.
-    let forwarded = text_header(
-        &headers,
-        header::HeaderName::from_static("x-forwarded-host"),
-    );
-    let origin = if forwarded.is_empty() {
-        boss.origin(&headers)?
-    } else {
-        public_origin(true, forwarded).ok_or_else(|| bad_request("need a plain Host header"))?
+    let forwarded = header::HeaderName::from_static("x-forwarded-host");
+    let origin = match text_header(&headers, forwarded) {
+        "" => boss.origin(&headers)?,
+        host => public_origin(true, host).ok_or_else(|| bad_request("need a plain Host header"))?,
     };
     let headers = [
         (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
@@ -950,17 +946,6 @@ impl Boss {
             println!("retention deleted the logs of {logs} tasks and the artifacts of {artifacts}");
         }
         Ok(Swept { logs, artifacts })
-    }
-
-    fn set_run_state(&self, run: &Run, state: RunState) {
-        self.record_or_log(format_args!("run {} as {}", run.id, state.as_str()), |db| {
-            db.set_run_state(run.id, state)?;
-            Ok(Event::RunFinished {
-                pipeline: run.pipeline.clone(),
-                run: run.id,
-                state,
-            })
-        });
     }
 
     fn log(&self, task: Uuid, line: String) {
