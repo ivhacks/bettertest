@@ -5,9 +5,11 @@
 use gloo_net::http::Request;
 
 /// Adds a passkey, made by this browser's authenticator, to user `id`, or with None to the user
-/// logged in. Ok is the boss's reply, which names it.
+/// logged in. Ok is the label the boss gave it.
 pub async fn add(id: Option<i64>) -> Result<String, String> {
-    ceremony(true, serde_json::json!({ "id": id })).await
+    let reply = ceremony(true, serde_json::json!({ "id": id })).await?;
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
+    Ok(reply["label"].as_str().unwrap_or_default().into())
 }
 
 /// Logs in with one of the passkeys the authenticator holds for this boss.
