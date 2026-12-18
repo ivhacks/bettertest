@@ -470,7 +470,7 @@ fn a_worker_that_just_went_away_is_waited_for() {
     );
     // Until COMEBACK after that. Then it is gone for good, as far as tasks are concerned.
     let d = up.get("http://d").expect("d");
-    assert_eq!(back_by(d), Some(d.worker.since + COMEBACK));
+    assert_eq!(back_by(&d.worker), Some(d.worker.since + COMEBACK));
     if let Some(d) = up.get_mut("http://d") {
         d.worker.since = now() - COMEBACK;
     }

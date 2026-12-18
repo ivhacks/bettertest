@@ -238,10 +238,7 @@ fn grub_cfg_is_found_where_the_image_keeps_it() {
         assert!(debugfs.status.success(), "{debugfs:?}");
     }
     let found = find_grub(&spec).unwrap();
-    let expected = (
-        "/boot/grub2/grub.cfg".to_string(),
-        "linux /vmlinuz ro\n".to_string(),
-    );
+    let expected = ("/boot/grub2/grub.cfg", "linux /vmlinuz ro\n".to_string());
     assert_eq!(found, Some(expected));
     let _ = fs::remove_dir_all(dir);
 }
