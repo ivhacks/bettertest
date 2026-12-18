@@ -1245,7 +1245,8 @@ fn a_workers_ip_is_the_host_of_its_url() {
 #[test]
 fn forgetting_a_worker_asks_first() {
     assert_eq!(
-        to_html(&forget_window(
+        to_html(&ask_window(
+            Ask::Forget,
             "http://worker-03:7358",
             Callback::noop(),
             Callback::noop()
@@ -1261,7 +1262,8 @@ fn forgetting_a_worker_asks_first() {
 #[test]
 fn updating_a_worker_asks_first() {
     assert_eq!(
-        to_html(&update_window(
+        to_html(&ask_window(
+            Ask::Update,
             "http://worker-03:7358",
             Callback::noop(),
             Callback::noop()
