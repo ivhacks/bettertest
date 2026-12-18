@@ -919,3 +919,140 @@ fn an_artifact_image_from_no_earlier_stage_or_with_a_bad_name_does_not_parse() {
         assert!(err.contains(why), "{body}\nsaid: {err}");
     }
 }
+
+/// What a library call says when it cannot do what it was asked: one that needs a task, called
+/// outside any (at a pipedef's top level, say), and an artifact's name that no artifact could
+/// have, refused before anything else, wherever a name is given.
+#[test]
+fn the_library_refuses_calls_outside_a_task_and_names_no_artifact_could_have() {
+    let script = r#"
+import json, sys, types
+library = types.ModuleType("bettertest")
+exec(sys.stdin.read(), library.__dict__)
+class Build:
+    def packages():
+        pass
+said = []
+def say(call):
+    try:
+        call()
+        said.append(None)
+    except Exception as e:
+        said.append(f"{type(e).__name__}: {e}")
+say(lambda: library.tests(total=1, failed=0))
+say(lambda: library.artifact("app.deb", name="app.deb"))
+say(lambda: library.playwright("report"))
+say(lambda: library.get_artifact_this_run(Build.packages, name="app.deb"))
+say(lambda: library.get_artifact(pipeline="app", stage="Build", task="packages", name="app.deb", run="latest"))
+for name in ["../app.deb", ".hidden", 5, "playwright-report"]:
+    say(lambda: library.artifact("app.deb", name=name))
+library._run = {"id": "r1", "stages": [{"name": "Build", "tasks": [{"id": "t1", "name": "packages"}]}]}
+say(lambda: library.embed(Build.packages, name="playwright-report"))
+print(json.dumps([said, library.embed(Build.packages, name="report.html")]))
+"#;
+    let mut python = std::process::Command::new("python3")
+        .args(["-I", "-c", script])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3");
+    use std::io::Write;
+    let mut stdin = python.stdin.take().unwrap();
+    stdin.write_all(LIBRARY.as_bytes()).unwrap();
+    drop(stdin);
+    let out = python.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let (logged, said) = text.trim_end().rsplit_once('\n').unwrap();
+    // A name is checked before artifact() logs it, so only the calls outside a task got that far.
+    assert_eq!(logged, "$ artifact app.deb\n$ playwright report");
+    let said: Value = serde_json::from_str(said).unwrap();
+    let not_a_name = "is not an artifact name, which is letters, digits, '.', '-' and '_', not \
+                      starting with '.'";
+    assert_eq!(
+        said,
+        serde_json::json!([
+            [
+                "RuntimeError: only a task can call tests()",
+                "RuntimeError: only a task can call artifact() or playwright()",
+                "RuntimeError: only a task can call artifact() or playwright()",
+                "RuntimeError: only a task can call get_artifact() or get_artifact_this_run()",
+                "RuntimeError: only a task can call get_artifact() or get_artifact_this_run()",
+                format!("ValueError: artifact(): '../app.deb' {not_a_name}"),
+                format!("ValueError: artifact(): '.hidden' {not_a_name}"),
+                format!("ValueError: artifact(): 5 {not_a_name}"),
+                "ValueError: artifact(): playwright-report is the task page's, not an artifact",
+                "ValueError: embed(): playwright-report is the task page's, not an artifact",
+            ],
+            {"page": "/api/run/r1/artifact/Build/packages/report.html"},
+        ])
+    );
+}
+
+/// A stage's own sandbox and one of the pipeline's are dumped alike: where they run, what they
+/// start from, and whether their tasks run at once. A Sandbox's labels are checked as a task's.
+#[test]
+fn a_stage_s_sandbox_and_a_pipeline_s_say_where_they_run_and_what_they_start() {
+    let source = r#"
+from bettertest import Labels, Sandbox, Stage, task
+
+class Label(Labels):
+    arm = "arm"
+
+FEDORA = Sandbox(worker="http://w:7358", vm="https://f.qcow2", arch="aarch64")
+
+class Check(Stage):
+    labels = [Label.arm]
+    vm = "https://d.qcow2"
+    arch = "x86_64"
+    parallel = True
+
+    @task()
+    def a():
+        pass
+
+    @task(sandbox=FEDORA)
+    def b():
+        pass
+"#;
+    let err = run(parse(source)).expect_err("a task in a Sandbox in a sandboxed stage");
+    assert!(err.contains("Check.b runs in its stage's sandbox"), "{err}");
+
+    let source = source.replace(
+        "    @task(sandbox=FEDORA)\n",
+        "\nclass Other(Stage):\n    @task(sandbox=FEDORA)\n",
+    );
+    let pipeline = run(parse(&source)).expect("pipedef");
+    assert_eq!(
+        pipeline.stages[0].sandbox,
+        Some(Sandbox {
+            worker: None,
+            labels: vec!["arm".into()],
+            image: None,
+            vm: Some("https://d.qcow2".into()),
+            arch: Some(Arch::X86_64),
+            parallel: true,
+        })
+    );
+    assert_eq!(
+        pipeline.sandboxes["FEDORA"],
+        Sandbox {
+            worker: Some("http://w:7358".into()),
+            labels: vec![],
+            image: None,
+            vm: Some("https://f.qcow2".into()),
+            arch: Some(Arch::Aarch64),
+            parallel: false,
+        }
+    );
+
+    let bad = source.replace(
+        r#"Sandbox(worker="http://w:7358","#,
+        r#"Sandbox(labels=["arm"],"#,
+    );
+    let err = run(parse(&bad)).expect_err("a label that is no Labels member");
+    assert!(
+        err.contains("Sandbox FEDORA: labels are members of the pipedef's Labels class"),
+        "{err}"
+    );
+}

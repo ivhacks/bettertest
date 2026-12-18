@@ -206,3 +206,32 @@ fn a_value_is_hidden_whole_and_a_line_at_a_time() {
     assert_eq!(mask("abcdefg abc { line two", &hidden), "***g *** { ***");
     assert!(super::hidden([String::new()].iter()).is_empty());
 }
+
+/// A secret's name is a key of a task's file and a name in a pipedef, so only ASCII will do: no
+/// letter of another alphabet, nothing after a line break.
+#[tokio::test]
+async fn a_secret_s_name_is_ascii_letters_digits_and_underscores() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    for name in ["_", "A", "_2", "api_key", "KEY_2"] {
+        let set = anyone
+            .post("/api/set-secret", json!({"name": name, "value": "x"}))
+            .await;
+        assert_eq!(set.status, StatusCode::NO_CONTENT, "{name:?}: {}", set.body);
+    }
+    for name in ["2", "É", "KÉY", "KEY\n", "KEY-2", "a.b"] {
+        let set = anyone
+            .post("/api/set-secret", json!({"name": name, "value": "x"}))
+            .await;
+        assert_eq!(set.status, StatusCode::BAD_REQUEST, "{name:?}");
+        let why = format!(
+            "{name:?} cannot be a secret's name: a secret's name is letters, digits and '_', not \
+             starting with a digit"
+        );
+        assert_eq!(set.body, why);
+    }
+    assert_eq!(
+        boss.db().secret_names().unwrap(),
+        ["A", "KEY_2", "_", "_2", "api_key"]
+    );
+}

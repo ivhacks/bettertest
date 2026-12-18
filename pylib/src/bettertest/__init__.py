@@ -228,12 +228,20 @@ class Stage:
 
 
 def _sandbox_json(
-    owner: "type[Stage] | Sandbox", labels: list[str], image: Any, parallel: bool
+    who: str,
+    owner: "type[Stage] | Sandbox",
+    earlier: set[tuple[str, str]],
+    parallel: bool,
 ) -> dict:
-    """A stage's own sandbox, or one of the pipeline's, as parse dumps it, with `image` as _image
-    gave it."""
-    where = {key: getattr(owner, key) for key in ("worker", "vm", "arch")}
-    return {**where, "image": image, "labels": labels, "parallel": parallel}
+    """A stage's own sandbox, or one of the pipeline's, as parse dumps it."""
+    return {
+        "worker": owner.worker,
+        "labels": _label_values(who, owner.labels),
+        "image": _image(who, owner.image, earlier),
+        "vm": owner.vm,
+        "arch": owner.arch,
+        "parallel": parallel,
+    }
 
 
 def _label_values(owner: str, labels: Sequence[Labels]) -> list[str]:
@@ -311,8 +319,7 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             )
         sandbox = None
         if shared:
-            image = _image(f"stage {name}", stage.image, earlier)
-            sandbox = _sandbox_json(stage, stage_labels, image, stage.parallel)
+            sandbox = _sandbox_json(f"stage {name}", stage, earlier, stage.parallel)
 
         tasks: list[dict[str, Any]] = []
         for task_name, obj in stage.__dict__.items():
@@ -337,9 +344,8 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                     )
                 # Its image comes from a stage before the first that uses it, which starts it.
                 if sandbox_name not in used:
-                    labels = _label_values(f"Sandbox {sandbox_name}", spanning.labels)
-                    image = _image(f"Sandbox {sandbox_name}", spanning.image, earlier)
-                    used[sandbox_name] = _sandbox_json(spanning, labels, image, False)
+                    who = f"Sandbox {sandbox_name}"
+                    used[sandbox_name] = _sandbox_json(who, spanning, earlier, False)
             worker = own["worker"]
             labels = _label_values(f"{name}.{task_name}", own["labels"])
             if worker is None and not labels and spanning is None:
@@ -407,13 +413,7 @@ def _image(
     if not isinstance(image, Artifact):
         return image
     name = image.name
-    if not isinstance(name, str) or not _ARTIFACT_NAME.fullmatch(name):
-        raise ValueError(
-            f"{owner}: {name!r} is not an artifact name, which is letters, digits, '.', '-' and"
-            " '_', not starting with '.'"
-        )
-    if name == PLAYWRIGHT_REPORT:
-        raise ValueError(f"{owner}: {name} is the task page's, not an artifact")
+    _artifact_name(owner, name)
     found = _earlier_task(image.task, earlier)
     if found is None:
         raise ValueError(
@@ -422,6 +422,17 @@ def _image(
         )
     stage, task_name = found
     return {"stage": stage, "task": task_name, "name": name}
+
+
+def _artifact_name(owner: str, name: Any) -> None:
+    """Refuses a `name` that no artifact could have."""
+    if not isinstance(name, str) or not _ARTIFACT_NAME.fullmatch(name):
+        raise ValueError(
+            f"{owner}: {name!r} is not an artifact name, which is letters, digits, '.', '-' and"
+            " '_', not starting with '.'"
+        )
+    if name == PLAYWRIGHT_REPORT:
+        raise ValueError(f"{owner}: {name} is the task page's, not an artifact")
 
 
 def _earlier_task(
@@ -562,10 +573,16 @@ def tests(*, total: int, failed: int, failures: Sequence[str] = ()) -> None:
     """Say how many tests this task ran, and how many of them failed. The run's page adds them up
     over every task. `failures` names the tests that failed, as the log does: the task's page opens
     its log at the first line naming one, and marks the first line naming each of the first ten."""
-    if _files is None:
-        raise RuntimeError("tests() only works inside a task")
+    files = _inside("tests()")
     said = {"total": total, "failed": failed, "failures": list(failures[:10])}
-    Path(_files["dir"], "tests").write_text(json.dumps(said))
+    Path(files["dir"], "tests").write_text(json.dumps(said))
+
+
+def _inside(what: str) -> dict:
+    """This task's files (see _files), which `what` needs."""
+    if _files is None:
+        raise RuntimeError(f"only a task can call {what}")
+    return _files
 
 
 def copy(local: str | Path, remote: str) -> None:
@@ -649,20 +666,15 @@ def artifact(path: str | Path, *, name: str) -> None:
     and gives a file to later tasks that ask for it with get_artifact(). A directory is served as
     it is, each file at its path in it. Names are unique within a task.
     """
-    if not _ARTIFACT_NAME.fullmatch(name):
-        raise ValueError(
-            f"artifact {name!r}: names are letters, digits, '.', '-' and '_', not starting with '.'"
-        )
-    if name == PLAYWRIGHT_REPORT:
-        raise ValueError(f"artifact {name!r}: playwright() keeps its report under that name")
+    _artifact_name("artifact()", name)
     print(f"$ artifact {path}", flush=True)
     _publish(path, name)
 
 
-def _publish(path: str | Path, name: str) -> None:
-    if _files is None:
-        raise RuntimeError("artifact() and playwright() only work inside a task")
-    published = os.path.join(_files["dir"], "outputs", name)
+def _publish(path: str | Path, name: str) -> str:
+    """Copies `path` into this task's outputs as `name`. Returns where it put it."""
+    files = _inside("artifact() or playwright()")
+    published = os.path.join(files["dir"], "outputs", name)
     if os.path.exists(published):
         raise ValueError(f"this task already published an artifact named {name}")
     if _target is None:
@@ -674,6 +686,7 @@ def _publish(path: str | Path, name: str) -> None:
         _call(["docker", "cp", f"{_target['id']}:{path}", published])
     else:
         _scp(_target, f"bt@127.0.0.1:{path}", published)
+    return published
 
 
 def playwright(report: str | Path) -> None:
@@ -689,9 +702,7 @@ def playwright(report: str | Path) -> None:
     import zipfile
 
     print(f"$ playwright {report}", flush=True)
-    _publish(report, PLAYWRIGHT_REPORT)
-    assert _files is not None  # _publish() checked
-    index = Path(_files["dir"], "outputs", PLAYWRIGHT_REPORT, "index.html").read_text()
+    index = Path(_publish(report, PLAYWRIGHT_REPORT), "index.html").read_text()
     # The report's data is a zip in the page, as a data url.
     data = re.search(r"data:application/zip;base64,([A-Za-z0-9+/=]+)", index)
     if data is None:
@@ -710,7 +721,8 @@ def playwright(report: str | Path) -> None:
         for attachment in result.get("attachments", [])
         if attachment["name"] == "trace"
     ]
-    Path(_files["dir"], "playwright").write_text(traces[-1] if traces else "")
+    trace = traces[-1] if traces else ""
+    Path(_inside("playwright()")["dir"], "playwright").write_text(trace)
 
 
 def get_artifact_this_run(task: Callable[[], None], *, name: str) -> Path:
@@ -719,7 +731,7 @@ def get_artifact_this_run(task: Callable[[], None], *, name: str) -> Path:
     this pipedef, like Build.packages, so the IDE checks it.
     """
     # "Render.frame" for a task defined in class Render.
-    qualname: str = getattr(task, "__qualname__", "")
+    qualname = _qualname(task)
     stage, _, task_name = qualname.rpartition(".")
     files = _task_files(f"Can't get artifact {name} of {qualname}")
     url = f"{files['boss']}/api/run/{files['run']}/artifact"
@@ -739,14 +751,13 @@ def get_artifact(*, pipeline: str, stage: str, task: str, name: str, run: str) -
 
 
 def _task_files(cant: str) -> dict:
-    if _files is None:
-        raise RuntimeError("artifacts can only be fetched inside a task")
-    if _files["boss"] is None:
+    files = _inside("get_artifact() or get_artifact_this_run()")
+    if files["boss"] is None:
         raise LookupError(
             f"{cant}: this task runs alone, outside any run (dispatch), so there is no boss to"
             " ask."
         )
-    return _files
+    return files
 
 
 def _fetch(files: dict, url: str, parts: list[str], announce: str | None) -> Path:
@@ -828,7 +839,7 @@ def _run_task(task: Callable[[], None]) -> tuple[str, str, dict]:
     record of it."""
     if _run is None:
         raise RuntimeError("only a view can read the run it is drawn for")
-    qualname: str = getattr(task, "__qualname__", "")
+    qualname = _qualname(task)
     stage, _, name = qualname.rpartition(".")
     for stage_run in _run["stages"]:
         for task_run in stage_run["tasks"]:
@@ -853,8 +864,7 @@ def embed(task: Callable[[], None], *, name: str) -> dict:
     """What a view returns to show HTML artifact `name` of `task`, like a test report, on the
     results page, in a frame of its own."""
     stage, task_name, _ = _run_task(task)
-    if not _ARTIFACT_NAME.fullmatch(name):
-        raise ValueError(f"{name!r} is not an artifact name")
+    _artifact_name("embed()", name)
     return {
         "page": f"/api/run/{_run['id'] if _run else ''}/artifact/{stage}/{task_name}/{name}"
     }
