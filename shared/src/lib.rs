@@ -264,18 +264,6 @@ pub fn valid_artifact_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && name.chars().all(plain)
 }
 
-/// What valid_secret_name lets through, for whoever named a secret it does not.
-pub const SECRET_NAMES: &str =
-    "a secret's name is letters, digits and '_', not starting with a digit";
-
-/// Secret names are keys of the file a task reads them from, and names in pipedefs.
-pub fn valid_secret_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let first = chars.next();
-    first.is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// What a stream of a task said at once: a line, or several joined by '\n'. A log keeps them as
 /// they came, rather than splitting them into lines nobody reads apart.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -794,13 +782,11 @@ impl Pipeline {
     /// Worker urls the pipedef names. The boss enrolls each one when the pipeline is loaded. A
     /// stage's sandbox needs no look: parse gives each of its tasks the stage's worker.
     pub fn workers(&self) -> Vec<&str> {
+        let sandboxes = self.sandboxes.values().filter_map(|s| s.worker.as_deref());
         let tasks = self.stages.iter().flat_map(|stage| &stage.tasks);
-        (self
-            .sandboxes
-            .values()
-            .filter_map(|sandbox| sandbox.worker.as_deref()))
-        .chain(tasks.filter_map(|task| task.worker.as_deref()))
-        .collect()
+        sandboxes
+            .chain(tasks.filter_map(|task| task.worker.as_deref()))
+            .collect()
     }
 }
 

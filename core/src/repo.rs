@@ -55,15 +55,20 @@ impl Repo {
         })
     }
 
+    /// git in the mirror, which never asks anyone for a password, nor remembers one.
+    fn command(&self) -> Command {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&self.dir);
+        git.args(["-c", "credential.helper=", "-c", "core.askPass=true"]);
+        git.stdin(Stdio::null());
+        git
+    }
+
     /// Runs git in the mirror. Ok is its stdout; Err its complaint, without the credentials.
     async fn git(&self, args: &[&str]) -> Result<String, String> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&self.dir)
-            // Never ask anyone for a password, never remember one.
-            .args(["-c", "credential.helper=", "-c", "core.askPass=true"])
+        let output = self
+            .command()
             .args(args)
-            .stdin(Stdio::null())
             .output()
             .await
             .map_err(|e| format!("could not run git: {e}"))?;
@@ -152,13 +157,10 @@ impl Repo {
     /// `git archive` of commit `sha` as a tar stream on stdout.
     pub fn archive(&self, sha: &str) -> Result<Command, String> {
         checked(sha)?;
-        let mut command = Command::new("git");
-        command
-            .arg("-C")
-            .arg(&self.dir)
-            .args(["archive", "--format=tar", sha])
+        let mut git = self.command();
+        git.args(["archive", "--format=tar", sha])
             .stderr(Stdio::null());
-        Ok(command)
+        Ok(git)
     }
 
     /// Tells the forge how pipeline `context` did on commit `sha`: `state` is pending, success,
