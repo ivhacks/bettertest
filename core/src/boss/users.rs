@@ -192,14 +192,13 @@ pub(super) async fn login(
     if !checks.await.map_err(internal)? {
         return Err(refused());
     }
-    start_session(&boss, user)
+    start_session(&boss.db(), user)
 }
 
 /// Logs the browser in as `user`: a new session, in an HttpOnly cookie.
-fn start_session(boss: &Boss, user: i64) -> Result<Response, Failure> {
+fn start_session(db: &Db, user: i64) -> Result<Response, Failure> {
     let auth::Token { token, hash } = auth::new_token().map_err(internal)?;
-    boss.db()
-        .add_session(&hash, user, now() + auth::SESSION_MS)
+    db.add_session(&hash, user, now() + auth::SESSION_MS)
         .map_err(internal)?;
     Ok(session_cookie(&token, auth::SESSION_MS / 1000))
 }
@@ -266,21 +265,14 @@ async fn hash_password(password: String) -> Result<String, Failure> {
     hash.await.map_err(internal)?.map_err(internal)
 }
 
-/// `name` and a number past every one in `labels`, so no two of a user's certificates or
-/// passkeys share a name, revoked or not.
-fn next_label<'a>(name: &str, labels: impl Iterator<Item = &'a str>) -> String {
-    let numbers = labels.filter_map(|label| label.rsplit(' ').next()?.parse::<u32>().ok());
-    format!("{name} {}", numbers.max().unwrap_or(0) + 1)
-}
-
 /// The answer to a request whose write to the db went through.
 pub(super) fn no_content(written: rusqlite::Result<()>) -> Result<StatusCode, Failure> {
     written.map(|_| StatusCode::NO_CONTENT).map_err(internal)
 }
 
 /// Refuses a change to users that would leave nobody able to administer the boss.
-fn check_lockout(boss: &Boss, change: impl FnOnce(&mut Vec<User>)) -> Result<(), Failure> {
-    let mut users = boss.db().users().map_err(internal)?;
+fn check_lockout(db: &Db, change: impl FnOnce(&mut Vec<User>)) -> Result<(), Failure> {
+    let mut users = db.users().map_err(internal)?;
     change(&mut users);
     if auth::locks_out(&users) {
         return Err(conflict(
@@ -301,12 +293,13 @@ pub(super) async fn set_role(
     State(boss): State<Shared>,
     Json(set): Json<SetRole>,
 ) -> Result<StatusCode, Failure> {
-    check_lockout(&boss, |users| {
+    let db = boss.db();
+    check_lockout(&db, |users| {
         for u in users.iter_mut().filter(|u| u.id == set.id) {
             u.role = set.role;
         }
     })?;
-    no_content(boss.db().set_role(set.id, set.role))
+    no_content(db.set_role(set.id, set.role))
 }
 
 #[derive(Deserialize)]
@@ -340,8 +333,9 @@ pub(super) async fn remove_user(
         let why = "logged out is always there; lower its role instead";
         return Err(bad_request(why));
     }
-    check_lockout(&boss, |users| users.retain(|u| u.id != user.id))?;
-    no_content(boss.db().remove_user(user.id))
+    let db = boss.db();
+    check_lockout(&db, |users| users.retain(|u| u.id != user.id))?;
+    no_content(db.remove_user(user.id))
 }
 
 /// Makes an API token for a user, for scripts and curl. It is shown this once: the db keeps only
@@ -375,9 +369,8 @@ pub(super) async fn new_certificate(
         let why = "certificate login needs HTTPS: start the boss with --cert and --key";
         return Err(conflict(why));
     }
-    let owner = owner(&boss.db(), user.id, Few::Certificates)?;
-    let label = next_label(&owner.name, owner.certs.iter().map(|c| c.label.as_str()));
-    let (name, made_label) = (owner.name, label.clone());
+    let (name, label) = owner(&boss.db(), user.id, Few::Certificates)?;
+    let made_label = label.clone();
     let made = tokio::task::spawn_blocking(move || tls::client_certificate(&name, &made_label));
     let made = made.await.map_err(internal)?.map_err(internal)?;
     let data = serde_json::json!({ "label": label, "fingerprint": made.fingerprint, "expires": made.expires });
@@ -395,13 +388,14 @@ pub(super) async fn revoke_credential(
     State(boss): State<Shared>,
     Json(Id { id }): Json<Id>,
 ) -> Result<StatusCode, Failure> {
-    check_lockout(&boss, |users| {
+    let db = boss.db();
+    check_lockout(&db, |users| {
         for u in users.iter_mut() {
             u.certs.retain(|c| c.id != id);
             u.keys.retain(|k| k.id != id);
         }
     })?;
-    no_content(boss.db().revoke_credential(id))
+    no_content(db.revoke_credential(id))
 }
 
 #[derive(Deserialize)]
@@ -432,7 +426,7 @@ pub(super) async fn new_passkey_options(
             return Err(unauthorized(why));
         }
     };
-    let owner = owner(&boss.db(), user, Few::Passkeys)?;
+    let (name, _) = owner(&boss.db(), user, Few::Passkeys)?;
     // An authenticator that already holds one of the user's passkeys says so instead of making
     // another. The db keeps each as webauthn-rs does.
     let mut exclude = vec![];
@@ -442,12 +436,7 @@ pub(super) async fn new_passkey_options(
     }
     let (options, state) = boss
         .webauthn(&headers)?
-        .start_passkey_registration(
-            passkey::handle(user),
-            &owner.name,
-            &owner.name,
-            Some(exclude),
-        )
+        .start_passkey_registration(passkey::handle(user), &name, &name, Some(exclude))
         .map_err(internal)?;
     let mut options = serde_json::to_value(options.public_key).map_err(internal)?;
     // Discoverable, so logging in needs no name: the authenticator offers the boss's passkeys.
@@ -465,21 +454,32 @@ enum Few {
     Passkeys,
 }
 
-/// User `id`, with every way they log in, who has room for another of `what`. Never logged out,
-/// whom no credential is for.
-fn owner(db: &Db, id: i64, what: Few) -> Result<User, Failure> {
+/// The name of user `id`, who has room for another of `what`, and the label the new one gets: the
+/// name and a number past every one of theirs, so no two share a label, revoked or not. Never
+/// logged out, whom no credential is for.
+fn owner(db: &Db, id: i64, what: Few) -> Result<(String, String), Failure> {
     let users = db.users().map_err(internal)?;
     let user = users.into_iter().find(|u| u.id == id && id != 0);
     let user = user.ok_or_else(|| not_found(format!("user {id}")))?;
-    let (have, most, what) = match what {
-        Few::Certificates => (user.certs.len(), MOST_CERTIFICATES, "certificates"),
-        Few::Passkeys => (user.keys.len(), MOST_PASSKEYS, "passkeys"),
+    let (labels, most, what): (Vec<&str>, _, _) = match what {
+        Few::Certificates => {
+            let labels = user.certs.iter().map(|c| c.label.as_str());
+            (labels.collect(), MOST_CERTIFICATES, "certificates")
+        }
+        Few::Passkeys => {
+            let labels = user.keys.iter().map(|k| k.label.as_str());
+            (labels.collect(), MOST_PASSKEYS, "passkeys")
+        }
     };
-    if have >= most {
+    if labels.len() >= most {
         let why = format!("{} has {most} {what} already: revoke one first", user.name);
         return Err(conflict(why));
     }
-    Ok(user)
+    let numbers = labels
+        .iter()
+        .filter_map(|label| label.rsplit(' ').next()?.parse::<u32>().ok());
+    let label = format!("{} {}", user.name, numbers.max().unwrap_or(0) + 1);
+    Ok((user.name, label))
 }
 
 /// What the browser sends back to finish a ceremony: its id, and the credential in its JSON form
@@ -506,11 +506,10 @@ pub(super) async fn new_passkey(
     let credential = auth::hex(made.cred_id());
     let record = serde_json::to_value(&made).map_err(internal)?;
     let db = boss.db();
-    let owner = owner(&db, user, Few::Passkeys)?;
+    let (_, label) = owner(&db, user, Few::Passkeys)?;
     if db.passkey(&credential).map_err(internal)?.is_some() {
         return Err(conflict("that passkey is added already"));
     }
-    let label = next_label(&owner.name, owner.keys.iter().map(|k| k.label.as_str()));
     let data = serde_json::json!({ "label": label, "credential": credential, "passkey": record });
     db.add_credential(user, "passkey", &data)
         .map_err(internal)?;
@@ -563,5 +562,5 @@ pub(super) async fn passkey_login(
             .set_passkey(stored.row, &record)
             .map_err(internal)?;
     }
-    start_session(&boss, stored.user)
+    start_session(&boss.db(), stored.user)
 }

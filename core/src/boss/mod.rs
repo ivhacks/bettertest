@@ -127,6 +127,12 @@ enum Pipedef {
     Repo(Arc<Repo>),
 }
 
+impl Pipedef {
+    fn is_in(&self, repo: &Arc<Repo>) -> bool {
+        matches!(self, Pipedef::Repo(other) if Arc::ptr_eq(other, repo))
+    }
+}
+
 type Shared = Arc<Boss>;
 
 /// Each source is a pipedef file, a directory whose `*.py` files are pipedefs (read once, at
@@ -540,15 +546,16 @@ fn download_arch(query: Option<&str>) -> Result<&'static str, &'static str> {
     }
 }
 
-/// `https://host:port` from the request, or nothing. It goes into a shell script, links and
-/// passkeys' origin, so it may only be a host and a port.
-fn public_origin(https: bool, host: &str) -> Option<String> {
+/// `https://host:port` from the request, or 400. It goes into a shell script, links and passkeys'
+/// origin, so it may only be a host and a port.
+fn public_origin(https: bool, host: &str) -> Result<String, Failure> {
     let ok = host.len() <= 253
         && host.chars().any(|c| c.is_ascii_alphanumeric())
         && host
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
-    ok.then(|| format!("{}://{host}", if https { "https" } else { "http" }))
+    let origin = ok.then(|| format!("{}://{host}", if https { "https" } else { "http" }));
+    origin.ok_or_else(|| bad_request("need a plain Host header"))
 }
 
 /// Downloads the binary, puts it on `~/.local/bin`, and runs unified with helloworld's task. The
@@ -593,7 +600,7 @@ async fn install_sh(
     let forwarded = header::HeaderName::from_static("x-forwarded-host");
     let origin = match text_header(&headers, forwarded) {
         "" => boss.origin(&headers)?,
-        host => public_origin(true, host).ok_or_else(|| bad_request("need a plain Host header"))?,
+        host => public_origin(true, host)?,
     };
     let headers = [
         (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
@@ -770,8 +777,7 @@ impl Boss {
     }
 
     fn origin(&self, headers: &HeaderMap) -> Result<String, Failure> {
-        let origin = public_origin(self.tls.is_some(), text_header(headers, header::HOST));
-        origin.ok_or_else(|| bad_request("need a plain Host header"))
+        public_origin(self.tls.is_some(), text_header(headers, header::HOST))
     }
 
     /// Fetches `repo` and adds the pipelines its default branch has. A fetch that fails leaves the
@@ -796,7 +802,7 @@ impl Boss {
                     continue;
                 }
                 match pipedefs.get(&name) {
-                    Some(Pipedef::Repo(other)) if Arc::ptr_eq(other, repo) => {}
+                    Some(pipedef) if pipedef.is_in(repo) => {}
                     Some(_) => eprintln!(
                         "{} has pipedef {name}, but pipeline {name} exists already",
                         repo.public
@@ -806,8 +812,7 @@ impl Boss {
                     }
                 }
             }
-            let ours = |p: &Pipedef| matches!(p, Pipedef::Repo(other) if Arc::ptr_eq(other, repo));
-            let ours = pipedefs.iter().filter(|(_, p)| ours(p));
+            let ours = pipedefs.iter().filter(|(_, p)| p.is_in(repo));
             ours.map(|(name, _)| name.clone()).collect()
         };
         // What the pages show is the default branch as of this fetch: forgotten, then read again.
@@ -931,12 +936,7 @@ impl Boss {
                 // Files first: should forgetting them fail, the next sweep deletes them again
                 // rather than leaving files nothing refers to.
                 for task in &tasks {
-                    let dir = task_artifacts_dir(*task)?;
-                    if let Err(e) = fs::remove_dir_all(&dir)
-                        && e.kind() != ErrorKind::NotFound
-                    {
-                        return Err(format!("could not delete {}: {e}", dir.display()).into());
-                    }
+                    delete_artifact_files(*task)?;
                 }
                 self.db().forget_artifacts(&tasks, now)?;
                 artifacts += tasks.len();

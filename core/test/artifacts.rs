@@ -20,11 +20,12 @@ fn a_producer_that_has_not_published_yet_says_why() {
     let boss = boss(BTreeMap::new());
     let run = inserted(&boss, "app");
     // The run as the db has it now, as the routes that find artifacts read it.
-    let fresh = || boss.db().run(run.id).unwrap().unwrap();
-    let find = |this_run, task| {
-        boss.find_artifact(&fresh(), this_run, "Test", task, "app.deb")
-            .unwrap_err()
+    let found = |this_run, task| {
+        let db = boss.db();
+        let fresh = db.run(run.id).unwrap().unwrap();
+        find_artifact(&db, &fresh, this_run, "Test", task, "app.deb")
     };
+    let find = |this_run, task| found(this_run, task).unwrap_err();
     let short = short_id(run.id);
     assert_eq!(
         find(RunNamed::ThisRun, "unit"),
@@ -69,10 +70,7 @@ fn a_producer_that_has_not_published_yet_says_why() {
         size: 3,
     };
     boss.db().add_artifact(unit, &artifact).unwrap();
-    assert!(
-        boss.find_artifact(&fresh(), RunNamed::ThisRun, "Test", "unit", "app.deb")
-            .is_ok()
-    );
+    assert!(found(RunNamed::ThisRun, "unit").is_ok());
     boss.db().forget_artifacts(&[unit], 2).unwrap();
     assert_eq!(
         find(RunNamed::ById, "unit"),
@@ -101,7 +99,14 @@ fn a_carried_task_hands_over_what_the_run_that_ran_it_published() {
     let restart = (boss.db())
         .insert_run("app", &pipeline(), None, &carried)
         .unwrap();
-    let found = boss.find_artifact(&restart, RunNamed::ThisRun, "Build", "compile", "app.deb");
+    let found = find_artifact(
+        &boss.db(),
+        &restart,
+        RunNamed::ThisRun,
+        "Build",
+        "compile",
+        "app.deb",
+    );
     assert_eq!(
         found,
         Ok(task_artifacts_dir(compile).unwrap().join("app.deb"))
