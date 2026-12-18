@@ -9,48 +9,18 @@ use std::{
     time::Duration,
 };
 
-fn start_task(
-    pipeline: Option<&str>,
-    run: Option<&str>,
-    boss_name: Option<&str>,
-    boss_port: Option<u16>,
-) -> StartTask {
-    StartTask {
-        target: None,
-        pipeline: pipeline.map(str::to_string),
-        run: run.map(str::to_string),
-        commit: None,
-        boss_name: boss_name.map(str::to_string),
-        boss_token: None,
-        boss_port,
-        secrets: None,
-    }
-}
-
 fn address(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), port)
 }
 
+/// The worker calls the boss back at the address its call came from, on the port it said it
+/// listens on: TCP's source port is not that.
 #[test]
-fn boss_url_uses_the_port_from_the_start_task_address() {
-    let run = "01234567-89ab-cdef-0123-456789abcdef";
-    let req = start_task(Some("app"), Some(run), None, Some(8000));
-    let url = boss_url(&req, address(8000)).unwrap();
-    assert_eq!(url.as_deref(), Some("http://192.0.2.1:8000"));
-}
-
-#[test]
-fn https_boss_url_uses_the_port_from_the_start_task_address() {
-    let run = "01234567-89ab-cdef-0123-456789abcdef";
-    let req = start_task(Some("app"), Some(run), Some("ci.example"), Some(8443));
-    let url = boss_url(&req, address(8443)).unwrap();
-    assert_eq!(url.as_deref(), Some("https://ci.example:8443"));
-}
-
-#[test]
-fn dispatch_has_no_boss_url() {
-    let req = start_task(None, None, None, None);
-    assert_eq!(boss_url(&req, address(7357)).unwrap(), None);
+fn the_boss_url_has_the_port_the_boss_listens_on() {
+    let http = boss_base(None, address(8000)).unwrap();
+    assert_eq!(http, "http://192.0.2.1:8000");
+    let https = boss_base(Some("ci.example"), address(8443)).unwrap();
+    assert_eq!(https, "https://ci.example:8443");
 }
 
 #[test]
@@ -190,11 +160,11 @@ async fn a_bad_start_task_form_is_refused_saying_why() {
         .text("stage", "T");
     assert_eq!(refused(no_task).await, "task is missing");
     let no_boss = form().text("pipeline", "p").text("run", "not a uuid");
-    assert_eq!(refused(no_boss).await, "bad run or boss name");
+    assert_eq!(refused(no_boss).await, r#"bad run "not a uuid""#);
     let bad_name = form()
         .text("run", "01234567-89ab-cdef-0123-456789abcdef")
         .text("boss_name", "evil.example/x?");
-    assert_eq!(refused(bad_name).await, "bad run or boss name");
+    assert_eq!(refused(bad_name).await, "bad boss name");
 }
 
 #[tokio::test]
@@ -2312,8 +2282,6 @@ async fn an_artifact_image_is_fetched_from_the_boss_once_for_each_content() {
 async fn the_boss_is_reached_where_it_called_from_whatever_dns_says_of_its_name() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = axum::Router::new().route("/", get(|| async { "the boss" }));
-    tokio::spawn(async move { axum::serve(listener, app).await });
     let name = "boss.tailnet.invalid";
     let https = boss_base(Some(name), address).unwrap();
     assert_eq!(https, format!("https://{name}:{}", address.port()));
@@ -2322,11 +2290,13 @@ async fn the_boss_is_reached_where_it_called_from_whatever_dns_says_of_its_name(
         format!("http://{address}")
     );
     assert!(boss_base(Some("evil.example/x?"), address).is_err());
-    // Over plain HTTP, so no certificate is needed to see where the name leads.
-    let http = boss_client(Some(name), address).unwrap();
-    let url = format!("http://{name}:{}/", address.port());
-    let answer = http.get(&url).send().await.unwrap().text().await.unwrap();
-    assert_eq!(answer, "the boss");
+    let (url, get) = boss_get(Some(name), address, "/api/x", None).unwrap();
+    assert_eq!(url, format!("https://{name}:{}/api/x", address.port()));
+    // No DNS knows the name, yet the request comes, to the address the boss called from.
+    let sent = tokio::spawn(get.send());
+    let accepted = timeout(Duration::from_secs(5), listener.accept()).await;
+    assert!(accepted.unwrap().is_ok());
+    sent.abort();
 }
 
 /// A worker updating with stand-ins for its binary, `<scratch>/bettertest`, which says "old", and
@@ -2395,6 +2365,10 @@ async fn an_update_waits_for_running_tasks_then_replaces_the_binary_and_reboots(
     assert!(why.contains("does not run on this worker"), "{why}");
     let empty = post(vec![], &sha256_hex(b"")).await.unwrap();
     assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    // Nothing to say it came whole.
+    let unsure = client.post(format!("{url}/update")).body(binary.clone());
+    let unsure = unsure.send().await.unwrap();
+    assert_eq!(unsure.status(), StatusCode::BAD_REQUEST);
     assert_eq!(fs::read(&exe).unwrap(), b"old");
     assert!(!new.exists());
 
@@ -2463,6 +2437,7 @@ async fn an_update_that_cannot_reboot_goes_on_running_tasks() {
     let binary = new_binary();
     let updated = client
         .post(format!("{url}/update"))
+        .header(client::SHA256_HEADER, sha256_hex(&binary))
         .body(binary.clone())
         .send()
         .await

@@ -2237,7 +2237,7 @@ fn popup_shows_the_tasks_as_links_side_by_side() {
         )
     };
     assert_eq!(
-        popup(test, &run, &tasks, strip, 2..8),
+        popup(&test.name, &tasks, strip, 2..8),
         [
             r#"<p class="counts"><b>Test</b><span>5 passed</span><span>1 running</span><span>1 failed</span></p>"#,
             r#"<div class="strip" style="--angle: 53.13deg"><div class="track">"#,

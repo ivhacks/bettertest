@@ -814,8 +814,7 @@ fn make(scrub: &mut Scrub, element: &HtmlElement) {
         let shown = needed.start.saturating_sub(half)..(needed.end + half).min(tasks);
         let in_order = view::popup_tasks(stage, &shows.run, shows.packing);
         element.set_inner_html(&view::popup(
-            stage,
-            &shows.run,
+            &stage.name,
             &in_order,
             shows.strip,
             shown.clone(),

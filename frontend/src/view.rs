@@ -2,7 +2,8 @@
 // everything here can be tested by comparing exact html.
 
 use bettertest_shared::*;
-use std::collections::HashMap;
+// Writing to a String cannot fail, so the results of write! are ignored.
+use std::{collections::HashMap, fmt::Write};
 use yew::prelude::*;
 
 /// The top of every page, one row: the mark, what this page is about and can do, then an icon for
@@ -111,7 +112,7 @@ pub fn packing(width: f64, tasks: usize) -> Packing {
 
 /// Where task `index` of a stage tiled in `rows` rows lies: its column and its row. Column by
 /// column, so the tasks run top to bottom, then on to the next column.
-pub fn tile(index: usize, rows: usize) -> (usize, usize) {
+fn tile(index: usize, rows: usize) -> (usize, usize) {
     (index / rows.max(1), index % rows.max(1))
 }
 
@@ -200,7 +201,7 @@ pub fn linked_stage(fragment: &str) -> Option<&str> {
 }
 
 /// Where stage `stage` of `run` is in its results.
-pub fn stage_href(run: &Run, stage: &str) -> String {
+fn stage_href(run: &Run, stage: &str) -> String {
     format!("{}#{}", run_href(run), stage_anchor(stage))
 }
 
@@ -309,8 +310,6 @@ impl Tilt {
 /// pointer lights up whole. Built as text and handed over in one piece, which a browser takes in far
 /// quicker than a node at a time.
 pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
-    use std::fmt::Write;
-    // Writing to a String cannot fail, so the results of write! are ignored.
     let mut row = format!(
         r#"<div class="run {}" role="rowheader""#,
         run.state.as_str()
@@ -390,12 +389,8 @@ fn stage_tasks<'a>(stage: &Stage, run: &'a Run) -> Vec<Option<&'a TaskRun>> {
 /// run predates) a cell that opens nothing. `first` opens its stage, after the gap between stages;
 /// `most` is the one a phone shows.
 fn cell(row: &mut String, task_run: Option<&TaskRun>, first: bool, most: bool) {
-    use std::fmt::Write;
     let state = task_run.map_or("", |task_run| task_run.state.as_str());
-    let carried = match task_run.is_some_and(|task_run| task_run.carried_from.is_some()) {
-        true => " carried",
-        false => "",
-    };
+    let carried = carried_class(task_run);
     let first = if first { " first" } else { "" };
     let most = if most { " most" } else { "" };
     let class = format!(r#"class="cell {state}{carried}{first}{most}""#);
@@ -409,6 +404,14 @@ fn cell(row: &mut String, task_run: Option<&TaskRun>, first: bool, most: bool) {
             escape(row, &title);
             row.push_str(r#"" draggable="false"></a>"#);
         }
+    }
+}
+
+/// The class that fades a task a restart carried over, after its state's.
+fn carried_class(task_run: Option<&TaskRun>) -> &'static str {
+    match task_run.is_some_and(|task_run| task_run.carried_from.is_some()) {
+        true => " carried",
+        false => "",
     }
 }
 
@@ -427,7 +430,6 @@ fn bar(
     tasks: &[Option<&TaskRun>],
     packing: Packing,
 ) {
-    use std::fmt::Write;
     let n = tasks.len();
     let _ = write!(
         row,
@@ -440,9 +442,8 @@ fn bar(
         let _ = write!(row, ", {} {words}", count(number as u64));
     }
     row.push_str(r#"" draggable="false">"#);
-    let look = |task_run: &Option<&TaskRun>| {
-        task_run.map(|t| (t.state.as_str(), t.carried_from.is_some()))
-    };
+    let look =
+        |task_run: &Option<&TaskRun>| task_run.map(|t| (t.state.as_str(), carried_class(Some(t))));
     match packing {
         Packing::Tiles(rows) => {
             let rows = rows as usize;
@@ -457,7 +458,6 @@ fn bar(
                 let to = from + alike.len();
                 // A task the run predates is the bar's own ground.
                 if let Some(Some((state, carried))) = alike.first().map(look) {
-                    let carried = if carried { " carried" } else { "" };
                     for [x, y, width, height] in tiles(from, to, rows, n) {
                         let _ = write!(
                             row,
@@ -622,23 +622,22 @@ pub fn popup_tasks<'a>(
     tasks
 }
 
-/// The popup over packed stage `stage` of `run`, as HTML: the stage's name and counts, then its
-/// tasks `shown` of `tasks` (see `popup_tasks`), each a link to its task `strip.width` wide, placed
-/// by where it is among them on a track that slides along under the pointer. Each shows its state
+/// The popup over packed stage `stage`, as HTML: its name and how many of its `tasks` (see
+/// `popup_tasks`) are in each state, then the tasks `shown` of them, each a link to its task
+/// `strip.width` wide, placed by where it is among them on a track that slides along under the pointer. Each shows its state
 /// at its edge and its name tilted `strip.angle`; the last is wider by `--tail`, room for its name.
 /// A task with no page (skipped, or one the run predates) is the same place, opening nothing.
 pub fn popup(
-    stage: &Stage,
-    run: &Run,
+    stage: &str,
     tasks: &[(&str, Option<&TaskRun>)],
     strip: Strip,
     shown: std::ops::Range<usize>,
 ) -> String {
-    use std::fmt::Write;
     let mut html = String::from(r#"<p class="counts"><b>"#);
-    escape(&mut html, &stage.name);
+    escape(&mut html, stage);
     html.push_str("</b>");
-    for (number, words) in counts(&stage_tasks(stage, run)) {
+    let ran: Vec<Option<&TaskRun>> = tasks.iter().map(|(_, task_run)| *task_run).collect();
+    for (number, words) in counts(&ran) {
         let _ = write!(html, "<span>{} {words}</span>", count(number as u64));
     }
     let _ = write!(
@@ -649,10 +648,7 @@ pub fn popup(
     let width = decimal(strip.width, 3);
     for (t, (name, task_run)) in tasks.iter().enumerate().take(shown.end).skip(shown.start) {
         let state = task_run.map_or("", |t| state_name(t));
-        let carried = match task_run.is_some_and(|t| t.carried_from.is_some()) {
-            true => " carried",
-            false => "",
-        };
+        let carried = carried_class(*task_run);
         let left = decimal(t as f64 * strip.width, 3);
         let width = match t + 1 == tasks.len() {
             true => format!("calc({width}px + var(--tail, 0px))"),
@@ -698,7 +694,7 @@ fn short_name(name: &str) -> String {
 /// Where a task's cell leads and what it says when pointed at, for a task that has a page: a
 /// skipped one never ran. The cell names its task, which a dense stage's header hides. A running
 /// task's time would go stale in a tooltip, so only a finished one says it.
-pub fn cell_link(task_run: &TaskRun) -> Option<(String, String)> {
+fn cell_link(task_run: &TaskRun) -> Option<(String, String)> {
     let state = state_name(task_run);
     if state == "skipped" {
         return None;
