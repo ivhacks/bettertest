@@ -721,8 +721,9 @@ code {
     width: 8%;
 }
 
+/* Three buttons: Sweep, Update and Reboot, Forget. */
 .workers col.buttons {
-    width: 86px;
+    width: 134px;
 }
 
 .workers :is(th, td) {
@@ -755,7 +756,7 @@ code {
     vertical-align: middle;
 }
 
-.workers .glyph + .glyph {
+.workers :is(.glyph, .updating) + .glyph {
     margin-left: 10px;
 }
 
@@ -783,6 +784,7 @@ code {
 .workers .problem,
 .workers .since,
 .workers .swept,
+.workers .updating,
 .empty,
 .note,
 .previous,
@@ -1080,10 +1082,10 @@ select {
     }
 
     .workers col.buttons {
-        width: 92px;
+        width: 140px;
     }
 
-    .workers .glyph + .glyph {
+    .workers :is(.glyph, .updating) + .glyph {
         margin-left: 4px;
     }
 

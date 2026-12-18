@@ -90,7 +90,8 @@ async fn worker_stopping(capacity: usize, stopping: watch::Sender<bool>) -> Stri
     serve(shared(capacity, "/nonexistent/docker"), stopping).await
 }
 
-/// What a worker taking `capacity` tasks at once shares, sweeping with the program `docker`.
+/// What a worker taking `capacity` tasks at once shares, sweeping with the program `docker`. An
+/// update replaces a binary that is not there, and its reboot fails: neither is the machine's.
 fn shared(capacity: usize, docker: &str) -> Shared {
     Shared {
         vms: Arc::new(vm::Vms::new(1)),
@@ -98,6 +99,9 @@ fn shared(capacity: usize, docker: &str) -> Shared {
         capacity: capacity as u32,
         stats: Arc::default(),
         docker: docker.into(),
+        exe: PathBuf::from("/nonexistent/bettertest"),
+        reboot: "exit 1".into(),
+        updating: Arc::default(),
         holds: Arc::new(watch::channel(Holds::new()).0),
         forks: Arc::default(),
         quit: watch::channel(false).1,
@@ -2323,4 +2327,165 @@ async fn the_boss_is_reached_where_it_called_from_whatever_dns_says_of_its_name(
     let url = format!("http://{name}:{}/", address.port());
     let answer = http.get(&url).send().await.unwrap().text().await.unwrap();
     assert_eq!(answer, "the boss");
+}
+
+/// A worker updating with stand-ins for its binary, `<scratch>/bettertest`, which says "old", and
+/// for its reboot, which leaves `<scratch>/rebooted` (or fails, unless `reboots`). Ok is the
+/// worker's url and the scratch directory.
+async fn updating_worker(reboots: bool) -> (String, PathBuf) {
+    let scratch = workdir::dir(&format!("update-{}", Uuid::new_v4())).unwrap();
+    let exe = scratch.join("bettertest");
+    fs::write(&exe, "old").unwrap();
+    let reboot = match reboots {
+        true => format!("touch {}", scratch.join("rebooted").display()),
+        false => "echo no reboot for you >&2; exit 1".into(),
+    };
+    let shared = Shared {
+        exe,
+        reboot,
+        ..shared(1, "/nonexistent/docker")
+    };
+    (serve(shared, watch::channel(false).0).await, scratch)
+}
+
+/// A binary that runs anywhere: a shell script, over 2 MB like a real one, which axum's limit on a
+/// request body would refuse.
+fn new_binary() -> Vec<u8> {
+    let script = "#!/bin/sh\necho bettertest 9.9.9\nexit 0\n";
+    [script.as_bytes(), &[b'#'; 3 << 20], b"\n"].concat()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    crate::auth::hex(&openssl::sha::sha256(bytes))
+}
+
+/// An update arrives with its sha256, which it has to match; it then waits for the running task to
+/// end, starting no other and taking no second update meanwhile, moves the new binary over the old
+/// one, answers, and reboots.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_waits_for_running_tasks_then_replaces_the_binary_and_reboots() {
+    let (url, scratch) = updating_worker(true).await;
+    let (exe, new, rebooted) = (
+        scratch.join("bettertest"),
+        scratch.join("bettertest.new"),
+        scratch.join("rebooted"),
+    );
+    let client = reqwest::Client::new();
+    let binary = new_binary();
+    let post = |body: Vec<u8>, sha256: &str| {
+        let request = client.post(format!("{url}/update"));
+        request
+            .header(client::SHA256_HEADER, sha256)
+            .body(body)
+            .send()
+    };
+
+    // Changed on the way.
+    let damaged = post(binary.clone(), &sha256_hex(b"something else"))
+        .await
+        .unwrap();
+    assert_eq!(damaged.status(), StatusCode::BAD_REQUEST);
+    let why = damaged.text().await.unwrap();
+    assert!(why.contains("it changed on the way"), "{why}");
+    // Not a program this machine runs.
+    let junk = b"not a binary".to_vec();
+    let refused = post(junk.clone(), &sha256_hex(&junk)).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let why = refused.text().await.unwrap();
+    assert!(why.contains("does not run on this worker"), "{why}");
+    let empty = post(vec![], &sha256_hex(b"")).await.unwrap();
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(fs::read(&exe).unwrap(), b"old");
+    assert!(!new.exists());
+
+    let running = client
+        .post(format!("{url}/start-task"))
+        .multipart(task_form("sleep"))
+        .send()
+        .await
+        .unwrap();
+    assert!(running.status().is_success(), "{}", running.status());
+    let sha256 = sha256_hex(&binary);
+    let updating = spawn(post(binary.clone(), &sha256));
+    // Received, and waiting for the task.
+    while !new.exists() {
+        sleep(Duration::from_millis(20)).await;
+    }
+    let again = post(binary.clone(), &sha256).await.unwrap();
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    let refused = client
+        .post(format!("{url}/start-task"))
+        .multipart(task_form("noop"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let why = refused.text().await.unwrap();
+    assert!(why.contains("this worker is updating"), "{why}");
+    sleep(Duration::from_millis(300)).await;
+    assert!(!updating.is_finished());
+    assert_eq!(fs::read(&exe).unwrap(), b"old");
+
+    // Hanging up ends the task, and frees its slot for the update.
+    drop(running);
+    let updated = updating.await.unwrap().unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert_eq!(fs::read(&exe).unwrap(), binary);
+    let mode = fs::metadata(&exe).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+    assert!(!new.exists());
+    // The reboot comes once the answer is out.
+    assert!(!rebooted.exists());
+    timeout(Duration::from_secs(10), async {
+        while !rebooted.exists() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a reboot");
+    // Rebooting, it starts no task.
+    let refused = client
+        .post(format!("{url}/start-task"))
+        .multipart(task_form("noop"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+/// A worker that cannot reboot (no root, no sudo) keeps the new binary for its next start, and goes
+/// on running tasks meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_that_cannot_reboot_goes_on_running_tasks() {
+    let (url, scratch) = updating_worker(false).await;
+    let client = reqwest::Client::new();
+    let binary = new_binary();
+    let updated = client
+        .post(format!("{url}/update"))
+        .body(binary.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert_eq!(fs::read(scratch.join("bettertest")).unwrap(), binary);
+    // Once it has failed to reboot, a moment after answering.
+    let started = timeout(Duration::from_secs(10), async {
+        loop {
+            let started = client
+                .post(format!("{url}/start-task"))
+                .multipart(task_form("noop"))
+                .send()
+                .await
+                .unwrap();
+            if started.status() != StatusCode::CONFLICT {
+                return started;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("tasks again");
+    assert!(started.status().is_success(), "{}", started.status());
+    fs::remove_dir_all(scratch).unwrap();
 }

@@ -10,8 +10,9 @@ use crate::{
 };
 use axum::{
     Json, Router,
+    body::Body,
     extract::{ConnectInfo, Multipart, Path, State, multipart::MultipartError},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
@@ -31,7 +32,10 @@ use std::{
     path::{Path as FsPath, PathBuf},
     pin::Pin,
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::Instant,
 };
@@ -41,7 +45,7 @@ use tokio::{
     process::{ChildStdin, Command},
     signal::unix::{SignalKind, signal},
     spawn,
-    sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, watch},
     time::{Duration, sleep, timeout},
 };
 use tokio_stream::{
@@ -188,6 +192,15 @@ struct Shared {
     /// The program a sweep prunes with: docker, or a stand-in in tests, which must never prune the
     /// machine's own.
     docker: String,
+    /// The binary an update replaces: this one, or a stand-in in tests, which must never replace
+    /// the real one.
+    exe: PathBuf,
+    /// How an update reboots the machine, a command for sh: REBOOT, or a stand-in in tests, which
+    /// must never reboot it.
+    reboot: String,
+    /// True from when an update starts until it fails, or for good once it has gone through: the
+    /// worker then starts no task.
+    updating: Arc<AtomicBool>,
     /// The holds on this worker of the runs in progress that use it (see `hold`).
     holds: Arc<watch::Sender<Holds>>,
     /// Per pipeline, the pipedef of its last task, and the stdin and pid of the python that forks
@@ -244,6 +257,9 @@ pub async fn entry(
         capacity,
         stats: Arc::default(),
         docker: "docker".into(),
+        exe: std::env::current_exe()?,
+        reboot: REBOOT.into(),
+        updating: Arc::default(),
         holds: Arc::new(watch::channel(Holds::new()).0),
         forks: Arc::default(),
         quit: quitting,
@@ -294,6 +310,7 @@ fn router(shared: Shared, labels: Vec<String>, stopping: watch::Sender<bool>) ->
             }),
         )
         .route("/sweep", post(sweep))
+        .route("/update", post(update))
         .route("/hold", get(hold))
         .route("/start-container", post(start_container))
         .route("/container/{id}", delete(delete_container))
@@ -720,6 +737,11 @@ async fn start_task(
     ConnectInfo(caller): ConnectInfo<SocketAddr>,
     mut form: Multipart,
 ) -> Result<impl IntoResponse, Failure> {
+    if shared.updating.load(Ordering::SeqCst) {
+        return Err(conflict(
+            "this worker is updating: it starts tasks again once it has rebooted",
+        ));
+    }
     // Held while the task process is running. Released when that process has exited, before the
     // exit event: the boss starts the next task as soon as it sees that event, and the connection
     // stays open until the boss has read it. Holding the permit until hangup makes the next
@@ -1140,6 +1162,146 @@ impl Shared {
             stats.swept = Some(Sweep { at: now(), freed });
         });
     }
+}
+
+/// Installs the bettertest binary a boss sends over this worker's own, once the tasks running now
+/// have ended, then reboots the machine, which starts the new one. One update at a time (409). The
+/// boss sends the binary's sha256 along, which it has to match (400). Answers once the binary is in
+/// place; the reboot comes a moment later, so the answer gets out first.
+async fn update(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<StatusCode, Failure> {
+    let sha256 = match headers.get(client::SHA256_HEADER) {
+        Some(value) => Some(value.to_str().map_err(bad_request)?.to_string()),
+        None => None,
+    };
+    if shared.updating.swap(true, Ordering::SeqCst) {
+        // Read to its end, or the boss, still sending, would hear of a broken pipe rather than why.
+        let mut chunks = body.into_data_stream();
+        while let Some(Ok(_)) = chunks.next().await {}
+        return Err(conflict("this worker is updating already"));
+    }
+    // In a task of its own, so a boss that hangs up meanwhile leaves no update half done.
+    let updated = spawn(shared.update(sha256, body)).await.map_err(internal)?;
+    updated.map(|()| StatusCode::OK)
+}
+
+/// How a worker reboots its machine: the first of these that works, for a worker that is root or
+/// may reboot through sudo without a password.
+const REBOOT: &str = "systemctl reboot || sudo -n systemctl reboot || reboot || sudo -n reboot";
+
+/// The most an update may be: the binary is about 22 MB, and a worker's disk is not for anything
+/// that comes along.
+const MOST_UPDATE_BYTES: u64 = 1 << 30;
+
+impl Shared {
+    /// Installs `body`, whose sha256 is `sha256` if the boss said, as the worker's binary, and
+    /// reboots once it has answered. Whatever fails leaves the binary as it was.
+    async fn update(self, sha256: Option<String>, body: Body) -> Result<(), Failure> {
+        let mut new = self.exe.clone().into_os_string();
+        new.push(".new");
+        let new = PathBuf::from(new);
+        match self.install(sha256.as_deref(), body, &new).await {
+            Ok(drained) => {
+                spawn(self.reboot(drained));
+                Ok(())
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&new);
+                self.updating.store(false, Ordering::SeqCst);
+                Err(e)
+            }
+        }
+    }
+
+    /// Writes `body` to `new`, beside the binary, checks it, then, once every slot is free, moves
+    /// it over the binary. Ok holds every slot, so no task starts before the reboot.
+    async fn install(
+        &self,
+        sha256: Option<&str>,
+        body: Body,
+        new: &FsPath,
+    ) -> Result<OwnedSemaphorePermit, Failure> {
+        let got = receive(body, new).await?;
+        if let Some(sent) = sha256
+            && !sent.eq_ignore_ascii_case(&got)
+        {
+            return Err(bad_request(format!(
+                "the binary's sha256 is {got}, not {sent}: it changed on the way"
+            )));
+        }
+        // One that does not run here would not bring the worker back after the reboot.
+        let mut version = Command::new(new);
+        (output(version.arg("--version"), None).await)
+            .map_err(|e| bad_request(format!("the binary does not run on this worker: {e}")))?;
+        let drained =
+            (self.slots.clone().acquire_many_owned(self.capacity).await).map_err(internal)?;
+        // Keeps the right to listen below port 1024 the old binary may have had. Only root may
+        // give it, and this worker may well not be root: it is fine without.
+        let mut setcap = Command::new("setcap");
+        let _ = output(setcap.arg("cap_net_bind_service=+ep").arg(new), None).await;
+        // A rename replaces the binary at once, though it runs: the old one runs on until the reboot.
+        fs::rename(new, &self.exe)
+            .map_err(|e| internal(format!("could not replace {}: {e}", self.exe.display())))?;
+        println!("updated {}: rebooting", self.exe.display());
+        Ok(drained)
+    }
+
+    /// Reboots the machine, a moment after the update has been answered. Should that fail, the
+    /// worker goes on with the old binary, running tasks again; the new one starts next time.
+    async fn reboot(self, drained: OwnedSemaphorePermit) {
+        sleep(Duration::from_millis(300)).await;
+        let rebooted = output(Command::new("sh").args(["-c", &self.reboot]), None).await;
+        // A reboot under way stops the worker; until then, updating, it starts no task.
+        drop(drained);
+        if let Err(e) = rebooted {
+            eprintln!(
+                "updated {}, but could not reboot ({}): {e}. The new binary starts when the worker \
+                 is started again.",
+                self.exe.display(),
+                self.reboot
+            );
+            self.updating.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Writes `body` to a new executable file at `path`, all of it on the disk, and returns its sha256
+/// in hex.
+async fn receive(body: Body, path: &FsPath) -> Result<String, Failure> {
+    let write = |e: io::Error| internal(format!("could not write {}: {e}", path.display()));
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o755)
+        .open(path)
+        .await
+        .map_err(write)?;
+    // Whatever the umask.
+    file.set_permissions(fs::Permissions::from_mode(0o755))
+        .await
+        .map_err(write)?;
+    let mut hash = openssl::sha::Sha256::new();
+    let mut size = 0;
+    let mut chunks = body.into_data_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|e| bad_request(format!("lost the binary on the way: {e}")))?;
+        size += chunk.len() as u64;
+        if size > MOST_UPDATE_BYTES {
+            return Err(bad_request("that is too big to be a bettertest binary"));
+        }
+        hash.update(&chunk);
+        file.write_all(&chunk).await.map_err(write)?;
+    }
+    if size == 0 {
+        return Err(bad_request("no binary came"));
+    }
+    // On the disk before the reboot.
+    file.sync_all().await.map_err(write)?;
+    Ok(crate::auth::hex(&hash.finish()))
 }
 
 /// The holds on a worker: how many there are, and since when there have been none (or since the

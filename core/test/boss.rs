@@ -315,6 +315,7 @@ fn workers(up: &[(&str, &[&str], usize, u32)]) -> BTreeMap<String, Watched> {
                 problem: None,
                 tasks: vec![task; *busy],
                 stats: None,
+                updating: false,
             };
             let watched = Watched {
                 worker,
@@ -418,6 +419,7 @@ fn a_full_worker_gets_no_more_tasks() {
         problem: None,
         tasks: vec![],
         stats: None,
+        updating: false,
     };
     let watched = Watched {
         worker: connecting,
@@ -451,6 +453,7 @@ fn a_worker_that_just_went_away_is_waited_for() {
         problem: Some("http://d is restarting".into()),
         tasks: vec![],
         stats: None,
+        updating: false,
     };
     let watched = Watched {
         worker: gone,
@@ -500,6 +503,7 @@ fn a_sandbox_stays_on_the_worker_that_already_has_it() {
                 problem: None,
                 tasks: vec![],
                 stats: None,
+                updating: false,
             },
             watcher: None,
         },
@@ -883,6 +887,10 @@ fn boss(up: BTreeMap<String, Watched>) -> Shared {
         tls: None,
         port: LISTEN_PORT,
         artifact_port: ARTIFACT_PORT,
+        // Made by the tests that put a binary there.
+        dl: workdir::dir("")
+            .unwrap()
+            .join(format!("dl-{}", Uuid::new_v4())),
     })
 }
 

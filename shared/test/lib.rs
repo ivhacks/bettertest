@@ -258,6 +258,7 @@ fn workers_stay_sorted_by_url_one_each() {
         problem: None,
         tasks: vec![],
         stats: None,
+        updating: false,
     };
     let mut snapshot = WorkersSnapshot {
         now: 0,
