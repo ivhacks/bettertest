@@ -389,7 +389,7 @@ fn stage_tasks<'a>(stage: &Stage, run: &'a Run) -> Vec<Option<&'a TaskRun>> {
 /// run predates) a cell that opens nothing. `first` opens its stage, after the gap between stages;
 /// `most` is the one a phone shows.
 fn cell(row: &mut String, task_run: Option<&TaskRun>, first: bool, most: bool) {
-    let state = task_run.map_or("", |task_run| task_run.state.as_str());
+    let state = state_class(task_run);
     let carried = carried_class(task_run);
     let first = if first { " first" } else { "" };
     let most = if most { " most" } else { "" };
@@ -405,6 +405,11 @@ fn cell(row: &mut String, task_run: Option<&TaskRun>, first: bool, most: bool) {
             row.push_str(r#"" draggable="false"></a>"#);
         }
     }
+}
+
+/// The class of a task's state, "" for one the run predates.
+fn state_class(task_run: Option<&TaskRun>) -> &'static str {
+    task_run.map_or("", |task_run| task_run.state.as_str())
 }
 
 /// The class that fades a task a restart carried over, after its state's.
@@ -442,8 +447,7 @@ fn bar(
         let _ = write!(row, ", {} {words}", count(number as u64));
     }
     row.push_str(r#"" draggable="false">"#);
-    let look =
-        |task_run: &Option<&TaskRun>| task_run.map(|t| (t.state.as_str(), carried_class(Some(t))));
+    let look = |task_run: &Option<&TaskRun>| (state_class(*task_run), carried_class(*task_run));
     match packing {
         Packing::Tiles(rows) => {
             let rows = rows as usize;
@@ -456,8 +460,9 @@ fn bar(
             let mut from = 0;
             for alike in tasks.chunk_by(|a, b| look(a) == look(b)) {
                 let to = from + alike.len();
+                let (state, carried) = alike.first().map_or(("", ""), look);
                 // A task the run predates is the bar's own ground.
-                if let Some(Some((state, carried))) = alike.first().map(look) {
+                if !state.is_empty() {
                     for [x, y, width, height] in tiles(from, to, rows, n) {
                         let _ = write!(
                             row,
@@ -472,10 +477,7 @@ fn bar(
         _ => {
             row.push_str(r#"<span class="summary" aria-hidden="true">"#);
             for state in SUMMARY {
-                let of = tasks
-                    .iter()
-                    .filter(|t| t.map_or("", |t| t.state.as_str()) == state);
-                let count = of.count();
+                let count = tasks.iter().filter(|t| state_class(**t) == state).count();
                 if count > 0 {
                     let _ = write!(row, r#"<i class="{state}" style="flex-grow: {count}"></i>"#);
                 }
@@ -611,11 +613,7 @@ pub fn popup_tasks<'a>(
         .zip(ran)
         .collect();
     if packing == Packing::Summary {
-        let rank = |t: &Option<&TaskRun>| {
-            let state = t.map_or("", |t| t.state.as_str());
-            SUMMARY.iter().position(|s| *s == state)
-        };
-        tasks.sort_by_key(|(_, t)| rank(t));
+        tasks.sort_by_key(|(_, t)| SUMMARY.iter().position(|s| *s == state_class(*t)));
     }
     tasks
 }
@@ -644,7 +642,7 @@ pub fn popup(
     );
     let width = decimal(strip.width, 3);
     for (t, (name, task_run)) in tasks.iter().enumerate().take(shown.end).skip(shown.start) {
-        let state = task_run.map_or("", |t| state_name(t));
+        let state = task_run.map_or("", state_name);
         let carried = carried_class(*task_run);
         let left = decimal(t as f64 * strip.width, 3);
         let width = match t + 1 == tasks.len() {

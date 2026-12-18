@@ -530,14 +530,16 @@ impl Component for RunRow {
         let props = ctx.props();
         let (pipeline, run) = (props.pipeline.clone(), props.run.clone());
         let (packings, popup) = (props.packings.clone(), props.popup.clone());
+        let pointed =
+            Rc::new(move |event: &MouseEvent| point(&popup, event, &pipeline, &run, &packings));
+        let at = pointed.clone();
         let moved = Callback::from(move |event: PointerEvent| {
-            point(&popup, &event, &pipeline, &run, &packings);
+            at(&event);
         });
         // A right click on a packed stage pins its popup, in place of the browser's menu.
-        let (pipeline, run) = (props.pipeline.clone(), props.run.clone());
-        let (packings, popup) = (props.packings.clone(), props.popup.clone());
+        let popup = props.popup.clone();
         let menu = Callback::from(move |event: MouseEvent| {
-            if let Some(bar) = point(&popup, &event, &pipeline, &run, &packings) {
+            if let Some(bar) = pointed(&event) {
                 event.prevent_default();
                 popup.scrub.borrow_mut().pinned = Some(bar);
             }
@@ -644,8 +646,7 @@ impl Popup {
 
     /// Hides the popup at once.
     fn hide(&self) {
-        let mut scrub = self.scrub.borrow_mut();
-        *scrub = Scrub::default();
+        *self.scrub.borrow_mut() = Scrub::default();
         if let Some(element) = self.node.cast::<HtmlElement>() {
             element.set_hidden(true);
         }
@@ -718,24 +719,20 @@ fn point(
     let element = popup.node.cast::<HtmlElement>()?;
     let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
     let bar = target.and_then(|t| t.closest("a.bar").ok().flatten());
-    let s = bar
-        .as_ref()
-        .and_then(|bar| bar.get_attribute("data-stage"))
-        .and_then(|s| s.parse::<usize>().ok());
-    let (Some(bar), Some(s), Some(stage), Some(&packing)) = (
-        bar,
-        s,
-        s.and_then(|s| pipeline.stages.get(s)),
-        s.and_then(|s| packings.get(s)),
-    ) else {
+    let found = bar.and_then(|bar| {
+        let s = bar.get_attribute("data-stage")?.parse::<usize>().ok()?;
+        Some((bar, s, pipeline.stages.get(s)?, *packings.get(s)?))
+    });
+    let Some((bar, s, stage, packing)) = found else {
         close_soon(popup);
         return None;
     };
     let wide = document()
         .document_element()
         .map_or(0.0, |root| f64::from(root.client_width()));
-    let high = window().inner_height().ok().and_then(|h| h.as_f64());
-    let high = high.unwrap_or_default();
+    let high = (window().inner_height().ok())
+        .and_then(|h| h.as_f64())
+        .unwrap_or_default();
     let mut scrub = popup.scrub.borrow_mut();
     scrub.closing = None;
     let new = scrub.shows.as_ref().is_none_or(|shows| {

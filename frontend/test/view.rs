@@ -2112,6 +2112,42 @@ fn packed_pipeline_and_run() -> (Pipeline, Run) {
     (pipeline, run)
 }
 
+/// A task's state class is its state's, and nothing for one the run predates, which the summary
+/// draws last and the popup lists last.
+#[test]
+fn a_task_the_run_predates_has_no_state_class() {
+    let (pipeline, run) = packed_pipeline_and_run();
+    let Some(stage) = pipeline.stages.first() else {
+        panic!("no stage");
+    };
+    let classes: Vec<_> = stage_tasks(stage, &run)
+        .into_iter()
+        .map(state_class)
+        .collect();
+    assert_eq!(
+        classes,
+        [
+            "pass", "pass", "fail", "running", "pass", "pass", "pass", ""
+        ]
+    );
+    let order: Vec<_> = (popup_tasks(stage, &run, Packing::Summary).into_iter())
+        .map(|(name, task_run)| (name, state_class(task_run)))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("t0", "pass"),
+            ("t1", "pass"),
+            ("t4", "pass"),
+            ("t5", "pass"),
+            ("t6", "pass"),
+            ("t3", "running"),
+            ("t2", "fail"),
+            ("t7", ""),
+        ]
+    );
+}
+
 /// A packed stage is one link, to its place in the run's results, its tasks drawn in it: tiles in
 /// columns, a rectangle for each stretch of tasks alike (carried over is unlike run), or a summary,
 /// a bar of each state. A task the run predates is the bar's own ground. The cell a phone shows
