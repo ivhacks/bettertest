@@ -548,9 +548,15 @@ pub(super) async fn sweep_worker(
     }
     let sweep = format!("{url}/sweep");
     let sent = boss.http.post(&sweep).send().await;
+    answered(&sweep, sent).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Passes on what the worker at `url` answered: its 409 as the boss's own, anything else as a 500.
+async fn answered(url: &str, sent: reqwest::Result<reqwest::Response>) -> Result<(), Failure> {
     let already = matches!(&sent, Ok(r) if r.status() == StatusCode::CONFLICT);
-    match client::check(&sweep, sent).await {
-        Ok(_) => Ok(StatusCode::ACCEPTED),
+    match client::check(url, sent).await {
+        Ok(_) => Ok(()),
         Err(why) if already => Err(conflict(why)),
         Err(why) => Err(internal(why)),
     }
@@ -603,12 +609,7 @@ async fn send_update(boss: &Boss, url: &str, arch: Arch) -> Result<(), Failure> 
         .post(&update)
         .header(client::SHA256_HEADER, sha256);
     let sent = request.body(binary).send().await;
-    let already = matches!(&sent, Ok(r) if r.status() == StatusCode::CONFLICT);
-    match client::check(&update, sent).await {
-        Ok(_) => Ok(()),
-        Err(why) if already => Err(conflict(why)),
-        Err(why) => Err(internal(why)),
-    }
+    answered(&update, sent).await
 }
 
 /// The bettertest binary a worker of architecture `arch` updates to: `bettertest-<arch>` in `dl`,

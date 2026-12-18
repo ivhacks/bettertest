@@ -109,7 +109,7 @@ struct StartTask {
     target: Option<String>,
     // The pipeline and run the task belongs to. Absent when dispatch runs it outside any run.
     pipeline: Option<String>,
-    run: Option<String>,
+    run: Option<Uuid>,
     // The commit the run tests, when its pipeline lives in a git repo. The task runs in a checkout
     // of it.
     commit: Option<String>,
@@ -524,7 +524,7 @@ impl SecretsFile {
     /// Writes `secrets` where a task with `target` reads them. Ok is the file's path as the task's
     /// commands see it, and the file, which removes it.
     async fn write(
-        shared: &Shared,
+        vms: &Arc<vm::Vms>,
         target: Option<&str>,
         task: Uuid,
         secrets: &BTreeMap<String, String>,
@@ -537,8 +537,8 @@ impl SecretsFile {
                 let path = sandbox_secrets(task);
                 let script =
                     format!("mkdir -p /run/secrets && rm -f {path} && umask 0222 && cat > {path}");
-                shared.vms.as_root(id, &script, &yaml).await?;
-                let place = SecretsPlace::Vm(shared.vms.clone(), id.to_string(), path.clone());
+                vms.as_root(id, &script, &yaml).await?;
+                let place = SecretsPlace::Vm(vms.clone(), id.to_string(), path.clone());
                 (path, place)
             }
             // Read by the container's user, whoever that is: no one else can list its directory.
@@ -654,12 +654,7 @@ async fn artifact_image(
         return Err(bad_request(format!("bad path {path:?}")));
     }
     let address = SocketAddr::new(caller.ip().to_canonical(), from.port);
-    let url = format!("{}{path}", boss_base(from.name.as_deref(), address)?);
-    let http = boss_client(from.name.as_deref(), address).map_err(internal)?;
-    let mut request = http.get(&url);
-    if let Some(token) = &from.token {
-        request = request.bearer_auth(token);
-    }
+    let (url, request) = boss_get(from.name.as_deref(), address, path, from.token.as_deref())?;
     let name = format!("bettertest-artifact:{sha}");
     load_image(&name, &url, request).await.map_err(internal)?;
     Ok(name)
@@ -768,7 +763,10 @@ async fn start_task(
             "task" => task = Some(text),
             "target" => req.target = Some(text),
             "pipeline" => req.pipeline = Some(text),
-            "run" => req.run = Some(text),
+            "run" => match Uuid::parse_str(&text) {
+                Ok(run) => req.run = Some(run),
+                Err(_) => return Err(bad_request(format!("bad run {text:?}"))),
+            },
             "commit" => req.commit = Some(text),
             "boss_token" => req.boss_token = Some(text),
             "boss_name" => req.boss_name = Some(text),
@@ -815,14 +813,12 @@ async fn start_task(
         caller.ip().to_canonical(),
         req.boss_port.unwrap_or(boss::LISTEN_PORT),
     );
-    let boss = boss_url(&req, address)?;
-    if let (Some(_), Some(boss), Some(run)) = (&req.commit, &boss, &req.run) {
-        let http = boss_client(req.boss_name.as_deref(), address).map_err(internal)?;
-        let url = format!("{boss}/api/run/{run}/source.tar");
-        let mut request = http.get(&url);
-        if let Some(token) = &req.boss_token {
-            request = request.bearer_auth(token);
-        }
+    let name = req.boss_name.as_deref();
+    // A task of no run has no boss to fetch from: dispatch is not one.
+    let boss = req.run.map(|_| boss_base(name, address)).transpose()?;
+    if let (Some(_), Some(run)) = (&req.commit, req.run) {
+        let source = format!("/api/run/{run}/source.tar");
+        let (url, request) = boss_get(name, address, &source, req.boss_token.as_deref())?;
         let response = client::check(&url, request.send().await)
             .await
             .map_err(internal)?;
@@ -836,7 +832,7 @@ async fn start_task(
     let (secrets_path, secrets) = match &req.secrets {
         Some(secrets) => {
             let target = req.target.as_deref();
-            let written = SecretsFile::write(&shared, target, files.id, secrets).await;
+            let written = SecretsFile::write(&shared.vms, target, files.id, secrets).await;
             let (path, file) = written
                 .map_err(|e| internal(format!("could not write the task's secrets: {e}")))?;
             (Some(path), Some(file))
@@ -970,20 +966,8 @@ async fn start_task(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
-/// The boss a task of a run fetches its commit and artifacts from, which called from `address`.
-/// None for a task of no run: dispatch is not a boss.
-fn boss_url(req: &StartTask, address: SocketAddr) -> Result<Option<String>, Failure> {
-    let Some(run) = &req.run else {
-        return Ok(None);
-    };
-    if Uuid::parse_str(run).is_err() {
-        return Err(bad_request("bad run or boss name"));
-    }
-    boss_base(req.boss_name.as_deref(), address).map(Some)
-}
-
 /// The url of the boss that called from `address`: `name` over HTTPS, the name its certificate is
-/// for, which DNS may not know. boss_client reaches it at `address` anyway.
+/// for, which DNS may not know. boss_get reaches it at `address` anyway.
 fn boss_base(name: Option<&str>, address: SocketAddr) -> Result<String, Failure> {
     // Nothing in the name that could turn the url into another one.
     let plain = |name: &str| {
@@ -993,18 +977,29 @@ fn boss_base(name: Option<&str>, address: SocketAddr) -> Result<String, Failure>
     Ok(match name {
         None => format!("http://{address}"),
         Some(name) if plain(name) => format!("https://{name}:{}", address.port()),
-        Some(_) => return Err(bad_request("bad run or boss name")),
+        Some(_) => return Err(bad_request("bad boss name")),
     })
 }
 
-/// A client for the boss's url (see boss_base), which connects to `address` whatever DNS says of
-/// `name`, and checks the certificate against `name`, with the machine's trust store.
-fn boss_client(name: Option<&str>, address: SocketAddr) -> reqwest::Result<reqwest::Client> {
+/// A GET of `path` on the boss's url (see boss_base), showing `token` to a locked-down boss, and that
+/// url. It connects to `address` whatever DNS says of `name`, and checks the certificate against
+/// `name`, with the machine's trust store.
+fn boss_get(
+    name: Option<&str>,
+    address: SocketAddr,
+    path: &str,
+    token: Option<&str>,
+) -> Result<(String, reqwest::RequestBuilder), Failure> {
+    let url = format!("{}{path}", boss_base(name, address)?);
     let mut http = reqwest::Client::builder();
     if let Some(name) = name {
         http = http.resolve(name, address);
     }
-    http.build()
+    let mut request = http.build().map_err(internal)?.get(&url);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    Ok((url, request))
 }
 
 /// Kills process `pid`, or, negative, a process group, and waits until it is gone, GOODBYE at most.
@@ -1171,19 +1166,25 @@ async fn update(
     headers: HeaderMap,
     body: Body,
 ) -> Result<StatusCode, Failure> {
-    let sha256 = match headers.get(client::SHA256_HEADER) {
-        Some(value) => Some(value.to_str().map_err(bad_request)?.to_string()),
-        None => None,
+    let sha256 = headers.get(client::SHA256_HEADER);
+    let Some(sha256) = sha256.and_then(|value| value.to_str().ok()) else {
+        let why = format!("no {} header", client::SHA256_HEADER);
+        return refuse(body, bad_request(why)).await;
     };
     if shared.updating.swap(true, Ordering::SeqCst) {
-        // Read to its end, or the boss, still sending, would hear of a broken pipe rather than why.
-        let mut chunks = body.into_data_stream();
-        while let Some(Ok(_)) = chunks.next().await {}
-        return Err(conflict("this worker is updating already"));
+        return refuse(body, conflict("this worker is updating already")).await;
     }
     // In a task of its own, so a boss that hangs up meanwhile leaves no update half done.
-    let updated = spawn(shared.update(sha256, body)).await.map_err(internal)?;
-    updated.map(|()| StatusCode::OK)
+    let updated = spawn(shared.update(sha256.to_string(), body)).await;
+    updated.map_err(internal)?.map(|()| StatusCode::OK)
+}
+
+/// Refuses an update, saying `why`, once its `body` has all come: the boss, still sending, would
+/// otherwise hear of a broken pipe rather than why.
+async fn refuse(body: Body, why: Failure) -> Result<StatusCode, Failure> {
+    let mut chunks = body.into_data_stream();
+    while let Some(Ok(_)) = chunks.next().await {}
+    Err(why)
 }
 
 /// How a worker reboots its machine: the first of these that works, for a worker that is root or
@@ -1195,13 +1196,13 @@ const REBOOT: &str = "systemctl reboot || sudo -n systemctl reboot || reboot || 
 const MOST_UPDATE_BYTES: u64 = 1 << 30;
 
 impl Shared {
-    /// Installs `body`, whose sha256 is `sha256` if the boss said, as the worker's binary, and
-    /// reboots once it has answered. Whatever fails leaves the binary as it was.
-    async fn update(self, sha256: Option<String>, body: Body) -> Result<(), Failure> {
+    /// Installs `body`, whose sha256 is `sha256`, as the worker's binary, and reboots once it has
+    /// answered. Whatever fails leaves the binary as it was.
+    async fn update(self, sha256: String, body: Body) -> Result<(), Failure> {
         let mut new = self.exe.clone().into_os_string();
         new.push(".new");
         let new = PathBuf::from(new);
-        match self.install(sha256.as_deref(), body, &new).await {
+        match self.install(&sha256, body, &new).await {
             Ok(drained) => {
                 spawn(self.reboot(drained));
                 Ok(())
@@ -1218,16 +1219,14 @@ impl Shared {
     /// it over the binary. Ok holds every slot, so no task starts before the reboot.
     async fn install(
         &self,
-        sha256: Option<&str>,
+        sha256: &str,
         body: Body,
         new: &FsPath,
     ) -> Result<OwnedSemaphorePermit, Failure> {
         let got = receive(body, new).await?;
-        if let Some(sent) = sha256
-            && !sent.eq_ignore_ascii_case(&got)
-        {
+        if !sha256.eq_ignore_ascii_case(&got) {
             return Err(bad_request(format!(
-                "the binary's sha256 is {got}, not {sent}: it changed on the way"
+                "the binary's sha256 is {got}, not {sha256}: it changed on the way"
             )));
         }
         // One that does not run here would not bring the worker back after the reboot.
