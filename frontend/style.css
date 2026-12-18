@@ -426,8 +426,12 @@ span[role="cell"] {
 /* A cell is a link that lights up and presses like a button. A skipped task has no link, so its
    cell stays still. */
 .cell {
-    --fill: var(--surface);
     padding-left: 2px;
+}
+
+.cell,
+.bar {
+    --fill: var(--surface);
     background: var(--fill) content-box;
 }
 
@@ -437,10 +441,8 @@ span[role="cell"] {
    with no seam; a summary is a bar of states, each at least 2px, so a failure among thousands
    still shows. */
 .bar {
-    --fill: var(--surface);
     position: relative;
     grid-column: span var(--span);
-    background: var(--fill) content-box;
 }
 
 .bar > * {
@@ -453,37 +455,15 @@ span[role="cell"] {
     display: flex;
 }
 
+/* Tiles and a summary's states take their colors from the rules for cells (--fill). */
 .summary i {
     flex: 1 1 0;
     min-width: 2px;
+    background: var(--fill);
 }
 
 .bar rect {
-    fill: var(--surface);
-}
-
-.bar .pass {
-    fill: var(--pass);
-    background: var(--pass);
-}
-
-.bar .fail {
-    fill: var(--fail);
-    background: var(--fail);
-}
-
-.bar .running {
-    fill: var(--running);
-    background: var(--running);
-    animation: pulse 1.2s ease-in-out infinite;
-}
-
-.bar .skipped {
-    opacity: 0.4;
-}
-
-.bar .carried {
-    opacity: 0.55;
+    fill: var(--fill);
 }
 
 /* Hovered, it lights up as a cell does, a little white over every color it draws: a layer over its
@@ -492,7 +472,7 @@ span[role="cell"] {
 .bar:focus-visible::after {
     content: "";
     position: absolute;
-    inset: 0 0 0 min(10px, 10% / var(--span, 1));
+    inset: 0 0 0 min(10px, 10% / var(--span));
     background: rgb(255 255 255 / 22%);
     pointer-events: none;
 }
@@ -593,7 +573,7 @@ span[role="cell"] {
 
 /* No ground of its own: tilted, the names before it cross its place, and show through. */
 .chip {
-    --edge: var(--line);
+    --fill: var(--line);
     position: absolute;
     top: 0;
     bottom: 0;
@@ -609,7 +589,7 @@ span[role="cell"] {
     left: 0;
     right: 0;
     height: 4px;
-    background: var(--edge);
+    background: var(--fill);
 }
 
 .below .chip::before {
@@ -655,29 +635,22 @@ a.chip:focus-visible,
     color: var(--text);
 }
 
-.chip.pass {
-    --edge: var(--pass);
-}
-
-.chip.fail {
-    --edge: var(--fail);
-}
-
-.chip.running {
-    --edge: var(--running);
-}
-
 .chip:is(.skipped, .cancelled, .carried) span,
 .chip:is(.skipped, .cancelled, .carried)::before {
     opacity: 0.55;
 }
 
-.cell.pass {
+/* Each state's color, for a cell, a packed stage's piece, and a popup's task. */
+:is(.cell, .bar *, .chip).pass {
     --fill: var(--pass);
 }
 
-.cell.fail {
+:is(.cell, .bar *, .chip).fail {
     --fill: var(--fail);
+}
+
+:is(.cell, .bar *, .chip).running {
+    --fill: var(--running);
 }
 
 /* Over its neighbours, where a touch screen widens its taps (see below). */
@@ -686,8 +659,7 @@ a.chip:focus-visible,
     z-index: 1;
 }
 
-.cell.running {
-    --fill: var(--running);
+:is(.cell, .bar *).running {
     animation: pulse 1.2s ease-in-out infinite;
 }
 
@@ -695,7 +667,7 @@ a.chip:focus-visible,
     animation: released var(--fade) ease-out, pulse 1.2s ease-in-out infinite;
 }
 
-.cell.skipped {
+:is(.cell, .bar *).skipped {
     opacity: 0.4;
 }
 
@@ -708,7 +680,7 @@ a.chip:focus-visible,
 }
 
 /* A restart's carried-over result: the same color, faded, so what ran again stands out. */
-.cell.carried {
+:is(.cell, .bar *).carried {
     opacity: 0.55;
 }
 
@@ -936,11 +908,8 @@ input:focus {
     table-layout: fixed;
 }
 
-.results th:first-child {
-    width: 120px;
-}
-
-.results th:nth-child(n + 3) {
+/* Every column but the task's name. */
+.results th:not(:nth-child(2)) {
     width: 120px;
 }
 
