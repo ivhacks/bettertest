@@ -537,10 +537,10 @@ fn debugfs(args: &[&str]) -> Result<String, String> {
 }
 
 /// `(path, contents)` of the image's grub.cfg. None when it has none to edit.
-fn find_grub(spec: &str) -> Result<Option<(String, String)>, String> {
+fn find_grub(spec: &str) -> Result<Option<(&'static str, String)>, String> {
     for path in ["/boot/grub/grub.cfg", "/boot/grub2/grub.cfg"] {
         match debugfs(&["-R", &format!("cat {path}"), spec]) {
-            Ok(text) => return Ok(Some((path.to_string(), text))),
+            Ok(text) => return Ok(Some((path, text))),
             Err(e) if e.contains("File not found") => {}
             Err(e) => return Err(e),
         }
