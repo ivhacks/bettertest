@@ -1843,15 +1843,19 @@ async fn tasks_at_once_in_one_container_each_read_their_own_secrets() {
     let url = worker(2).await;
     let client = reqwest::Client::new();
     let id = start_container(&client, &url, "debian:trixie").await;
-    // Each waits until both files are there, so both tasks run at once when they print theirs.
+    // Each waits until both files are there, prints its own, then marks that it saw both and waits
+    // for the other's mark: a task that ended at once would take its file with it while the other
+    // still waited to see two. Each wait gives up after 30 s, so a regression fails, not hangs.
     let pipedef = "\
 from bettertest import Stage, run, task
+
+WAIT = 'wait2() { i=0; while [ $(ls $1 | wc -l) -lt 2 ]; do i=$((i+1)); [ $i -lt 300 ] || exit 1; sleep 0.1; done; }'
 
 
 class C(Stage):
     @task()
     def commands():
-        run('while [ $(ls /run/secrets | wc -l) -lt 2 ]; do sleep 0.1; done; cat $BETTERTEST_SECRETS')
+        run(WAIT + '; wait2 /run/secrets; cat $BETTERTEST_SECRETS; mkdir -p /tmp/seen; touch /tmp/seen/$(basename $BETTERTEST_SECRETS); wait2 /tmp/seen')
 ";
     let target = format!("container:{id}");
     let start = |value: &str| {
