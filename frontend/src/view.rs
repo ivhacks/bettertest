@@ -1285,7 +1285,8 @@ pub fn playwright_trace(files: &str, trace: &str) -> Html {
 /// boss's clock, for how long each has been up or down.
 /// `sweep` and `update` are for an admin, the one who may sweep or update a worker: None shows no
 /// Sweep or Update and Reboot button.
-/// Every row keeps to one line, whatever its cells hold: what does not fit ends in an ellipsis.
+/// Wider than a phone, every row keeps to one line, whatever its cells hold: what does not fit ends
+/// in an ellipsis.
 pub fn workers(
     workers: &[Worker],
     now: u64,
@@ -1478,9 +1479,9 @@ fn machine(stats: &WorkerStats, now: u64) -> Html {
     }
     html! {
         <>
-            <td title={memory_title}>{ memory }</td>
+            <td title={memory_title} data-label="memory">{ memory }</td>
             // A low disk's badge first, where cutting the line short never reaches it.
-            <td {title}>
+            <td {title} data-label="disk">
                 if stats.disk_low() { <><span class="state low">{ "low" }</span>{ " " }</> }
                 { disk }
                 { for sweep.map(|(short, _)| html! { <>{ " " }<span class="swept">{ short }</span></> }) }

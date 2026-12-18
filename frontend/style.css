@@ -843,8 +843,8 @@ input:focus {
 }
 
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
-   below, each row of users and results is a block of labelled values instead, so no text is cut
-   off. The workers keep to a line a row, see below. */
+   below, each row is a block of labelled values instead, so no text is cut off. Wider, the workers
+   keep to a line a row, see below. */
 .workers,
 .users,
 .results {
@@ -989,7 +989,6 @@ code {
    left. Widths are shares of the page, so however narrow it gets, they never add up past it. */
 .workers {
     table-layout: fixed;
-    overflow-wrap: normal;
 }
 
 .workers col.worker {
@@ -1251,16 +1250,16 @@ select {
         font-stretch: 62%;
     }
 
-    :is(.users, .results),
-    :is(.users, .results) :is(tbody, td) {
+    :is(.workers, .users, .results),
+    :is(.workers, .users, .results) :is(tbody, td) {
         display: block;
     }
 
-    :is(.users, .results) thead {
+    :is(.workers, .users, .results) thead {
         display: none;
     }
 
-    :is(.users, .results) tr {
+    :is(.workers, .users, .results) tr {
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;
@@ -1269,39 +1268,68 @@ select {
         border-top: 1px solid var(--line);
     }
 
-    :is(.users, .results) td {
+    :is(.workers, .users, .results) td {
         padding: 0;
         border: none;
     }
 
-    :is(.users, .results) td:empty {
+    :is(.workers, .users, .results) td:empty {
         display: none;
     }
 
-    /* The workers keep the columns that tell them apart and what they are doing; the rest stand
-       at no width, their cells still there. The IP goes too: at 320px it left the tasks column,
-       beside three buttons, 6px. */
-    .workers col:is(.address, .arch, .labels, .version, .busy, .memory, .since) {
-        width: 0;
+    /* A worker: its name and buttons, then what its machine has free and how long it has been up
+       or down, then what runs on it, a line a task. Its IP, arch, labels, version and how busy it
+       is wait for a wider screen. */
+    .workers tr {
+        align-items: center;
+        padding-left: 10px;
+        border-left: 4px solid transparent;
     }
 
-    .workers col.worker {
-        width: 16%;
+    .workers .down {
+        border-left-color: var(--fail);
     }
 
-    .workers :is(th, td) {
-        padding-right: 6px;
-        font-size: 15px;
+    .workers td {
+        overflow: visible;
+        white-space: normal;
     }
 
-    .workers .worker,
-    .workers th:first-child {
-        padding-left: 6px;
+    .workers td:not(.worker, .problem, [data-label], .since, .tasks, .buttons) {
+        display: none;
     }
 
-    /* A low disk's badge, tighter, so it fits whole in the narrow disk column. */
-    .workers .state.low {
-        padding: 0 3px;
+    .workers .worker {
+        padding-left: 0;
+        border-left: none;
+    }
+
+    /* The buttons beside the name where both fit, on a line of their own where not; then the rest
+       on a line below. */
+    .workers :is(.worker, .buttons),
+    .workers tr::after {
+        order: -1;
+    }
+
+    .workers .buttons {
+        margin-left: auto;
+    }
+
+    .workers tr::after {
+        content: "";
+        flex-basis: 100%;
+    }
+
+    .workers .tasks {
+        flex-basis: 100%;
+    }
+
+    .workers .tasks a {
+        display: block;
+    }
+
+    .workers .tasks a + a {
+        margin-left: 0;
     }
 
     td[data-label]::before {
