@@ -164,3 +164,28 @@ fn a_certificate_that_expired_hours_ago_is_refused() {
     assert_eq!(load(&cert, &key).err(), Some(said));
     std::fs::remove_dir_all(cert.parent().unwrap()).unwrap();
 }
+
+/// Every socket the boss accepts is no delay, over HTTPS as over plain HTTP: otherwise a reply
+/// written in pieces waits ~40 ms for the client's delayed ack.
+#[tokio::test]
+async fn sockets_are_no_delay_over_https_and_plain_http() {
+    let (cert, key) = localhost_certificate();
+    let tls = load(&cert, &key).unwrap();
+    let mut https = listen(TcpListener::bind("127.0.0.1:0").await.unwrap(), &tls).unwrap();
+    let addr = https.local_addr().unwrap();
+    // Kept open, in its handle, until the boss has its end.
+    let _client = tokio::task::spawn_blocking(move || {
+        let mut connector = SslConnector::builder(SslMethod::tls_client()).unwrap();
+        connector.set_verify(SslVerifyMode::NONE);
+        let tcp = std::net::TcpStream::connect(addr).unwrap();
+        connector.build().connect("localhost", tcp).unwrap()
+    });
+    let (stream, _) = https.accept().await;
+    assert!(stream.get_ref().nodelay().unwrap());
+
+    let mut plain = PlainListener(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    let addr = plain.local_addr().unwrap();
+    let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let (stream, _) = plain.accept().await;
+    assert!(stream.nodelay().unwrap());
+}
