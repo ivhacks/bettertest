@@ -851,12 +851,139 @@ class C(Stage):
             .unwrap();
         assert_eq!(events(&log, "exit"), ["0"], "{command}: {log}");
     }
-    for entry in fs::read_dir(workdir::dir("caches").unwrap()).unwrap() {
-        let path = entry.unwrap().path();
-        if path.to_string_lossy().contains(&name) {
-            fs::remove_dir(path).unwrap();
-        }
+    let ours = || {
+        let caches = fs::read_dir(workdir::dir("caches").unwrap()).unwrap();
+        let paths = caches.map(|entry| entry.unwrap().path());
+        paths
+            .filter(|path| path.to_string_lossy().contains(&name))
+            .collect::<Vec<_>>()
+    };
+    // Using a cache again makes it new to a sweep, which goes by when it was last used.
+    // A day, not more: a sweep in another test, at the same time, removes caches unused for two
+    // weeks.
+    let long_ago = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    for path in ours() {
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
     }
+    let id = start_container(&client, &url, "debian:trixie").await;
+    let log = run_in_container(&client, &url, &id, &pipedef("a", "true")).await;
+    client
+        .delete(format!("{url}/container/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    let used = |path: &PathBuf| fs::metadata(path).unwrap().modified().unwrap();
+    let recent = SystemTime::now() - Duration::from_secs(60);
+    let mut ages: Vec<bool> = ours().iter().map(|path| used(path) > recent).collect();
+    ages.sort();
+    assert_eq!(ages, [false, true]);
+    for path in ours() {
+        fs::remove_dir(path).unwrap();
+    }
+}
+
+/// Makes a cache named `name` under `dir`, with a file in it, last used `days` days before `now`.
+fn old_cache(dir: &FsPath, name: &str, now: SystemTime, days: u64) -> PathBuf {
+    let cache = dir.join(name);
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("f"), "kept").unwrap();
+    let used = now - Duration::from_secs(days * 24 * 60 * 60);
+    fs::File::open(&cache).unwrap().set_modified(used).unwrap();
+    cache
+}
+
+/// A sweep removes the caches no task has used for CACHE_MAX_AGE, and keeps the others while the
+/// disk is not low.
+#[test]
+fn a_sweep_removes_caches_unused_for_two_weeks() {
+    let dir = workdir::dir(&format!("prune-{}", Uuid::new_v4())).unwrap();
+    let now = SystemTime::now();
+    let stale = old_cache(&dir, "stale", now, 15);
+    let older = old_cache(&dir, "older", now, 30);
+    let recent = old_cache(&dir, "recent", now, 13);
+    let today = old_cache(&dir, "today", now, 0);
+    let mut asked = 0;
+    let disk_low = || {
+        asked += 1;
+        false
+    };
+    prune_caches(&dir, now, disk_low).unwrap();
+    assert!(!stale.exists());
+    assert!(!older.exists());
+    assert!(recent.join("f").exists());
+    assert!(today.join("f").exists());
+    // Only once the old ones are gone, and once is enough: the rest are newer still.
+    assert_eq!(asked, 1);
+    let left: BTreeSet<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, BTreeSet::from(["recent".into(), "today".into()]));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// While the disk stays low, a sweep removes caches least recently used first, and stops once it
+/// is not, or no cache is left.
+#[test]
+fn a_low_disk_removes_the_least_recently_used_caches_first() {
+    let dir = workdir::dir(&format!("prune-{}", Uuid::new_v4())).unwrap();
+    let now = SystemTime::now();
+    let caches = [
+        old_cache(&dir, "b", now, 1),
+        old_cache(&dir, "a", now, 3),
+        old_cache(&dir, "c", now, 0),
+        old_cache(&dir, "d", now, 2),
+    ];
+    // Low until two have gone: each answer comes after the removal before it.
+    let mut lows = [true, true, false].into_iter();
+    prune_caches(&dir, now, || lows.next().unwrap()).unwrap();
+    assert_eq!(lows.next(), None);
+    let [b, a, c, d] = caches;
+    assert!(!a.exists());
+    assert!(!d.exists());
+    assert!(b.join("f").exists());
+    assert!(c.join("f").exists());
+
+    // Still low with every cache gone: the sweep ends there.
+    prune_caches(&dir, now, || true).unwrap();
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A cache a sweep could not remove all of no longer has its key's name, so no task finds it half
+/// there, and the next sweep removes the rest first, however recent and whatever the disk.
+#[test]
+fn a_cache_half_removed_is_out_of_reach_and_goes_next_time() {
+    let dir = workdir::dir(&format!("prune-{}", Uuid::new_v4())).unwrap();
+    let now = SystemTime::now();
+    let cache = old_cache(&dir, "cargo-0123456789abcdef", now, 0);
+    // A directory it may not empty, as one the container's root wrote would be to the worker.
+    let locked = cache.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("f"), "root's").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    // Making it made the cache new again.
+    let long_ago = now - Duration::from_secs(20 * 24 * 60 * 60);
+    fs::File::open(&cache)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    // Root may remove it anyway: then there is nothing left for this test to show.
+    let removed = dir.join(".removing-cargo-0123456789abcdef");
+    prune_caches(&dir, now, || false).unwrap();
+    assert!(!cache.exists());
+    if removed.exists() {
+        assert!(removed.join("locked/f").exists());
+        fs::set_permissions(removed.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::File::open(&removed).unwrap().set_modified(now).unwrap();
+        prune_caches(&dir, now, || false).unwrap();
+        assert!(!removed.exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]

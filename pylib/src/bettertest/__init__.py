@@ -602,8 +602,8 @@ def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
     it before anything writes to `path`, which must not exist in the image or be empty.
 
     Tasks that run at the same time with the same key share the one directory, read and write:
-    use it for tools that lock their own cache (cargo, npm, pip). The worker keeps every key it
-    has made; nothing prunes the old ones.
+    use it for tools that lock their own cache (cargo, npm, pip). A worker's sweep removes keys
+    no task has used for two weeks, and the least recently used ones while its disk stays low.
     """
     sandbox = _sandbox()
     if sandbox["kind"] != "container":
@@ -627,6 +627,11 @@ def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
         os.chmod(host, 0o777)
     except FileExistsError:
         pass  # Made by an earlier task, which opened it to everyone then.
+    # Its modification time is when a task last used it, which a sweep goes by.
+    try:
+        os.utime(host)
+    except PermissionError:
+        pass  # Another user's, not opened to everyone: it only goes sooner.
     # The worker mounts its caches there in every container (see worker.rs).
     linked = shlex.quote(path)
     run(
