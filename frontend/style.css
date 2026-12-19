@@ -301,8 +301,6 @@ main {
     padding: 8px 12px;
     border-left: 3px solid var(--fail);
     background: var(--surface);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
 }
 
 /* However many pipelines there are, the tabs wrap rather than scroll sideways, and take at most a
@@ -776,8 +774,12 @@ main.follow > * {
 .log {
     margin: 0;
     font: 13px/1.6 var(--mono);
+}
+
+.notice,
+.log {
     white-space: pre-wrap;
-    word-break: break-all;
+    overflow-wrap: anywhere;
 }
 
 .log .stderr {
@@ -988,11 +990,11 @@ code {
 }
 
 .workers col.disk {
-    width: 14%;
+    width: 12%;
 }
 
 .workers col.since {
-    width: 7%;
+    width: 9%;
 }
 
 /* Three buttons: Sweep, Update and Reboot, Forget. */
