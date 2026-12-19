@@ -275,3 +275,104 @@ async fn the_artifact_port_serves_files_and_directories_to_readers() {
     assert_eq!(why, "log in to do this: it needs read access");
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// The trace viewer of the report playwright() kept runs the boss's script first, put at the head
+/// of its page once, and is a page. Another page of the report is served as the task made it.
+#[tokio::test]
+async fn the_trace_viewer_runs_the_boss_s_script_first() {
+    let boss = boss(BTreeMap::new());
+    let task = Uuid::new_v4();
+    let id = task.to_string();
+    let dir = task_artifacts_dir(task).unwrap();
+    let missing = fetched(&boss, &id, "playwright-report/trace/index.html").await;
+    let no = format!("no playwright-report/trace/index.html in the artifacts of task {id}");
+    assert_eq!((missing.0, missing.2), (StatusCode::NOT_FOUND, no));
+
+    fs::create_dir_all(dir.join("playwright-report/trace")).unwrap();
+    let viewer = "<html><head><title>v</title></head><body><head></body></html>";
+    fs::write(dir.join("playwright-report/trace/index.html"), viewer).unwrap();
+    fs::write(dir.join("playwright-report/index.html"), viewer).unwrap();
+    let script = include_str!("../scripts/trace.js");
+    let page = format!(
+        "<html><head><script>{script}</script><title>v</title></head><body><head></body></html>"
+    );
+    let html = "text/html; charset=utf-8".to_string();
+    let traced = (StatusCode::OK, html, page);
+    assert_eq!(
+        fetched(&boss, &id, "playwright-report/trace/index.html").await,
+        traced
+    );
+    let traced_too = fetched(&boss, &id, "playwright-report/trace/").await;
+    assert_eq!(traced_too, traced);
+    let report = (StatusCode::OK, "text/html".to_string(), viewer.to_string());
+    assert_eq!(fetched(&boss, &id, "playwright-report/").await, report);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// What a later task of the run gets for `stage.task`'s artifact `name` in run `run`: the status,
+/// the body or why there is none.
+async fn of_run(
+    boss: &Shared,
+    run: &str,
+    stage: &str,
+    task: &str,
+    name: &str,
+) -> (StatusCode, String) {
+    let [run, stage, task, name] = [run, stage, task, name].map(str::to_string);
+    let path = AxumPath((run, stage, task, name));
+    let answer = get_run_artifact(State(boss.clone()), path).await;
+    let response = answer.unwrap_or_else(|failure| failure.into_response());
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+    (status, String::from_utf8(body.unwrap().to_vec()).unwrap())
+}
+
+/// A later task of the run gets an artifact by its names, or a 404 that says why not. A name that
+/// is no artifact's is refused before any run is looked up, the run's own id or not.
+#[tokio::test]
+async fn a_later_task_gets_an_artifact_of_its_run_or_why_not() {
+    let boss = boss(BTreeMap::new());
+    let run = inserted(&boss, "app");
+    let id = run.id.to_string();
+    let compile = task_id(&run, "Build", "compile");
+    boss.db()
+        .set_task_state(compile, TaskState::Pass, 1)
+        .unwrap();
+    let artifact = Artifact {
+        name: "app.deb".into(),
+        size: 3,
+    };
+    boss.db().add_artifact(compile, &artifact).unwrap();
+    let dir = task_artifacts_dir(compile).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("app.deb"), "deb").unwrap();
+
+    let got = of_run(&boss, &id, "Build", "compile", "app.deb").await;
+    assert_eq!(got, (StatusCode::OK, "deb".to_string()));
+    let other = of_run(&boss, &id, "Build", "compile", "app.rpm").await;
+    let published = "Build.compile published no artifact named 'app.rpm'. It published: app.deb.";
+    assert_eq!(other, (StatusCode::NOT_FOUND, published.to_string()));
+    let unknown = Uuid::new_v4().to_string();
+    let no_run = of_run(&boss, &unknown, "Build", "compile", "app.deb").await;
+    assert_eq!(no_run, (StatusCode::NOT_FOUND, format!("no run {unknown}")));
+
+    let report = "playwright-report is the task page's, not an artifact";
+    let names = "artifact names are letters, digits, '.', '-' and '_', not starting with '.'";
+    for run in [id.as_str(), unknown.as_str(), "not-a-run"] {
+        for (name, why) in [
+            ("playwright-report", report),
+            ("..", names),
+            (".hidden", names),
+            ("a b", names),
+            ("", names),
+        ] {
+            let refused = of_run(&boss, run, "Build", "compile", name).await;
+            assert_eq!(
+                refused,
+                (StatusCode::BAD_REQUEST, why.to_string()),
+                "{run} {name:?}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

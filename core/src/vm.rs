@@ -104,8 +104,7 @@ impl Vms {
                 Ok(id)
             }
             Err(e) => {
-                lock(&self.cloud_init).remove(&id);
-                lock(&self.waiting).remove(&id);
+                self.forget(&id);
                 let _ = fs::remove_dir_all(&dir);
                 Err(e)
             }
@@ -225,10 +224,15 @@ impl Vms {
         let Some(mut vm) = lock(&self.running).remove(id) else {
             return Err(format!("no vm {id}"));
         };
-        lock(&self.cloud_init).remove(id);
-        lock(&self.waiting).remove(id);
+        self.forget(id);
         let _ = vm.qemu.kill().await;
         fs::remove_dir_all(&vm.dir).map_err(text)
+    }
+
+    /// Drops vm `id`'s cloud-init config and whoever waits for it to boot, which ends that wait.
+    fn forget(&self, id: &str) {
+        lock(&self.cloud_init).remove(id);
+        lock(&self.waiting).remove(id);
     }
 
     /// Runs `script` as root in vm `id`, with `input` on its stdin.
