@@ -21,6 +21,7 @@ use axum::{
     serve::ListenerExt,
 };
 use bettertest_shared::{Arch, Sweep, SweepState, WorkerInfo, WorkerStats, valid_artifact_name};
+use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -286,7 +287,7 @@ pub async fn entry(
     // Nothing else the worker started may outlive it either (the pythons that fork its tasks, its
     // vms' qemu): systemd would find it left over.
     for pid in children() {
-        gone(pid).await;
+        reap(pid).await;
     }
     Ok(())
 }
@@ -1008,7 +1009,7 @@ fn boss_get(
 /// std cannot signal a process group. The shell's builtin kill can, and unlike kill(1) the shell
 /// is on every machine.
 pub(crate) async fn gone(pid: i32) {
-    // A zombie is gone too: whoever started it reaps it, or init once the worker exits.
+    // A zombie is gone too: whoever started it reaps it.
     let zombie = format!("grep -qs '^State:.Z' /proc/{pid}/status");
     let script =
         format!("kill -KILL {pid}; while kill -0 {pid} && ! {zombie}; do sleep 0.01; done");
@@ -1019,8 +1020,22 @@ pub(crate) async fn gone(pid: i32) {
     let _ = timeout(GOODBYE, sh.status()).await;
 }
 
+/// Kills the worker's child `pid` and reaps it, GOODBYE at most. Not only until it is a zombie, as
+/// gone() waits: init would reap that once the worker has exited, a moment after. And a zombie that
+/// still has threads exiting cannot be reaped yet.
+async fn reap(pid: Pid) {
+    let _ = kill_process(pid, Signal::KILL);
+    // Err: tokio reaped it, for the Child it waits on.
+    let reaped = async {
+        while let Ok(None) = waitpid(Some(pid), WaitOptions::NOHANG) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let _ = timeout(GOODBYE, reaped).await;
+}
+
 /// The worker's own child processes. Each thread lists those it started, each followed by a space.
-fn children() -> Vec<i32> {
+fn children() -> Vec<Pid> {
     let threads = fs::read_dir("/proc/self/task")
         .into_iter()
         .flatten()
@@ -1029,7 +1044,7 @@ fn children() -> Vec<i32> {
         threads.filter_map(|thread| fs::read_to_string(thread.path().join("children")).ok());
     let pids: String = lists.collect();
     pids.split_whitespace()
-        .filter_map(|pid| pid.parse().ok())
+        .filter_map(|pid| Pid::from_raw(pid.parse().ok()?))
         .collect()
 }
 
