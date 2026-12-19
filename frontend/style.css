@@ -27,7 +27,16 @@
     --accent: #ff0000;
     --pass: #2ea44f;
     --fail: #e5484d;
-    --running: #ff6e00;
+    /* The states, as the product draws them, for state only. Queued is pending: a task that has not
+       run yet but will. Disabled is a task that will not run: skipped (an earlier stage failed, or
+       a cancel came before it started) and cancelled (cut short by a cancel), which looks the same.
+       Pass green, fail red, queued light blue, running a darker, deeper blue that pulses, disabled
+       black. On the black ground disabled is a shade off it, edged in gray, so it neither vanishes
+       nor reads as a gap in a packed stage. */
+    --pending: #7cc4ff;
+    --running: #1f4fe0;
+    --skipped: #0a0a0a;
+    --skipped-edge: #666666;
     --fade: 420ms;
     --font: "Archivo", system-ui, sans-serif;
     --mono: "Martian Mono", ui-monospace, monospace;
@@ -42,6 +51,8 @@
         --text: #000000;
         --muted: #666666;
         --fail: #cf222e;
+        --skipped: #000000;
+        --skipped-edge: #000000;
         color-scheme: light;
     }
 }
@@ -570,11 +581,12 @@ span[role="cell"] {
 }
 
 /* No ground of its own: tilted, the names before it cross its place, and show through. Its name is
-   in its state's color, or muted for none, with as much of the text's color as keeps it 4.5:1 to
-   its ground (see below). */
+   in its state's color, or muted for none, with as much of the text's color (--ink, --lit when lit
+   up) as keeps it 4.5:1 to its ground (see below). */
 .chip {
     --fill: var(--muted);
     --ink: 100%;
+    --lit: 75%;
     position: absolute;
     top: 0;
     bottom: 0;
@@ -613,27 +625,9 @@ span[role="cell"] {
 a.chip:hover,
 a.chip:focus-visible,
 .popup:not(:hover) .chip.at {
-    --ink: 75%;
+    --ink: var(--lit);
     outline: none;
     background: color-mix(in srgb, var(--text) 12%, transparent);
-}
-
-/* On a light ground pass green and running orange read too faint as text: darkened by the text's
-   color, they stay theirs. */
-@media (prefers-color-scheme: light) {
-    .chip {
-        --ink: 70%;
-    }
-
-    a.chip:hover,
-    a.chip:focus-visible,
-    .popup:not(:hover) .chip.at {
-        --ink: 60%;
-    }
-}
-
-.chip:is(.skipped, .cancelled, .carried) span {
-    opacity: 0.55;
 }
 
 /* Each state's color, for a cell, a packed stage's piece, and a popup's task. */
@@ -649,6 +643,78 @@ a.chip:focus-visible,
     --fill: var(--running);
 }
 
+:is(.cell, .bar *, .chip).pending {
+    --fill: var(--pending);
+}
+
+.bar .skipped {
+    --fill: var(--skipped);
+}
+
+/* Running's deep blue is too dark to read as text on the dark ground: lightened by the text's
+   color, it stays blue, and deeper than queued's. Black cannot be read there at all, so a disabled
+   task's name is the muted gray of names that have nothing to show: no hue, so never a queued
+   one's blue. */
+.chip.running {
+    --ink: 55%;
+    --lit: 45%;
+}
+
+.chip:is(.skipped, .cancelled) {
+    --fill: var(--muted);
+}
+
+/* On a light ground pass green and running blue read too faint as text: darkened by the text's
+   color, they stay theirs. Darkened that way, queued's light blue turns slate gray, so its name is
+   a deeper sky blue of the same hue, still lighter than running's and nearer cyan. A disabled
+   task's name is black, as its cell is. */
+@media (prefers-color-scheme: light) {
+    .chip {
+        --ink: 70%;
+        --lit: 60%;
+    }
+
+    .chip.pending {
+        --fill: #0a6fc2;
+        --ink: 90%;
+        --lit: 80%;
+    }
+
+    .chip.running {
+        --ink: 70%;
+        --lit: 60%;
+    }
+
+    .chip:is(.skipped, .cancelled) {
+        --fill: var(--skipped);
+    }
+}
+
+.chip.carried span {
+    opacity: 0.55;
+}
+
+/* A disabled cell is black inside a 1px edge, which on the dark ground is gray. */
+.cell.skipped {
+    --fill: var(--skipped-edge);
+    background-image: linear-gradient(var(--skipped) 0 0);
+    background-position: center;
+    background-size: calc(100% - 2px) calc(100% - 2px);
+    background-repeat: no-repeat;
+}
+
+/* A tile's edge is inside it, as a cell's is: half of a 2px stroke, the rest clipped. */
+.bar rect.skipped {
+    stroke: var(--skipped-edge);
+    stroke-width: 2px;
+    vector-effect: non-scaling-stroke;
+    clip-path: inset(0) fill-box;
+}
+
+.summary i.skipped {
+    box-shadow: inset 0 0 0 1px var(--skipped-edge);
+}
+
 /* Over its neighbours, where a touch screen widens its taps (see below). */
 .grid .cell.fail {
     position: relative;
@@ -661,10 +727,6 @@ a.chip:focus-visible,
 
 .cell.running.released {
     animation: released var(--fade) ease-out, pulse 1.2s ease-in-out infinite;
-}
-
-:is(.cell, .bar *).skipped {
-    opacity: 0.4;
 }
 
 /* What failed in a run, under its row, where no hover shows a cell's name (see below). */

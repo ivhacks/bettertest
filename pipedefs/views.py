@@ -180,7 +180,7 @@ class Test(Stage):
 
 # The views: what each run's results page shows above its tasks, drawn from that run.
 
-COLORS = {"pass": "#2ea44f", "fail": "#e5484d", "running": "#ff6e00"}
+COLORS = {"pass": "#2ea44f", "fail": "#e5484d", "running": "#1f4fe0"}
 
 
 def tasks(run):

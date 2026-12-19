@@ -16,6 +16,9 @@ and a dozen tabs:
   stage's width and 24px tall, its tasks tiles down each column in 2 to 12 rows, down to 2px
   squares, or past those a summary, a bar of each state as wide as its share; no pixel inside it is
   the page's black, and each tile shows its task's state where column order puts it;
+- in dark and light, each state is drawn in its color on cells, tiles and summaries: passed green
+  and failed red as ever, queued (pending) light blue, running a deeper blue that pulses, disabled
+  (skipped) black, edged in gray on the dark ground; a phone's one cell a run is its worst task's;
 - a packed stage takes the pointer across its whole rectangle, and lights up gently (a little white
   over its colors, no outline), presses and fades back whole;
 - hovering it opens nothing; a right click opens a popup over it, in place of the browser's menu,
@@ -29,7 +32,8 @@ and a dozen tabs:
   goes from anywhere on the stage into it, straight or slanting, and it stays; clicking a task opens
   its page. It stays until Escape, a press elsewhere, a click on a stage or a right click on another
   stage, which moves it there; hovering another stage leaves it be. Each name is in its state's
-  color, readable in dark and light, with nothing along its edge;
+  color (a disabled one black, or gray on the dark ground), readable in dark and light, with
+  nothing along its edge;
 - clicking it opens the run's results at that stage, open and in view; each stage there closes and
   opens from its heading, its # link opens and goes to it, and a URL naming a stage opens there;
 - run ids are muted text, not link-colored;
@@ -66,6 +70,7 @@ The boss is shell.py's stand-in: frontend/dist, plus this pipeline's snapshot. L
 runs in Playwright's image (see shell_nav.rs, which runs both in cargo test).
 """
 
+import colorsys
 import json
 import os
 import re
@@ -1438,8 +1443,8 @@ PIXELS = """async ([png, points, boxes, ground]) => {
 }"""
 # Dark, as the brand draws it: the page's ground, and each state's fill.
 GROUND = [0, 0, 0]
-COLORS = {"pass": [46, 164, 79], "fail": [229, 72, 77], "running": [255, 110, 0],
-          "pending": [17, 17, 17], "skipped": [17, 17, 17], None: [17, 17, 17]}
+COLORS = {"pass": [46, 164, 79], "fail": [229, 72, 77], "running": [31, 79, 224],
+          "pending": [124, 196, 255], "skipped": [10, 10, 10], None: [17, 17, 17]}
 
 
 def pixels(page, points, boxes):
@@ -1463,6 +1468,56 @@ def tile_middles(drawn, n, rows):
             share, at = n - whole, task - whole
         middles.append([l + (column + 0.5) * (r - l) / columns, t + (at + 0.5) * (b - t) / share])
     return middles
+
+
+# Each state's fill, by color scheme, and the page's ground: passed green and failed red as they
+# always were, queued (pending) light blue, running a deep blue, disabled (skipped) black. On the
+# dark ground, black is a shade off it, inside an edge of gray (EDGES).
+FILLS = {
+    "dark": {"pass": (46, 164, 79), "fail": (229, 72, 77), "pending": (124, 196, 255),
+             "running": (31, 79, 224), "skipped": (10, 10, 10)},
+    "light": {"pass": (46, 164, 79), "fail": (207, 34, 46), "pending": (124, 196, 255),
+              "running": (31, 79, 224), "skipped": (0, 0, 0)},
+}
+EDGES = {"dark": (102, 102, 102), "light": (0, 0, 0)}
+GROUNDS = {"dark": (0, 0, 0), "light": (255, 255, 255)}
+FILL_HUES = {"pass": "green", "fail": "red", "pending": "sky blue", "running": "royal blue", "skipped": "black"}
+# Where to look at the first cell of each state in the grid: the middle of what it draws (its
+# content box, past the gap before it), and its top edge's middle.
+CELL_POINTS = """([cells, states]) => Object.fromEntries(states.map(state => {
+    const cell = document.querySelector(`${cells}.${state}`);
+    const box = cell.getBoundingClientRect();
+    const left = box.left + parseFloat(getComputedStyle(cell).paddingLeft);
+    const x = (left + box.right) / 2;
+    return [state, {middle: [x, (box.top + box.bottom) / 2], edge: [x, box.top + 0.5],
+                    animation: getComputedStyle(cell).animationName}];
+}))"""
+# What a packed stage's tiles and summaries of each state are drawn in.
+PACKED_LOOKS = """(states) => Object.fromEntries(states.map(state => {
+    const rect = document.querySelector(`.page:not([hidden]) .bar rect.${state}`);
+    const share = document.querySelector(`.page:not([hidden]) .summary i.${state}`);
+    const of = (e, keys) => e && Object.fromEntries(keys.map(k => [k, getComputedStyle(e)[k]]));
+    return [state, {rect: of(rect, ['fill', 'stroke', 'animationName']),
+                    share: of(share, ['backgroundColor', 'boxShadow', 'animationName'])}];
+}))"""
+
+
+def to_unit(rgb):
+    return tuple(c / 255 for c in rgb)
+
+
+def css_rgb(rgb):
+    return "rgb({}, {}, {})".format(*rgb)
+
+
+def near(a, b):
+    return all(abs(x - y) <= 3 for x, y in zip(a, b))
+
+
+def edged(rgb):
+    """Whether `rgb` (0 to 255) is a disabled tile's on the dark ground: black inside its gray edge,
+    so a tile of a few pixels, all edge, is that gray, or between it and black where it is cut."""
+    return max(rgb) - min(rgb) <= 3 and FILLS["dark"]["skipped"][0] - 3 <= rgb[0] <= EDGES["dark"][0] + 3
 
 
 def packed_stages_have_no_gaps(browser, base):
@@ -1501,7 +1556,7 @@ def packed_stages_have_no_gaps(browser, base):
                     failures.append(f"{width}px: {holes} black pixels inside the stage at {box}")
             for (what, state), color in zip(expected, found["colors"]):
                 checked += 1
-                if any(abs(a - b) > 3 for a, b in zip(color, COLORS[state])):
+                if not near(color, COLORS[state]) and not (state == "skipped" and edged(color)):
                     failures.append(f"{what}: {color}, not {state}'s {COLORS[state]}")
     finally:
         page.close()
@@ -1510,6 +1565,86 @@ def packed_stages_have_no_gaps(browser, base):
     if checked < 100:
         failures.append(f"only {checked} tiles checked")
     assert not failures, "\n".join(failures[:40])
+
+
+def states_draw_in_their_colors(browser, base):
+    """In dark and in light, each state is drawn in its color, on the grid's cells, a packed stage's
+    tiles and summary shares alike: passed green and failed red as ever, queued (pending) light
+    blue, running a deeper blue that pulses, disabled (skipped) black. Queued and disabled are
+    nothing alike, and running is the deeper blue. On the dark ground a disabled task is black
+    inside a gray edge that stands 3:1 from the page, so it neither vanishes nor reads as a gap; on
+    the light ground it is black through. On a phone, a run's one cell is its worst task's color."""
+    states = list(FILL_HUES)
+    failures = []
+    global_pipelines = shell.PIPELINES
+    try:
+        for scheme in ("dark", "light"):
+            fills, edge, ground = FILLS[scheme], EDGES[scheme], GROUNDS[scheme]
+            for state, fill in fills.items():
+                if hue_of(to_unit(fill)) != FILL_HUES[state]:
+                    failures.append(f"{scheme}: {state}'s {fill} reads as {hue_of(to_unit(fill))}")
+            if luminance(to_unit(fills["running"])) >= luminance(to_unit(fills["pending"])) / 2:
+                failures.append(f"{scheme}: running's blue is not far deeper than queued's")
+            if contrast(to_unit(fills["pending"]), to_unit(fills["skipped"])) < 7:
+                failures.append(f"{scheme}: queued and disabled stand too close")
+            if contrast(to_unit(edge), to_unit(ground)) < 3:
+                failures.append(f"{scheme}: a disabled task's edge {edge} hardly stands from the ground")
+
+            # many_stages shows passed, queued and skipped tasks a cell each at 1440px; big_ish, at
+            # 1920px, failed and running ones.
+            for name, width, shown in (("big_ish", 1920, ["fail", "running"]),
+                                       ("many_stages", 1440, ["pass", "pending", "skipped"])):
+                page = browser.new_page(viewport={"width": width, "height": 800}, color_scheme=scheme)
+                settle(page, f"{base}/pipeline/{name}", ".grid .cell")
+                page.mouse.move(0, 0)
+                cells = page.evaluate(CELL_POINTS, [CELLS, shown])
+                points = [cells[state]["middle"] for state in shown] + [cells[state]["edge"] for state in shown]
+                found = pixels(page, points, [])["colors"]
+                for state, color, rim in zip(shown, found, found[len(shown):]):
+                    want_rim = edge if state == "skipped" else fills[state]
+                    if not near(color, fills[state]) or not near(rim, want_rim):
+                        failures.append(f"{scheme}: a {state} cell is {color} edged {rim}, not {fills[state]} edged {want_rim}")
+                    want = "pulse" if state == "running" else "none"
+                    if cells[state]["animation"] != want:
+                        failures.append(f"{scheme}: a {state} cell's animation is {cells[state]['animation']}")
+                    print(f"  {scheme}: a {state} cell is {color}, edged {rim}")
+                if name == "big_ish":
+                    page.close()
+
+            # A phone shows each run as one cell, its worst task's.
+            page.set_viewport_size({"width": 320, "height": 800})
+            page.wait_for_timeout(300)
+            whole = page.evaluate("""() => [...document.querySelectorAll('.page:not([hidden]) .grid .whole .cell')]
+                .map(cell => [cell.classList[1], getComputedStyle(cell).backgroundColor])""")
+            if sorted(state for state, _ in whole) != ["fail", "pass", "running"]:
+                failures.append(f"{scheme}: a phone's runs are {whole}")
+            for state, color in whole:
+                if color != css_rgb(fills[state]):
+                    failures.append(f"{scheme}: a phone's {state} run is {color}")
+            page.close()
+
+            # At 800px the packed stages are tiles, and Huge a summary.
+            page = packed_page(browser, base, 800, 800, scheme=scheme)
+            looks = page.evaluate(PACKED_LOOKS, states)
+            for state in states:
+                rect, share = looks[state]["rect"], looks[state]["share"]
+                if rect is None or share is None:
+                    failures.append(f"{scheme}: no {state} tile or summary share to look at: {looks[state]}")
+                    continue
+                if rect["fill"] != css_rgb(fills[state]) or share["backgroundColor"] != css_rgb(fills[state]):
+                    failures.append(f"{scheme}: a {state} tile is {rect['fill']}, its share {share['backgroundColor']}")
+                skipped = state == "skipped"
+                if (rect["stroke"] == css_rgb(edge)) != skipped or (css_rgb(edge) in share["boxShadow"]) != skipped:
+                    failures.append(f"{scheme}: a {state} tile's edge is {rect['stroke']}, its share's {share['boxShadow']}")
+                want = "pulse" if state == "running" else "none"
+                if rect["animationName"] != want or share["animationName"] != want:
+                    failures.append(f"{scheme}: a {state} tile and share animate {rect['animationName']}, {share['animationName']}")
+            page.close()
+            # packed_page serves the packed pipeline alone.
+            shell.PIPELINES = global_pipelines
+    finally:
+        shell.PIPELINES = global_pipelines
+    assert not failures, "\n".join(failures)
 
 
 # The bar's drawing as it looks now: its outline, shadow, filter and opacity, what lies over it, and
@@ -2053,38 +2188,54 @@ def over(top, ground):
     return tuple(alpha * c + (1 - alpha) * g for c, g in zip(rgb, ground))
 
 
+def luminance(rgb):
+    """WCAG's relative luminance of an opaque color (r, g, b, 0 to 1)."""
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
 def contrast(a, b):
     """WCAG's contrast ratio between two opaque colors (r, g, b, 0 to 1)."""
-    def luminance(rgb):
-        lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
-        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
     high, low = sorted((luminance(a), luminance(b)), reverse=True)
     return (high + 0.05) / (low + 0.05)
 
 
 def hue_of(rgb):
-    """Which of the states' colors `rgb` reads as: green, red, orange or gray."""
-    r, g, b = rgb
+    """Which of the states' colors `rgb` (0 to 1) reads as: green (passed), red (failed), sky blue
+    (queued), royal blue (running), black or gray (neither: disabled, or nothing to show)."""
+    hue, _, _ = colorsys.rgb_to_hls(*rgb)
+    hue *= 360
     if max(rgb) - min(rgb) < 0.05:
-        return "gray"
-    if g > r and g > b:
+        return "black" if max(rgb) < 0.1 else "gray"
+    if 90 <= hue < 160:
         return "green"
-    if r > g > b and g > 0.25 * r:
-        return "orange"
-    if r > g and r > b:
+    if hue < 20 or hue >= 340:
         return "red"
+    if 195 <= hue < 215:
+        return "sky blue"
+    if 218 <= hue < 240:
+        return "royal blue"
     return "other"
 
 
-HUES = {"pass": "green", "fail": "red", "running": "orange"}
+# What each state's name reads as in the popup, by color scheme. A disabled one, skipped or
+# cancelled, is black, but on the dark ground black cannot be read: there it is gray, no blue.
+HUES = {
+    "dark": {"pass": "green", "fail": "red", "pending": "sky blue", "running": "royal blue",
+             "skipped": "gray", "cancelled": "gray", "": "gray"},
+    "light": {"pass": "green", "fail": "red", "pending": "sky blue", "running": "royal blue",
+              "skipped": "black", "cancelled": "black", "": "gray"},
+}
 
 
 def popup_names_are_colored_by_state(browser, base):
     """In the popup each task's name is drawn in its state's color: passed green, failed red,
-    running orange, any other muted gray, a skipped or carried one faded. Nothing is drawn along a
-    task's edge any more. Each name reads, 4.5:1 or more against the popup's ground, in dark and in
-    light, and so does the one lit up under the pointer along the stage, whose ground lights up;
-    hovered in the popup, a task's ground lights up too, its name still in its state's color."""
+    queued (pending) sky blue, running a deeper royal blue, disabled (skipped) black where black
+    reads and gray on the dark ground, none muted gray; a carried one faded. Nothing is drawn along
+    a task's edge any more. Each name but a carried one reads, 4.5:1 or more against the popup's
+    ground, in dark and in light, and so does the one lit up under the pointer along the stage,
+    whose ground lights up; hovered in the popup, a task's ground lights up too, its name still in
+    its state's color."""
     global_pipelines = shell.PIPELINES
     failures = []
     try:
@@ -2094,18 +2245,19 @@ def popup_names_are_colored_by_state(browser, base):
                 point_at(page, "Forty", 0.5)
                 drawn = page.evaluate(NAME_COLORS)
                 ground = rgba(drawn["popup"])[:3]
-                seen = set()
+                seen = {}
                 for chip in drawn["chips"]:
                     where = f"{scheme}: {chip['name']} ({chip['state']})"
                     state = chip["state"].split(" ")[0] if chip["state"] else ""
                     color = over(rgba(chip["color"]), over(rgba(chip["ground"]), ground))
-                    want = HUES.get(state, "gray")
-                    seen.add(state)
+                    want = HUES[scheme][state]
+                    faded = "carried" in chip["state"]
+                    if not faded:
+                        seen.setdefault(state, color)
                     if hue_of(color) != want:
                         failures.append(f"{where}: its name is {chip['color']}, not {want}")
                     if chip["edge"] != ["none", "none"]:
                         failures.append(f"{where}: something is drawn along its edge, {chip['edge']}")
-                    faded = state == "skipped" or "carried" in chip["state"]
                     if faded != (chip["opacity"] < 1):
                         failures.append(f"{where}: its name's opacity is {chip['opacity']}")
                     lit = over(rgba(chip["ground"]), ground)
@@ -2113,10 +2265,15 @@ def popup_names_are_colored_by_state(browser, base):
                         failures.append(f"{where}: under the pointer along the stage, its ground stays {chip['ground']}")
                     if not faded and contrast(color, lit) < 4.5:
                         failures.append(f"{where}: {chip['color']} on {lit} is {contrast(color, lit):.2f}:1")
-                if not {"pass", "fail", "running", "pending"} <= seen:
-                    failures.append(f"{scheme}: the popup shows only {seen}")
+                if not {"pass", "fail", "running", "pending", "skipped"} <= seen.keys():
+                    failures.append(f"{scheme}: the popup shows only {set(seen)}")
+                # Running's blue is the deeper of the two, queued's the lighter.
+                elif luminance(seen["running"]) >= luminance(seen["pending"]):
+                    failures.append(f"{scheme}: running's name {seen['running']} is no deeper than queued's {seen['pending']}")
+                for state, color in seen.items():
+                    print(f"  {scheme}: {state or 'none'} reads as {hue_of(color)}, {contrast(color, ground):.1f}:1")
                 # Each state's name lit up in the popup, hovered, still reads in its color.
-                for state in ("pass", "fail", "running"):
+                for state in ("pass", "fail", "running", "pending"):
                     box = page.evaluate("""(state) => {
                         const chip = [...document.querySelectorAll('.page:not([hidden]) .popup .track > a.chip')]
                             .find(chip => chip.classList.contains(state) && !chip.classList.contains('carried')
@@ -2135,7 +2292,7 @@ def popup_names_are_colored_by_state(browser, base):
                     where = f"{scheme}: hovered {lit['state']}"
                     if ground_lit == ground:
                         failures.append(f"{where}: its ground stays {lit['ground']}")
-                    if hue_of(color) != HUES[state] or contrast(color, ground_lit) < 4.5:
+                    if hue_of(color) != HUES[scheme][state] or contrast(color, ground_lit) < 4.5:
                         failures.append(f"{where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.2f}:1")
                     print(f"  {where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.1f}:1")
                 close(page)
@@ -2939,6 +3096,7 @@ def main():
                 run_rows_are_24px_tall,
                 stages_pack_by_their_width,
                 packed_stages_have_no_gaps,
+                states_draw_in_their_colors,
                 packed_stages_light_up_whole,
                 the_popup_scrubs_through_a_stage,
                 the_popup_spans_the_window_flush_against_the_stage,

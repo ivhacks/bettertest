@@ -1,6 +1,6 @@
 // The bettertest brand guide. Build with ./build.sh in this directory, which makes the fonts first.
 
-// Colors. Pass and fail belong to the product, not the brand.
+// Colors. The states' (pass, fail, queued, running, disabled) belong to the product, not the brand.
 #let black = rgb("#000000")
 #let white = rgb("#ffffff")
 #let red = rgb("#ff0000")
@@ -10,6 +10,10 @@
 #let yellow = rgb("#ffff00")
 #let pass = rgb("#2ea44f")
 #let fail = rgb("#e5484d")
+#let queued = rgb("#7cc4ff")
+#let running = rgb("#1f4fe0")
+#let disabled = rgb("#0a0a0a")
+#let disabled-edge = rgb("#666666")
 #let ink = rgb("#111111")
 #let card = rgb("#121212")
 #let paper = rgb("#f3f3f3")
@@ -292,9 +296,9 @@
 
 // 5 · Color
 
-#let swatch(color, name, hex, body) = box(width: 100%, {
-  block(width: 100%, height: 0.7in, fill: color, below: 0pt)
-  block(width: 100%, height: 0.82in, fill: card, inset: 8pt, above: 0pt, {
+#let swatch(color, name, hex, body, edge: none, tall: true) = box(width: 100%, {
+  block(width: 100%, height: if tall { 0.7in } else { 0.3in }, fill: color, stroke: edge, below: 0pt)
+  block(width: 100%, height: if tall { 0.82in } else { 0.62in }, fill: card, inset: 8pt, above: 0pt, {
     hero(13pt, fill: white, name)
     v(3pt)
     text(size: 7pt, fill: amber, hex)
@@ -314,7 +318,7 @@
   [Black ground, hot accents],
   dark: true,
   intro: [Mostly black and white. Red and orange do the shouting, amber only lives in the logo gradient, and yellow is a
-    rare spark. Pass green and fail red are functional colors that belong to the product, not the brand.],
+    rare spark. The states' colors are functional: they belong to the product, not the brand, and mean nothing else.],
 )[
   #grid(
     columns: (1fr, 1fr, 1fr),
@@ -325,6 +329,18 @@
     swatch(orange, [Orange], [\#FF6E00], [Secondary accent: eyebrows, highlights, syntax keywords.]),
     swatch(amber, [Amber], [\#FFB700], [The gradient end. Also code strings and small highlights on black.]),
     swatch(yellow, [Yellow], [\#FFFF00], [Rare spark: one element per view at most, on black only.]),
+  )
+  #v(8pt)
+  #text(font: "Archivo 80", weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[THE PRODUCT'S STATES · FOR STATE ONLY]
+  #v(4pt)
+  #grid(
+    columns: (1fr,) * 5,
+    gutter: 1pt,
+    swatch(pass, [Passed], [\#2EA44F], [Green.], tall: false),
+    swatch(fail, [Failed], [\#E5484D · \#CF222E on white], [Red.], tall: false),
+    swatch(queued, [Queued], [\#7CC4FF], [Light blue: pending, yet to run.], tall: false),
+    swatch(running, [Running], [\#1F4FE0], [Dark blue, flashing: it pulses.], tall: false),
+    swatch(disabled, [Disabled], [Black · \#0A0A0A, edged \#666666, on black], [Skipped or cancelled: will not run.], edge: 1pt + disabled-edge, tall: false),
   )
   #v(14pt)
   #rect(width: 100%, height: 0.32in, fill: brand-gradient)
@@ -493,8 +509,10 @@
       ..grid-runs.map(((id, state)) => (
         mono(size: 6pt, fill: muted, id),
         ..range(grid-labels.len()).map(i => {
-          let color = if state == "pass" { pass } else if i == 0 { fail } else { rgb("#1c1c1c") }
-          rect(width: cell, height: 0.13in, fill: color)
+          // After a failure the rest is disabled: black, edged so it shows on the black ground.
+          if state == "pass" { rect(width: cell, height: 0.13in, fill: pass) }
+          else if i == 0 { rect(width: cell, height: 0.13in, fill: fail) }
+          else { rect(width: cell, height: 0.13in, fill: disabled, stroke: 0.5pt + disabled-edge) }
         }),
       )).flatten(),
     )
