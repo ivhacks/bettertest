@@ -418,6 +418,7 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        force: None,
     };
     assert!(run_parallel_stage(&r, &pipeline, 0, &pipeline.stages[0], &run.stages[0]).await);
     until_holds(&holds, 1).await;
@@ -436,6 +437,7 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        force: None,
     };
     r.hold_where_it_ran();
     until_holds(&holds, 1).await;

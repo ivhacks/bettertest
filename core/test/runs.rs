@@ -69,7 +69,16 @@ async fn run_to_end_on(url: &str, capacity: u32, source: &str) -> (Shared, Run) 
         .unwrap()
         .unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+    .unwrap();
     finished(&mut events, run.id).await;
     fs::remove_file(&file).unwrap();
     let run = boss.db().run(run.id).unwrap().unwrap();
@@ -219,7 +228,16 @@ async fn cancelling_a_shared_sandbox_s_task_skips_the_rest() {
         .unwrap()
         .unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+    .unwrap();
     until_logged(&mut events, run.stages[0].tasks[0].id, "stuck").await;
 
     assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
@@ -528,6 +546,17 @@ async fn a_ping_is_answered_and_starts_nothing() {
     assert_eq!(refused, unprocessable("missing field `after`"));
 }
 
+/// The next pipeline change on `changes`, skipping a worker event that is not one.
+fn pipelines_changed(changes: &mut tokio::sync::broadcast::Receiver<Event>) {
+    loop {
+        match changes.try_recv() {
+            Ok(Event::PipelinesChanged) => return,
+            Ok(_) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
 /// A fetch that finds a new pipeline, or a pipedef changed, ends the browser tabs' streams, which
 /// open again to a snapshot of the pipelines as they are now. One that changes neither does not.
 #[tokio::test(flavor = "multi_thread")]
@@ -551,10 +580,13 @@ async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
 
     forge.commit(&[("README", "nothing a page shows")]);
     boss.fetch(&boss.repos[0]).await;
-    assert!(changes.try_recv().is_err());
+    // The pipedef names http://w, which is not there: that worker's event is not a pipeline change.
+    while let Ok(event) = changes.try_recv() {
+        assert_ne!(event, Event::PipelinesChanged);
+    }
     forge.commit(&[(".bettertest/docs.py", app)]);
     boss.fetch(&boss.repos[0]).await;
-    assert_eq!(changes.try_recv(), Ok(Event::PipelinesChanged));
+    pipelines_changed(&mut changes);
     assert_eq!(boss.pipelines(), ["app", "docs"]);
     let ended = timeout(Duration::from_secs(5), async {
         while tab.next().await.is_some() {}
@@ -562,7 +594,7 @@ async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
     ended.await.expect("the tab's stream ends");
     forge.commit(&[(".bettertest/docs.py", &app.replace("unit", "lint"))]);
     boss.fetch(&boss.repos[0]).await;
-    assert_eq!(changes.try_recv(), Ok(Event::PipelinesChanged));
+    pipelines_changed(&mut changes);
 }
 
 /// A push starts every pipeline the pushed commit has, at that commit, and tells the forge how each
@@ -839,7 +871,16 @@ async fn a_run_restarts_once_over_carrying_over_what_passed() {
     let url = worker_hanging_once(1, calls.clone()).await;
     let (boss, pipeline, source) = two_stages_on(&url).await;
     let mut events = boss.events.subscribe();
-    let first = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
+    let first = begin_run(
+        &boss,
+        "app",
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+    .unwrap();
     let restart = |path: String| restart(State(boss.clone()), AxumPath(path), HeaderMap::new());
     let running = async {
         loop {
@@ -941,7 +982,16 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
     let mut events = boss.events.subscribe();
     let start = |source: &str| {
         let (source, pipeline) = (source.to_string(), pipeline.clone());
-        begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap()
+        begin_run(
+            &boss,
+            "app",
+            (source, pipeline),
+            None,
+            &BTreeMap::new(),
+            None,
+            None,
+        )
+        .unwrap()
     };
     let run = start(&source);
     let once = run.stages[0].tasks[0].id;
@@ -1071,7 +1121,16 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
         .unwrap()
         .unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+    .unwrap();
     fs::remove_file(&file).unwrap();
     let push = run.stages[0].tasks[0].id;
     let asked = async {
@@ -1245,7 +1304,16 @@ class Test(Stage):
         .await
         .unwrap()
         .unwrap();
-    let first = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
+    let first = begin_run(
+        &boss,
+        "app",
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
     let path = AxumPath(format!("{}/Test", first.id));
     let Json(again) = restart(State(boss.clone()), path, HeaderMap::new())
@@ -1288,7 +1356,16 @@ async fn forgetting_the_worker_a_task_waits_for_fails_the_task() {
         .unwrap();
     std::fs::remove_file(&file).unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+    .unwrap();
     let task = run.stages[0].tasks[0].id;
     until_waiting(&boss, task).await;
     assert_eq!(log_text(&boss, task), Vec::<String>::new());
@@ -1613,7 +1690,16 @@ async fn a_cancelled_run_starts_no_more_of_its_tasks() {
         .unwrap()
         .unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
+    let run = begin_run(
+        &boss,
+        "app",
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+    .unwrap();
     until_logged(&mut events, run.stages[0].tasks[0].id, "stuck").await;
     until_waiting(&boss, run.stages[0].tasks[1].id).await;
 
@@ -1797,7 +1883,16 @@ async fn start(boss: &Shared, name: &str) -> Run {
         .await
         .unwrap()
         .unwrap();
-    begin_run(boss, name, source, pipeline, None, &BTreeMap::new(), None).unwrap()
+    begin_run(
+        boss,
+        name,
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+    .unwrap()
 }
 
 /// A `parallel` stage's sandbox holds a slot of its worker until it has stopped, as a shared stage's
@@ -1920,6 +2015,7 @@ async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        force: None,
     };
     assert!(!run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await);
     let kept = boss.db().run(run.id).unwrap().unwrap();
@@ -2015,4 +2111,279 @@ async fn a_parallel_stage_s_sandbox_that_will_not_stop_fails_its_last_task() {
         );
         assert!(!log_text(&boss, task.id).contains(&said));
     }
+}
+
+/// A worker that records each start-task's secrets, publishes `app.deb`, and exits 0.
+async fn publishing_worker() -> (String, Arc<Mutex<Vec<String>>>) {
+    let forms: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = forms.clone();
+    let published = Uuid::from_u128(0xdeb);
+    let start_task = move |mut form: Multipart| async move {
+        let mut secrets = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            if field.name() == Some("secrets") {
+                secrets = field.text().await.unwrap();
+            }
+        }
+        lock(&heard).push(secrets);
+        let stream = format!(
+            "event: stdout\ndata: ran x86\n\nevent: artifact\ndata: {published}/app.deb\n\nevent: exit\ndata: 0\n\n"
+        );
+        ([(header::CONTENT_TYPE, "text/event-stream")], stream)
+    };
+    let output = |AxumPath((_, name)): AxumPath<(String, String)>| async move {
+        match name.as_str() {
+            "app.deb" => (StatusCode::OK, "deb!"),
+            _ => (StatusCode::NOT_FOUND, "no such file"),
+        }
+    };
+    let app = Router::new()
+        .route("/start-task", post(start_task))
+        .route("/output/{id}/{name}", get(output));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, forms)
+}
+
+const ARM_AND_X86: &str = "from bettertest import Labels, Stage, task
+
+
+class Label(Labels):
+    arm = \"arm\"
+    x86 = \"x86\"
+
+
+class Build(Stage):
+    @task(labels=[Label.arm])
+    def arm():
+        pass
+
+    @task(labels=[Label.x86], disabled=True, secrets=[\"ghcr_token\"])
+    def x86():
+        pass
+
+
+class Check(Stage):
+    @task(labels=[Label.arm])
+    def ok():
+        pass
+";
+
+/// A disabled task whose worker is not connected is skipped, the run passes, and later stages run.
+/// Restart Task then runs it on a matching worker, with its secret, log and artifact.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
+    let arm = quick_worker().await;
+    let (x86, forms) = publishing_worker().await;
+    let file = std::env::temp_dir().join(format!("disabled-{}.py", Uuid::new_v4()));
+    fs::write(&file, ARM_AND_X86).unwrap();
+    let boss = boss(workers(&[(&arm, &["arm"], 0, 2)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    boss.db().set_secret("ghcr_token", "ghp_secret").unwrap();
+    let mut events = boss.events.subscribe();
+    let first = start(&boss, "app").await;
+    assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
+    let first = boss.db().run(first.id).unwrap().unwrap();
+    assert_eq!(
+        states(&first),
+        named(&[
+            ("Build.arm", Pass),
+            ("Build.x86", Skipped),
+            ("Check.ok", Pass)
+        ])
+    );
+    assert!(lock(&forms).is_empty(), "the disabled task never ran");
+
+    lock(&boss.workers).extend(workers(&[(&x86, &["x86"], 0, 2)]));
+    let path = format!("{}/Build/x86", first.id);
+    let Json(second) = restart(State(boss.clone()), AxumPath(path), HeaderMap::new())
+        .await
+        .unwrap();
+    assert_eq!(finished(&mut events, second.id).await, RunState::Pass);
+    let second = boss.db().run(second.id).unwrap().unwrap();
+    assert_eq!(
+        states(&second),
+        named(&[("Build.arm", Pass), ("Build.x86", Pass), ("Check.ok", Pass)])
+    );
+    assert_eq!(
+        second.stages[0].tasks[0].carried_from,
+        Some(first.stages[0].tasks[0].id)
+    );
+    let ran = second.stages[0].tasks[1].id;
+    assert_eq!(
+        *lock(&forms),
+        [json!({"ghcr_token": "ghp_secret"}).to_string()]
+    );
+    let log = log_text(&boss, ran);
+    assert!(log.iter().any(|line| line.contains("ran x86")), "{log:?}");
+    assert!(
+        log.iter().all(|line| !line.contains("ghp_secret")),
+        "{log:?}"
+    );
+    assert_eq!(
+        boss.db().artifacts(ran).unwrap(),
+        [Artifact {
+            name: "app.deb".into(),
+            size: 4
+        }]
+    );
+    let dir = task_artifacts_dir(ran).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("app.deb")).unwrap(), "deb!");
+    fs::remove_dir_all(dir).unwrap();
+    fs::remove_file(&file).unwrap();
+}
+
+/// A stage of only disabled tasks ends cleanly, and the stages after it run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_of_only_disabled_tasks_does_not_fail_the_run() {
+    let arm = quick_worker().await;
+    let source = r#"
+from bettertest import Labels, Stage, task
+
+class Label(Labels):
+    arm = "arm"
+    x86 = "x86"
+
+class Skip(Stage):
+    @task(labels=[Label.x86], disabled=True)
+    def gone():
+        pass
+
+class After(Stage):
+    @task(labels=[Label.arm])
+    def ok():
+        pass
+"#;
+    let file = std::env::temp_dir().join(format!("disabled-{}.py", Uuid::new_v4()));
+    fs::write(&file, source).unwrap();
+    let boss = boss(workers(&[(&arm, &["arm"], 0, 1)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let mut events = boss.events.subscribe();
+    let run = start(&boss, "app").await;
+    assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
+    let run = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&run),
+        named(&[("Skip.gone", Skipped), ("After.ok", Pass)])
+    );
+    fs::remove_file(&file).unwrap();
+}
+
+/// After a failure, a task that needs a skipped disabled task is skipped: skipped is not passed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_needs_a_skipped_disabled_task_is_skipped_after_a_failure() {
+    let start_task = |mut form: Multipart| async move {
+        let mut task = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            if field.name() == Some("task") {
+                task = field.text().await.unwrap();
+            }
+        }
+        let code = if task == "fmt" { 1 } else { 0 };
+        let body = format!("event: exit\ndata: {code}\n\n");
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let app = Router::new().route("/start-task", post(start_task));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let source = r#"
+from bettertest import Labels, Stage, task
+
+class Label(Labels):
+    x86 = "x86"
+
+class Build(Stage):
+    labels = [Label.x86]
+
+    @task(disabled=True)
+    def x86():
+        pass
+
+    @task()
+    def fmt():
+        pass
+
+class Test(Stage):
+    labels = [Label.x86]
+
+    @task(needs=[Build.x86])
+    def uses():
+        pass
+"#;
+    let file = std::env::temp_dir().join(format!("disabled-{}.py", Uuid::new_v4()));
+    fs::write(&file, source).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 2)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let mut events = boss.events.subscribe();
+    let run = start(&boss, "app").await;
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    let run = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&run),
+        named(&[
+            ("Build.x86", Skipped),
+            ("Build.fmt", Fail),
+            ("Test.uses", Skipped)
+        ])
+    );
+    fs::remove_file(&file).unwrap();
+}
+
+/// A disabled task in a shared sandbox is skipped without starting for it, and its siblings run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_task_in_a_shared_sandbox_is_skipped_and_its_siblings_run() {
+    let (url, calls) = sandbox_worker(vec![0, 0], StatusCode::NO_CONTENT).await;
+    let source = SHARED_STAGE.replace(
+        "    @task()\n    def smoke():\n        pass\n",
+        "    @task(disabled=True)\n    def smoke():\n        pass\n",
+    );
+    let (_, run) = run_to_end(&url, &source).await;
+    assert_eq!(run.state, RunState::Pass);
+    assert_eq!(
+        states(&run),
+        named(&[
+            ("Deploy.push", Pass),
+            ("Deploy.smoke", Skipped),
+            ("Deploy.check", Pass)
+        ])
+    );
+    assert_eq!(
+        *lock(&calls),
+        [
+            "start c1",
+            "push in container:c1",
+            "check in container:c1",
+            "stop c1"
+        ]
+    );
+}
+
+/// A pipeline sandbox whose first user is disabled starts at the next enabled task that needs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_task_does_not_start_a_pipeline_sandbox() {
+    let (url, calls) = sandbox_worker(vec![0], StatusCode::NO_CONTENT).await;
+    let source = r#"
+from bettertest import Sandbox, Stage, task
+
+BOX = Sandbox(worker="WORKER", image="debian")
+
+class Install(Stage):
+    @task(sandbox=BOX, disabled=True)
+    def prepare():
+        pass
+
+class Check(Stage):
+    @task(sandbox=BOX)
+    def ok():
+        pass
+"#;
+    let (_, run) = run_to_end(&url, source).await;
+    assert_eq!(run.state, RunState::Pass);
+    assert_eq!(
+        states(&run),
+        named(&[("Install.prepare", Skipped), ("Check.ok", Pass)])
+    );
+    assert_eq!(*lock(&calls), ["start c1", "ok in container:c1", "stop c1"]);
 }

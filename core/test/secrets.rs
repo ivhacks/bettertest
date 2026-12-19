@@ -169,6 +169,7 @@ async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them()
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        force: None,
     };
     let passed = run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await;
     assert!(!passed, "check has secrets the boss does not");

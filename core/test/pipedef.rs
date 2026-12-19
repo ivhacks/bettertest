@@ -558,6 +558,14 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
             "class S(Stage):\n    labels = (Label.x86,)\n\n    @task()\n    def a():\n        pass\n\n    @task(needs=[a])\n    def b():\n        pass\n",
             "S.b needs 'S.a': needs lists tasks of earlier stages, like Build.backend",
         ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], disabled=1)\n    def t():\n        pass\n",
+            "disabled is True or False, not 1",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], disabled=\"yes\")\n    def t():\n        pass\n",
+            "disabled is True or False, not 'yes'",
+        ),
     ];
     for (body, why) in cases {
         let err = run(parse(&format!("{head}{body}"))).expect_err(why);
@@ -1158,6 +1166,33 @@ fn library_says(script: &str) -> String {
     let out = python.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// `disabled=True` keeps a task out of a normal run. Left out, a task is enabled.
+#[test]
+fn a_disabled_task_parses_as_disabled() {
+    let source = r#"
+from bettertest import Labels, Stage, task
+
+class Label(Labels):
+    x86 = "x86"
+    arm = "arm"
+
+class Build(Stage):
+    @task(labels=[Label.arm])
+    def arm():
+        pass
+
+    @task(labels=[Label.x86], disabled=True, secrets=["ghcr_token"])
+    def x86():
+        pass
+"#;
+    let pipeline = run(parse(source)).expect("pipedef");
+    let tasks = &pipeline.stages[0].tasks;
+    assert!(!tasks[0].disabled);
+    assert!(tasks[1].disabled);
+    assert_eq!(tasks[1].secrets, ["ghcr_token"]);
+    assert_eq!(tasks[1].labels, ["x86"]);
 }
 
 /// A string where a list goes is refused, rather than read as its letters: secrets="API_KEY" once

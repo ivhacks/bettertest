@@ -24,6 +24,17 @@ pub struct Task {
     // The names of the secrets it gets, its own and its stage's: the boss's values for them, in a
     // read-only file its commands find at BETTERTEST_SECRETS.
     pub secrets: Vec<String>,
+    // Out of a normal run: skipped without a worker, unless Restart Task asks for it.
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+impl Task {
+    /// Whether this task's result lets the stage, and the stages after it, count as done: it
+    /// passed, or it was disabled and skipped.
+    pub fn settled(&self, run: &TaskRun) -> bool {
+        run.state == TaskState::Pass || (self.disabled && run.state == TaskState::Skipped)
+    }
 }
 
 /// What a container starts from.
@@ -425,6 +436,10 @@ pub struct TaskSnapshot {
     // The trace the page opens in the Playwright report the task kept, by its path in the report,
     // or '' for the report itself (the test had no trace).
     pub playwright_trace: Option<String>,
+    // The pipedef as it is now, so the page knows which skipped tasks are disabled. None if it
+    // does not parse.
+    #[serde(default)]
+    pub pipeline: Option<Pipeline>,
 }
 
 /// What people can change on the settings page.
@@ -787,6 +802,12 @@ impl Pipeline {
         sandboxes
             .chain(tasks.filter_map(|task| task.worker.as_deref()))
             .collect()
+    }
+
+    /// The task named `stage.task`, if the pipedef has it.
+    pub fn task(&self, stage: &str, task: &str) -> Option<&Task> {
+        let stage = self.stages.iter().find(|s| s.name == stage)?;
+        stage.tasks.iter().find(|t| t.name == task)
     }
 }
 

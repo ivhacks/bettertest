@@ -345,7 +345,8 @@ pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
         if packing == Packing::Cells {
             let _ = write!(row, r#"<span role="cell" aria-colspan="{n}">"#);
             for (t, task_run) in tasks.iter().enumerate() {
-                cell(&mut row, *task_run, t == 0, most == Some(t));
+                let disabled = stage.tasks.get(t).is_some_and(|task| task.disabled);
+                cell(&mut row, *task_run, disabled, t == 0, most == Some(t));
             }
         } else {
             let _ = write!(
@@ -355,7 +356,14 @@ pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
             bar(&mut row, run, &stage.name, s, &tasks, packing);
             // A phone shows the stage as the one cell; elsewhere it stays hidden (see style.css).
             if let Some(t) = most {
-                cell(&mut row, tasks.get(t).copied().flatten(), t == 0, true);
+                let disabled = stage.tasks.get(t).is_some_and(|task| task.disabled);
+                cell(
+                    &mut row,
+                    tasks.get(t).copied().flatten(),
+                    disabled,
+                    t == 0,
+                    true,
+                );
             }
         }
         row.push_str("</span>");
@@ -391,14 +399,15 @@ fn stage_tasks<'a>(stage: &Stage, run: &'a Run) -> Vec<Option<&'a TaskRun>> {
 /// Appends a task's cell to `row`: a link to it, or for a task with no page (skipped, or one the
 /// run predates) a cell that opens nothing. `first` opens its stage, after the gap between stages;
 /// `most` is the one a phone shows.
-fn cell(row: &mut String, task_run: Option<&TaskRun>, first: bool, most: bool) {
+fn cell(row: &mut String, task_run: Option<&TaskRun>, disabled: bool, first: bool, most: bool) {
     let state = state_class(task_run);
     let carried = carried_class(task_run);
     let first = if first { " first" } else { "" };
     let most = if most { " most" } else { "" };
     let class = format!(r#"class="cell {state}{carried}{first}{most}""#);
-    // A skipped task never ran: it has no page worth opening.
-    match task_run.and_then(cell_link) {
+    // A skipped task never ran: it has no page worth opening, unless it is disabled and Restart
+    // Task is how it is run.
+    match task_run.and_then(|task_run| cell_link(task_run, disabled)) {
         None => {
             let _ = write!(row, "<span {class}></span>");
         }
@@ -637,14 +646,15 @@ pub fn popup_tasks<'a>(
     stage: &'a Stage,
     run: &'a Run,
     packing: Packing,
-) -> Vec<(&'a str, Option<&'a TaskRun>)> {
+) -> Vec<(&'a str, Option<&'a TaskRun>, bool)> {
     let ran = stage_tasks(stage, run);
     let mut tasks: Vec<_> = (stage.tasks.iter())
-        .map(|task| task.name.as_str())
+        .map(|task| (task.name.as_str(), task.disabled))
         .zip(ran)
+        .map(|((name, disabled), ran)| (name, ran, disabled))
         .collect();
     if packing == Packing::Summary {
-        tasks.sort_by_key(|(_, t)| SUMMARY.iter().position(|s| *s == state_class(*t)));
+        tasks.sort_by_key(|(_, t, _)| SUMMARY.iter().position(|s| *s == state_class(*t)));
     }
     tasks
 }
@@ -653,17 +663,18 @@ pub fn popup_tasks<'a>(
 /// `popup_tasks`) are in each state, then the tasks `shown` of them, each a link to its task
 /// `strip.width` wide, placed by where it is among them on a track that slides along under the pointer. Each shows its
 /// name in its state's color, tilted `strip.angle`; the last is wider by `--tail`, room for its name.
-/// A task with no page (skipped, or one the run predates) is the same place, opening nothing.
+/// A task with no page (skipped, unless it is disabled, or one the run predates) is the same
+/// place, opening nothing.
 pub fn popup(
     stage: &str,
-    tasks: &[(&str, Option<&TaskRun>)],
+    tasks: &[(&str, Option<&TaskRun>, bool)],
     strip: Strip,
     shown: std::ops::Range<usize>,
 ) -> String {
     let mut html = String::from(r#"<p class="counts"><b>"#);
     escape(&mut html, stage);
     html.push_str("</b>");
-    for (number, words) in counts(tasks.iter().filter_map(|(_, task_run)| *task_run)) {
+    for (number, words) in counts(tasks.iter().filter_map(|(_, task_run, _)| *task_run)) {
         let _ = write!(html, "<span>{} {words}</span>", count(number));
     }
     let _ = write!(
@@ -672,7 +683,9 @@ pub fn popup(
         decimal(strip.angle, 2)
     );
     let width = decimal(strip.width, 3);
-    for (t, (name, task_run)) in tasks.iter().enumerate().take(shown.end).skip(shown.start) {
+    for (t, (name, task_run, disabled)) in
+        tasks.iter().enumerate().take(shown.end).skip(shown.start)
+    {
         let state = task_run.map_or("", state_name);
         let carried = carried_class(*task_run);
         let left = decimal(t as f64 * strip.width, 3);
@@ -682,7 +695,7 @@ pub fn popup(
         };
         let class =
             format!(r#"class="chip {state}{carried}" style="left: {left}px; width: {width}""#);
-        let (tag, title) = match task_run.and_then(cell_link) {
+        let (tag, title) = match task_run.and_then(|task_run| cell_link(task_run, *disabled)) {
             Some((href, title)) => {
                 let _ = write!(html, r#"<a {class} href="{href}" draggable="false""#);
                 ("a", title)
@@ -700,7 +713,7 @@ pub fn popup(
     }
     html.push_str("</div>");
     // The longest name, unseen, so the popup is as tall as it, wherever along the stage it is.
-    if let Some((name, _)) = tasks.iter().max_by_key(|(name, _)| name.chars().count()) {
+    if let Some((name, _, _)) = tasks.iter().max_by_key(|(name, _, _)| name.chars().count()) {
         html.push_str(r#"<span class="measure">"#);
         escape(&mut html, &short_name(name));
         html.push_str("</span>");
@@ -718,11 +731,12 @@ fn short_name(name: &str) -> String {
 }
 
 /// Where a task's cell leads and what it says when pointed at, for a task that has a page: a
-/// skipped one never ran. The cell names its task, which a dense stage's header hides. A running
-/// task's time would go stale in a tooltip, so only a finished one says it.
-fn cell_link(task_run: &TaskRun) -> Option<(String, String)> {
+/// skipped one never ran, unless it is disabled and Restart Task is how it is run. The cell names
+/// its task, which a dense stage's header hides. A running task's time would go stale in a
+/// tooltip, so only a finished one says it.
+fn cell_link(task_run: &TaskRun, disabled: bool) -> Option<(String, String)> {
     let state = state_name(task_run);
-    if state == "skipped" {
+    if state == "skipped" && !disabled {
         return None;
     }
     let mut title = format!("{}: {state}", task_run.name);
@@ -984,22 +998,40 @@ pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
 
 /// The restart buttons for task `task` of `run` in `stage`, from the task page, under one label.
 /// Each restarts that much of the run, and every stage after it: `restart` gets the request's path.
-/// A failed task's own is the one to press. A stage after one that failed never ran, so there is
-/// nothing to restart from it: only the whole run.
-pub fn restart_buttons(run: &Run, stage: &str, task: &TaskRun, restart: &Callback<String>) -> Html {
+/// A failed task's own is the one to press, and so is a disabled one a normal run skipped: Restart
+/// Task is how it is run. A stage after one that failed never ran, so there is nothing to restart
+/// from it: only the whole run. A disabled task skipped in an earlier stage still lets the stages
+/// after it restart. `pipeline` is the pipedef as it is now; without it, only a passed task counts.
+pub fn restart_buttons(
+    run: &Run,
+    pipeline: Option<&Pipeline>,
+    stage: &str,
+    task: &TaskRun,
+    restart: &Callback<String>,
+) -> Html {
     let whole = format!("/api/restart/{}", run.id);
     let from_stage = format!("{whole}/{stage}");
     let button = |url: String, label: &str, primary: bool| {
         let onclick = restart.reform(move |_| url.clone());
         html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
     };
+    let settled = |stage: &StageRun, ran: &TaskRun| match pipeline {
+        Some(pipeline) => pipeline
+            .task(&stage.name, &ran.name)
+            .is_some_and(|defined| defined.settled(ran)),
+        None => ran.state == TaskState::Pass,
+    };
     let mut before = run.stages.iter().take_while(|s| s.name != stage);
-    let ran = before.all(|s| s.tasks.iter().all(|t| t.state == TaskState::Pass));
+    let ran = before.all(|s| s.tasks.iter().all(|t| settled(s, t)));
+    let disabled = pipeline
+        .and_then(|pipeline| pipeline.task(stage, &task.name))
+        .is_some_and(|defined| defined.disabled);
+    let primary = task.state == TaskState::Fail || (disabled && task.state == TaskState::Skipped);
     html! {
         <span class="restart" role="group" aria-label="Restart">
             { "Restart" }
             if ran {
-                { button(format!("{from_stage}/{}", task.name), "Task", task.state == TaskState::Fail) }
+                { button(format!("{from_stage}/{}", task.name), "Task", primary) }
                 { button(from_stage, "Stage", false) }
             }
             { button(whole, "Run", false) }

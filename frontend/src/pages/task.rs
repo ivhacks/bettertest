@@ -130,6 +130,7 @@ impl Component for TaskPage {
             ),
             _ => view::restart_buttons(
                 &snapshot.run,
+                snapshot.pipeline.as_ref(),
                 &snapshot.stage,
                 &snapshot.task,
                 &ctx.link().callback(TaskMsg::Restart),

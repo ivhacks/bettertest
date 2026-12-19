@@ -47,6 +47,7 @@ fn task(name: &str) -> Task {
         sandbox: None,
         needs: vec![],
         secrets: vec![],
+        disabled: false,
     }
 }
 
@@ -458,6 +459,7 @@ fn runs_show_their_commit() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
+        pipeline: None,
     };
     // The path is pipeline, run, stage and task: the commit is a fact beside the worker, and a
     // pass, the usual end, goes unsaid (the 12/7 QA found the path in three lines at 390px).
@@ -604,6 +606,7 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
+        pipeline: None,
     };
     assert_eq!(
         to_html(&task_crumbs(&snapshot)),
@@ -654,6 +657,47 @@ fn skipped_tasks_are_no_link() {
 }
 
 #[test]
+fn a_skipped_disabled_task_is_a_link_to_its_page() {
+    let compile = TaskRun {
+        id: id(2),
+        name: "compile".into(),
+        state: TaskState::Skipped,
+        started: None,
+        ended: None,
+        carried_from: None,
+        tests: None,
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Pass,
+        stages: vec![StageRun {
+            name: "Build".into(),
+            tasks: vec![compile],
+        }],
+        commit: None,
+    };
+    let mut compile = task("compile");
+    compile.disabled = true;
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Build".into(),
+            sandbox: None,
+            tasks: vec![compile],
+        }],
+        sandboxes: Default::default(),
+    };
+    assert_eq!(
+        run_row(&pipeline, &run, &[]),
+        concat!(
+            r#"<div class="run pass" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
+            r#"<span role="cell" aria-colspan="1"><a class="cell skipped first most" href="/task/00000000-0000-0000-0000-000000000002" title="compile: skipped" draggable="false"></a></span>"#,
+            r#"<div class="whole" role="cell" hidden><a class="cell skipped" href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 skipped" draggable="false"></a></div>"#,
+        )
+    );
+}
+
+#[test]
 fn stages_after_a_failure_only_restart_the_run() {
     let task = |n: u128, name: &str, state| TaskRun {
         id: id(n),
@@ -691,6 +735,7 @@ fn stages_after_a_failure_only_restart_the_run() {
         let task = &run.stages[stage].tasks[t];
         to_html(&restart_buttons(
             &run,
+            None,
             &run.stages[stage].name,
             task,
             &Callback::noop(),
@@ -713,6 +758,78 @@ fn stages_after_a_failure_only_restart_the_run() {
     );
     // Deploy never ran.
     assert_eq!(restart(2, 0), group("<button>Run</button>"));
+}
+
+#[test]
+fn restart_task_runs_a_skipped_disabled_task() {
+    let ran = |n: u128, name: &str, state| TaskRun {
+        id: id(n),
+        name: name.into(),
+        state,
+        started: None,
+        ended: None,
+        carried_from: None,
+        tests: None,
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Pass,
+        stages: vec![
+            StageRun {
+                name: "Build".into(),
+                tasks: vec![
+                    ran(2, "arm", TaskState::Pass),
+                    ran(3, "x86", TaskState::Skipped),
+                ],
+            },
+            StageRun {
+                name: "Check".into(),
+                tasks: vec![ran(4, "ok", TaskState::Pass)],
+            },
+        ],
+        commit: None,
+    };
+    let mut x86 = task("x86");
+    x86.disabled = true;
+    let pipeline = Pipeline {
+        stages: vec![
+            Stage {
+                name: "Build".into(),
+                sandbox: None,
+                tasks: vec![task("arm"), x86],
+            },
+            Stage {
+                name: "Check".into(),
+                sandbox: None,
+                tasks: vec![task("ok")],
+            },
+        ],
+        sandboxes: Default::default(),
+    };
+    let html = to_html(&restart_buttons(
+        &run,
+        Some(&pipeline),
+        "Build",
+        &run.stages[0].tasks[1],
+        &Callback::noop(),
+    ));
+    assert_eq!(
+        html,
+        r#"<span role="group" aria-label="Restart" class="restart">Restart<button class="primary">Task</button><button>Stage</button><button>Run</button></span>"#
+    );
+    // Check comes after a stage whose disabled task was skipped: Task and Stage still show.
+    let html = to_html(&restart_buttons(
+        &run,
+        Some(&pipeline),
+        "Check",
+        &run.stages[1].tasks[0],
+        &Callback::noop(),
+    ));
+    assert_eq!(
+        html,
+        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Stage</button><button>Run</button></span>"#
+    );
 }
 
 #[test]
@@ -765,6 +882,7 @@ fn carried_over_tasks_say_where_from() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
+        pipeline: None,
     };
     assert_eq!(
         to_html(&carried(&snapshot)),
@@ -806,6 +924,7 @@ fn retention_says_what_it_deleted() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
+        pipeline: None,
     };
     assert_eq!(to_html(&retention_note(&snapshot)), "");
     snapshot.log_deleted = Some(9_000);
@@ -1869,6 +1988,7 @@ fn retention_names_only_what_it_deleted() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
+        pipeline: None,
     };
     let note = |what: &str| {
         format!(
@@ -2141,7 +2261,7 @@ fn a_task_the_run_predates_has_no_state_class() {
         ]
     );
     let order: Vec<_> = (popup_tasks(stage, &run, Packing::Summary).into_iter())
-        .map(|(name, task_run)| (name, state_class(task_run)))
+        .map(|(name, task_run, _)| (name, state_class(task_run)))
         .collect();
     assert_eq!(
         order,
@@ -2416,7 +2536,7 @@ fn popup_shows_the_tasks_as_links_side_by_side() {
     let names = |packing| -> Vec<&str> {
         popup_tasks(test, &run, packing)
             .iter()
-            .map(|(name, _)| *name)
+            .map(|(name, _, _)| *name)
             .collect()
     };
     assert_eq!(
