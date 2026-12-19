@@ -1,6 +1,7 @@
 use super::*;
 use axum::{Router, routing::get};
 use openssl::ssl::{SslConnector, SslSession, SslSessionCacheMode, SslStream as BlockingSslStream};
+use openssl::{pkey::Private, x509::extension::SubjectAlternativeName};
 use std::{
     io::{Read, Write},
     sync::{Arc, Mutex},
@@ -188,4 +189,183 @@ async fn sockets_are_no_delay_over_https_and_plain_http() {
     let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
     let (stream, _) = plain.accept().await;
     assert!(stream.nodelay().unwrap());
+}
+
+/// A certificate authority of its own, made fresh, as an infosec team's is: never in any trust
+/// store until someone puts it there.
+fn certificate_authority(name: &str) -> (X509, PKey<Private>) {
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+    let mut subject = X509NameBuilder::new().unwrap();
+    subject.append_entry_by_nid(Nid::COMMONNAME, name).unwrap();
+    let subject = subject.build();
+    let mut cert = certificate_good_for_a_day();
+    cert.set_subject_name(&subject).unwrap();
+    cert.set_issuer_name(&subject).unwrap();
+    cert.set_pubkey(&key).unwrap();
+    let ca = BasicConstraints::new().critical().ca().build().unwrap();
+    cert.append_extension(ca).unwrap();
+    let usage = KeyUsage::new().critical().key_cert_sign().build().unwrap();
+    cert.append_extension(usage).unwrap();
+    cert.sign(&key, MessageDigest::sha256()).unwrap();
+    (cert.build(), key)
+}
+
+/// A certificate for 127.0.0.1 and localhost that `ca` signed, and its key.
+fn signed_by(ca: &X509, ca_key: &PKey<Private>) -> (X509, PKey<Private>) {
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+    let mut subject = X509NameBuilder::new().unwrap();
+    subject
+        .append_entry_by_nid(Nid::COMMONNAME, "localhost")
+        .unwrap();
+    let mut cert = certificate_good_for_a_day();
+    cert.set_subject_name(&subject.build()).unwrap();
+    cert.set_issuer_name(ca.subject_name()).unwrap();
+    cert.set_pubkey(&key).unwrap();
+    let names = SubjectAlternativeName::new()
+        .dns("localhost")
+        .ip("127.0.0.1")
+        .build(&cert.x509v3_context(Some(ca), None))
+        .unwrap();
+    cert.append_extension(names).unwrap();
+    let server = ExtendedKeyUsage::new().server_auth().build().unwrap();
+    cert.append_extension(server).unwrap();
+    cert.sign(ca_key, MessageDigest::sha256()).unwrap();
+    (cert.build(), key)
+}
+
+fn certificate_good_for_a_day() -> openssl::x509::X509Builder {
+    let mut cert = X509::builder().unwrap();
+    cert.set_version(2).unwrap();
+    let mut serial = BigNum::new().unwrap();
+    serial.rand(128, MsbOption::MAYBE_ZERO, false).unwrap();
+    cert.set_serial_number(&serial.to_asn1_integer().unwrap())
+        .unwrap();
+    cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
+        .unwrap();
+    cert
+}
+
+/// The url a run of `fetch_trusting_the_environment` fetches, given in its environment.
+const FETCH_URL: &str = "BETTERTEST_TEST_FETCH_URL";
+
+/// Not a test of its own: `https_trusts_the_ca_store_found_at_runtime` runs it, in a process whose
+/// environment says where the trust store is. Fetches FETCH_URL with the client the boss and
+/// dispatch use, and says what came of it.
+#[tokio::test]
+#[ignore]
+async fn fetch_trusting_the_environment() {
+    let url =
+        std::env::var(FETCH_URL).expect("https_trusts_the_ca_store_found_at_runtime runs this");
+    match crate::client::http().unwrap().get(&url).send().await {
+        Ok(response) => println!("fetched: {}", response.text().await.unwrap()),
+        Err(e) => println!("refused: {}", crate::client::why(&e)),
+    }
+}
+
+/// bettertest may run where infosec intercepts TLS with their own CA, installed in the machine's
+/// trust store. So HTTPS verifies against the store it finds when it runs, never roots of its own:
+/// a server whose CA is in the store (as a bundle file, or a directory of hashed names, the two ways
+/// distros keep one) is trusted, and the same server is refused once the store lacks its CA. Each
+/// fetch is a process of its own, since a process reads where its store is once.
+#[tokio::test]
+async fn https_trusts_the_ca_store_found_at_runtime() {
+    let dir = std::env::temp_dir().join(format!("bettertest-ca-store-{}", uuid::Uuid::new_v4()));
+    let hashed = dir.join("certs");
+    std::fs::create_dir_all(&hashed).unwrap();
+    let (ca, ca_key) = certificate_authority("bettertest test infosec CA");
+    let (other, _) = certificate_authority("bettertest test other CA");
+    let (cert, key) = signed_by(&ca, &ca_key);
+    let (bundle, other_bundle) = (dir.join("ca.pem"), dir.join("other.pem"));
+    std::fs::write(&bundle, ca.to_pem().unwrap()).unwrap();
+    std::fs::write(&other_bundle, other.to_pem().unwrap()).unwrap();
+    let hash = format!("{:08x}.0", ca.subject_name_hash());
+    std::fs::write(hashed.join(hash), ca.to_pem().unwrap()).unwrap();
+    let (cert_path, key_path) = (dir.join("server.crt"), dir.join("server.key"));
+    std::fs::write(&cert_path, cert.to_pem().unwrap()).unwrap();
+    std::fs::write(&key_path, key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+
+    // The server is the boss's own HTTPS, on the certificate the CA signed.
+    let tls = load(&cert_path, &key_path).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", listener.local_addr().unwrap());
+    let app = Router::new().route("/", get(|| async { "trusted" }));
+    spawn(async move { axum::serve(listen(listener, &tls).unwrap(), app).await });
+
+    let fetch = |store: Option<(&'static str, std::path::PathBuf)>| {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["tls::tests::fetch_trusting_the_environment", "--exact"]);
+        child
+            .args(["--ignored", "--nocapture"])
+            .env(FETCH_URL, &url);
+        // Whatever store this process was told of is not the child's.
+        child.env_remove("SSL_CERT_FILE").env_remove("SSL_CERT_DIR");
+        child.envs(store);
+        tokio::task::spawn_blocking(move || {
+            let out = child.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            said.into_owned()
+        })
+    };
+    let trusted = [("SSL_CERT_FILE", bundle), ("SSL_CERT_DIR", hashed)];
+    let refused = [Some(("SSL_CERT_FILE", other_bundle)), None];
+    let trusted = trusted.map(|store| fetch(Some(store)));
+    let refused = refused.map(fetch);
+    for said in trusted {
+        let said = said.await.unwrap();
+        assert!(said.contains("fetched: trusted"), "{said}");
+    }
+    for said in refused {
+        let said = said.await.unwrap();
+        assert!(
+            said.contains("refused: ") && said.contains("certificate verify failed"),
+            "{said}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// HTTPS is OpenSSL's, vendored and statically linked, through native-tls, which finds the machine's
+/// store when it runs. Nothing the binary is built from brings rustls instead, or a set of roots
+/// baked in (webpki-roots), which would trust what the binary was built with rather than the
+/// machine. Cargo.lock would say otherwise: it lists reqwest's optional rustls, which is never
+/// built. The tree is the host's, whose crates the build has downloaded, so it needs no network.
+#[test]
+fn https_is_openssl_with_no_roots_of_its_own() {
+    let tree = std::process::Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--offline",
+            "-p",
+            "bettertest",
+            "-e",
+            "normal,build",
+        ])
+        .args(["--prefix", "none", "--format", "{p}"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&tree.stderr);
+    assert!(tree.status.success(), "{errors}");
+    let said = String::from_utf8_lossy(&tree.stdout);
+    let crates: std::collections::BTreeSet<&str> = said
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    let baked_in = [
+        "rustls",
+        "rustls-native-certs",
+        "webpki-roots",
+        "webpki-root-certs",
+    ];
+    for name in baked_in {
+        assert!(!crates.contains(name), "the binary is built with {name}");
+    }
+    for name in ["native-tls", "openssl-src"] {
+        assert!(crates.contains(name), "the binary is built without {name}");
+    }
 }
