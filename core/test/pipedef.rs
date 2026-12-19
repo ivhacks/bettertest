@@ -1135,3 +1135,149 @@ class Check(Stage):
         "{err}"
     );
 }
+
+/// What `script` prints to stdout, run by python with the library as module `library` and stdin
+/// its source.
+fn library_says(script: &str) -> String {
+    let script = format!(
+        "import json, os, pathlib, sys, tempfile, types\n\
+         library = types.ModuleType('bettertest')\n\
+         exec(sys.stdin.read(), library.__dict__)\n\
+         {script}"
+    );
+    let mut python = std::process::Command::new("python3")
+        .args(["-I", "-c", &script])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3");
+    use std::io::Write;
+    let mut stdin = python.stdin.take().unwrap();
+    stdin.write_all(LIBRARY.as_bytes()).unwrap();
+    drop(stdin);
+    let out = python.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A string where a list goes is refused, rather than read as its letters: secrets="API_KEY" once
+/// parsed as secrets A, P, I, _, K, E and Y, and the task failed at its start for want of them. A
+/// lone label or task, where a list of them goes, is refused saying so too.
+#[test]
+fn a_list_of_one_given_alone_does_not_parse() {
+    let head = "from bettertest import Labels, Sandbox, Stage, task\n\n\
+                class Label(Labels):\n    x86 = \"x86\"\n\n";
+    let cases = [
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], secrets=\"API_KEY\")\n    def t():\n        pass\n",
+            "S.t: secrets is a list, not 'API_KEY': ['API_KEY'] for one",
+        ),
+        (
+            "class S(Stage):\n    labels = [Label.x86]\n    secrets = \"TOKEN\"\n\n    @task()\n    def t():\n        pass\n",
+            "stage S: secrets is a list, not 'TOKEN': ['TOKEN'] for one",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=Label.x86)\n    def t():\n        pass\n",
+            "S.t: labels is a list, not <Label.x86: 'x86'>",
+        ),
+        (
+            "class S(Stage):\n    labels = \"x86\"\n\n    @task()\n    def t():\n        pass\n",
+            "stage S: labels is a list, not 'x86'",
+        ),
+        (
+            "B = Sandbox(labels=\"x86\", image=\"debian\")\n\nclass S(Stage):\n    @task(sandbox=B)\n    def t():\n        pass\n",
+            "Sandbox B: labels is a list, not 'x86'",
+        ),
+        (
+            "class A(Stage):\n    @task(labels=[Label.x86])\n    def a():\n        pass\n\n\
+             class S(Stage):\n    @task(labels=[Label.x86], needs=A.a)\n    def t():\n        pass\n",
+            "S.t: needs is a list, not <function A.a",
+        ),
+    ];
+    for (body, why) in cases {
+        let err = run(parse(&format!("{head}{body}"))).expect_err(why);
+        assert!(err.contains(why), "{body}\nsaid: {err}");
+    }
+}
+
+/// tests() refuses counts the boss cannot take when it is called, in the task, rather than the
+/// task failing at its end ("bad tests") after it passed; and failures, or cache()'s key files,
+/// given as one string, rather than taking its letters for names (cache("cargo",
+/// key_files="Cargo.lock") read files C, a, r, g...).
+#[test]
+fn tests_and_cache_refuse_what_they_cannot_use() {
+    let said = library_says(
+        r#"
+task = tempfile.mkdtemp()
+pathlib.Path(task, "src").mkdir()
+library._files = {"dir": task}
+library._target = {"kind": "container", "id": "c", "commands": "/nonexistent/commands", "caches": task}
+said = []
+def say(call):
+    try:
+        call()
+        said.append(None)
+    except Exception as e:
+        said.append(f"{type(e).__name__}: {e}")
+say(lambda: library.tests(total=12.0, failed=0))
+say(lambda: library.tests(total=12, failed=-1))
+say(lambda: library.tests(total=True, failed=0))
+say(lambda: library.tests(total="12", failed=0))
+say(lambda: library.tests(total=12, failed=1, failures="select1-1.4"))
+say(lambda: library.tests(total=12, failed=1, failures=[4]))
+say(lambda: library.tests(total=12, failed=1, failures=("select1-1.4",)))
+said.append(json.loads(pathlib.Path(task, "tests").read_text()))
+say(lambda: library.cache("cargo", key_files="Cargo.lock", path="/root/.cargo"))
+print(json.dumps(said))
+"#,
+    );
+    let said: Value = serde_json::from_str(&said).unwrap();
+    let counts = "ValueError: tests(): total and failed are whole numbers from 0, not";
+    assert_eq!(
+        said,
+        serde_json::json!([
+            format!("{counts} 12.0"),
+            format!("{counts} -1"),
+            format!("{counts} True"),
+            format!("{counts} '12'"),
+            "TypeError: tests(): failures is a list, not 'select1-1.4': ['select1-1.4'] for one",
+            "TypeError: tests(): failures are test names, not 4",
+            null,
+            {"total": 12, "failed": 1, "failures": ["select1-1.4"]},
+            "TypeError: cache(): key_files is a list, not 'Cargo.lock': ['Cargo.lock'] for one",
+        ])
+    );
+}
+
+/// A view whose figure json cannot write (a datetime in it) shows why in its place, and the other
+/// views still show: written all at once, it left every view of the run blank.
+#[test]
+fn a_view_json_cannot_write_shows_why_and_the_others_still_show() {
+    let source = r#"
+import datetime
+
+from bettertest import view
+
+@view()
+def when(run):
+    return {"data": [{"type": "bar", "x": [datetime.date(2026, 12, 19)], "y": [1]}]}
+
+@view()
+def bars(run):
+    return {"data": [{"type": "bar", "x": ["unit"], "y": [1]}]}
+"#;
+    let views = run(ask("views", source, Some(&a_run()), |_| Ok(String::new()))).expect("views");
+    let views: Value = serde_json::from_str(&views).expect("json");
+    assert_eq!(views.as_array().map(Vec::len), Some(2), "{views}");
+    assert_eq!(views[0]["name"], "when");
+    let error = views[0]["error"].as_str().expect("error");
+    assert!(
+        // Python 3.14 goes on to say where in the figure it was.
+        error.contains("TypeError: Object of type date is not JSON serializable\n"),
+        "{error}"
+    );
+    assert_eq!(
+        views[1],
+        serde_json::json!({"name": "bars", "wide": false, "figure": {"data": [{"type": "bar", "x": ["unit"], "y": [1]}]}})
+    );
+}

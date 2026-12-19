@@ -1248,6 +1248,31 @@ async fn every_task_of_a_pipedef_whose_top_level_raises_fails_saying_why() {
     }
 }
 
+/// A program the pipedef's top level started is a child of the python that forks its tasks too.
+/// It ending while a task runs is no task's end: that python once took it for one, lost the thread
+/// that reports how tasks end, and every task of the pipeline from then on ran forever.
+#[tokio::test]
+async fn a_program_the_top_level_started_ending_ends_no_task() {
+    let url = worker(1).await;
+    let pipedef = "
+import subprocess, time
+from bettertest import Stage, task
+
+subprocess.Popen(['sleep', '0.3'])
+
+class T(Stage):
+    @task()
+    def outlasts():
+        time.sleep(1)
+        print('done')
+";
+    for _ in 0..2 {
+        let log = said(&url, pipedef, "outlasts").await;
+        assert_eq!(events(&log, "stdout"), ["done"], "{log}");
+        assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    }
+}
+
 /// A task's exit code reaches the caller, and one a signal killed exits -1. The python the task is a
 /// fork of reports it, as its parent, so a task that ends without python's exit or by another
 /// program's still says how it ended.

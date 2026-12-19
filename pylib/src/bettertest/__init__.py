@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 import urllib.parse
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -82,7 +82,7 @@ class Sandbox:
         self.image = image
         self.vm = vm
         self.arch = arch
-        self.labels = tuple(labels)
+        self.labels = labels
 
 
 # Where run() and copy() send things. The glue script sets this before calling a task:
@@ -188,14 +188,14 @@ def task(
     def decorator(fn: Callable[[], None]):
         fn.bettertest_task = {  # ty: ignore[missing-attribute]
             "worker": worker,
-            "labels": tuple(labels),
+            "labels": labels,
             "image": image,
             "vm": vm,
             "arch": arch,
             "timeout": timeout,
             "sandbox": sandbox,
-            "needs": tuple(needs),
-            "secrets": tuple(secrets),
+            "needs": needs,
+            "secrets": secrets,
         }
         return staticmethod(fn)
 
@@ -248,7 +248,7 @@ def _label_values(owner: str, labels: Sequence[Labels]) -> list[str]:
     """The labels as workers know them. Only members of the pipedef's Labels class will do, so a
     label is always one the pipedef declared."""
     values = []
-    for label in labels:
+    for label in _listed(f"{owner}: labels", labels):
         if not isinstance(label, Labels):
             raise TypeError(
                 f"{owner}: labels are members of the pipedef's Labels class, like Label.arm,"
@@ -299,6 +299,7 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             )
         shared = stage.image is not None or stage.vm is not None
         stage_labels = _label_values(f"stage {name}", stage.labels)
+        stage_secrets = _secrets(f"stage {name}", stage.secrets)
         _one_place(
             f"stage {name}",
             stage.worker,
@@ -327,11 +328,8 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             if own is None:
                 continue
             spanning = own["sandbox"]
-            if shared and any(
-                v not in (None, ())
-                for k, v in own.items()
-                if k not in ("timeout", "needs", "secrets")
-            ):
+            places = ("worker", "labels", "image", "vm", "arch", "sandbox")
+            if shared and any(own[place] for place in places):
                 raise ValueError(
                     f"{name}.{task_name} runs in its stage's sandbox: use @task()"
                 )
@@ -352,17 +350,20 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                 worker, labels = stage.worker, stage_labels
                 if worker is None and not labels:
                     raise ValueError(f"{name}.{task_name} needs a worker or labels")
-            secrets = _secrets(f"{name}.{task_name}", [*stage.secrets, *own["secrets"]])
+            secrets = _secrets(f"{name}.{task_name}", own["secrets"])
             tasks.append(
                 {
-                    **own,
                     "name": task_name,
-                    "image": _image(f"{name}.{task_name}", own["image"], earlier),
-                    "secrets": secrets,
                     "worker": worker,
                     "labels": labels,
+                    "image": _image(f"{name}.{task_name}", own["image"], earlier),
+                    "vm": own["vm"],
+                    "arch": own["arch"],
+                    "timeout": own["timeout"],
                     "sandbox": sandbox_name,
                     "needs": _needs(f"{name}.{task_name}", own["needs"], earlier),
+                    # The stage's first, each once.
+                    "secrets": list(dict.fromkeys([*stage_secrets, *secrets])),
                 }
             )
         earlier.update((name, t["name"]) for t in tasks)
@@ -377,15 +378,24 @@ def dump_json(pipedef: dict[str, Any]) -> str:
 _SECRET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def _secrets(owner: str, names: Sequence[str]) -> list[str]:
-    """The secrets `owner` gets, each once, in the order they are named."""
+def _secrets(owner: str, names: Sequence[str]) -> tuple[str, ...]:
+    """The secrets `owner` names, each a name the boss could have."""
+    names = _listed(f"{owner}: secrets", names)
     for name in names:
         if not isinstance(name, str) or not _SECRET_NAME.fullmatch(name):
             raise ValueError(
                 f"{owner}: {name!r} is not a secret's name, which is letters, digits and '_',"
                 " not starting with a digit"
             )
-    return list(dict.fromkeys(names))
+    return names
+
+
+def _listed(what: str, value: Iterable) -> tuple:
+    """`value`, a list of what `what` says. A string is refused rather than read as its letters
+    (secrets="TOKEN" asked for secrets T, O, K, E and N), and a lone label or task as no list."""
+    if isinstance(value, str) or not isinstance(value, Iterable):
+        raise TypeError(f"{what} is a list, not {value!r}: [{value!r}] for one")
+    return tuple(value)
 
 
 def _needs(
@@ -394,7 +404,7 @@ def _needs(
     """The stage and name of each task `owner` needs. Only tasks of earlier stages will do: the
     stages run in the order they are defined."""
     named = []
-    for needed in needs:
+    for needed in _listed(f"{owner}: needs", needs):
         found = _earlier_task(needed, earlier)
         if found is None:
             raise ValueError(
@@ -574,6 +584,17 @@ def tests(*, total: int, failed: int, failures: Sequence[str] = ()) -> None:
     over every task. `failures` names the tests that failed, as the log does: the task's page opens
     its log at the first line naming one, and marks the first line naming each of the first ten."""
     files = _inside("tests()")
+    # The boss takes whole numbers from 0, and a task that passed would fail at its end for
+    # anything else (a float of a test runner's summary, say), so refuse it here, where it is.
+    for count in (total, failed):
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(
+                f"tests(): total and failed are whole numbers from 0, not {count!r}"
+            )
+    failures = _listed("tests(): failures", failures)
+    for failure in failures:
+        if not isinstance(failure, str):
+            raise TypeError(f"tests(): failures are test names, not {failure!r}")
     said = {"total": total, "failed": failed, "failures": list(failures[:10])}
     Path(files["dir"], "tests").write_text(json.dumps(said))
 
@@ -615,7 +636,7 @@ def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
     import shlex
 
     digest = hashlib.sha256()
-    for key_file in key_files:
+    for key_file in _listed("cache(): key_files", key_files):
         contents = Path(_files["dir"], "src", key_file).read_bytes()
         digest.update(f"{key_file}\0{len(contents)}\0".encode())
         digest.update(contents)
@@ -887,7 +908,7 @@ def views_json(pipedef: dict[str, Any]) -> str:
     for name, fn in pipedef.items():
         if not callable(fn) or not hasattr(fn, "bettertest_view"):
             continue
-        shown: dict[str, Any] = {"name": name, "wide": fn.bettertest_view}
+        shown = {"name": name, "wide": fn.bettertest_view}
         try:
             figure = fn(_run)
             if figure is None:
@@ -902,8 +923,10 @@ def views_json(pipedef: dict[str, Any]) -> str:
             traces = figure.get("data", [{}])
             if not any(t.get("x", t.get("y", t.get("values", 1))) for t in traces):
                 continue
-            shown.update(figure if "page" in figure else {"figure": figure})
+            drawn = figure if "page" in figure else {"figure": figure}
+            # Each view's JSON is its own, so one that json cannot write (a datetime in its
+            # figure, say) shows why in its place, rather than leaving every view of the run blank.
+            views.append(json.dumps({**shown, **drawn}))
         except Exception:  # noqa: BLE001 (a broken view shows why in its place)
-            shown["error"] = traceback.format_exc()
-        views.append(shown)
-    return json.dumps(views)
+            views.append(json.dumps({**shown, "error": traceback.format_exc()}))
+    return f"[{', '.join(views)}]"
