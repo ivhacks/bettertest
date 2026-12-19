@@ -62,3 +62,7 @@ impl client::TaskIo for Terminal {
         Ok(PathBuf::from("."))
     }
 }
+
+#[cfg(test)]
+#[path = "../test/dispatch.rs"]
+mod tests;
