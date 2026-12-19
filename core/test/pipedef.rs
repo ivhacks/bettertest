@@ -345,6 +345,85 @@ class Hello(Stage):
     assert_eq!(tasks, ["world"]);
 }
 
+/// What a program the pipedef starts prints goes to the file it inherits, not through python's
+/// own stdout: "started" in front of the parse was a pipedef that dumped bad json. A view's
+/// programs the same, between its questions for the boss and the answer.
+#[test]
+fn what_a_pipedef_s_programs_print_stays_out_of_the_answer() {
+    let source = r#"
+import subprocess
+from bettertest import Labels, Stage, log, task, view
+
+subprocess.run(["echo", "started"], check=True)
+
+class Label(Labels):
+    x86 = "x86"
+
+class Test(Stage):
+    labels = [Label.x86]
+
+    @task()
+    def unit():
+        pass
+
+@view()
+def logs(run):
+    subprocess.run(["echo", "drawing"], check=True)
+    text = log(Test.unit)
+    subprocess.run(["echo", "drawn"], check=True)
+    return {"data": [{"type": "table", "cells": {"values": [[text]]}}]}
+"#;
+    let pipeline = run(parse(source)).expect("parses");
+    assert_eq!(pipeline.stages[0].tasks[0].name, "unit");
+    let views = run(ask("views", source, Some(&a_run()), |_| {
+        Ok("the log".into())
+    }));
+    let views: Value = serde_json::from_str(&views.expect("drawn")).unwrap();
+    assert_eq!(
+        views[0]["figure"]["data"][0]["cells"]["values"][0][0],
+        "the log"
+    );
+}
+
+/// A program the pipedef started and left running holds stderr open, and the parse waited for it
+/// to end, failing at the limit if it never did, though python had answered.
+#[test]
+fn a_parse_does_not_wait_for_what_the_pipedef_left_running() {
+    let source = r#"
+import subprocess
+from bettertest import Labels, Stage, task
+
+subprocess.Popen(["sleep", "30"])
+
+class Label(Labels):
+    x86 = "x86"
+
+class Test(Stage):
+    labels = [Label.x86]
+
+    @task()
+    def unit():
+        pass
+"#;
+    let started = std::time::Instant::now();
+    let pipeline = run(parse(source)).expect("parses");
+    assert_eq!(pipeline.stages[0].tasks[0].name, "unit");
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+}
+
+/// A complaint with bytes that are not UTF-8 is still the complaint, not nothing.
+#[test]
+fn a_complaint_that_is_not_utf8_still_says_why() {
+    let source = "import sys\nsys.stderr.buffer.write(b'caf\\xe9\\n')\nsys.stderr.flush()\n1 / 0\n";
+    let err = run(parse(source)).expect_err("broken");
+    assert!(err.starts_with("caf\u{fffd}\n"), "{err:?}");
+    assert!(
+        err.ends_with("ZeroDivisionError: division by zero\n"),
+        "{err:?}"
+    );
+}
+
 /// Python lets a pipedef define a class again under the same name, and glue starts a task by the
 /// name of its stage, which is the second class. The first is no stage: listed, its tasks could
 /// never start ("type object 'Build' has no attribute 'unit'").

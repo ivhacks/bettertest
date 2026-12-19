@@ -543,3 +543,98 @@ fn an_artifact_s_sha256_is_of_its_contents() {
     assert_eq!(err, "it is a directory, not a docker save tarball");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// An event ends at a blank line whose two line breaks come in separate chunks, or with the
+/// chunk after a search found none in what had come.
+#[test]
+fn an_event_s_end_split_across_chunks() {
+    let mut decoder = SseDecoder::default();
+    assert_eq!(decoder.feed(b"event: exit\ndata: 0\n"), vec![]);
+    assert_eq!(decoder.feed(b"\n"), vec![sse("exit", "0")]);
+    assert_eq!(decoder.feed(b"data: a"), vec![]);
+    assert_eq!(decoder.feed(b""), vec![]);
+    assert_eq!(decoder.feed(b"\n"), vec![]);
+    assert_eq!(
+        decoder.feed(b"\ndata: b\n\ndata: c"),
+        vec![sse("message", "a"), sse("message", "b")]
+    );
+    assert_eq!(decoder.feed(b"\n\n"), vec![sse("message", "c")]);
+}
+
+/// A task that prints one huge line sends an event megabytes long, in thousands of chunks. The
+/// decoder searched all it held for an event's end at each one: 4 MB in 1 KB chunks took minutes.
+#[test]
+fn a_huge_event_in_small_chunks_decodes_in_time() {
+    let line = "x".repeat(4 << 20);
+    let stream = format!("event: stdout\ndata: {line}\n\nevent: exit\ndata: 0\n\n");
+    let mut decoder = SseDecoder::default();
+    let started = std::time::Instant::now();
+    let mut events = vec![];
+    for chunk in stream.as_bytes().chunks(1024) {
+        events.extend(decoder.feed(chunk));
+    }
+    let took = started.elapsed();
+    assert_eq!(events, [sse("stdout", &line), sse("exit", "0")]);
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+/// What a task's stream from its worker says, and what the task's log then ends with.
+async fn followed(stream: &str) -> (bool, Vec<String>) {
+    let (url, _) = serve(vec![http_reply("200 OK", stream)]);
+    let mut io = memo(false);
+    let target = Target::None;
+    let passed = run_task(&http().unwrap(), &url, "", "T", &task(), &target, &mut io).await;
+    (passed, io.lines)
+}
+
+/// A stream from the worker that breaks its protocol fails the task, saying how, rather than
+/// passing it or waiting forever.
+#[tokio::test]
+async fn a_stream_that_breaks_the_protocol_fails_the_task() {
+    let (passed, lines) = followed("event: stdout\ndata: hi\n\n").await;
+    assert!(!passed);
+    let ended = lines.last().unwrap();
+    assert!(
+        ended.ends_with("/start-task ended without an exit code"),
+        "{ended}"
+    );
+
+    for (stream, said) in [
+        ("event: exit\ndata: zero\n\n", "bad exit code \"zero\""),
+        ("event: exit\ndata: \n\n", "bad exit code \"\""),
+        ("event: tests\ndata: {\"total\": 1}\n\n", "bad tests"),
+        (
+            "event: playwright\ndata: ../../etc\n\n",
+            "bad Playwright trace \"../../etc\"",
+        ),
+        (
+            "event: playwright\ndata: data/\n\n",
+            "bad Playwright trace \"data/\"",
+        ),
+        (
+            "event: artifact\ndata: x/../../db\n\n",
+            "the worker published a bad artifact",
+        ),
+    ] {
+        let (passed, lines) = followed(stream).await;
+        assert!(!passed, "{stream}");
+        assert!(
+            lines.last().unwrap().starts_with(said),
+            "{stream}: {lines:?}"
+        );
+    }
+}
+
+/// Keep-alives, events of no name or of names this boss does not know, and a test with no
+/// trace go by; the exit code, negative for a signal, decides.
+#[tokio::test]
+async fn what_the_boss_does_not_know_goes_by() {
+    let stream = ":\n\nevent: newer\ndata: x\n\nevent: playwright\ndata: \n\n\
+                  event: playwright\ndata: data/3f.zip\n\nevent: exit\ndata: -1\n\n";
+    let (passed, lines) = followed(stream).await;
+    assert!(!passed);
+    assert_eq!(lines, ["exit code -1"]);
+    let (passed, lines) = followed("event: exit\ndata: 0\n\nevent: stdout\ndata: late\n\n").await;
+    assert!(passed);
+    assert_eq!(lines, ["exit code 0"]);
+}

@@ -820,6 +820,9 @@ def _fetch(files: dict, url: str, parts: list[str], announce: str | None) -> Pat
 # The run views are drawn for. Set by the glue script; None outside views.
 _run: dict | None = None
 
+# Where views ask the boss for logs, and glue answers. Set by the glue script: stdout is stderr.
+_answers = sys.__stdout__
+
 
 def view(wide: bool = False):
     """Mark a function of the pipedef as a view of its runs, shown on a run's results page.
@@ -859,7 +862,7 @@ def log(task: Callable[[], None]) -> str:
     # To the boss, which answers on stdin: see glue.py.
     print(
         json.dumps({"log": task_run["id"]}),
-        file=sys.__stdout__,
+        file=_answers,
         flush=True,
     )
     return json.loads(sys.stdin.readline())

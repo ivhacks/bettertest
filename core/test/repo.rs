@@ -1,8 +1,19 @@
 // Tests of repo.rs, a child module of it (see the #[path] at its end), so they
 // reach what it keeps private.
 
-use super::{Repo, credential, status_call};
+use super::{Repo, credential, full_name, status_call, stored};
+use axum::{
+    Router,
+    extract::Path as AxumPath,
+    http::{HeaderMap, StatusCode, header},
+    routing::get,
+};
 use reqwest::Url;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn url(text: &str) -> Url {
     Url::parse(text).unwrap()
@@ -220,4 +231,232 @@ async fn a_failed_git_command_hides_the_password() {
     let failed = repo.git(&["log", "hunter2"]).await.unwrap_err();
     assert!(failed.starts_with("git log *** failed: "), "{failed}");
     assert!(!failed.contains("hunter2"), "{failed}");
+}
+
+/// Percent-encoded in the url, as a password with an `@` has to be: Forgejo is sent the password
+/// itself, not its encoding.
+#[test]
+fn gitea_status_sends_an_encoded_password_decoded() {
+    let repo = url("http://ci:p%40ss%3Aword@forge.example/team/app.git");
+    let sent = post(&repo, "abc", "app", "pending", "running", None)
+        .unwrap()
+        .sent;
+    // base64 of ci:p@ss:word
+    let authorization = sent.headers().get("authorization").unwrap();
+    assert_eq!(authorization, "Basic Y2k6cEBzczp3b3Jk");
+    assert_eq!(
+        sent.url().as_str(),
+        "http://forge.example/api/v1/repos/team/app/statuses/abc"
+    );
+}
+
+#[test]
+fn a_repo_url_names_an_owner_and_a_repo() {
+    for refused in [
+        "http://forge.example/app.git",
+        "http://forge.example/team/.git",
+        "http://forge.example//app.git",
+        "http://forge.example/sub/team/app.git",
+        "http://forge.example/team//app.git",
+    ] {
+        let err = Repo::new(refused).err().unwrap();
+        assert!(
+            err.ends_with("is not a repo url like http://host/owner/name.git"),
+            "{err}"
+        );
+    }
+    let err = Repo::new("/team/app.git").err().unwrap();
+    assert!(err.starts_with("/team/app.git is not a url"), "{err}");
+    let repo = Repo::new("http://ci:secret@forge.example/team/app.git/").unwrap();
+    assert_eq!(repo.full_name, "team/app");
+    assert_eq!(repo.public, "http://forge.example/team/app.git/");
+    // Only the one suffix goes: a repo may be called app.git itself.
+    assert_eq!(full_name(&url("http://f/team/app.git.git")), "team/app.git");
+    assert_eq!(full_name(&url("http://f/team/app")), "team/app");
+}
+
+/// What git's store helper reads: an entry with no password it skips, so a token that is the
+/// whole credential comes with an empty one.
+#[test]
+fn the_stored_credentials_always_have_a_password() {
+    let line = |text: &str| stored(&url(text));
+    assert_eq!(
+        line("https://tok@github.com/a/b.git"),
+        "https://tok:@github.com\n"
+    );
+    assert_eq!(
+        line("http://ci:p%40ss@[::1]:3000/a/b.git?x=1"),
+        "http://ci:p%40ss@[::1]:3000\n"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_git_command_hides_a_token_that_is_the_username() {
+    let repo = Repo::new("http://ghp_t0ken@127.0.0.1:1/team/app.git").unwrap();
+    let failed = repo.git(&["log", "ghp_t0ken"]).await.unwrap_err();
+    assert!(failed.starts_with("git log *** failed: "), "{failed}");
+    assert!(!failed.contains("ghp_t0ken"), "{failed}");
+}
+
+/// git in `dir`, as a test commits: with a name of its own.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@bettertest.dev",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// Repo team/app served over git's dumb HTTP, its commits on `branches` branches besides main,
+/// asking for `authorization` (an Authorization header's value) when there is one. Its url, and
+/// where it keeps its files.
+async fn forge(
+    files: &[(&str, &str)],
+    branches: usize,
+    authorization: Option<&str>,
+) -> (String, PathBuf) {
+    let root = crate::workdir::dir(&format!("forge-{}", uuid::Uuid::new_v4().simple())).unwrap();
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "--quiet", "--initial-branch=main"]);
+    for (path, text) in files {
+        let path = work.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "--quiet", "-m", "pipelines"]);
+    for branch in 0..branches {
+        git(&work, &["branch", &format!("b{branch}")]);
+    }
+    let bare = root.join("team/app.git");
+    let (work_path, bare_path) = (work.to_str().unwrap(), bare.to_str().unwrap());
+    git(&root, &["clone", "--quiet", "--bare", work_path, bare_path]);
+    git(&bare, &["update-server-info"]);
+    let (served, wanted) = (root.clone(), authorization.map(str::to_string));
+    let serve = move |AxumPath(path): AxumPath<String>, headers: HeaderMap| async move {
+        let given = headers.get(header::AUTHORIZATION);
+        if wanted
+            .as_ref()
+            .is_some_and(|wanted| given.is_none_or(|g| g != wanted))
+        {
+            let challenge = [(header::WWW_AUTHENTICATE, "Basic realm=\"forge\"")];
+            return (StatusCode::UNAUTHORIZED, challenge, vec![]);
+        }
+        let challenge = [(header::WWW_AUTHENTICATE, "")];
+        match fs::read(served.join(&path)) {
+            Ok(bytes) => (StatusCode::OK, challenge, bytes),
+            Err(_) => (StatusCode::NOT_FOUND, challenge, vec![]),
+        }
+    };
+    let app = Router::new().route("/{*path}", get(serve));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}/team/app.git"), root)
+}
+
+const PIPEDEF: &str = "from bettertest import Stage\n";
+
+/// A forge's token is often the whole credential, as its username (`https://<token>@host/...`).
+/// git's store helper skipped an entry with no password, so git asked nobody for one and fetched
+/// as nobody, which a forge that needs the token refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_that_is_the_whole_credential_reaches_the_forge() {
+    // base64 of tok: and of ci:secret
+    for (credentials, authorization) in [
+        ("tok", "Basic dG9rOg=="),
+        ("ci:secret", "Basic Y2k6c2VjcmV0"),
+    ] {
+        let files = [(".bettertest/app.py", PIPEDEF)];
+        let (url, root) = forge(&files, 0, Some(authorization)).await;
+        let with = url.replace("http://", &format!("http://{credentials}@"));
+        let repo = Repo::new(&with).unwrap();
+        let fetched = repo.fetch().await;
+        let pipelines = repo.pipelines("HEAD").await;
+        let _ = fs::remove_dir_all(&repo.dir);
+        fs::remove_dir_all(&root).unwrap();
+        fetched.unwrap();
+        assert_eq!(pipelines.unwrap(), ["app"]);
+
+        // And without them, the forge refuses, saying nothing of them.
+        let (url, root) = forge(&files, 0, Some(authorization)).await;
+        let anonymous = Repo::new(&url).unwrap();
+        let refused = anonymous.fetch().await;
+        let _ = fs::remove_dir_all(&anonymous.dir);
+        fs::remove_dir_all(&root).unwrap();
+        let err = refused.unwrap_err();
+        assert!(err.starts_with("git ls-remote --symref"), "{err}");
+    }
+}
+
+/// A push of several branches sends a webhook each, at once, and each fetches. git fetches
+/// running at the same time in one mirror fail on each other's ref locks, and a push whose fetch
+/// failed found no commit to run.
+#[tokio::test(flavor = "multi_thread")]
+async fn fetches_at_the_same_time_all_succeed() {
+    let (url, root) = forge(&[(".bettertest/app.py", PIPEDEF)], 40, None).await;
+    let repo = std::sync::Arc::new(Repo::new(&url).unwrap());
+    let mut fetches = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let repo = repo.clone();
+        fetches.spawn(async move { repo.fetch().await });
+    }
+    let fetched = fetches.join_all().await;
+    let head = repo.head().await;
+    let _ = fs::remove_dir_all(&repo.dir);
+    fs::remove_dir_all(&root).unwrap();
+    for result in fetched {
+        result.unwrap();
+    }
+    assert_eq!(head.unwrap().branch, "main");
+}
+
+/// Every `.py` of `.bettertest/` is a pipeline, by its name as it is: git quotes a name with
+/// letters outside ASCII, which then matched no pipedef and vanished rather than be refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pipelines_are_the_pipedefs_of_the_commit_by_name() {
+    let files = [
+        (".bettertest/app.py", PIPEDEF),
+        (".bettertest/t\u{e9}st.py", PIPEDEF),
+        (".bettertest/notes.txt", "not a pipedef"),
+        (".bettertest/sub/deep.py", PIPEDEF),
+        ("top.py", PIPEDEF),
+    ];
+    let (url, root) = forge(&files, 0, None).await;
+    let repo = Repo::new(&url).unwrap();
+    let fetched = repo.fetch().await;
+    let head = repo.head().await;
+    let pipelines = repo.pipelines("HEAD").await;
+    let at_sha = match &head {
+        Ok(head) => repo.pipelines(&head.sha).await,
+        Err(e) => Err(e.clone()),
+    };
+    let shown = repo.show("HEAD", "app").await;
+    let missing = repo.show("HEAD", "nope").await;
+    let refused = repo.pipelines("--output=/tmp/x").await;
+    let _ = fs::remove_dir_all(&repo.dir);
+    fs::remove_dir_all(&root).unwrap();
+    fetched.unwrap();
+    assert_eq!(pipelines.unwrap(), ["app", "t\u{e9}st"]);
+    assert_eq!(at_sha.unwrap(), ["app", "t\u{e9}st"]);
+    assert_eq!(shown.unwrap(), PIPEDEF);
+    assert!(
+        missing
+            .unwrap_err()
+            .starts_with("git show HEAD:.bettertest/nope.py failed: ")
+    );
+    assert_eq!(
+        refused.unwrap_err(),
+        "\"--output=/tmp/x\" is not a commit id"
+    );
 }
