@@ -235,3 +235,72 @@ async fn a_secret_s_name_is_ascii_letters_digits_and_underscores() {
         ["A", "KEY_2", "_", "_2", "api_key"]
     );
 }
+
+/// A secret's value is kept exactly as given, whatever it holds: line breaks, quotes, other
+/// alphabets, nothing at all. Setting a name again replaces its value rather than adding a second,
+/// and removing a name there is no secret for removes nothing else.
+#[tokio::test]
+async fn a_secret_s_value_is_kept_exactly_and_replaced_whole() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    let values = [
+        ("MULTI", "line one\nline two\r\n"),
+        ("QUOTED", r#"a "quoted" \ value"#),
+        ("UNICODE", "pässwörd 🔑"),
+        ("EMPTY", ""),
+    ];
+    for (name, value) in values {
+        let set = anyone
+            .post("/api/set-secret", json!({"name": name, "value": value}))
+            .await;
+        assert_eq!(set.status, StatusCode::NO_CONTENT, "{name}: {}", set.body);
+    }
+    let names: Vec<String> = values.iter().map(|(name, _)| name.to_string()).collect();
+    let kept = boss.db().secrets_named(&names).unwrap();
+    let expected: BTreeMap<String, String> = values
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    assert_eq!(kept, expected);
+
+    let again = json!({"name": "MULTI", "value": "replaced"});
+    assert_eq!(
+        anyone.post("/api/set-secret", again).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let multi = boss.db().secrets_named(&["MULTI".into()]).unwrap();
+    assert_eq!(multi["MULTI"], "replaced");
+    let listed = anyone.get("/api/secrets").await;
+    assert_eq!(listed.body, r#"["EMPTY","MULTI","QUOTED","UNICODE"]"#);
+
+    let gone = json!({"name": "NEVER_SET"});
+    let removed = anyone.post("/api/remove-secret", gone).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    assert_eq!(
+        boss.db().secret_names().unwrap(),
+        ["EMPTY", "MULTI", "QUOTED", "UNICODE"]
+    );
+}
+
+/// A request to set a secret without a name or a value, or with one that is not a string, is
+/// refused before anything is written.
+#[tokio::test]
+async fn a_secret_needs_a_name_and_a_value_both_strings() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    for body in [
+        json!({"name": "API_KEY"}),
+        json!({"value": "x"}),
+        json!({"name": "API_KEY", "value": 7}),
+        json!({"name": null, "value": "x"}),
+    ] {
+        let set = anyone.post("/api/set-secret", body.clone()).await;
+        assert_eq!(
+            set.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {}",
+            set.body
+        );
+    }
+    assert!(boss.db().secret_names().unwrap().is_empty());
+}

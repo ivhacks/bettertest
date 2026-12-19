@@ -846,7 +846,7 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
     let alone = alone.text().await.unwrap();
     for n in 0..2000 {
         let name = format!("a user with quite a long name, number {n}");
-        boss.db().add_user(&name, Role::Admin).unwrap();
+        boss.db().add_user(&name, Role::Admin, "hash").unwrap();
     }
     let many = client.get(format!("{url}/users")).send().await.unwrap();
     assert_eq!(many.text().await.unwrap(), alone);
