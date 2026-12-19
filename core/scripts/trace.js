@@ -80,11 +80,11 @@
     if (!shown) return;
     const pane = shown.parentElement;
     const scale = Math.min(pane.parentElement.clientWidth / parseFloat(shown.style.width), 1);
-    const height = parseFloat(shown.style.height) * scale;
-    // Only a change: setting the same again is a mutation too, which would measure again.
     const top = `${-10 - 40 * scale}px`;
+    const height = `${parseFloat(shown.style.height) * scale + 20}px`;
+    // Only a change: setting the same again is a mutation too, which would measure again.
     if (pane.style.marginTop !== top) pane.style.marginTop = top;
-    if (pane.style.height !== `${height + 20}px`) pane.style.height = `${height + 20}px`;
+    if (pane.style.height !== height) pane.style.height = height;
   };
   let queued = false;
   let posted = 0;
