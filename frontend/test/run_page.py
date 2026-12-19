@@ -48,10 +48,12 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   Busy, Memory, Disk, Running; uptime and the buttons have no icon, and there is no Host); a worker
   up shows the name it gives itself, one down its url, and both the IP the boss reaches them at;
   every row keeps to one line, all as tall, its long text ending in an ellipsis rather than
-  wrapping or widening the table, at 320, 390 and 1280px, in Chromium and WebKit; Forget is a
-  44px target in Chromium and WebKit;
+  wrapping or widening the table, at 320, 390 and 1280px, in Chromium and WebKit, an uptime of
+  two units whole at 1280px beside a running task whole; Forget is a 44px target in Chromium and
+  WebKit;
 - a log line longer than the window, unbroken, wraps inside the log at 320, 390 and 1280px, in
-  Chromium and WebKit: nothing else scrolls sideways;
+  Chromium and WebKit: nothing else scrolls sideways; a word that fits on a line never breaks
+  across two at 320 and 390px;
 - New Worker heads the workers page, in the same place at 320 and 390px, and the header there is
   the icons alone (the 12/7 QA found it squeezed under them at 320);
 - a task page's restart buttons sit on one line under their label, each 44px tall on a phone;
@@ -1696,7 +1698,7 @@ RUNNING = "bettertest 5e1f7e Build.packages"
 HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
 # On a phone, what each worker shows, whole, by its cell's place: its name, memory, disk, uptime,
 # what runs on it; or, down, its name, why and since when.
-PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "9.4/16.0 GB", 8: "up 2h 46m"}
+PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "9.4/16.0 GB", 8: "up 23h 59m"}
 PHONE_DOWN = {0: "http://10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
 
 
@@ -1752,6 +1754,11 @@ def one_line_a_worker(got, where):
     # had 75px), and is cut short at 640px.
     if up["cells"][9]["cut"] != where.endswith("640px"):
         failures.append(f"{where}: the running task is {'' if up['cells'][9]['cut'] else 'not '}cut short")
+    # Uptime shows whole at 1280px, where the 12/19 QA found "up 57m 38s" cut to "up 57m …".
+    if where.endswith("1280px"):
+        for since in (up["cells"][8], down["cells"][3]):
+            if since["cut"]:
+                failures.append(f"{where}: the uptime {since['text']!r} is cut short")
     heights = [row["height"] for row in got["rows"]]
     if max(heights) - min(heights) > 0.5 or max(heights) > got["line"] + 0.5:
         failures.append(f"{where}: rows {heights}px tall, a line {got['line']}px")
@@ -1817,6 +1824,45 @@ def long_log_lines_wrap_in_the_log(engines, base):
             if got["tallest"] < 2:
                 failures.append(f"{where}: no line of the log wraps")
             page.close()
+    assert not failures, "\n".join(failures)
+
+
+# Words of the log broken across lines though they would fit on one: a word's pieces stand on more
+# than one line, and together are narrower than the log.
+BROKEN_WORDS = """() => {
+    const log = document.querySelector('.log');
+    const room = log.clientWidth;
+    const broken = [];
+    const walker = document.createTreeWalker(log, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        for (const word of node.data.matchAll(/\\S+/g)) {
+            const range = document.createRange();
+            range.setStart(node, word.index);
+            range.setEnd(node, word.index + word[0].length);
+            const rects = [...range.getClientRects()].filter(r => r.width);
+            const lines = new Set(rects.map(r => Math.round(r.top))).size;
+            const width = rects.reduce((sum, r) => sum + r.width, 0);
+            if (lines > 1 && width < room) broken.push(word[0]);
+        }
+    }
+    return broken;
+}"""
+
+
+def log_words_wrap_whole(engines, base):
+    """The 12/19 QA found a pending task's log at 390px breaking "connecting" into "connecti" and
+    "ng": at a phone's width, in Chromium and WebKit, a word that fits on a line is never broken
+    across two, while a token longer than the log still wraps inside it."""
+    failures = []
+    for name, engine in engines:
+        for width in PHONES:
+            for task in (WAITING, FINISHED):
+                page = engine.new_page(viewport={"width": width, "height": 800})
+                settle(page, f"{base}/task/{task}", ".log")
+                where = f"{name} {width}px {task[:6]}"
+                failures += [f"{where}: {word!r} is broken across lines" for word in page.evaluate(BROKEN_WORDS)]
+                failures += [f"{where}: {m}" for m in page.evaluate(LOG_FITS)["misfits"]]
+                page.close()
     assert not failures, "\n".join(failures)
 
 
@@ -1904,7 +1950,8 @@ def no_page_is_cut_off_on_a_phone(browser, base):
 # Up and down, so the workers page has its table, and a Forget button on each row. The one up runs a
 # task whose name, and has a disk whose state, is longer than any phone.
 WORKERS = {
-    "now": 10_000_000,
+    # Up a day but a minute, down an hour but a few seconds: the widest uptimes of two units.
+    "now": 100_000_000,
     "workers": [
         {
             "url": "http://10.20.0.5:7358",
@@ -1915,7 +1962,7 @@ WORKERS = {
                 "labels": ["x86", "kvm", "playwright"],
                 "capacity": 8,
             },
-            "since": 1_000,
+            "since": 13_660_000,
             "problem": None,
             "tasks": [
                 {
@@ -1932,13 +1979,13 @@ WORKERS = {
                 "disk_total": 500_000_000_000,
                 "disk_available": 21_000_000_000,
                 "sweep": "idle",
-                "swept": {"at": 9_700_000, "freed": 3_200_000_000},
+                "swept": {"at": 99_700_000, "freed": 3_200_000_000},
             },
         },
         {
             "url": "http://10.20.0.7:7358",
             "info": None,
-            "since": 9_000_000,
+            "since": 96_542_000,
             "problem": "could not reach http://10.20.0.7:7358/events: connection refused",
             "tasks": [],
         },
@@ -2246,6 +2293,7 @@ def main():
                 (new_run_starts_the_header, browser),
                 (workers_fit, engines),
                 (long_log_lines_wrap_in_the_log, engines),
+                (log_words_wrap_whole, engines),
                 (loading_says_so_until_the_runs_arrive, browser),
                 (no_page_is_cut_off_on_a_phone, browser),
                 (settings_rows_keep_one_line, browser),
