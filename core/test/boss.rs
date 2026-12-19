@@ -319,7 +319,7 @@ fn workers(up: &[(&str, &[&str], usize, u32)]) -> BTreeMap<String, Watched> {
             };
             let watched = Watched {
                 worker,
-                watcher: None,
+                _watcher: None,
             };
             (url.to_string(), watched)
         })
@@ -423,7 +423,7 @@ fn a_full_worker_gets_no_more_tasks() {
     };
     let watched = Watched {
         worker: connecting,
-        watcher: None,
+        _watcher: None,
     };
     up.insert("http://d".into(), watched);
     assert_eq!(
@@ -457,7 +457,7 @@ fn a_worker_that_just_went_away_is_waited_for() {
     };
     let watched = Watched {
         worker: gone,
-        watcher: None,
+        _watcher: None,
     };
     up.insert("http://d".into(), watched);
     assert_eq!(
@@ -505,7 +505,7 @@ fn a_sandbox_stays_on_the_worker_that_already_has_it() {
                 stats: None,
                 updating: false,
             },
-            watcher: None,
+            _watcher: None,
         },
     );
     assert_eq!(
@@ -2007,12 +2007,31 @@ fn install_arch_is_x86_64_or_aarch64() {
     assert_eq!(download_arch(Some("arch&x=1")).unwrap(), "x86_64");
     assert!(download_arch(Some("arch=")).is_err());
     assert!(download_arch(Some("arch=aarch64=x")).is_err());
-    assert!(binary_file("../etc/passwd").is_none());
-    assert!(
-        binary_file("bettertest-x86_64")
-            .unwrap()
-            .ends_with("bettertest-x86_64")
+    let dl = Path::new(DL_DIR);
+    assert!(binary_file(dl, "../etc/passwd").is_none());
+    assert_eq!(
+        binary_file(dl, "bettertest-x86_64"),
+        Some(dl.join("bettertest-x86_64"))
     );
+}
+
+/// /dl serves the binaries from the boss's dl directory, the one updates send from too, and names
+/// what it lacks.
+#[tokio::test]
+async fn a_binary_downloads_from_the_dl_directory() {
+    let boss = boss(BTreeMap::new());
+    std::fs::create_dir_all(&boss.dl).expect("dir");
+    std::fs::write(boss.dl.join("bettertest-x86_64"), "binary").expect("write");
+    let get = |name: &str| download_binary(State(boss.clone()), AxumPath(name.to_string()));
+    let response = get("bettertest-x86_64").await.expect("a binary");
+    let body = axum::body::to_bytes(response.into_body(), 1 << 10).await;
+    assert_eq!(body.expect("body"), "binary");
+    let missing = get("bettertest-aarch64").await.unwrap_err();
+    let lacks = format!("bettertest-aarch64 in {}", boss.dl.display());
+    assert_eq!(missing, not_found(lacks));
+    let elsewhere = get("bettertest").await.unwrap_err();
+    assert_eq!(elsewhere, not_found("such binary"));
+    std::fs::remove_dir_all(&boss.dl).expect("clean up");
 }
 
 /// A client too slow to keep up with the events gets a fresh snapshot instead of a gap, and the

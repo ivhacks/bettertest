@@ -42,7 +42,7 @@ fn known(boss: &Boss, url: &str) {
     };
     let watched = Watched {
         worker,
-        watcher: None,
+        _watcher: None,
     };
     lock(&boss.workers).insert(url.into(), watched);
 }
