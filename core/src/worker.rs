@@ -21,7 +21,9 @@ use axum::{
     serve::ListenerExt,
 };
 use bettertest_shared::{Arch, Sweep, SweepState, WorkerInfo, WorkerStats, valid_artifact_name};
-use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
+use rustix::process::{
+    Pid, Signal, WaitOptions, kill_process, kill_process_group, test_kill_process_group, waitpid,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -179,7 +181,7 @@ impl Drop for TaskFiles {
     }
 }
 
-type Fork = Arc<AsyncMutex<Option<(String, ChildStdin, u32)>>>;
+type Fork = Arc<AsyncMutex<Option<(String, ChildStdin, Pid)>>>;
 
 /// What the worker's handlers share: its VMs, and a permit for each task it may run at once.
 #[derive(Clone)]
@@ -874,7 +876,7 @@ async fn start_task(
         if python.is_none() {
             let mut child = pipedef::glue("start").map_err(internal)?;
             let mut stdin = (child.stdin.take()).ok_or_else(|| internal("python3 has no stdin"))?;
-            pid = child.id();
+            pid = child.id().and_then(|id| Pid::from_raw(id as i32));
             // Rather than killed when dropped.
             spawn(async move { child.wait().await });
             let payload = [line(pipedef::LIBRARY), line(pipedef.as_str()), payload].concat();
@@ -890,16 +892,17 @@ async fn start_task(
     let Ok(channels) = timeout(pipedef::PYTHON_TIME, start).await else {
         lock(&shared.forks).remove(&req.pipeline);
         if let Some(pid) = pid {
-            gone(pid as i32).await;
+            gone(pid).await;
         }
         return Err(internal("python3 did not start the task"));
     };
     let [code, stdout, stderr] = channels?;
     // The task's process group: the task, which connected its stdout, and all it started.
-    let pgid = stdout.peer_cred().ok().and_then(|cred| cred.pid());
+    let cred = stdout.peer_cred().ok();
+    let pgid = cred.and_then(|cred| Pid::from_raw(cred.pid()?));
     let kill = async move || {
         if let Some(pgid) = pgid {
-            gone(-pgid).await;
+            group_gone(pgid).await;
         }
     };
     let mut code = BufReader::new(code).lines();
@@ -1005,19 +1008,19 @@ fn boss_get(
     Ok((url, request))
 }
 
-/// Kills process `pid`, or, negative, a process group, and waits until it is gone, GOODBYE at most.
-/// std cannot signal a process group. The shell's builtin kill can, and unlike kill(1) the shell
-/// is on every machine.
-pub(crate) async fn gone(pid: i32) {
-    // A zombie is gone too: whoever started it reaps it.
-    let zombie = format!("grep -qs '^State:.Z' /proc/{pid}/status");
-    let script =
-        format!("kill -KILL {pid}; while kill -0 {pid} && ! {zombie}; do sleep 0.01; done");
-    let mut sh = Command::new("sh");
-    sh.args(["-c", &script])
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let _ = timeout(GOODBYE, sh.status()).await;
+/// Kills process `pid` and waits until it is gone, GOODBYE at most. A zombie is gone too: whoever
+/// started it reaps it.
+pub(crate) async fn gone(pid: Pid) {
+    let _ = kill_process(pid, Signal::KILL);
+    let status = format!("/proc/{pid}/status");
+    let running = || fs::read_to_string(&status).is_ok_and(|status| !status.contains("State:\tZ"));
+    wait_while(running).await;
+}
+
+/// Kills process group `pgid` and waits until all of it is gone and reaped, GOODBYE at most.
+async fn group_gone(pgid: Pid) {
+    let _ = kill_process_group(pgid, Signal::KILL);
+    wait_while(|| test_kill_process_group(pgid).is_ok()).await;
 }
 
 /// Kills the worker's child `pid` and reaps it, GOODBYE at most. Not only until it is a zombie, as
@@ -1026,12 +1029,17 @@ pub(crate) async fn gone(pid: i32) {
 async fn reap(pid: Pid) {
     let _ = kill_process(pid, Signal::KILL);
     // Err: tokio reaped it, for the Child it waits on.
-    let reaped = async {
-        while let Ok(None) = waitpid(Some(pid), WaitOptions::NOHANG) {
+    wait_while(|| matches!(waitpid(Some(pid), WaitOptions::NOHANG), Ok(None))).await;
+}
+
+/// Waits while `busy`, checking every 10 ms, GOODBYE at most.
+async fn wait_while(busy: impl Fn() -> bool) {
+    let wait = async {
+        while busy() {
             sleep(Duration::from_millis(10)).await;
         }
     };
-    let _ = timeout(GOODBYE, reaped).await;
+    let _ = timeout(GOODBYE, wait).await;
 }
 
 /// The worker's own child processes. Each thread lists those it started, each followed by a space.
