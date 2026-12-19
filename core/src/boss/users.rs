@@ -69,7 +69,6 @@ pub(super) fn who(
     let db = boss.db();
     let logged_out = db.logged_out().map_err(internal)?;
     let now = now();
-    // Logging in never takes away what logged out may do.
     let me = |name, role: Role| Me {
         name,
         role: role.max(logged_out),
@@ -164,12 +163,9 @@ pub(super) fn refusal(me: &Me, needed: Role) -> Option<Failure> {
 }
 
 /// The session cookie again, for 30 more days, when the request came with one of `user`'s.
-pub(super) fn kept_session(headers: &HeaderMap, user: Option<i64>) -> HeaderMap {
-    let cookie = match auth::session_token(text_header(headers, header::COOKIE)) {
-        Some(token) if user.is_some() => session_cookie(token, auth::SESSION_MS / 1000),
-        _ => Response::default(),
-    };
-    cookie.into_parts().0.headers
+pub(super) fn kept_session(headers: &HeaderMap, user: Option<i64>) -> Option<SetCookie> {
+    let token = auth::session_token(text_header(headers, header::COOKIE))?;
+    user.map(|_| set_cookie(token, auth::SESSION_MS / 1000))
 }
 
 #[derive(Deserialize)]
@@ -200,15 +196,18 @@ fn start_session(db: &Db, user: i64) -> Result<Response, Failure> {
     let auth::Token { token, hash } = auth::new_token().map_err(internal)?;
     db.add_session(&hash, user, now() + auth::SESSION_MS)
         .map_err(internal)?;
-    Ok(session_cookie(&token, auth::SESSION_MS / 1000))
+    let cookie = set_cookie(&token, auth::SESSION_MS / 1000);
+    Ok((cookie, StatusCode::NO_CONTENT).into_response())
 }
 
-fn session_cookie(token: &str, max_age: u64) -> Response {
+pub(super) type SetCookie = [(header::HeaderName, String); 1];
+
+fn set_cookie(token: &str, max_age: u64) -> SetCookie {
     let cookie = format!(
         "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}",
         auth::COOKIE
     );
-    ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response()
+    [(header::SET_COOKIE, cookie)]
 }
 
 pub(super) async fn logout(
@@ -220,7 +219,7 @@ pub(super) async fn logout(
             .end_session(&auth::token_hash(token), now())
             .map_err(internal)?;
     }
-    Ok(session_cookie("", 0))
+    Ok((set_cookie("", 0), StatusCode::NO_CONTENT).into_response())
 }
 
 pub(super) async fn get_users(State(boss): State<Shared>) -> Result<Json<Vec<User>>, Failure> {

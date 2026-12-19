@@ -1022,3 +1022,22 @@ async fn only_the_boss_s_own_pages_change_anything() {
     let added = Caller::anyone(&url).post("/api/add-worker", worker).await;
     assert_eq!(added.status, StatusCode::NO_CONTENT, "{}", added.body);
 }
+
+/// The cookie goes out again only for a session's own user: never for a cookie the boss found no
+/// user for, and never without a cookie, as for an API token or a client certificate.
+#[test]
+fn only_a_session_in_use_is_sent_again() {
+    let mut headers = HeaderMap::new();
+    assert_eq!(kept_session(&headers, Some(1)), None);
+    headers.insert(
+        header::COOKIE,
+        "a=1; bettertest_session=abc".parse().unwrap(),
+    );
+    assert_eq!(kept_session(&headers, None), None);
+    let [(name, cookie)] = kept_session(&headers, Some(1)).unwrap();
+    assert_eq!(name, header::SET_COOKIE);
+    assert_eq!(
+        cookie,
+        "bettertest_session=abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
+    );
+}
