@@ -53,8 +53,11 @@ pub fn notice(text: &str) -> Html {
     html! { <pre class="notice">{ text }</pre> }
 }
 
-/// One tab per pipeline along the bottom, like sheets in a spreadsheet.
+/// One tab per pipeline along the bottom, like sheets in a spreadsheet. None, no bar.
 pub fn tabs(names: &[String], current: &str) -> Html {
+    if names.is_empty() {
+        return html! {};
+    }
     html! {
         <nav class="tabs">
             { for names.iter().map(|name| {

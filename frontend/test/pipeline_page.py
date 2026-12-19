@@ -53,6 +53,10 @@ and a dozen tabs:
 - SQLite's grid, 50 runs of 1,521 tasks, shows again from its tab in under twice the time big_ish's
   does on the same machine, its rows a few elements a stage (each cell an element, it took 3.6
   times as long);
+- a URL naming a pipeline the boss lacks, opened cold, reached from another pipeline's grid or
+  with ?run=, says so under the pipeline tabs, with no New Run and no "Loading…"; once a snapshot
+  lists it, it shows, and once one no longer does, the notice is back; a boss with no pipelines
+  says the same, with no tabs;
 - switching tabs, and going back and forward, never paints an intermediate frame: the grid does
   not empty, "Loading…" never shows, and the other pipeline is not shown half-drawn. The first
   switch is to a pipeline the stand-in holds back, so the wait is real. Chromium (on a CPU slowed
@@ -2758,8 +2762,11 @@ def switch(page, how, name, before, after, shots, width):
 
 def switching_tabs_never_flickers(chromium, webkit, base):
     """Clicking a pipeline tab, and the browser's back and forward, paints no intermediate frame."""
-    shell.PIPELINES["red"] = shell.part("Pipeline", flicker_pipeline("red", RED_STAGES, 3))
-    shell.PIPELINES["blue"] = shell.part("Pipeline", flicker_pipeline("blue", BLUE_STAGES, 1))
+    global_pipelines = shell.PIPELINES
+    shell.PIPELINES = {
+        "red": shell.part("Pipeline", flicker_pipeline("red", RED_STAGES, 3)),
+        "blue": shell.part("Pipeline", flicker_pipeline("blue", BLUE_STAGES, 1)),
+    }
     shots = os.environ.get("BT_SHOTS")
     try:
         for browser_name, browser in (("chromium", chromium), ("webkit", webkit)):
@@ -2790,6 +2797,107 @@ def switching_tabs_never_flickers(chromium, webkit, base):
                     context.close()
     finally:
         shell.RELEASED.set()
+        shell.PIPELINES = global_pipelines
+
+
+# What the pipeline page on screen shows: its notices and "Loading…", whether a grid and New Run
+# are up, its tabs (sorted) and the current one.
+PAGE_SHOWS = """() => {
+    const page = document.querySelector('.page:not([hidden])');
+    // The document's frame, until the app starts.
+    if (!page) {
+        return null;
+    }
+    const shown = e => e.getClientRects().length > 0;
+    const all = selector => [...page.querySelectorAll(selector)].filter(shown);
+    return {
+        notices: all('main .notice').map(e => e.textContent),
+        loading: all('.empty').length,
+        grid: all('main:not([hidden]) > .grid').length,
+        new_run: all('button').filter(b => b.textContent === 'New Run').length,
+        tabs: all('.tab').map(e => e.textContent).sort(),
+        current: all('.tab.current').map(e => e.textContent),
+    };
+}"""
+
+# Hands the page's stream a snapshot, as the boss sends one when it opens the stream again.
+SEND = """(data) => window.__btStream.dispatchEvent(new MessageEvent('message', {data}))"""
+
+
+def page_shows(page, want, what):
+    """Waits for the pipeline page to show `want` (see PAGE_SHOWS), failing with what it shows."""
+    shows = None
+    for _ in range(50):
+        shows = page.evaluate(PAGE_SHOWS)
+        if shows == want:
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError(f"{what}: showed {shows}, not {want}")
+
+
+def missing(name, tabs):
+    return {"notices": [f"no pipeline named {name}"], "loading": 0, "grid": 0, "new_run": 0,
+            "tabs": tabs, "current": []}
+
+
+def grid_of(name, tabs):
+    return {"notices": [], "loading": 0, "grid": 1, "new_run": 1, "tabs": tabs, "current": [name]}
+
+
+def a_pipeline_the_boss_lacks_says_so(browser, base):
+    """A pipeline the boss lacks says so, under the tabs, without New Run: opened cold, with ?run=,
+    and from another pipeline's grid (which used to stay up, the address naming another pipeline).
+    It shows once a snapshot lists it, and says so again once one no longer does."""
+    tabs = sorted(shell.listed(shell.PIPELINES.values()))
+    context = browser.new_context(viewport={"width": 1280, "height": 800})
+    context.add_init_script(STREAM)
+    page = context.new_page()
+    try:
+        page.goto(f"{base}/pipeline/does-not-exist")
+        page_shows(page, missing("does-not-exist", tabs), "opened cold")
+        page.goto(f"{base}/pipeline/does-not-exist?run=6dfde3")
+        page_shows(page, missing("does-not-exist", tabs), "with ?run=")
+
+        page.locator(".tab", has_text="many_stages").click()
+        page_shows(page, grid_of("many_stages", tabs), "its tab clicked")
+        # A link in the app, as one in a log or a task's page would be.
+        page.evaluate("""() => {
+            const link = document.createElement('a');
+            link.href = '/pipeline/gone';
+            document.querySelector('.page:not([hidden]) main').append(link);
+            link.click();
+        }""")
+        page_shows(page, missing("gone", tabs), "reached from many_stages")
+        assert page.url.endswith("/pipeline/gone"), page.url
+
+        # A fetch finds it: the stream opens again, every snapshot listing it.
+        with_gone = sorted(tabs + ["gone"])
+        gone = shell.part("Pipeline", {**body(), "name": "gone", "pipelines": with_gone})
+        page.evaluate(SEND, gone.decode())
+        page_shows(page, grid_of("gone", with_gone), "once a snapshot lists it")
+
+        # And it goes again: a snapshot of another pipeline no longer lists it.
+        page.evaluate(SEND, shell.part("Pipeline", {**body(), "pipelines": tabs}).decode())
+        page_shows(page, missing("gone", tabs), "once a snapshot no longer lists it")
+    finally:
+        context.close()
+
+
+def a_boss_with_no_pipelines_says_so(browser, base):
+    """A boss with no pipelines sends no snapshot of one: the document, naming no first pipeline,
+    says there is none, so a pipeline's URL says the boss lacks it, with no tabs."""
+    saved, first = dict(shell.PIPELINES), shell.FIRST
+    shell.PIPELINES.clear()
+    shell.FIRST = None
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    try:
+        page.goto(f"{base}/pipeline/sqlite")
+        page_shows(page, missing("sqlite", []), "with no pipelines")
+        assert page.locator(".page:not([hidden]) nav.tabs").count() == 0
+    finally:
+        page.close()
+        shell.PIPELINES.update(saved)
+        shell.FIRST = first
 
 
 def main():
@@ -2844,6 +2952,8 @@ def main():
                 the_wheel_scrolls_the_popup,
                 a_packed_stage_opens_its_place_in_the_results,
                 switching_pipelines_draws_at_once,
+                a_pipeline_the_boss_lacks_says_so,
+                a_boss_with_no_pipelines_says_so,
                 live_changes_show_at_once_then_wait_a_second,
                 loaded_tabs_switch_from_memory,
                 a_tab_shown_before_keeps_its_grid,
