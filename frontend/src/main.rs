@@ -205,7 +205,6 @@ struct App {
 }
 
 /// How showing a page goes into the browser's history.
-#[derive(Clone, Copy)]
 enum Entry {
     // A new entry, which going back leaves.
     Push,

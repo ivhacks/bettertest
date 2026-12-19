@@ -150,7 +150,7 @@ impl Component for PipelinePage {
                         (&event, &self.run)
                     && run.to_string() == *id
                 {
-                    draw_views(ctx, id);
+                    draw_views(ctx.link(), id);
                 }
                 self.stale |= shown;
                 // The first change shows at once (a new run, a click of Cancel Run); the rest wait.
@@ -380,7 +380,7 @@ impl PipelinePage {
         self.popup.hide();
         self.views.clear();
         if let Some(run) = &self.run {
-            draw_views(ctx, run);
+            draw_views(ctx.link(), run);
         }
     }
 
@@ -473,11 +473,11 @@ fn follow_all(ctx: &Context<PipelinePage>) -> Option<crate::Followed> {
 }
 
 /// Asks the boss to draw the views of run `run`, for its results.
-fn draw_views(ctx: &Context<PipelinePage>, run: &str) {
+fn draw_views(link: &yew::html::Scope<PipelinePage>, run: &str) {
     let request = Request::get(&format!("/api/run/{run}/views")).build();
     let run = run.to_string();
     let drawn = move |views| PipelineMsg::Views(run, views);
-    load(ctx.link(), request, drawn, |e| {
+    load(link, request, drawn, |e| {
         PipelineMsg::Notice(format!("no views: {e}"))
     });
 }
@@ -670,7 +670,7 @@ impl Popup {
     }
 
     /// A callback that does `act` to the popup, whatever the event.
-    fn on<E>(self: &Rc<Self>, act: fn(&Rc<Popup>)) -> Callback<E> {
+    fn on<E>(self: &Rc<Self>, act: fn(&Popup)) -> Callback<E> {
         let popup = self.clone();
         Callback::from(move |_| act(&popup))
     }
@@ -744,7 +744,7 @@ fn wheel(popup: &Rc<Popup>, event: &WheelEvent) {
         shows.wide,
     );
     scrub.target = view::wheeled(scrub.target, forward, shows.least(scrub.longest));
-    go(popup, &mut scrub, &element);
+    go(popup, &mut scrub, &element, 0.0);
 }
 
 /// Follows the pointer over the packed stage of `run` it is on: a right click (`opens`) shows the
@@ -858,38 +858,36 @@ fn point(
         aim(&mut scrub);
         scrub.shown = scrub.target;
     }
-    go(popup, &mut scrub, &element);
+    go(popup, &mut scrub, &element, 0.0);
     true
 }
 
-/// Starts the popup's tasks toward where `scrub` has them go, gliding there over the frames after.
-fn go(popup: &Rc<Popup>, scrub: &mut Scrub, element: &HtmlElement) {
-    scrub.shown = view::glide(scrub.shown, scrub.target, 0.0, reduced_motion());
+/// Moves the popup's tasks toward where `scrub` has them go, as far as `ms` of a glide takes them
+/// (0: only as far as a gap too small to glide), and glides on over the frames after until they
+/// are there.
+fn go(popup: &Rc<Popup>, scrub: &mut Scrub, element: &HtmlElement, ms: f64) {
+    scrub.shown = view::glide(scrub.shown, scrub.target, ms, reduced_motion());
     draw(scrub, element);
-    if scrub.frame.is_none() && scrub.shown != scrub.target {
+    if scrub.shown == scrub.target {
+        scrub.frame = None;
+        scrub.last = None;
+    } else if scrub.frame.is_none() {
         let next = popup.clone();
         scrub.frame = Some(request_animation_frame(move |now| glide(&next, now)));
     }
 }
 
-/// Moves the popup's tasks a frame's worth further toward where the pointer asks, and asks for
-/// another frame until they are there.
+/// A frame of a glide: the popup's tasks move as far as the time since the last frame takes them.
 fn glide(popup: &Rc<Popup>, now: f64) {
     let Some(element) = popup.node.cast::<HtmlElement>() else {
         return;
     };
     let mut scrub = popup.scrub.borrow_mut();
     let ms = scrub.last.map_or(16.0, |last| now - last);
-    scrub.shown = view::glide(scrub.shown, scrub.target, ms, reduced_motion());
-    draw(&mut scrub, &element);
-    if scrub.shown == scrub.target {
-        scrub.frame = None;
-        scrub.last = None;
-        return;
-    }
     scrub.last = Some(now);
-    let next = popup.clone();
-    scrub.frame = Some(request_animation_frame(move |now| glide(&next, now)));
+    // This frame is over: go asks for the next.
+    scrub.frame = None;
+    go(popup, &mut scrub, &element, ms);
 }
 
 /// Where the track of tasks goes for where the pointer is: the task it is over right under it, as
