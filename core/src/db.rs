@@ -136,6 +136,17 @@ fn unpack(packed: &[u8]) -> io::Result<Vec<LogLine>> {
     Ok(serde_json::from_slice(&json)?)
 }
 
+/// Gives `user` the password `hash` in place of any they had.
+fn replace_password(tx: &rusqlite::Transaction, user: i64, hash: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM credentials WHERE user_id = ?1 AND kind = 'password'",
+        [user],
+    )?;
+    let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, 'password', ?2)";
+    tx.execute(sql, (user, hash))?;
+    Ok(())
+}
+
 /// Deletes the rows of `task`'s artifacts, and of the trace its page opens in one of them.
 fn delete_artifacts(tx: &rusqlite::Transaction, task: &str) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [task])?;
@@ -673,10 +684,18 @@ impl Db {
         self.one(sql, [fingerprint], user)
     }
 
-    pub fn add_user(&self, name: &str, role: Role) -> rusqlite::Result<i64> {
-        let sql = "INSERT INTO users (name, role) VALUES (?1, ?2)";
-        self.write(sql, (name, role.as_str()))?;
-        Ok(self.conn.last_insert_rowid())
+    /// Adds a user with their password (its Argon2id hash), in one transaction, so a user is never
+    /// left without the password they were added with.
+    pub fn add_user(&mut self, name: &str, role: Role, hash: &str) -> rusqlite::Result<i64> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO users (name, role) VALUES (?1, ?2)",
+            (name, role.as_str()),
+        )?;
+        let user = tx.last_insert_rowid();
+        replace_password(&tx, user, hash)?;
+        tx.commit()?;
+        Ok(user)
     }
 
     pub fn set_role(&self, user: i64, role: Role) -> rusqlite::Result<()> {
@@ -692,12 +711,7 @@ impl Db {
     /// Replaces a user's password (its Argon2id hash).
     pub fn set_password(&mut self, user: i64, hash: &str) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "DELETE FROM credentials WHERE user_id = ?1 AND kind = 'password'",
-            [user],
-        )?;
-        let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, 'password', ?2)";
-        tx.execute(sql, (user, hash))?;
+        replace_password(&tx, user, hash)?;
         tx.commit()
     }
 

@@ -792,6 +792,150 @@ async fn a_passkey_logs_its_user_in_until_copied_or_revoked() {
     assert_eq!(added.json(), json!({"label": "iv 6"}));
 }
 
+/// A ceremony is for what it was started for: one for logging in adds no passkey, and is over once
+/// tried, like one for adding a passkey used to log in.
+#[tokio::test]
+async fn a_login_ceremony_adds_no_passkey() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    add_user(&anyone, "iv", "admin").await;
+    let iv = anyone.log_in("iv", "correct horse").await;
+    let options = anyone
+        .post("/api/passkey-login-options", json!({}))
+        .await
+        .json();
+    let mut key = SoftKey::new();
+    let made = key.create(&json!({"publicKey": {
+        "user": {"id": b64(passkey::handle(user_id(&boss, "iv")).as_bytes())},
+        "challenge": options["publicKey"]["challenge"],
+    }}));
+    let finish = json!({"ceremony": options["ceremony"], "credential": made});
+    let added = iv.post("/api/new-passkey", finish.clone()).await;
+    assert_eq!(
+        (added.status, added.body.as_str()),
+        (StatusCode::BAD_REQUEST, "that ceremony was for logging in")
+    );
+    let again = iv.post("/api/new-passkey", finish).await;
+    assert_eq!(
+        (again.status, again.body.as_str()),
+        (
+            StatusCode::UNAUTHORIZED,
+            "that passkey ceremony is unknown, finished or expired: try again"
+        )
+    );
+    assert!(boss.db().users().unwrap().iter().all(|u| u.keys.is_empty()));
+}
+
+/// A passkey logs in only the user it was added for: one whose user handle names another user,
+/// as a tampered authenticator might send, logs nobody in.
+#[tokio::test]
+async fn a_passkey_logs_in_only_the_user_it_is_for() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    add_user(&anyone, "iv", "admin").await;
+    add_user(&anyone, "ci", "write").await;
+    let iv = anyone.log_in("iv", "correct horse").await;
+    let mut key = SoftKey::new();
+    assert_eq!(add_passkey(&iv, &mut key).await.status, StatusCode::OK);
+    key.handle = b64(passkey::handle(user_id(&boss, "ci")).as_bytes());
+    let login = passkey_login(&anyone, &mut key).await;
+    assert_eq!(
+        (login.status, login.body.as_str()),
+        (
+            StatusCode::UNAUTHORIZED,
+            "that passkey is not, or no longer, anyone's"
+        )
+    );
+    assert_eq!(login.cookie, None);
+}
+
+/// A user removed while their passkey is being made gets none: the ceremony finds nobody to add it
+/// to, and the db keeps no passkey of theirs.
+#[tokio::test]
+async fn a_passkey_is_not_added_for_a_user_removed_meanwhile() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    add_user(&anyone, "iv", "admin").await;
+    add_user(&anyone, "ci", "write").await;
+    let ci = user_id(&boss, "ci");
+    let options = anyone
+        .post("/api/new-passkey-options", json!({"id": ci}))
+        .await;
+    assert_eq!(options.status, StatusCode::OK, "{}", options.body);
+    let options = options.json();
+    let made = SoftKey::new().create(&options);
+    let removed = anyone.post("/api/remove-user", json!({"id": ci})).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    let finish = json!({"ceremony": options["ceremony"], "credential": made});
+    let added = anyone.post("/api/new-passkey", finish).await;
+    assert_eq!(
+        (added.status, added.body),
+        (StatusCode::NOT_FOUND, format!("no user {ci}"))
+    );
+    assert!(boss.db().users().unwrap().iter().all(|u| u.keys.is_empty()));
+}
+
+/// A password or an API token for a user who is not there is no such user (404), not the boss's
+/// own failure, and writes nothing.
+#[tokio::test]
+async fn no_password_or_token_for_a_user_who_is_not_there() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    let password = json!({"id": 7, "password": "correct horse"});
+    for answer in [
+        anyone.post("/api/set-password", password).await,
+        anyone.post("/api/new-token", json!({"id": 7})).await,
+    ] {
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (StatusCode::NOT_FOUND, "no user 7")
+        );
+    }
+    let users = boss.db().users().unwrap();
+    assert_eq!(users.len(), 1);
+    assert_eq!((users[0].passwords, users[0].tokens), (0, 0));
+}
+
+/// A user added through the API has the one password they were added with, and nothing else: no
+/// token, certificate or passkey.
+#[tokio::test]
+async fn a_new_user_has_their_password_and_nothing_else() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    assert_eq!(
+        add_user(&anyone, "  ci  ", "write").await.status,
+        StatusCode::CREATED
+    );
+    let users = boss.db().users().unwrap();
+    let ci = users.iter().find(|u| u.name == "ci").unwrap();
+    assert_eq!(ci.role, Role::Write);
+    assert_eq!((ci.passwords, ci.tokens), (1, 0));
+    assert!(ci.certs.is_empty() && ci.keys.is_empty());
+    let (_, hash) = boss.db().password("ci").unwrap().unwrap();
+    assert!(hash.starts_with("$argon2id$"), "{hash}");
+    anyone.log_in("ci", "correct horse").await;
+}
+
+/// A ceremony lasts CEREMONY_MS from when it begins, and one past it cannot be ended even before
+/// anything sweeps it away.
+#[test]
+fn a_passkey_ceremony_lasts_five_minutes() {
+    let boss = boss(BTreeMap::new());
+    let webauthn = passkey::webauthn("http://localhost:7357").unwrap();
+    let (_, state) = webauthn.start_discoverable_authentication().unwrap();
+    let before = now();
+    let id = boss.begin_ceremony(Ceremony::Login(state)).unwrap();
+    let expires = lock(&boss.ceremonies).get(&id).unwrap().expires;
+    assert!(
+        (before + passkey::CEREMONY_MS..=now() + passkey::CEREMONY_MS).contains(&expires),
+        "{expires}"
+    );
+    lock(&boss.ceremonies).get_mut(&id).unwrap().expires = now() - 1;
+    assert!(boss.end_ceremony(&id).is_err());
+    assert!(lock(&boss.ceremonies).is_empty());
+    assert!(boss.end_ceremony("never begun").is_err());
+}
+
 /// Statements the boss's db has started since its tracer was installed.
 static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -833,7 +977,7 @@ async fn a_checked_request_reads_the_same_with_many_users() {
     for i in 0..100 {
         let id = boss
             .db()
-            .add_user(&format!("user {i}"), Role::Read)
+            .add_user(&format!("user {i}"), Role::Read, "hash")
             .unwrap();
         boss.db()
             .add_credential(
@@ -949,7 +1093,7 @@ fn boss_with_https() -> Shared {
 #[tokio::test]
 async fn a_user_gets_at_most_five_certificates_and_only_a_user_who_is_there() {
     let boss = boss_with_https();
-    let iv = boss.db().add_user("iv", Role::Admin).unwrap();
+    let iv = boss.db().add_user("iv", Role::Admin, "hash").unwrap();
     let make = |id: i64| {
         let id = serde_json::from_value(json!({ "id": id })).unwrap();
         new_certificate(State(boss.clone()), Json(id))
@@ -1028,13 +1172,13 @@ async fn only_the_boss_s_own_pages_change_anything() {
 #[test]
 fn only_a_session_in_use_is_sent_again() {
     let mut headers = HeaderMap::new();
-    assert_eq!(kept_session(&headers, Some(1)), None);
+    assert_eq!(kept_session(&headers, true), None);
     headers.insert(
         header::COOKIE,
         "a=1; bettertest_session=abc".parse().unwrap(),
     );
-    assert_eq!(kept_session(&headers, None), None);
-    let [(name, cookie)] = kept_session(&headers, Some(1)).unwrap();
+    assert_eq!(kept_session(&headers, false), None);
+    let [(name, cookie)] = kept_session(&headers, true).unwrap();
     assert_eq!(name, header::SET_COOKIE);
     assert_eq!(
         cookie,
