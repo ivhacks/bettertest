@@ -114,9 +114,9 @@ struct StartTask {
     // The pipeline and run the task belongs to. Absent when dispatch runs it outside any run.
     pipeline: Option<String>,
     run: Option<Uuid>,
-    // The commit the run tests, when its pipeline lives in a git repo. The task runs in a checkout
-    // of it.
-    commit: Option<String>,
+    // Whether the run tests a commit, as a run of a pipeline in a git repo does. The task then runs
+    // in a checkout of it, which the boss names by the run.
+    commit: bool,
     // When the boss speaks HTTPS: the name its certificate is for.
     boss_name: Option<String>,
     // What to show the boss when fetching the commit and artifacts, so a locked-down boss lets the
@@ -379,31 +379,35 @@ async fn start_container(
         None => req.image,
     };
     let id = Uuid::new_v4().to_string();
-    let channel = channel(&id).map_err(internal)?;
-    workdir::shared_dir(&channel).map_err(internal)?;
-    let mount = format!("{}:/.bettertest:z", channel.display());
-    // Every container sees the worker's caches; cache() in python links a task's own in.
-    let caches = workdir::dir("caches").map_err(internal)?;
-    let caches = format!("{}:/.bettertest-caches:z", caches.display());
-    // Where a task that declares secrets finds them (see SecretsFile), read-only.
-    let secrets = container_secrets(&id).map_err(internal)?;
-    let secrets_mount = format!("{}:/run/secrets:ro,z", secrets.display());
-    let mut run = Command::new("docker");
-    run.args(["run", "--detach", "--init", "--label", CONTAINER_LABEL])
-        .args(["--name", &id, "--volume", &mount, "--volume", &caches])
-        .args(["--volume", &secrets_mount])
-        .args(["--entrypoint", "/bin/sh", &image, "-c", SERVE_COMMANDS]);
-    let mut mkfifo = Command::new("mkfifo");
-    mkfifo.args(["-m", "666"]).arg(channel.join("commands"));
-    // docker run returns before the loop opens `commands`, which run() needs open.
     let started = async {
-        output(&mut mkfifo, None).await?;
+        let channel = channel(&id).map_err(text)?;
+        workdir::shared_dir(&channel).map_err(text)?;
+        let mount = format!("{}:/.bettertest:z", channel.display());
+        // Every container sees the worker's caches; cache() in python links a task's own in.
+        let caches = workdir::dir("caches").map_err(text)?;
+        let caches = format!("{}:/.bettertest-caches:z", caches.display());
+        // Where a task that declares secrets finds them (see SecretsFile), read-only.
+        let secrets = container_secrets(&id).map_err(text)?;
+        let secrets = format!("{}:/run/secrets:ro,z", secrets.display());
+        let mut mkfifo = Command::new("mkfifo");
+        output(
+            mkfifo.args(["-m", "666"]).arg(channel.join("commands")),
+            None,
+        )
+        .await?;
+        let mut run = Command::new("docker");
+        run.args(["run", "--detach", "--init", "--label", CONTAINER_LABEL])
+            .args(["--name", &id, "--volume", &mount, "--volume", &caches])
+            .args(["--volume", &secrets])
+            .args(["--entrypoint", "/bin/sh", &image, "-c", SERVE_COMMANDS]);
         output(&mut run, None).await?;
+        // docker run returns before the loop opens `commands`, which run() needs open.
         docker(&["exec", &id, "sh", "-c", ": >/.bettertest/commands"]).await
     };
     if let Err(e) = started.await {
-        let _ = fs::remove_dir_all(&channel);
-        let _ = fs::remove_dir(&secrets);
+        // docker run leaves a container that could not start behind, created: nothing would ever
+        // remove it but the worker's next start.
+        let _ = remove_container(&id).await;
         return Err(internal(e));
     }
     Ok(Json(Started { id }))
@@ -425,12 +429,16 @@ fn channel(id: &str) -> io::Result<PathBuf> {
 }
 
 async fn delete_container(Path(id): Path<Uuid>) -> Result<(), Failure> {
-    let id = id.to_string();
-    docker(&["rm", "--force", "--volumes", &id])
-        .await
-        .map_err(internal)?;
-    let _ = fs::remove_dir_all(PathBuf::from(SECRETS_DIR).join(&id));
-    fs::remove_dir_all(channel(&id).map_err(internal)?).map_err(internal)
+    remove_container(&id.to_string()).await.map_err(internal)
+}
+
+/// Removes container `id`, the anonymous volumes its image declares, and what the worker keeps for
+/// it, whether or not docker could.
+async fn remove_container(id: &str) -> Result<(), String> {
+    let removed = docker(&["rm", "--force", "--volumes", id]).await;
+    let _ = fs::remove_dir_all(PathBuf::from(SECRETS_DIR).join(id));
+    let channel = channel(id).and_then(fs::remove_dir_all).map_err(text);
+    removed.map(drop).and(channel)
 }
 
 /// Where the worker keeps the secrets of the tasks running now: tmpfs, so a value never reaches a
@@ -772,7 +780,7 @@ async fn start_task(
                 Ok(run) => req.run = Some(run),
                 Err(_) => return Err(bad_request(format!("bad run {text:?}"))),
             },
-            "commit" => req.commit = Some(text),
+            "commit" => req.commit = true,
             "boss_token" => req.boss_token = Some(text),
             "boss_name" => req.boss_name = Some(text),
             "secrets" => match serde_json::from_str(&text) {
@@ -798,6 +806,11 @@ async fn start_task(
         None => serde_json::Value::Null,
         Some(Some(("container", id))) => {
             let commands = channel(id).map_err(internal)?.join("commands");
+            // As for a vm: not one this worker started (or one deleted since), rather than a task
+            // whose every run() fails. An id is a uuid, so none reaches outside containers/.
+            if Uuid::parse_str(id).is_err() || !commands.exists() {
+                return Err(not_found(format!("container {id}")));
+            }
             let caches = workdir::dir("caches").map_err(internal)?;
             serde_json::json!({
                 "kind": "container", "id": id, "commands": commands, "caches": caches,
@@ -821,7 +834,7 @@ async fn start_task(
     let name = req.boss_name.as_deref();
     // A task of no run has no boss to fetch from: dispatch is not one.
     let boss = req.run.map(|_| boss_base(name, address)).transpose()?;
-    if let (Some(_), Some(run)) = (&req.commit, req.run) {
+    if let (true, Some(run)) = (req.commit, req.run) {
         let source = format!("/api/run/{run}/source.tar");
         let (url, request) = boss_get(name, address, &source, req.boss_token.as_deref())?;
         let response = client::check(&url, request.send().await)
@@ -834,16 +847,18 @@ async fn start_task(
             .map_err(|e| internal(format!("could not unpack {url}: {e}")))?;
     }
 
-    let (secrets_path, secrets) = match &req.secrets {
+    let written = match &req.secrets {
         Some(secrets) => {
             let target = req.target.as_deref();
             let written = SecretsFile::write(&shared.vms, target, files.id, secrets).await;
-            let (path, file) = written
-                .map_err(|e| internal(format!("could not write the task's secrets: {e}")))?;
-            (Some(path), Some(file))
+            Some(
+                written
+                    .map_err(|e| internal(format!("could not write the task's secrets: {e}")))?,
+            )
         }
-        None => (None, None),
+        None => None,
     };
+    let (secrets_path, secrets) = written.unzip();
 
     let listener = UnixListener::bind(files.dir.join("s")).map_err(internal)?;
     let payload = line(serde_json::json!({
@@ -854,7 +869,7 @@ async fn start_task(
             "boss": boss,
             "boss_token": req.boss_token,
             // Where the boss is, when its url names a host DNS may not know (HTTPS).
-            "boss_address": req.boss_name.as_ref().map(|_| address.to_string()),
+            "boss_address": name.map(|_| address.to_string()),
             "run": req.run,
         },
         "task": [stage, task],
@@ -1237,9 +1252,7 @@ impl Shared {
     /// Installs `body`, whose sha256 is `sha256`, as the worker's binary, and reboots once it has
     /// answered. Whatever fails leaves the binary as it was.
     async fn update(self, sha256: String, body: Body) -> Result<(), Failure> {
-        let mut new = self.exe.clone().into_os_string();
-        new.push(".new");
-        let new = PathBuf::from(new);
+        let new = self.exe.with_added_extension("new");
         match self.install(&sha256, body, &new).await {
             Ok(drained) => {
                 spawn(self.reboot(drained));

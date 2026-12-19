@@ -2654,3 +2654,209 @@ async fn an_update_that_cannot_reboot_goes_on_running_tasks() {
     assert!(started.status().is_success(), "{}", started.status());
     fs::remove_dir_all(scratch).unwrap();
 }
+
+/// An image with no files at all, so no /bin/sh: its container starts docker's init, which
+/// cannot run the command loop, and exits.
+fn image_without_a_shell() -> &'static str {
+    crate::tests::require_docker();
+    let image = "bettertest-test-noshell";
+    let mut import = std::process::Command::new("docker")
+        .args(["import", "-", image])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    // An empty tar archive: two blocks of zeros.
+    import.stdin.take().unwrap().write_all(&[0; 1024]).unwrap();
+    assert!(import.wait().unwrap().success());
+    image
+}
+
+/// The containers, running or not, made from `image`.
+fn containers_of(image: &str) -> String {
+    let ps = std::process::Command::new("docker")
+        .args([
+            "ps",
+            "--all",
+            "--quiet",
+            "--filter",
+            &format!("ancestor={image}"),
+        ])
+        .output()
+        .unwrap();
+    String::from_utf8(ps.stdout).unwrap()
+}
+
+/// A container that cannot start fails start-container, and leaves no container behind: docker
+/// keeps one that exited, and nothing but the worker's next start would remove it.
+#[tokio::test]
+async fn a_container_that_cannot_start_leaves_nothing_behind() {
+    let image = image_without_a_shell();
+    let url = worker(1).await;
+    let response = reqwest::Client::new()
+        .post(format!("{url}/start-container"))
+        .json(&serde_json::json!({"image": image}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let why = response.text().await.unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{why}");
+    assert_eq!(containers_of(image), "");
+}
+
+/// Deleting a container removes what the worker kept for it too: its command channel and the
+/// directory its tasks' secrets go in.
+#[tokio::test]
+async fn deleting_a_container_removes_its_channel_and_secrets() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let id = start_container(&client, &url, "debian:trixie").await;
+    let kept = [channel(&id).unwrap(), PathBuf::from(SECRETS_DIR).join(&id)];
+    for dir in &kept {
+        assert!(dir.is_dir(), "no {}", dir.display());
+    }
+    let deleted = client.delete(format!("{url}/container/{id}")).send();
+    assert!(deleted.await.unwrap().status().is_success());
+    for dir in &kept {
+        assert!(!dir.exists(), "{} outlived its container", dir.display());
+    }
+}
+
+/// A task in a container this worker does not have is refused before it starts, as one in a vm it
+/// does not have is, whether the container never was, is gone, or its id is no uuid at all (and so
+/// could name a path outside containers/). A target of no known kind is a bad request.
+#[tokio::test]
+async fn a_task_in_a_container_the_worker_does_not_have_is_refused() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let start = async |target: &str| {
+        let form = task_form("noop").text("target", target.to_string());
+        let sent = client.post(format!("{url}/start-task")).multipart(form);
+        let response = sent.send().await.unwrap();
+        // A task that started streams until its caller hangs up: no body to wait for.
+        match response.status() {
+            StatusCode::OK => (StatusCode::OK, String::new()),
+            status => (status, response.text().await.unwrap()),
+        }
+    };
+    let never = Uuid::new_v4();
+    let refused = start(&format!("container:{never}")).await;
+    let why = format!("no container {never}");
+    assert_eq!(refused, (StatusCode::NOT_FOUND, why));
+    // A channel there, but under a name that is no container's id.
+    fs::create_dir_all(channel("c1").unwrap().join("commands")).unwrap();
+    for target in ["container:c1", "container:../containers/c1"] {
+        let (status, why) = start(target).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{target}: {why}");
+    }
+    let _ = fs::remove_dir_all(channel("c1").unwrap());
+    let refused = start(&format!("vm:{never}")).await;
+    assert_eq!(refused, (StatusCode::NOT_FOUND, format!("no vm {never}")));
+    for target in ["box:1", "container"] {
+        let (status, why) = start(target).await;
+        assert_eq!(
+            (status, why.as_str()),
+            (StatusCode::BAD_REQUEST, "bad target")
+        );
+    }
+}
+
+/// A task's artifacts are the files and directories with valid names it left in outputs/, sorted:
+/// a link could lead anywhere on the worker, and a name artifact() refuses is not one it wrote.
+#[test]
+fn a_task_publishes_only_files_and_directories_of_valid_names() {
+    let files = TaskFiles::create().unwrap();
+    let outputs = files.dir.join("outputs");
+    fs::write(outputs.join("b.txt"), "b").unwrap();
+    fs::create_dir(outputs.join("a-report")).unwrap();
+    fs::write(outputs.join(".hidden"), "").unwrap();
+    fs::write(outputs.join("with space"), "").unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", outputs.join("passwd")).unwrap();
+    std::os::unix::fs::symlink("/", outputs.join("root")).unwrap();
+    assert_eq!(files.published().unwrap(), ["a-report", "b.txt"]);
+    let dir = files.dir.clone();
+    drop(files);
+    assert!(!dir.exists());
+}
+
+/// A boss name goes into the url the task fetches from: nothing in it may make that another url.
+#[test]
+fn a_boss_name_that_would_change_the_url_is_refused() {
+    let ok = boss_base(Some("ci-1.Example.com"), address(8443)).unwrap();
+    assert_eq!(ok, "https://ci-1.Example.com:8443");
+    for bad in [
+        "",
+        "a:1",
+        "a@b",
+        "a/b",
+        "a?b",
+        "a#b",
+        "a b",
+        "[::1]",
+        "ci.example\n",
+    ] {
+        let refused = boss_base(Some(bad), address(8443));
+        assert!(refused.is_err(), "{bad:?} gave {refused:?}");
+    }
+    let v6 = SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 7357);
+    assert_eq!(boss_base(None, v6).unwrap(), "http://[::1]:7357");
+}
+
+/// What YAML could take for more than text is escaped (controls, DEL and C1, its line and
+/// paragraph separators, the byte order mark, the noncharacters), and the rest of Unicode, emoji
+/// included, is written as it is.
+#[test]
+fn the_secrets_file_escapes_exactly_what_yaml_would_misread() {
+    let value = "\t\u{7f}\u{85}\u{a0}é\u{2028}\u{2029}\u{feff}\u{fffe}\u{ffff}🦀";
+    let secrets = BTreeMap::from([("K".to_string(), value.to_string())]);
+    assert_eq!(
+        secrets_yaml(&secrets),
+        "\"K\": \"\\u0009\\u007f\\u0085\u{a0}é\\u2028\\u2029\\ufeff\\ufffe\\uffff🦀\"\n"
+    );
+    assert_eq!(secrets_yaml(&BTreeMap::new()), "");
+}
+
+/// The boss fetches only what a task published, by a name artifact() gives: a name that could
+/// reach elsewhere is refused, and one the task did not publish is not found.
+#[tokio::test]
+async fn an_output_is_fetched_by_a_valid_name_of_a_running_task_only() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let get = async |path: &str| {
+        let response = client.get(format!("{url}/output/{path}")).send();
+        response.await.unwrap().status()
+    };
+    let task = Uuid::new_v4();
+    assert_eq!(
+        get(&format!("{task}/.secret")).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(get(&format!("{task}/app.deb")).await, StatusCode::NOT_FOUND);
+    assert_eq!(get("not-a-task/app.deb").await, StatusCode::BAD_REQUEST);
+}
+
+/// An update refused before it was installed leaves the worker as it was: it starts tasks, and
+/// takes the next update.
+#[tokio::test]
+async fn a_refused_update_leaves_the_worker_running_tasks() {
+    let (url, scratch) = updating_worker(false).await;
+    let client = reqwest::Client::new();
+    let empty = client.post(format!("{url}/update"));
+    let empty = empty.header(client::SHA256_HEADER, sha256_hex(b"")).send();
+    let empty = empty.await.unwrap();
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(empty.text().await.unwrap(), "no binary came");
+    assert!(!scratch.join("bettertest.new").exists());
+    let ran = run_form(&client, &url, task_form("noop")).await;
+    assert_eq!(events(&ran, "exit"), ["0"]);
+    // Past the one-at-a-time check, to the binary's.
+    let again = client.post(format!("{url}/update"));
+    let again = again
+        .header(client::SHA256_HEADER, sha256_hex(b"y"))
+        .body("x");
+    let again = again.send().await.unwrap();
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST);
+    let why = again.text().await.unwrap();
+    assert!(why.contains("it changed on the way"), "{why}");
+}
