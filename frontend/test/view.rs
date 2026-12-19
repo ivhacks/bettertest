@@ -1824,7 +1824,7 @@ fn a_running_run_can_be_cancelled() {
         format!(r#"<div class="add"><button>Cancel Run</button></div>{totals}{table}"#)
     );
     assert_eq!(
-        to_html(&cancel_button(run.id.to_string(), &cancel)),
+        to_html(&cancel_button(&run, &cancel)),
         "<button>Cancel Run</button>"
     );
     assert_eq!(

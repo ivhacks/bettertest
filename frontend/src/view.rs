@@ -447,7 +447,7 @@ fn bar(
     row.push_str(r#"" aria-label=""#);
     escape(row, stage);
     for (number, words) in counts(tasks.iter().flatten().copied()) {
-        let _ = write!(row, ", {} {words}", count(number as u64));
+        let _ = write!(row, ", {} {words}", count(number));
     }
     row.push_str(r#"" draggable="false">"#);
     let look = |task_run: &Option<&TaskRun>| (state_class(*task_run), carried_class(*task_run));
@@ -492,7 +492,7 @@ fn bar(
 }
 
 /// How many of `tasks` are in each state that has any, in words: "passed", "failed" and so on.
-fn counts<'a>(tasks: impl Iterator<Item = &'a TaskRun> + Clone) -> Vec<(usize, &'static str)> {
+fn counts<'a>(tasks: impl Iterator<Item = &'a TaskRun> + Clone) -> Vec<(u64, &'static str)> {
     let words = [
         ("pass", "passed"),
         ("running", "running"),
@@ -504,7 +504,7 @@ fn counts<'a>(tasks: impl Iterator<Item = &'a TaskRun> + Clone) -> Vec<(usize, &
     (words.into_iter())
         .map(|(state, words)| {
             let of = tasks.clone().filter(|t| state_name(t) == state);
-            (of.count(), words)
+            (of.count() as u64, words)
         })
         .filter(|(count, _)| *count > 0)
         .collect()
@@ -664,7 +664,7 @@ pub fn popup(
     escape(&mut html, stage);
     html.push_str("</b>");
     for (number, words) in counts(tasks.iter().filter_map(|(_, task_run)| *task_run)) {
-        let _ = write!(html, "<span>{} {words}</span>", count(number as u64));
+        let _ = write!(html, "<span>{} {words}</span>", count(number));
     }
     let _ = write!(
         html,
@@ -759,9 +759,10 @@ pub fn commit(run: &Run) -> Html {
     html! { if let Some(c) = &run.commit { <span class="commit">{ c.label() }</span> } }
 }
 
-/// Cancels all of a running run: `cancel` gets the run's id.
-pub fn cancel_button(run: String, cancel: &Callback<String>) -> Html {
-    html! { <button onclick={cancel.reform(move |_| run.clone())}>{ "Cancel Run" }</button> }
+/// Cancels all of running run `run`: `cancel` gets its id.
+pub fn cancel_button(run: &Run, cancel: &Callback<String>) -> Html {
+    let id = run.id.to_string();
+    html! { <button onclick={cancel.reform(move |_| id.clone())}>{ "Cancel Run" }</button> }
 }
 
 /// The path to a task. Its state shows unless it passed, the usual end.
@@ -808,7 +809,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
     html! {
         <>
             if run.state == RunState::Running {
-                <div class="add">{ cancel_button(run.id.to_string(), cancel) }</div>
+                <div class="add">{ cancel_button(run, cancel) }</div>
             }
             <p class="totals">{ totals(run, html! {}, html! { { for others } }) }</p>
             { for previous }
@@ -1119,7 +1120,7 @@ pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
         html! {
             <span class="cert" {title}>
                 { label }
-                <button class="small" onclick={actions.revoke.reform(move |_| id)}>{ "Revoke" }</button>
+                { small_button("Revoke", &actions.revoke, id) }
             </span>
         }
     };
@@ -1133,20 +1134,17 @@ pub fn users(users: &[User], loads: u32, actions: &UserActions) -> Html {
                         let value = e.target_unchecked_into::<web_sys::HtmlSelectElement>().value();
                         (id, Role::parse(&value).unwrap_or(Role::None))
                     });
-                    let button = |act: &Callback<i64>, label: &'static str| html! {
-                        <button class="small" onclick={act.reform(move |_| id)}>{ label }</button>
-                    };
                     let buttons = (u.id != 0).then(|| html! {
                         <>
-                            { button(&actions.password, "Set Password") }
-                            { button(&actions.token, "New Token") }
+                            { small_button("Set Password", &actions.password, id) }
+                            { small_button("New Token", &actions.token, id) }
                             if u.certs.len() < MOST_CERTIFICATES {
-                                { button(&actions.certificate, "New Certificate") }
+                                { small_button("New Certificate", &actions.certificate, id) }
                             }
                             if u.keys.len() < MOST_PASSKEYS {
-                                { button(&actions.passkey, "New Passkey") }
+                                { small_button("New Passkey", &actions.passkey, id) }
                             }
-                            { button(&actions.remove, "Remove") }
+                            { small_button("Remove", &actions.remove, id) }
                         </>
                     });
                     html! {
@@ -1182,18 +1180,20 @@ pub fn secrets(names: &[String], remove: &Callback<String>) -> Html {
     html! {
         <table class="users secrets">
             <tbody>
-                { for names.iter().map(|name| {
-                    let named = name.clone();
-                    html! {
-                        <tr>
-                            <td><code>{ name }</code></td>
-                            <td class="actions"><button class="small" onclick={remove.reform(move |_| named.clone())}>{ "Remove" }</button></td>
-                        </tr>
-                    }
+                { for names.iter().map(|name| html! {
+                    <tr>
+                        <td><code>{ name }</code></td>
+                        <td class="actions">{ small_button("Remove", remove, name.clone()) }</td>
+                    </tr>
                 }) }
             </tbody>
         </table>
     }
+}
+
+/// A small button that gives `act` its `value`.
+fn small_button<T: Clone + 'static>(label: &'static str, act: &Callback<T>, value: T) -> Html {
+    html! { <button class="small" onclick={act.reform(move |_| value.clone())}>{ label }</button> }
 }
 
 /// Whether the boss speaks HTTPS, which `--cert` and `--key` decide when it starts, so the page only

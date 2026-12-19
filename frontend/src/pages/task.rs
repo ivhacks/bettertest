@@ -125,7 +125,7 @@ impl Component for TaskPage {
         // Only a run that is over can be restarted.
         let button = match snapshot.run.state {
             RunState::Running => view::cancel_button(
-                snapshot.run.id.to_string(),
+                &snapshot.run,
                 &cancel_run(ctx.link().callback(TaskMsg::Notice)),
             ),
             _ => view::restart_buttons(
