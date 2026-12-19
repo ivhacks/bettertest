@@ -1594,17 +1594,20 @@ async fn children_are_every_process_the_worker_started() {
         });
         started.push(child.await.unwrap());
     }
-    let pids: Vec<i32> = started.iter().map(|c| c.id().unwrap() as i32).collect();
+    let pids: Vec<super::Pid> = (started.iter())
+        .map(|c| super::Pid::from_raw(c.id().unwrap() as i32).unwrap())
+        .collect();
     let children = super::children();
     for pid in &pids {
         assert!(children.contains(pid), "{pid} not in {children:?}");
     }
-    // Killed, they are zombies until reaped, which this test never does: gone all the same, at
-    // once rather than after GOODBYE each.
+    // Killed and reaped, which tokio never does for a Child nobody waits on: no zombie left for
+    // init, at once rather than after GOODBYE each.
     let killing = tokio::time::Instant::now();
     for pid in pids {
-        super::gone(pid).await;
-        assert!(!running(&pid.to_string()));
+        super::reap(pid).await;
+        let proc = format!("/proc/{}", pid.as_raw_pid());
+        assert!(!std::path::Path::new(&proc).exists(), "{proc}");
     }
     assert!(
         killing.elapsed() < Duration::from_secs(2),
