@@ -198,10 +198,10 @@ impl Boss {
                 since,
                 ..Worker::default()
             };
-            let watcher = spawn(watch_worker(self.clone(), url.to_string())).abort_handle();
+            let watcher = spawn(watch_worker(self.clone(), url.to_string()));
             let watched = Watched {
                 worker: worker.clone(),
-                watcher: Some(watcher),
+                _watcher: Some(AbortOnDropHandle::new(watcher)),
             };
             workers.insert(url.to_string(), watched);
             Ok::<_, rusqlite::Error>((Some(Event::Worker(Box::new(worker))), ()))
@@ -269,10 +269,10 @@ impl Drop for Waiting<'_> {
     }
 }
 
-/// A worker the boss knows, and the task that keeps a connection to it.
+/// A worker the boss knows, and the task that keeps a connection to it, which ends with it.
 pub(super) struct Watched {
     pub(super) worker: Worker,
-    pub(super) watcher: Option<AbortHandle>,
+    pub(super) _watcher: Option<AbortOnDropHandle<()>>,
 }
 
 /// The longest the boss waits before trying a worker it cannot reach again.
@@ -525,9 +525,7 @@ pub(super) async fn forget_worker(
             return Ok((None, false));
         }
         db.forget_worker(key)?;
-        if let Some(watcher) = workers.remove(key).and_then(|w| w.watcher) {
-            watcher.abort();
-        }
+        workers.remove(key);
         let event = Event::WorkerForgotten {
             url: key.to_string(),
         };

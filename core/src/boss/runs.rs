@@ -398,7 +398,7 @@ pub(super) async fn push_hook(
     if hook.get("ref").is_none() {
         return Ok(Json(vec![]));
     }
-    let push: Push = serde_json::from_value(hook).map_err(|e| unprocessable(e.to_string()))?;
+    let push: Push = serde_json::from_value(hook).map_err(unprocessable)?;
     // A tag, or a deleted branch, has nothing to run.
     let Some(branch) = push.git_ref.strip_prefix("refs/heads/") else {
         return Ok(Json(vec![]));

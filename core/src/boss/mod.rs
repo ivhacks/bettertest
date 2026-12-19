@@ -37,7 +37,7 @@ use tokio::{
     net::TcpListener,
     spawn,
     sync::{Notify, broadcast, mpsc, watch},
-    task::{AbortHandle, JoinSet},
+    task::JoinSet,
     time::{sleep, timeout},
 };
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
@@ -104,7 +104,8 @@ struct Boss {
     port: u16,
     // Where the files tasks published are served, in an origin of their own.
     artifact_port: u16,
-    // Where the binaries a worker updates to are (DL_DIR, which tests replace).
+    // Where the binaries install.sh downloads and a worker updates to are (DL_DIR, which tests
+    // replace).
     dl: PathBuf,
 }
 
@@ -364,8 +365,8 @@ pub(crate) fn bad_request(why: impl ToString) -> Failure {
     (StatusCode::BAD_REQUEST, why.to_string())
 }
 
-fn unprocessable(why: String) -> Failure {
-    (StatusCode::UNPROCESSABLE_ENTITY, why)
+fn unprocessable(why: impl ToString) -> Failure {
+    (StatusCode::UNPROCESSABLE_ENTITY, why.to_string())
 }
 
 pub(crate) fn conflict(why: impl ToString) -> Failure {
@@ -529,9 +530,9 @@ async fn startup_error(headers: HeaderMap, body: String) {
 /// so only the person who deploys can write them.
 const DL_DIR: &str = "/var/tmp/bettertest/dl";
 
-fn binary_file(name: &str) -> Option<PathBuf> {
-    matches!(name, "bettertest-x86_64" | "bettertest-aarch64")
-        .then(|| PathBuf::from(DL_DIR).join(name))
+/// The binary `name` in `dl`, if it is one install.sh downloads.
+fn binary_file(dl: &Path, name: &str) -> Option<PathBuf> {
+    matches!(name, "bettertest-x86_64" | "bettertest-aarch64").then(|| dl.join(name))
 }
 
 /// `x86_64` when the query says nothing. `aarch64` is the other accepted value. Anything else is
@@ -609,9 +610,12 @@ async fn install_sh(
     Ok((headers, install_script(&origin, arch)).into_response())
 }
 
-async fn download_binary(AxumPath(name): AxumPath<String>) -> Result<Response, Failure> {
-    let path = binary_file(&name).ok_or_else(|| not_found("such binary"))?;
-    let body = file_body(&path, format!("{name} in {DL_DIR}")).await?;
+async fn download_binary(
+    State(boss): State<Shared>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Response, Failure> {
+    let path = binary_file(&boss.dl, &name).ok_or_else(|| not_found("such binary"))?;
+    let body = file_body(&path, format!("{name} in {}", boss.dl.display())).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream"),
         (header::CACHE_CONTROL, "no-cache"),

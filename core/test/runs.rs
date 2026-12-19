@@ -520,7 +520,7 @@ async fn a_ping_is_answered_and_starts_nothing() {
     assert!(hook(ping).await.unwrap().0.is_empty());
     let pushed = json!({"ref": "refs/heads/main", "repository": {"full_name": "team/app"}});
     let refused = hook(pushed).await.map(|_| ()).unwrap_err();
-    assert_eq!(refused, unprocessable("missing field `after`".into()));
+    assert_eq!(refused, unprocessable("missing field `after`"));
 }
 
 /// A fetch that finds a new pipeline, or a pipedef changed, ends the browser tabs' streams, which
