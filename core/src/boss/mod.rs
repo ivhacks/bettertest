@@ -692,7 +692,7 @@ async fn page(
     ];
     let encoded = gzip.as_ref().map(|_| [(header::CONTENT_ENCODING, "gzip")]);
     let body = (common, encoded, gzip.unwrap_or(html));
-    Ok((kept_session(&headers, user), body).into_response())
+    Ok((kept_session(&headers, user.is_some()), body).into_response())
 }
 
 /// `index` with `boot` before its `<header>` (minified, it has no `</head>`).

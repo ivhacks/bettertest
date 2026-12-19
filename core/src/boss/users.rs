@@ -162,10 +162,10 @@ pub(super) fn refusal(me: &Me, needed: Role) -> Option<Failure> {
     Some((status, me.refused(needed)))
 }
 
-/// The session cookie again, for 30 more days, when the request came with one of `user`'s.
-pub(super) fn kept_session(headers: &HeaderMap, user: Option<i64>) -> Option<SetCookie> {
+/// The session cookie again, for 30 more days, when the request came with one and is a user's.
+pub(super) fn kept_session(headers: &HeaderMap, users: bool) -> Option<SetCookie> {
     let token = auth::session_token(text_header(headers, header::COOKIE))?;
-    user.map(|_| set_cookie(token, auth::SESSION_MS / 1000))
+    users.then(|| set_cookie(token, auth::SESSION_MS / 1000))
 }
 
 #[derive(Deserialize)]
@@ -242,16 +242,19 @@ pub(super) async fn add_user(
         return Err(bad_request(format!("{name:?} cannot be a user's name")));
     }
     let hash = hash_password(new.password).await?;
-    let mut db = boss.db();
-    let added = db.add_user(name, new.role);
-    let id = added.map_err(|e| match e.sqlite_error_code() {
-        Some(rusqlite::ErrorCode::ConstraintViolation) => {
-            conflict(format!("there is a user named {name} already"))
-        }
-        _ => internal(e),
-    })?;
-    db.set_password(id, &hash).map_err(internal)?;
+    let taken = || conflict(format!("there is a user named {name} already"));
+    let added = boss.db().add_user(name, new.role, &hash);
+    added.map_err(|e| refused(e, taken))?;
     Ok(StatusCode::CREATED)
+}
+
+/// What a write the db refused means: one that breaks a constraint (a name taken, a user who is
+/// not there) is the request's doing, as `why` says; anything else is the boss's.
+fn refused(e: rusqlite::Error, why: impl FnOnce() -> Failure) -> Failure {
+    match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::ConstraintViolation) => why(),
+        _ => internal(e),
+    }
 }
 
 /// A new password's hash, once it is long enough. Argon2 takes a moment of CPU and memory on
@@ -315,7 +318,10 @@ pub(super) async fn set_password(
         return Err(bad_request("logged out has no password"));
     }
     let hash = hash_password(set.password).await?;
-    no_content(boss.db().set_password(set.id, &hash))
+    let nobody = || not_found(format!("user {}", set.id));
+    let written = boss.db().set_password(set.id, &hash);
+    written.map_err(|e| refused(e, nobody))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A user, or a credential, by id.
@@ -347,7 +353,9 @@ pub(super) async fn new_token(
         return Err(bad_request("logged out needs no token"));
     }
     let auth::Token { token, hash } = auth::new_token().map_err(internal)?;
-    boss.db().add_api_token(&hash, user.id).map_err(internal)?;
+    let nobody = || not_found(format!("user {}", user.id));
+    let added = boss.db().add_api_token(&hash, user.id);
+    added.map_err(|e| refused(e, nobody))?;
     Ok(Json(NewToken { token }))
 }
 

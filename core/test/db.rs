@@ -334,9 +334,9 @@ fn test_counts_stay_with_their_task_and_carry_over() {
 
 #[test]
 fn each_user_comes_with_their_own_certificates_and_passkeys() {
-    let db = db();
-    let ada = db.add_user("ada", Role::Admin).unwrap();
-    let bob = db.add_user("bob", Role::Read).unwrap();
+    let mut db = db();
+    let ada = db.add_user("ada", Role::Admin, "hash").unwrap();
+    let bob = db.add_user("bob", Role::Read, "hash").unwrap();
     let cert = |label, fingerprint, expires| serde_json::json!({ "label": label, "fingerprint": fingerprint, "expires": expires });
     db.add_credential(ada, "certificate", &cert("ada 1", "aa", "2028-01-01"))
         .unwrap();
@@ -355,6 +355,54 @@ fn each_user_comes_with_their_own_certificates_and_passkeys() {
     assert!(certs(&users[2]).is_empty());
     assert_eq!(keys(&users[2]), ["bob 1"]);
     assert!(users[0].certs.is_empty() && users[0].keys.is_empty());
+}
+
+/// A user is added with their password, both or neither: a password the db refuses to write
+/// leaves no user behind, who could never log in and would hold the name.
+#[test]
+fn a_user_is_added_with_their_password_or_not_at_all() {
+    let mut db = db();
+    let ada = db.add_user("ada", Role::Admin, "ada's hash").unwrap();
+    assert_eq!(
+        db.password("ada").unwrap(),
+        Some((ada, "ada's hash".into()))
+    );
+    let users = db.users().unwrap();
+    assert_eq!(users.iter().find(|u| u.id == ada).unwrap().passwords, 1);
+
+    // Writing the password fails, as a full disk would make it.
+    db.conn
+        .execute_batch(
+            "CREATE TRIGGER no_passwords BEFORE INSERT ON credentials
+             WHEN NEW.kind = 'password' BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+    let failed = db.add_user("bob", Role::Read, "bob's hash").unwrap_err();
+    assert!(failed.to_string().contains("disk full"), "{failed}");
+    let names: Vec<String> = db.users().unwrap().into_iter().map(|u| u.name).collect();
+    assert_eq!(names, ["logged out", "ada"]);
+    assert_eq!(db.password("bob").unwrap(), None);
+    // Nor does a failed new password take the old one away.
+    db.set_password(ada, "new hash").unwrap_err();
+    assert_eq!(
+        db.password("ada").unwrap(),
+        Some((ada, "ada's hash".into()))
+    );
+
+    // Once it can be written, the name is free to take.
+    db.conn.execute_batch("DROP TRIGGER no_passwords").unwrap();
+    let bob = db.add_user("bob", Role::Read, "bob's hash").unwrap();
+    assert_eq!(
+        db.password("bob").unwrap(),
+        Some((bob, "bob's hash".into()))
+    );
+    // A name taken is refused whole too, its password with it.
+    db.add_user("bob", Role::Admin, "another hash").unwrap_err();
+    assert_eq!(
+        db.password("bob").unwrap(),
+        Some((bob, "bob's hash".into()))
+    );
+    assert_eq!(db.users().unwrap().len(), 3);
 }
 
 /// A snapshot is one query, a row per task joined to its stage and run: a stage with no tasks, and
