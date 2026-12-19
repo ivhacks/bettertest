@@ -23,6 +23,9 @@ pub struct Repo {
     // owner/name, as the forge calls it.
     pub full_name: String,
     dir: PathBuf,
+    // One fetch at a time: git fetches running at once into one mirror fail on each other's ref
+    // locks, and a push of two branches sends two webhooks at once.
+    fetching: tokio::sync::Mutex<()>,
 }
 
 /// `url` without credentials.
@@ -39,7 +42,10 @@ impl Repo {
         let url = Url::parse(url).map_err(|e| format!("{url} is not a url: {e}"))?;
         let public = public(&url);
         let full_name = full_name(&url);
-        if full_name.split('/').count() != 2 {
+        let owner_and_name = (full_name.split_once('/')).is_some_and(|(owner, name)| {
+            !owner.is_empty() && !name.is_empty() && !name.contains('/')
+        });
+        if !owner_and_name {
             return Err(format!(
                 "{public} is not a repo url like http://host/owner/name.git"
             ));
@@ -52,6 +58,7 @@ impl Repo {
             public: public.to_string(),
             full_name,
             dir,
+            fetching: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -75,8 +82,8 @@ impl Repo {
         if !output.status.success() {
             let complaint = String::from_utf8_lossy(&output.stderr);
             let mut failed = format!("git {} failed: {complaint}", args.join(" "));
-            if let Some(password) = self.url.password().filter(|p| !p.is_empty()) {
-                failed = failed.replace(password, "***");
+            if let Some(secret) = credential(&self.url) {
+                failed = failed.replace(secret, "***");
             }
             return Err(failed);
         }
@@ -90,9 +97,7 @@ impl Repo {
         if credential(&self.url).is_none() {
             return self.git(args).await;
         }
-        let mut forge = self.url.clone();
-        forge.set_path("");
-        let file = secret(&format!("{}\n", forge.as_str().trim_end_matches('/')))
+        let file = secret(&stored(&self.url))
             .map_err(|e| format!("could not hand git the credentials: {e}"))?;
         let helper = format!("credential.helper=store --file={}", file.0.display());
         self.git(&[&["-c", &helper], args].concat()).await
@@ -100,6 +105,7 @@ impl Repo {
 
     /// Brings the mirror up to date with every branch, and its HEAD with the default branch.
     pub async fn fetch(&self) -> Result<(), String> {
+        let _alone = self.fetching.lock().await;
         if !self.dir.join("HEAD").exists() {
             workdir::shared_dir(&self.dir).map_err(text)?;
             // 0666 files and 0777 directories, so intern 2 can fetch into intern 1's mirror.
@@ -141,10 +147,11 @@ impl Repo {
     /// The pipelines in commit `sha` (or `HEAD`): each pipedef's file name, without `.py`.
     pub async fn pipelines(&self, sha: &str) -> Result<Vec<String>, String> {
         checked(sha)?;
-        let ls_tree = ["ls-tree", "--name-only", sha, "--", PIPEDEFS];
+        // -z: names as they are, where git would quote one with letters outside ASCII.
+        let ls_tree = ["ls-tree", "-z", "--name-only", sha, "--", PIPEDEFS];
         let listing = self.git(&ls_tree).await?;
         let pipeline = |path: &str| Some(path.strip_prefix(PIPEDEFS)?.strip_suffix(".py")?.into());
-        Ok(listing.lines().filter_map(pipeline).collect())
+        Ok(listing.split('\0').filter_map(pipeline).collect())
     }
 
     /// The pipedef of `pipeline` in commit `sha` (or `HEAD`).
@@ -185,7 +192,8 @@ impl Repo {
 
 /// owner/name, as the forge calls the repo at `url`.
 fn full_name(url: &Url) -> String {
-    url.path().trim_matches('/').trim_end_matches(".git").into()
+    let path = url.path().trim_matches('/');
+    path.strip_suffix(".git").unwrap_or(path).into()
 }
 
 /// The password of `url`, or its username when the token is the whole credential
@@ -195,6 +203,19 @@ fn credential(url: &Url) -> Option<&str> {
         .filter(|password| !password.is_empty())
         .unwrap_or(url.username());
     (!token.is_empty()).then_some(token)
+}
+
+/// The line git's `store` helper reads the credentials of `url` from, for its host. The password
+/// is there even when empty: the helper skips an entry without one, and git then fetched as
+/// nobody from a url whose token is its username.
+fn stored(url: &Url) -> String {
+    let (user, password) = (url.username(), url.password().unwrap_or_default());
+    let host = url.host_str().unwrap_or_default();
+    let port = url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    format!("{}://{user}:{password}@{host}{port}\n", url.scheme())
 }
 
 /// One commit-status post to Forgejo's and Gitea's status API on the repo's own host, or GitHub's
@@ -222,7 +243,9 @@ fn status_call(
         let state = if state == "warning" { "failure" } else { state };
         (url, "", state, format!("{description:.140}"))
     } else {
-        (public(repo), "/api/v1", state, description.to_string())
+        // Credentials and all: reqwest moves them out of the url into the Authorization header,
+        // percent-decoded as the url holds them.
+        (repo.clone(), "/api/v1", state, description.to_string())
     };
     url.set_path(&format!("{api}/repos/{}/statuses/{sha}", full_name(repo)));
     let mut body = serde_json::json!({
@@ -235,7 +258,6 @@ fn status_call(
     }
     let request = http.post(url).json(&body);
     if !github {
-        let request = request.basic_auth(repo.username(), repo.password());
         return request.build().map_err(text);
     }
     let mut request = request

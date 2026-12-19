@@ -350,19 +350,19 @@ async fn follow_task(
 ) -> Result<i32, String> {
     let mut events = SseDecoder::default();
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
-    'stream: loop {
+    loop {
         // Hanging up makes the worker kill the task. The caller still stops its sandbox.
         let chunk = tokio::select! {
             chunk = tokio::time::timeout(QUIET, response.chunk()) => chunk,
-            reason = cancellation(&mut cancelled) => break Err(reason),
+            reason = cancellation(&mut cancelled) => return Err(reason),
         };
         let chunk = match chunk {
             Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) => break Err(format!("{url} ended without an exit code")),
-            Ok(Err(e)) => break Err(format!("lost connection to {url}: {}", why(&e))),
+            Ok(Ok(None)) => return Err(format!("{url} ended without an exit code")),
+            Ok(Err(e)) => return Err(format!("lost connection to {url}: {}", why(&e))),
             // Frozen, unplugged or gone off the network: a dead machine never says goodbye.
             Err(_) => {
-                break Err(format!(
+                return Err(format!(
                     "lost {worker}: it has said nothing for {}s, not even a keep-alive",
                     QUIET.as_secs()
                 ));
@@ -398,7 +398,7 @@ async fn follow_task(
                 }
                 "playwright" => return Err(format!("bad Playwright trace {data:?}")),
                 "exit" => {
-                    break 'stream data.parse().map_err(|_| format!("bad exit code {data:?}"));
+                    return data.parse().map_err(|_| format!("bad exit code {data:?}"));
                 }
                 _ => {}
             }
@@ -527,6 +527,10 @@ pub async fn check(url: &str, sent: reqwest::Result<Response>) -> Result<Respons
 #[derive(Default)]
 pub struct SseDecoder {
     buffer: Vec<u8>,
+    /// How much of `buffer` holds no event's end. An event megabytes long (a task that prints one
+    /// huge line) arrives in thousands of chunks, and searching it from its start for each one took
+    /// time growing with the square of its length.
+    searched: usize,
 }
 
 /// One server-sent event: its name ("message" when it has none) and its data.
@@ -541,8 +545,15 @@ impl SseDecoder {
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         self.buffer.extend_from_slice(chunk);
         let mut events = vec![];
-        while let Some(end) = self.buffer.windows(2).position(|w| w == b"\n\n") {
-            let block: Vec<u8> = self.buffer.drain(..end + 2).collect();
+        loop {
+            let unsearched = self.buffer.get(self.searched..).unwrap_or_default();
+            let Some(end) = unsearched.windows(2).position(|w| w == b"\n\n") else {
+                // The last byte may be the first of a blank line's two.
+                self.searched = self.buffer.len().saturating_sub(1);
+                return events;
+            };
+            let block: Vec<u8> = self.buffer.drain(..self.searched + end + 2).collect();
+            self.searched = 0;
             let mut event = String::from("message");
             let mut data: Vec<&str> = vec![];
             let block = String::from_utf8_lossy(&block);
@@ -556,7 +567,6 @@ impl SseDecoder {
             let data = data.join("\n");
             events.push(SseEvent { event, data });
         }
-        events
     }
 }
 

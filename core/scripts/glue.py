@@ -18,9 +18,12 @@ sys.modules["bettertest"] = library
 
 command = sys.argv[1]
 if command != "start":
-    # Stdout carries the answer, after a view's questions for the boss, so the pipedef's prints go
-    # to stderr. Set before the pipedef runs: its top level may print too.
-    sys.stdout = sys.stderr
+    # Stdout carries the answer, after a view's questions for the boss, so all else goes to stderr:
+    # the pipedef's prints, and what the programs it starts print to the file they inherit. Set
+    # before the pipedef runs: its top level may print too. The copy is not inherited, so a program
+    # left running holds no answer back.
+    library._answers = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)
 else:
     # A worker forks each task from one python that ran the pipedef: starting python and running
     # a pipedef of a thousand tasks took longer than many tasks do. Its top level prints to nobody.
@@ -42,7 +45,7 @@ if command != "start":
     if broken:
         raise broken
     answer = library.dump_json if command == "parse" else library.views_json
-    print(answer(pipedef.__dict__), file=sys.__stdout__)
+    print(answer(pipedef.__dict__), file=library._answers, flush=True)
 else:
     # Each task is a fork of this python. Only a parent learns how its child ended, so this one
     # tells the worker, on a connection of the task's, once the task's process group is gone: what

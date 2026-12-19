@@ -84,12 +84,22 @@ pub async fn ask(
         }
         Ok::<_, String>(None)
     };
-    // Read alongside, or a pipedef that prints a lot fills the pipe and waits forever.
-    let mut complaint = String::new();
-    let both = async { tokio::join!(talk, stderr.read_to_string(&mut complaint)).0 };
-    let answer = tokio::time::timeout(PYTHON_TIME, both).await;
-    let answer = answer.map_err(|_| format!("{command} took over {}s", PYTHON_TIME.as_secs()))?;
-    answer?.ok_or(complaint)
+    // Read alongside, or a pipedef that prints a lot fills the pipe and waits forever. An answer
+    // does not wait for its end: a program the pipedef left running holds stderr open.
+    let mut reading = tokio::spawn(async move {
+        let mut complaint = vec![];
+        let _ = stderr.read_to_end(&mut complaint).await;
+        String::from_utf8_lossy(&complaint).into_owned()
+    });
+    let answered = async {
+        match talk.await? {
+            Some(answer) => Ok(answer),
+            None => Err((&mut reading).await.unwrap_or_default()),
+        }
+    };
+    let answer = tokio::time::timeout(PYTHON_TIME, answered).await;
+    reading.abort();
+    answer.map_err(|_| format!("{command} took over {}s", PYTHON_TIME.as_secs()))?
 }
 
 #[cfg(test)]
