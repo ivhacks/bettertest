@@ -10,6 +10,7 @@ use crate::{
     worker,
 };
 use bettertest_shared::Arch;
+use rustix::process::Pid;
 use std::{
     collections::HashMap,
     fs,
@@ -386,12 +387,10 @@ pub async fn remove_leftovers() -> std::io::Result<()> {
         let dir = entry?.path();
         // Only kill the pid if it is still that qemu. After a reboot the number may belong to
         // something else entirely.
-        if let Ok(pid) = fs::read_to_string(dir.join("qemu.pid")) {
-            let pid = pid.trim();
+        let pid = fs::read_to_string(dir.join("qemu.pid")).ok();
+        if let Some(pid) = pid.and_then(|pid| Pid::from_raw(pid.trim().parse().ok()?)) {
             let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            if String::from_utf8_lossy(&cmdline).contains(&*dir.to_string_lossy())
-                && let Ok(pid) = pid.parse()
-            {
+            if String::from_utf8_lossy(&cmdline).contains(&*dir.to_string_lossy()) {
                 worker::gone(pid).await;
             }
         }
