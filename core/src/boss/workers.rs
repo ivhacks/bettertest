@@ -18,7 +18,6 @@ impl Running {
     ) -> Result<String, Unclaimed> {
         let (boss, run) = (&*self.boss, &self.run);
         let order = (boss.db().run_order(run.id)).map_err(|e| Unclaimed::Refused(e.to_string()))?;
-        let held: BTreeSet<String> = lock(&self.holds).keys().cloned().collect();
         let waiting = Waiting {
             boss,
             key: (order, task),
@@ -32,6 +31,8 @@ impl Running {
             let freed = boss.freed.notified();
             tokio::pin!(freed);
             freed.as_mut().enable();
+            // Read again each time: a sibling task may have held another worker meanwhile.
+            let held: BTreeSet<String> = lock(&self.holds).keys().cloned().collect();
             let wake = {
                 let db = boss.db();
                 let mut workers = lock(&boss.workers);
@@ -50,6 +51,7 @@ impl Running {
                         let wants = Wants {
                             worker: named.map(str::to_string),
                             labels: labels.to_vec(),
+                            held: held.clone(),
                         };
                         queue.insert(waiting.key, wants);
                         let back = workers.values().filter_map(|w| back_by(&w.worker));
@@ -253,10 +255,12 @@ pub(super) enum Unclaimed {
     Refused(String),
 }
 
-/// What a waiting task needs: the worker it names, or the labels a worker must have.
+/// What a waiting task needs: the worker it names, or the labels a worker must have. `held` are the
+/// workers its run holds, the only ones a worker waiting to sweep takes its tasks from.
 pub(super) struct Wants {
-    worker: Option<String>,
-    labels: Vec<String>,
+    pub(super) worker: Option<String>,
+    pub(super) labels: Vec<String>,
+    pub(super) held: BTreeSet<String>,
 }
 
 /// Keeps task `key` in Boss::waiting until its claim ends, however it ends: then a newer run's
@@ -283,10 +287,10 @@ pub(super) struct Watched {
 /// The longest the boss waits before trying a worker it cannot reach again.
 const MOST_PATIENT: Duration = Duration::from_secs(30);
 
-/// How the boss names a worker: the url a pipedef gave, or the one it was added with, without a
-/// trailing slash.
+/// How the boss names a worker: the url a pipedef gave, or the one it was added with, without
+/// spaces around it or a trailing slash.
 fn worker_key(url: &str) -> &str {
-    url.trim_end_matches('/')
+    url.trim().trim_end_matches('/')
 }
 
 /// What picking a worker for a task came to.
@@ -317,9 +321,14 @@ pub(super) fn pick_worker(
     };
     let full = |w: &Worker| {
         let capacity = w.info.as_ref().map_or(0, |i| i.capacity as usize);
-        let wanted = older.iter().any(|wants| match &wants.worker {
-            Some(url) => worker_key(url) == w.url,
-            None => has(w, &wants.labels),
+        // Kept for an older run's task only if it would take that task: waiting to sweep, it takes
+        // none of a run that does not hold it, and a run that does would wait for that one forever.
+        let wanted = older.iter().any(|wants| {
+            let fits = match &wants.worker {
+                Some(url) => worker_key(url) == w.url,
+                None => has(w, &wants.labels),
+            };
+            fits && !sweeping(w, &wants.held)
         });
         w.tasks.len() >= capacity || wanted || sweeping(w, held) || w.updating
     };
@@ -502,13 +511,12 @@ pub(super) async fn add_worker(
     State(boss): State<Shared>,
     Json(WorkerUrl { url }): Json<WorkerUrl>,
 ) -> Result<StatusCode, Failure> {
-    let url = url.trim();
-    let valid = reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+    let valid = reqwest::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
     if !valid {
         let why = format!("{url:?} is not a worker url like http://worker-host:7358");
         return Err(bad_request(why));
     }
-    boss.enroll(url);
+    boss.enroll(&url);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -581,15 +589,21 @@ pub(super) async fn update_worker(
         worker.updating = true;
         Ok((Some(Event::Worker(Box::new(worker.clone()))), arch))
     })?;
-    let updated = send_update(&boss.http, &boss.dl, url, arch).await;
-    // Tasks may go there again: a worker that installed it refuses them until it reboots. One that
-    // went meanwhile, its reboot under way, is updating until it is back (see follow_worker).
-    boss.change_worker(url, |w| {
-        if w.info.is_some() {
-            w.updating = false;
-        }
+    // On a task of its own, so that a caller who hangs up meanwhile leaves no worker updating.
+    let url = url.to_string();
+    let updated = spawn(async move {
+        let updated = send_update(&boss.http, &boss.dl, &url, arch).await;
+        // Tasks may go there again: a worker that installed it refuses them until it reboots. One
+        // that went meanwhile, its reboot under way, is updating until it is back (see
+        // follow_worker).
+        boss.change_worker(&url, |w| {
+            if w.info.is_some() {
+                w.updating = false;
+            }
+        });
+        updated
     });
-    updated.map(|()| StatusCode::OK)
+    updated.await.map_err(internal)?.map(|()| StatusCode::OK)
 }
 
 /// Sends worker `url`, of architecture `arch`, the binary it updates to (see update_binary).

@@ -670,3 +670,133 @@ async fn an_updating_worker_gets_no_task() {
     assert!(!worker(&boss, &arm).updating);
     fs::remove_dir_all(&boss.dl).unwrap();
 }
+
+/// A worker waiting to sweep takes only the tasks of the runs that hold it, so an older run's task
+/// waiting for it, whose run holds it not, does not keep it from a run that does: that run would
+/// wait for the older one, the sweep for that run, and the older one for the sweep, forever. A task
+/// of an older run that holds it too still goes first.
+#[test]
+fn a_worker_waiting_to_sweep_is_kept_only_for_runs_it_takes() {
+    let boss = boss(BTreeMap::new());
+    let url = "http://rig:7358";
+    connected(&boss, url);
+    let stats = WorkerStats {
+        sweep: SweepState::Waiting,
+        ..WorkerStats::default()
+    };
+    lock(&boss.workers).get_mut(url).unwrap().worker.stats = Some(stats);
+    let labels = ["x86".to_string()];
+    let holding = BTreeSet::from([url.to_string()]);
+    let older = |held: &BTreeSet<String>| Wants {
+        worker: None,
+        labels: labels.to_vec(),
+        held: held.clone(),
+    };
+    let picked = |older: &Wants| {
+        pick_worker(
+            &lock(&boss.workers),
+            None,
+            &labels,
+            now(),
+            &[older],
+            &holding,
+        )
+    };
+    assert!(matches!(picked(&older(&BTreeSet::new())), Ok(Pick::Worker(w)) if w == url));
+    assert!(matches!(picked(&older(&holding)), Ok(Pick::Busy)));
+}
+
+/// A caller who hangs up on an update leaves the worker updating only until the worker answers:
+/// then it may get tasks again, as if the caller had waited.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_whose_caller_hung_up_still_ends() {
+    let boss = boss(BTreeMap::new());
+    fs::create_dir_all(&boss.dl).unwrap();
+    fs::write(boss.dl.join("bettertest-x86_64"), "new binary").unwrap();
+    let go = Arc::new(Notify::new());
+    let (rig, sent) = updated_worker(StatusCode::OK, Some(go.clone())).await;
+    connected(&boss, &rig);
+    let url = WorkerUrl { url: rig.clone() };
+    let updating = spawn(update_worker(State(boss.clone()), Json(url)));
+    while lock(&sent).is_empty() {
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(worker(&boss, &rig).updating);
+    updating.abort();
+    let _ = updating.await;
+    go.notify_one();
+    timeout(Duration::from_secs(10), async {
+        while worker(&boss, &rig).updating {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    fs::remove_dir_all(&boss.dl).unwrap();
+}
+
+/// A task waiting for a worker that waits to sweep takes it once its run holds it, as when a
+/// sibling task of its stage started there meanwhile: the sweep waits for that run, which waits for
+/// the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
+    let boss = boss(BTreeMap::new());
+    let url = "http://rig:7358";
+    connected(&boss, url);
+    let stats = WorkerStats {
+        sweep: SweepState::Waiting,
+        ..WorkerStats::default()
+    };
+    lock(&boss.workers).get_mut(url).unwrap().worker.stats = Some(stats);
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Test".into(),
+            sandbox: None,
+            tasks: vec![task("t")],
+        }],
+        sandboxes: Default::default(),
+    };
+    let run = (boss.db())
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let id = run.stages[0].tasks[0].id;
+    let r = Running {
+        boss: boss.clone(),
+        run: Arc::new(run),
+        source: "".into(),
+        cancelled: watch::channel(None).1,
+        spanning: Spanning::default(),
+        holds: Holds::default(),
+        force: None,
+    };
+    let labels = ["x86".to_string()];
+    let held_meanwhile = async {
+        while lock(&boss.waiting).is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        r.hold(url);
+        boss.freed.notify_waiters();
+    };
+    let both = async { tokio::join!(r.claim(id, None, &labels), held_meanwhile) };
+    let (claimed, ()) = timeout(Duration::from_secs(5), both).await.unwrap();
+    assert_eq!(claimed, Ok(url.to_string()));
+}
+
+/// A worker is forgotten however its url is written, as it is added: with spaces around it, or a
+/// slash after it.
+#[tokio::test]
+async fn a_worker_is_forgotten_however_its_url_is_written() {
+    let boss = boss(BTreeMap::new());
+    let url = "http://rig:7358";
+    let written = || {
+        Json(WorkerUrl {
+            url: format!(" {url}/ "),
+        })
+    };
+    let added = add_worker(State(boss.clone()), written()).await;
+    assert_eq!(added, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(boss.db().workers().unwrap(), [url]);
+    let forgot = forget_worker(State(boss.clone()), written()).await;
+    assert_eq!(forgot, Ok(StatusCode::NO_CONTENT));
+    assert!(boss.worker_list().is_empty());
+}
