@@ -2265,6 +2265,119 @@ fn a_packed_stage_is_one_link() {
     );
 }
 
+/// A stage of every state: passed, failed, running, queued (pending), and the two that will not
+/// run, skipped and cancelled (skipped once started). Each carries its state's class wherever it is
+/// drawn, so style.css colors it: a cell, a tile, a summary's share and a popup's name. A cancelled
+/// task looks as a skipped one does on the grid; only the popup, which names it, says cancelled.
+fn every_state() -> (Pipeline, Run) {
+    use TaskState::*;
+    let states = [
+        (Pass, false),
+        (Fail, false),
+        (Running, false),
+        (Pending, false),
+        (Skipped, false),
+        (Skipped, true),
+    ];
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Mixed".into(),
+            sandbox: None,
+            tasks: (0..states.len()).map(|t| task(&format!("t{t}"))).collect(),
+        }],
+        sandboxes: Default::default(),
+    };
+    let tasks = (states.iter().enumerate())
+        .map(|(t, (state, started))| TaskRun {
+            id: id(t as u128 + 2),
+            name: format!("t{t}"),
+            state: *state,
+            started: started.then_some(1_000),
+            ..TaskRun::default()
+        })
+        .collect();
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Running,
+        stages: vec![StageRun {
+            name: "Mixed".into(),
+            tasks,
+        }],
+        commit: None,
+    };
+    (pipeline, run)
+}
+
+/// What follows each `opening` in `html`, in order, up to the end of the attribute it opens: the
+/// classes style.css colors by.
+fn classes_after<'a>(html: &'a str, opening: &str) -> Vec<&'a str> {
+    (html.split(opening).skip(1))
+        .filter_map(|rest| rest.split('"').next())
+        .collect()
+}
+
+#[test]
+fn every_state_carries_its_class_wherever_it_is_drawn() {
+    let (pipeline, run) = every_state();
+    let row = run_row(&pipeline, &run, &[Packing::Cells]);
+    let (cells, whole) = row.split_once(r#"<div class="whole""#).unwrap_or_default();
+    assert_eq!(
+        classes_after(cells, r#"class="cell "#),
+        [
+            "pass first",
+            "fail most",
+            "running",
+            "pending",
+            "skipped",
+            "skipped"
+        ]
+    );
+    // Only the skipped task, which never started, has no page to open.
+    assert_eq!(
+        cells
+            .matches(r#"<span class="cell skipped"></span>"#)
+            .count(),
+        1
+    );
+    // Where a phone shows a run as one cell, it is its worst task's: the failed one.
+    assert_eq!(classes_after(whole, r#"class="cell "#), ["fail"]);
+
+    let tiles = run_row(&pipeline, &run, &[Packing::Tiles(2)]);
+    // The two that will not run are one stretch of tasks alike, one rectangle.
+    assert_eq!(
+        classes_after(&tiles, r#"<rect class=""#),
+        ["pass", "fail", "running", "pending", "skipped"]
+    );
+    assert!(tiles.contains(r#"<rect class="skipped" x="2" y="0" width="1" height="2"/>"#));
+    // A summary: passed, running, failed, then queued, then what will not run, cancelled included.
+    let summary = run_row(&pipeline, &run, &[Packing::Summary]);
+    assert!(summary.contains(concat!(
+        r#"<span class="summary" aria-hidden="true"><i class="pass" style="flex-grow: 1"></i>"#,
+        r#"<i class="running" style="flex-grow: 1"></i><i class="fail" style="flex-grow: 1"></i>"#,
+        r#"<i class="pending" style="flex-grow: 1"></i><i class="skipped" style="flex-grow: 2"></i></span>"#,
+    )));
+
+    let stage = &pipeline.stages[0];
+    let tasks = popup_tasks(stage, &run, Packing::Tiles(2));
+    let strip = Strip {
+        width: 30.0,
+        angle: 45.0,
+    };
+    let html = popup(&stage.name, &tasks, strip, 0..tasks.len());
+    let chips: Vec<_> = (classes_after(&html, r#"class="chip "#).into_iter())
+        .map(|class| class.split(' ').next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        chips,
+        ["pass", "fail", "running", "pending", "skipped", "cancelled"]
+    );
+    assert!(html.starts_with(concat!(
+        r#"<p class="counts"><b>Mixed</b><span>1 passed</span><span>1 running</span>"#,
+        r#"<span>1 failed</span><span>1 pending</span><span>1 cancelled</span><span>1 skipped</span></p>"#
+    )));
+}
+
 /// The popup over a packed stage names it and counts its states, then shows the tasks asked for, each
 /// a link to its task as a cell is, the strip's width wide and placed by its place among them, its
 /// name whole. The last one is wider by the room its tilted name needs; a task with no page is the
