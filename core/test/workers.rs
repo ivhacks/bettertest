@@ -114,7 +114,7 @@ async fn following_a_worker_says_why_it_ended() {
         &[],
         &BTreeSet::new(),
     );
-    assert!(matches!(picked, Ok(Pick::Busy(why)) if why == format!("{url} is connecting")));
+    assert!(matches!(picked, Ok(Pick::Busy)));
 
     let url = worker_answering(StatusCode::OK, "event: worker\ndata: {\"hostname\":1}\n\n").await;
     known(&boss, &url);
@@ -227,7 +227,7 @@ async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_ta
         &[],
         &BTreeSet::new(),
     );
-    assert!(matches!(named, Ok(Pick::Busy(why)) if why == format!("{url} is sweeping")));
+    assert!(matches!(named, Ok(Pick::Busy)));
     let labels = ["x86".to_string()];
     let any = pick_worker(
         &lock(&boss.workers),
@@ -237,7 +237,7 @@ async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_ta
         &[],
         &BTreeSet::new(),
     );
-    assert!(matches!(any, Ok(Pick::Busy(_))));
+    assert!(matches!(any, Ok(Pick::Busy)));
     // Waiting to sweep, it takes the tasks of the runs that hold it, and no other run's.
     if let Some(Watched { worker, .. }) = lock(&boss.workers).get_mut(&url) {
         worker.stats.as_mut().unwrap().sweep = SweepState::Waiting;
@@ -245,7 +245,7 @@ async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_ta
     let holding = BTreeSet::from([url.clone()]);
     let picked = |held| pick_worker(&lock(&boss.workers), None, &labels, now(), &[], held);
     assert!(matches!(picked(&holding), Ok(Pick::Worker(w)) if w == url));
-    assert!(matches!(picked(&BTreeSet::new()), Ok(Pick::Busy(_))));
+    assert!(matches!(picked(&BTreeSet::new()), Ok(Pick::Busy)));
 
     let odd = "event: stats\ndata: {\"memory_total\":\"lots\"}\n\n";
     let url = worker_answering(StatusCode::OK, odd).await;
@@ -605,8 +605,8 @@ async fn an_updating_worker_gets_no_task() {
         )
     };
     let named = pick(Some(&rig));
-    assert!(matches!(named, Ok(Pick::Busy(why)) if why == format!("{rig} is updating")));
-    assert!(matches!(pick(None), Ok(Pick::Busy(_))));
+    assert!(matches!(named, Ok(Pick::Busy)));
+    assert!(matches!(pick(None), Ok(Pick::Busy)));
     let again = anyone.post("/api/update-worker", body.clone()).await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
     assert!(again.body.contains("is updating already"), "{}", again.body);

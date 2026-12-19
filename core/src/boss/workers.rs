@@ -6,47 +6,47 @@ use tokio_util::task::AbortOnDropHandle;
 impl Running {
     /// The worker for task `task`: `named` (a url from the pipedef, or the worker a sandbox of this
     /// run is on), or one whose labels cover `labels` (see `pick_worker`), once it has a free slot.
-    /// Waits while every match is busy, and says so in the task's log. A slot goes to the oldest
-    /// run waiting that can use it, so newer runs never keep a run waiting (one the boss went on
-    /// with after a restart, say). Err says why there is none, or that the run was cancelled
-    /// meanwhile.
+    /// Only then does the task start (see start_task_on). While every match is busy it waits, still
+    /// pending: no worker, no start time and nothing in its log, since nothing of it has run (its
+    /// place in Boss::waiting says it waits). A slot goes to the oldest run waiting that can use it,
+    /// so newer runs never keep a run waiting (one the boss went on with after a restart, say).
     pub(super) async fn claim(
         &self,
         task: Uuid,
         named: Option<&str>,
         labels: &[String],
-    ) -> Result<String, String> {
+    ) -> Result<String, Unclaimed> {
         let (boss, run) = (&*self.boss, &self.run);
-        let order = boss.db().run_order(run.id).map_err(text)?;
+        let order = (boss.db().run_order(run.id)).map_err(|e| Unclaimed::Refused(e.to_string()))?;
         let held: BTreeSet<String> = lock(&self.holds).keys().cloned().collect();
         let waiting = Waiting {
             boss,
             key: (order, task),
         };
-        let mut said = false;
         loop {
             // A cancelled run starts nothing more, though a slot be free: its cancel freed some.
-            if let Some(reason) = self.cancelled.borrow().clone() {
-                return Err(reason);
+            if self.cancelled.borrow().is_some() {
+                return Err(Unclaimed::Cancelled);
             }
             // Listening before looking, so a slot freed in between is not missed.
             let freed = boss.freed.notified();
             tokio::pin!(freed);
             freed.as_mut().enable();
-            let (busy, wake) = {
+            let wake = {
                 let db = boss.db();
                 let mut workers = lock(&boss.workers);
                 let mut queue = lock(&boss.waiting);
                 let at = now();
                 let older: Vec<&Wants> = queue.range(..waiting.key).map(|(_, w)| w).collect();
-                match pick_worker(&workers, named, labels, at, &older, &held)? {
+                let picked = pick_worker(&workers, named, labels, at, &older, &held);
+                match picked.map_err(Unclaimed::Refused)? {
                     Pick::Worker(worker) => {
                         boss.start_task_on(&db, &mut workers, run, task, &worker);
                         self.hold(&worker);
                         return Ok(worker);
                     }
                     // A worker waited for that is not back in time no longer is: look again then.
-                    Pick::Busy(busy) => {
+                    Pick::Busy => {
                         let wants = Wants {
                             worker: named.map(str::to_string),
                             labels: labels.to_vec(),
@@ -54,19 +54,15 @@ impl Running {
                         queue.insert(waiting.key, wants);
                         let back = workers.values().filter_map(|w| back_by(&w.worker));
                         let wake = back.filter(|&by| by > at);
-                        (busy, wake.min().map(|by| Duration::from_millis(by - at)))
+                        wake.min().map(|by| Duration::from_millis(by - at))
                     }
                 }
             };
-            if !said {
-                boss.log(task, format!("waiting: {busy}"));
-                said = true;
-            }
             let mut cancelled = Some(self.cancelled.clone());
             tokio::select! {
                 () = &mut freed => {}
                 () = sleep(wake.unwrap_or_default()), if wake.is_some() => {}
-                reason = client::cancellation(&mut cancelled) => return Err(reason),
+                _ = client::cancellation(&mut cancelled) => return Err(Unclaimed::Cancelled),
             }
         }
     }
@@ -248,6 +244,15 @@ impl Boss {
     }
 }
 
+/// Why a task got no worker, so never started.
+#[derive(Debug, PartialEq)]
+pub(super) enum Unclaimed {
+    /// Its run was cancelled while it waited: it is skipped, its log as empty as it was.
+    Cancelled,
+    /// No worker can run it, or its sandbox would not start: why, for its log, as it fails.
+    Refused(String),
+}
+
 /// What a waiting task needs: the worker it names, or the labels a worker must have.
 pub(super) struct Wants {
     worker: Option<String>,
@@ -287,8 +292,8 @@ fn worker_key(url: &str) -> &str {
 /// What picking a worker for a task came to.
 pub(super) enum Pick {
     Worker(String),
-    // Every worker that would do runs as many tasks as it takes; says which, for the task's log.
-    Busy(String),
+    // Every worker that would do is busy (full, connecting, sweeping or updating): the task waits.
+    Busy,
 }
 
 /// The worker a task (or a stage's sandbox) runs on. `named` is a worker url the pipedef gave, or
@@ -330,31 +335,22 @@ pub(super) fn pick_worker(
         // The pipedef named this worker, or the sandbox is already there. One the boss cannot
         // reach is tried anyway: the task then says what went wrong.
         return Ok(match workers.get(url).map(|w| &w.worker) {
-            Some(w) if connecting(w) => Pick::Busy(format!("{url} is connecting")),
-            Some(w) if sweeping(w, held) => Pick::Busy(format!("{url} is sweeping")),
-            Some(w) if w.updating => Pick::Busy(format!("{url} is updating")),
-            Some(w) if w.info.is_some() && full(w) => {
-                Pick::Busy(format!("{url} is running as many tasks as it takes"))
-            }
+            Some(w) if connecting(w) || sweeping(w, held) || w.updating => Pick::Busy,
+            Some(w) if w.info.is_some() && full(w) => Pick::Busy,
             _ => Pick::Worker(url.to_string()),
         });
     }
-    let asked = labels.join(", ");
     let mut fitting = all().filter(|w| has(w, labels)).peekable();
     if fitting.peek().is_some() {
         let free: Vec<&Worker> = fitting.filter(|w| !full(w)).collect();
         return Ok(match fastrand::choice(free) {
             Some(worker) => Pick::Worker(worker.url.clone()),
-            None => Pick::Busy(format!(
-                "every worker with labels {asked} is running as many tasks as it takes"
-            )),
+            None => Pick::Busy,
         });
     }
     // A worker still connecting may be the one: the boss has just started, say.
     if all().any(connecting) {
-        return Ok(Pick::Busy(format!(
-            "no connected worker has labels {asked} yet, and some are still connecting"
-        )));
+        return Ok(Pick::Busy);
     }
     let described = |w: &Worker| {
         let info = w.info.as_ref()?;
@@ -378,6 +374,7 @@ pub(super) fn pick_worker(
             }
         }
     }
+    let asked = labels.join(", ");
     Err(format!(
         "no connected worker has labels {asked}.{} Connected workers: {up}. The workers page \
          shows them all.",

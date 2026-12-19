@@ -94,7 +94,7 @@ pub struct FromBoss<'a> {
 }
 
 /// How long the boss waits before asking a worker again after it answered 409. The slot it still
-/// holds belongs to a task that has already exited, or to a dispatch, and is free within this.
+/// holds belongs to a task that has already exited, or to a dispatch or another boss.
 const BUSY_AGAIN: Duration = Duration::from_millis(200);
 
 /// Runs one task on `worker` in a sandbox of its own: start it, run the task body, stop it. The
@@ -241,7 +241,9 @@ pub async fn stop_sandbox(http: &Client, worker: &str, target: &Target) -> Resul
     check(&url, http.delete(&url).send().await).await.map(drop)
 }
 
-/// Runs the task body on `worker`, in an already started sandbox. Returns whether it passed.
+/// Runs the task body on `worker`, in an already started sandbox. Returns whether it passed. The
+/// task's timeout counts from when the worker has started it: a worker that says it is full (409)
+/// is asked again, quietly, as often as it takes, and none of that time counts.
 pub async fn run_task(
     http: &Client,
     worker: &str,
@@ -267,63 +269,64 @@ pub async fn run_task(
     let secrets =
         (!secrets.is_empty()).then(|| serde_json::to_string(&secrets).unwrap_or_default());
     let target = (target.as_ref()).map(|Sandboxed { kind, id }| format!("{kind}:{id}"));
-    let started = async {
-        let mut said = false;
-        loop {
-            let mut form = Form::new()
-                .text("pipedef", pipedef.to_string())
-                .text("stage", stage.to_string())
-                .text("task", task.name.clone());
-            let mut optional = vec![
-                ("target", target.as_deref()),
-                ("secrets", secrets.as_deref()),
-            ];
-            if let Some(boss) = io.boss() {
-                form = form
-                    .text("pipeline", boss.run.pipeline.clone())
-                    .text("run", boss.run.id.to_string())
-                    .text("boss_port", boss.port.to_string());
-                let sha = boss.run.commit.as_ref().map(|commit| commit.sha.as_str());
-                optional.extend([
-                    ("commit", sha),
-                    ("boss_token", boss.token),
-                    ("boss_name", boss.name),
-                ]);
-            }
-            for (field, value) in optional {
-                if let Some(value) = value {
-                    form = form.text(field, value.to_string());
-                }
-            }
-            let sent = http.post(&url).multipart(form).send().await;
-            let busy = matches!(&sent, Ok(r) if r.status() == reqwest::StatusCode::CONFLICT);
-            let why = match check(&url, sent).await {
-                Ok(response) => return follow_task(http, worker, &url, response, io).await,
-                Err(why) if busy => why,
-                Err(e) => return Err(e),
-            };
-            let mut cancelled = io.boss().map(|boss| boss.cancelled);
-            if cancelled.is_none() {
-                return Err(why);
-            }
-            // The boss's own count said this worker had a slot. The worker disagreed: a task
-            // that just exited still held its permit, or a dispatch is using one. Wait.
-            if !said {
-                io.log(format!("waiting: {why}"));
-                said = true;
-            }
-            tokio::select! {
-                () = tokio::time::sleep(BUSY_AGAIN) => {}
-                reason = cancellation(&mut cancelled) => return Err(reason),
+    let mut cancelled = io.boss().map(|boss| boss.cancelled);
+    let started = loop {
+        let mut form = Form::new()
+            .text("pipedef", pipedef.to_string())
+            .text("stage", stage.to_string())
+            .text("task", task.name.clone());
+        let mut optional = vec![
+            ("target", target.as_deref()),
+            ("secrets", secrets.as_deref()),
+        ];
+        if let Some(boss) = io.boss() {
+            form = form
+                .text("pipeline", boss.run.pipeline.clone())
+                .text("run", boss.run.id.to_string())
+                .text("boss_port", boss.port.to_string());
+            let sha = boss.run.commit.as_ref().map(|commit| commit.sha.as_str());
+            optional.extend([
+                ("commit", sha),
+                ("boss_token", boss.token),
+                ("boss_name", boss.name),
+            ]);
+        }
+        for (field, value) in optional {
+            if let Some(value) = value {
+                form = form.text(field, value.to_string());
             }
         }
+        // The worker answers once the task runs: after fetching its checkout, which a cancel need
+        // not wait for.
+        let sent = tokio::select! {
+            sent = http.post(&url).multipart(form).send() => sent,
+            reason = cancellation(&mut cancelled) => break Err(reason),
+        };
+        let busy = matches!(&sent, Ok(r) if r.status() == reqwest::StatusCode::CONFLICT);
+        match check(&url, sent).await {
+            Ok(response) => break Ok(response),
+            // The boss's own count said this worker had a slot. The worker disagreed: a task
+            // that just exited still held its permit, or a dispatch or another boss is using one.
+            // Wait, as for any busy worker: the task has not started.
+            Err(_) if busy && cancelled.is_some() => {}
+            Err(e) => break Err(e),
+        }
+        tokio::select! {
+            () = tokio::time::sleep(BUSY_AGAIN) => {}
+            reason = cancellation(&mut cancelled) => break Err(reason),
+        }
     };
-    // Giving up drops the connection to the worker, which kills the task and all it started.
-    let ended = tokio::time::timeout(limit, started).await.map_err(|_| {
-        let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
-        format!("timed out after {}", duration(ms))
-    });
-    let (said, passed) = match ended.flatten() {
+    let ended = match started {
+        // Giving up drops the connection to the worker, which kills the task and all it started.
+        Ok(response) => tokio::time::timeout(limit, follow_task(http, worker, &url, response, io))
+            .await
+            .unwrap_or_else(|_| {
+                let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+                Err(format!("timed out after {}", duration(ms)))
+            }),
+        Err(e) => Err(e),
+    };
+    let (said, passed) = match ended {
         Ok(code) => (format!("exit code {code}"), code == 0),
         Err(e) => (e, false),
     };
