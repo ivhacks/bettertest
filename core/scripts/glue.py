@@ -59,13 +59,20 @@ else:
             with forking:
                 forking.wait_for(lambda: reporting)
             pid, status = os.waitpid(-1, 0)
+            with forking:
+                channel = reporting.get(pid)
+            # A program the pipedef's top level started (a server, say) is no task: nobody waits
+            # to hear how it ended.
+            if channel is None:
+                continue
             with contextlib.suppress(OSError):
                 os.killpg(pid, signal.SIGKILL)
-            with forking:
-                channel = reporting.pop(pid)
-                forking.notify_all()
             with channel, contextlib.suppress(OSError):  # The worker hung up.
                 channel.sendall(f"{max(-1, os.waitstatus_to_exitcode(status))}\n".encode())
+            # Only once it is said: a python whose stdin ended exits once no task is left.
+            with forking:
+                del reporting[pid]
+                forking.notify_all()
 
     threading.Thread(target=report, daemon=True).start()
     for line in sys.stdin:
