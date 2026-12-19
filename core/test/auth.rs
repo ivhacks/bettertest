@@ -98,6 +98,73 @@ fn the_session_cookie_among_others() {
         Some("abc")
     );
     assert_eq!(session_token("a=1"), None);
+    // Only the name itself: not one that ends or starts with it, nor a value that holds it.
+    assert_eq!(
+        session_token("xbettertest_session=no; b=bettertest_session=no"),
+        None
+    );
+    assert_eq!(session_token("bettertest_sessionx=no"), None);
+    // Cookies are split on the first '=', and the first one of the name wins.
+    assert_eq!(
+        session_token("bettertest_session=a=b; bettertest_session=c"),
+        Some("a=b")
+    );
+    assert_eq!(session_token(" bettertest_session=abc "), Some("abc"));
+    assert_eq!(session_token(""), None);
+}
+
+/// Logging in in any of its ways has to work for someone who may do nothing, while everything about
+/// users, credentials, settings and secrets is an admin's, whatever the method.
+#[test]
+fn logins_are_anyone_s_and_secrets_an_admin_s() {
+    for path in [
+        "/api/logout",
+        "/api/passkey-login-options",
+        "/api/passkey-login",
+        "/api/new-passkey-options",
+        "/api/new-passkey",
+    ] {
+        assert_eq!(needed("POST", path), None, "{path}");
+    }
+    for path in [
+        "/api/secrets",
+        "/api/set-secret",
+        "/api/remove-secret",
+        "/api/new-token",
+        "/api/revoke-tokens",
+        "/api/new-certificate",
+        "/api/revoke-credential",
+        "/api/add-user",
+        "/api/remove-user",
+        "/api/set-password",
+    ] {
+        assert_eq!(needed("GET", path), Some(Role::Admin), "{path}");
+        assert_eq!(needed("POST", path), Some(Role::Admin), "{path}");
+    }
+    // Exact paths only: a path under an admin route, or a page named like one, is not.
+    assert_eq!(needed("GET", "/api/users/0"), Some(Role::Read));
+    assert_eq!(needed("GET", "/users"), None);
+    assert_eq!(needed("GET", "/api"), None);
+    assert_eq!(needed("DELETE", "/api/run/1"), Some(Role::Write));
+}
+
+/// A token is 32 random bytes in hex, kept only as its sha256, which says nothing of it.
+#[test]
+fn a_token_is_kept_only_as_its_hash() {
+    let Token { token, hash } = new_token().unwrap();
+    assert_eq!(token.len(), 64);
+    assert!(
+        token
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    assert_eq!(hash, token_hash(&token));
+    assert_ne!(hash, token);
+    assert_ne!(new_token().unwrap().token, token);
+    assert_eq!(
+        token_hash("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
 }
 
 #[test]

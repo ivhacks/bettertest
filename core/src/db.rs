@@ -666,7 +666,8 @@ impl Db {
         &self,
         fingerprint: &str,
     ) -> rusqlite::Result<Option<(i64, String, Role)>> {
-        let sql = "SELECT users.id, users.name, users.role FROM credentials JOIN users ON users.id = credentials.user_id
+        let sql = "SELECT users.id, users.name, users.role FROM credentials
+             JOIN users ON users.id = credentials.user_id
              WHERE credentials.kind = 'certificate'
                AND json_extract(credentials.data, '$.fingerprint') = ?1";
         self.one(sql, [fingerprint], user)
