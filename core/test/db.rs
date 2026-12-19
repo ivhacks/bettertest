@@ -751,8 +751,8 @@ fn a_packed_log_unpacks_to_its_lines_and_garbage_is_an_error() {
 /// other that has expired by then, but no session still good.
 #[test]
 fn a_session_lasts_until_it_expires_and_ending_one_sweeps_the_expired() {
-    let db = db();
-    let ada = db.add_user("ada", Role::Write).unwrap();
+    let mut db = db();
+    let ada = db.add_user("ada", Role::Write, "hash").unwrap();
     db.add_session("good", ada, START + DAY).unwrap();
     db.add_session("stale", ada, START).unwrap();
     db.add_session("mine", ada, START + DAY).unwrap();
@@ -777,8 +777,8 @@ fn a_session_lasts_until_it_expires_and_ending_one_sweeps_the_expired() {
 #[test]
 fn a_removed_user_takes_every_way_in_along_and_logged_out_stays() {
     let mut db = db();
-    let ada = db.add_user("ada", Role::Admin).unwrap();
-    let bob = db.add_user("bob", Role::Read).unwrap();
+    let ada = db.add_user("ada", Role::Admin, "hash").unwrap();
+    let bob = db.add_user("bob", Role::Read, "hash").unwrap();
     for user in [ada, bob] {
         db.set_password(user, "first").unwrap();
         db.set_password(user, "second").unwrap();

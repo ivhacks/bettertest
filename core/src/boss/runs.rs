@@ -2,6 +2,7 @@
 // them, and what the pages ask about runs and tasks.
 
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) struct Going {
     pub(super) run: Arc<Run>,
@@ -806,18 +807,20 @@ pub(super) async fn run_parallel_stage(
         });
     }
     let ends_here = last_used_in(pipeline, index);
+    let mut passed = true;
     for (name, group) in groups {
+        // Not returning: dropping `tasks` would abort the tasks started already.
         let Some(sandbox) = pipeline.sandboxes.get(&name).cloned() else {
             for (_, id) in group {
                 r.refuse(id, format!("the pipeline has no sandbox {name}"));
             }
-            return false;
+            passed = false;
+            continue;
         };
         let last = ends_here.contains(&name);
         let (r, stage) = (r.clone(), stage.name.clone());
         tasks.spawn(async move { run_in_sandbox(&r, &stage, &name, &sandbox, group, last).await });
     }
-    let mut passed = true;
     while let Some(joined) = tasks.join_next().await {
         passed &= matches!(joined, Ok(true));
     }
@@ -960,44 +963,54 @@ pub(super) async fn run_shared_stage(
 /// The tasks of a `parallel` stage, all at once in its sandbox, which is `up` already. Each holds a
 /// slot of its worker while it runs (the first has one: it started the sandbox), so a
 /// worker that takes fewer tasks at once runs them a few at a time, in the order the pipedef
-/// defines them. A failed task fails the stage but stops none of the others.
+/// defines them. A failed task fails the stage but stops none of the others. The last to end keeps
+/// its slot until the sandbox has stopped, so no other task gets the worker while it still stops.
 async fn run_together(r: &Running, stage: &str, tasks_here: &[(&Task, Uuid)], up: &Up) -> bool {
-    let Up {
-        worker,
-        target,
-        last: first,
-    } = up;
+    let (worker, first) = (&up.worker, up.last);
+    // The tasks that have yet to end. The last one ends once the sandbox has stopped.
+    let left = Arc::new(AtomicUsize::new(tasks_here.len()));
     let mut tasks = JoinSet::new();
     let mut passed = true;
     for &(task, id) in tasks_here {
         // One claim at a time, so slots go to the tasks in order, and a freed slot wakes one
         // waiting task rather than all of them.
-        if id != *first
+        if id != first
             && let Err(e) = r.claim(id, Some(worker), &[]).await
         {
             r.refuse(id, e);
+            left.fetch_sub(1, Ordering::SeqCst);
             passed = false;
             continue;
         }
-        let (r, stage, task) = (r.clone(), stage.to_string(), task.clone());
-        let (worker, target) = (worker.to_string(), target.clone());
+        let (r, stage, task, left) = (r.clone(), stage.to_string(), task.clone(), left.clone());
+        let (worker, target) = (worker.clone(), up.target.clone());
         tasks.spawn(async move {
             let passed = r.run_task(id, &worker, &stage, &task, &target).await;
-            r.end(id, passed);
-            (id, passed)
+            let last = left.fetch_sub(1, Ordering::SeqCst) == 1;
+            if !last {
+                r.end(id, passed);
+            }
+            (id, passed, last)
         });
     }
-    let mut last = *first;
+    let mut last = None;
     while let Some(joined) = tasks.join_next().await {
-        match joined {
-            Ok((id, task_passed)) => {
-                last = id;
-                passed &= task_passed;
-            }
-            Err(_) => passed = false,
+        let Ok((id, task_passed, is_last)) = joined else {
+            passed = false;
+            continue;
+        };
+        passed &= task_passed;
+        if is_last {
+            last = Some((id, task_passed));
         }
     }
-    r.stop_sandbox(worker, target, last).await && passed
+    let shows_stop = last.map_or(first, |(id, _)| id);
+    let stopped = r.stop_sandbox(worker, &up.target, shows_stop).await;
+    // One that will not stop failed the last task already.
+    if let Some((id, task_passed)) = last.filter(|_| stopped) {
+        r.end(id, task_passed);
+    }
+    passed && stopped
 }
 
 /// A task of a run, as the client sees it: its log, its artifacts, and the artifacts of the rest
