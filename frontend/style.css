@@ -580,7 +580,6 @@ span[role="cell"] {
     position: absolute;
     top: 0;
     bottom: 0;
-    box-sizing: border-box;
     color: color-mix(in srgb, var(--fill) var(--ink), var(--text));
     text-decoration: none;
 }
@@ -1284,7 +1283,7 @@ select {
         margin-left: auto;
     }
 
-    .workers tr::after {
+    :is(.workers, .results) tr::after {
         content: "";
         flex-basis: 100%;
     }
@@ -1310,11 +1309,6 @@ select {
     /* Every task's row alike: outcome, stage and name, then how long it took and its tests. */
     .results tr {
         gap: 0 16px;
-    }
-
-    .results tr::after {
-        content: "";
-        flex-basis: 100%;
     }
 
     .results .number {
