@@ -183,15 +183,134 @@ async fn the_boss_retries_when_the_worker_is_briefly_busy() {
         &mut io,
     )
     .await;
+    // Waiting for the worker's slot says nothing: the task had not started.
     assert!(passed, "{:?}", io.lines);
-    assert!(
-        io.lines
-            .iter()
-            .any(|line| line.contains("waiting:") && line.contains(busy)),
-        "{:?}",
-        io.lines
-    );
+    assert_eq!(io.lines, ["exit code 0"]);
     assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+/// A stand-in worker whose start-task answers 409 to its first `busy` calls, then starts the task
+/// and sends `stream` as its body. Its url, and when it started the task, once it has.
+async fn worker_busy_then(
+    busy: usize,
+    stream: axum::body::Body,
+) -> (String, tokio::sync::oneshot::Receiver<std::time::Instant>) {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let calls = Arc::new(Mutex::new(0));
+    let body = Arc::new(Mutex::new(Some(stream)));
+    let (started, accepted) = tokio::sync::oneshot::channel();
+    let started = Arc::new(Mutex::new(Some(started)));
+    let start_task = move |_form: axum::body::Bytes| async move {
+        let call = {
+            let mut calls = calls.lock().unwrap();
+            *calls += 1;
+            *calls
+        };
+        if call <= busy {
+            return (StatusCode::CONFLICT, "this worker is busy").into_response();
+        }
+        if let Some(started) = started.lock().unwrap().take() {
+            let _ = started.send(std::time::Instant::now());
+        }
+        let body = body.lock().unwrap().take().unwrap_or_default();
+        ([(CONTENT_TYPE, "text/event-stream")], body).into_response()
+    };
+    let app = axum::Router::new().route("/start-task", axum::routing::post(start_task));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, accepted)
+}
+
+/// `task()`, with a timeout of `seconds`.
+fn timed(seconds: f64) -> Task {
+    Task {
+        timeout: Some(seconds),
+        ..task()
+    }
+}
+
+/// A task whose worker stays full longer than the task's timeout does not time out: its timeout
+/// counts only once the worker has started it, and it then has all of it.
+#[tokio::test]
+async fn waiting_for_the_worker_s_slot_does_not_count_toward_the_timeout() {
+    // Five 409s, 200 ms apart: about a second of waiting, for a task that may take 300 ms.
+    let (url, _) = worker_busy_then(5, "event: exit\ndata: 0\n\n".into()).await;
+    let mut io = memo(true);
+    let begun = std::time::Instant::now();
+    let passed = run_task(
+        &http().unwrap(),
+        &url,
+        "",
+        "T",
+        &timed(0.3),
+        &Target::None,
+        &mut io,
+    )
+    .await;
+    assert!(begun.elapsed() >= 4 * BUSY_AGAIN, "{:?}", begun.elapsed());
+    assert!(passed, "{:?}", io.lines);
+    assert_eq!(io.lines, ["exit code 0"]);
+}
+
+/// Once the worker has started the task, its timeout runs: a body that outlasts it is cut short,
+/// that long after it started, however long it waited for the worker before.
+#[tokio::test]
+async fn the_timeout_counts_from_when_the_worker_starts_the_task() {
+    // A body that never ends, and never says a word.
+    let forever = tokio_stream::pending::<Result<axum::body::Bytes, std::convert::Infallible>>();
+    let (url, accepted) = worker_busy_then(5, axum::body::Body::from_stream(forever)).await;
+    let mut io = memo(true);
+    let begun = std::time::Instant::now();
+    let passed = run_task(
+        &http().unwrap(),
+        &url,
+        "",
+        "T",
+        &timed(0.5),
+        &Target::None,
+        &mut io,
+    )
+    .await;
+    let (ended, accepted) = (std::time::Instant::now(), accepted.await.unwrap());
+    assert!(!passed);
+    assert_eq!(io.lines, [format!("timed out after {}", duration(500))]);
+    // It waited about a second for the slot, then ran its 500 ms in full, and no longer.
+    assert!(accepted - begun >= 4 * BUSY_AGAIN, "{:?}", accepted - begun);
+    let ran = ended - accepted;
+    assert!(ran >= Duration::from_millis(500), "{ran:?}");
+    assert!(ran < Duration::from_millis(900), "{ran:?}");
+}
+
+/// A cancel ends the wait for a worker that keeps saying it is full, at once.
+#[tokio::test]
+async fn a_cancel_ends_the_wait_for_a_full_worker() {
+    let (url, mut accepted) = worker_busy_then(usize::MAX, axum::body::Body::empty()).await;
+    let mut io = memo(true);
+    let cancel = io.cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        cancel.send_replace(Some("cancelled".to_string()));
+    });
+    let begun = std::time::Instant::now();
+    let passed = run_task(
+        &http().unwrap(),
+        &url,
+        "",
+        "T",
+        &timed(60.0),
+        &Target::None,
+        &mut io,
+    )
+    .await;
+    assert!(!passed);
+    assert!(
+        begun.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        begun.elapsed()
+    );
+    assert_eq!(io.lines, ["cancelled"]);
+    assert!(accepted.try_recv().is_err(), "the worker never started it");
 }
 
 #[tokio::test]

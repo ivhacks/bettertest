@@ -945,7 +945,7 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
     };
     let run = start(&source);
     let once = run.stages[0].tasks[0].id;
-    until_logged(&mut events, once, "waiting: ").await;
+    until_waiting(&boss, once).await;
     assert_eq!(lock(&boss.waiting).len(), 1);
 
     assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
@@ -955,8 +955,8 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
         states(&kept),
         named(&[("First.once", Skipped), ("Second.twice", Skipped)])
     );
-    let log = log_text(&boss, once);
-    assert_eq!(log.last().map(String::as_str), Some("cancelled"), "{log:?}");
+    // It never started, so its log is as empty as a skipped task's.
+    assert_eq!(log_text(&boss, once), Vec::<String>::new());
     assert!(lock(&boss.waiting).is_empty());
     assert!(
         lock(&boss.workers)[&url]
@@ -970,6 +970,57 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
     boss.task_ended(Uuid::nil());
     let next = start(&source);
     assert_eq!(finished(&mut events, next.id).await, RunState::Pass);
+}
+
+/// A task that waits for a full worker longer than its timeout is still pending meanwhile, with no
+/// worker, no start time and nothing in its log, and does not time out. Once a slot frees it
+/// starts, and its timeout counts from there: a body that outlasts it is cut short, all of it later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_s_timeout_counts_only_once_it_has_started() {
+    // A worker whose tasks never end: when it started the task, once it has.
+    let (started, accepted) = tokio::sync::oneshot::channel();
+    let started = Arc::new(Mutex::new(Some(started)));
+    let start_task = move |_form: axum::body::Bytes| async move {
+        if let Some(started) = lock(&started).take() {
+            let _ = started.send(std::time::Instant::now());
+        }
+        let forever = tokio_stream::pending::<Result<axum::body::Bytes, Infallible>>();
+        let body = axum::body::Body::from_stream(forever);
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let app = Router::new().route("/start-task", post(start_task));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // It takes one task at a time, and runs one.
+    let boss = boss(workers(&[(&url, &["x86"], 1, 1)]));
+    let source = "from bettertest import Stage, task\n\n\nclass Build(Stage):\n    worker = \"WORKER\"\n\n    \
+                  @task(timeout=0.5)\n    def slow():\n        pass\n";
+    let file = pipedef_file(&boss, "app", &url, source);
+    let mut events = boss.events.subscribe();
+    let run = start(&boss, "app").await;
+    let slow = run.stages[0].tasks[0].id;
+
+    until_waiting(&boss, slow).await;
+    // Twice its timeout, and more.
+    sleep(Duration::from_millis(1200)).await;
+    assert_unstarted(&boss, slow);
+    assert_eq!(log_text(&boss, slow), Vec::<String>::new());
+
+    let freed = std::time::Instant::now();
+    boss.task_ended(Uuid::nil());
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    let ended = std::time::Instant::now();
+    fs::remove_file(&file).unwrap();
+    let accepted = accepted.await.unwrap();
+    assert!(accepted >= freed);
+    let ran = ended - accepted;
+    assert!(ran >= Duration::from_millis(500), "{ran:?}");
+    assert!(ran < Duration::from_millis(1500), "{ran:?}");
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(states(&kept), named(&[("Build.slow", Fail)]));
+    assert_eq!(log_text(&boss, slow), ["timed out after 500ms"]);
+    assert!(lock(&boss.waiting).is_empty());
 }
 
 /// A stand-in worker whose containers take until `up` is notified to start. `calls` is what it
@@ -1239,7 +1290,8 @@ async fn forgetting_the_worker_a_task_waits_for_fails_the_task() {
     let mut events = boss.events.subscribe();
     let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
     let task = run.stages[0].tasks[0].id;
-    until_logged(&mut events, task, "waiting: ").await;
+    until_waiting(&boss, task).await;
+    assert_eq!(log_text(&boss, task), Vec::<String>::new());
 
     let forget = forget_worker(State(boss.clone()), Json(WorkerUrl { url: url.clone() }));
     assert_eq!(forget.await, Ok(StatusCode::NO_CONTENT));
@@ -1560,10 +1612,10 @@ async fn a_cancelled_run_starts_no_more_of_its_tasks() {
         .await
         .unwrap()
         .unwrap();
-    let (mut events, mut waits) = (boss.events.subscribe(), boss.events.subscribe());
+    let mut events = boss.events.subscribe();
     let run = begin_run(&boss, "app", source, pipeline, None, &BTreeMap::new(), None).unwrap();
     until_logged(&mut events, run.stages[0].tasks[0].id, "stuck").await;
-    until_logged(&mut waits, run.stages[0].tasks[1].id, "waiting: ").await;
+    until_waiting(&boss, run.stages[0].tasks[1].id).await;
 
     assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
@@ -1576,6 +1628,16 @@ async fn a_cancelled_run_starts_no_more_of_its_tasks() {
     let mut want = vec![("hang", Skipped, true)];
     want.extend(tasks[1..].iter().map(|&name| (name, Skipped, false)));
     assert_eq!(started, want);
+    // Those that never started say nothing, the one that waited for the slot included.
+    for task in kept.tasks().skip(1) {
+        assert_eq!(
+            log_text(&boss, task.id),
+            Vec::<String>::new(),
+            "{}",
+            task.name
+        );
+    }
+    assert!(lock(&boss.waiting).is_empty());
 }
 
 /// A stand-in worker whose task Build.app_image publishes app.tar, when `publish` says so, and
@@ -1817,7 +1879,7 @@ class Other(Stage):
     )
     .await;
     let second = start(&boss, "other").await;
-    until_logged(&mut waits, second.stages[0].tasks[0].id, "waiting: ").await;
+    until_waiting(&boss, second.stages[0].tasks[0].id).await;
     release.notify_one();
     assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
     assert_eq!(finished(&mut waits, second.id).await, RunState::Pass);

@@ -334,7 +334,7 @@ fn picked_on(up: &BTreeMap<String, Watched>, named: Option<&str>, labels: &[&str
     let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
     match pick_worker(up, named, &labels, now(), &[], &BTreeSet::new()) {
         Ok(Pick::Worker(url)) => url,
-        Ok(Pick::Busy(why)) => format!("busy: {why}"),
+        Ok(Pick::Busy) => "busy".to_string(),
         Err(why) => format!("none: {why}"),
     }
 }
@@ -399,16 +399,10 @@ fn a_full_worker_gets_no_more_tasks() {
     let up = workers(&[("http://a", &["x86"], 1, 1), ("http://b", &["x86"], 1, 2)]);
     assert_eq!(picked(&up, &["x86"]), "http://b");
     let up = workers(&[("http://a", &["x86"], 1, 1), ("http://b", &["x86"], 2, 2)]);
-    assert_eq!(
-        picked(&up, &["x86"]),
-        "busy: every worker with labels x86 is running as many tasks as it takes"
-    );
+    assert_eq!(picked(&up, &["x86"]), "busy");
     // The only free worker has the wrong labels. The task waits; it does not run there.
     let up = workers(&[("http://a", &["x86"], 1, 1), ("http://b", &["arm"], 0, 1)]);
-    assert_eq!(
-        picked(&up, &["x86"]),
-        "busy: every worker with labels x86 is running as many tasks as it takes"
-    );
+    assert_eq!(picked(&up, &["x86"]), "busy");
     // A worker still connecting may be the one: how many tasks it takes is not known yet.
     // gpu is a label nobody connected has, so the boss waits rather than guessing.
     let mut up = up;
@@ -426,10 +420,7 @@ fn a_full_worker_gets_no_more_tasks() {
         _watcher: None,
     };
     up.insert("http://d".into(), watched);
-    assert_eq!(
-        picked(&up, &["gpu"]),
-        "busy: no connected worker has labels gpu yet, and some are still connecting"
-    );
+    assert_eq!(picked(&up, &["gpu"]), "busy");
     // Once that attempt has failed, a label nobody has is an error at once.
     if let Some(d) = up.get_mut("http://d") {
         d.worker.problem = Some("http://d did not answer".into());
@@ -460,14 +451,8 @@ fn a_worker_that_just_went_away_is_waited_for() {
         _watcher: None,
     };
     up.insert("http://d".into(), watched);
-    assert_eq!(
-        picked(&up, &["x86"]),
-        "busy: no connected worker has labels x86 yet, and some are still connecting"
-    );
-    assert_eq!(
-        picked_on(&up, Some("http://d"), &[]),
-        "busy: http://d is connecting"
-    );
+    assert_eq!(picked(&up, &["x86"]), "busy");
+    assert_eq!(picked_on(&up, Some("http://d"), &[]), "busy");
     // Until COMEBACK after that. Then it is gone for good, as far as tasks are concerned.
     let d = up.get("http://d").expect("d");
     assert_eq!(back_by(&d.worker), Some(d.worker.since + COMEBACK));
@@ -487,10 +472,7 @@ fn a_sandbox_stays_on_the_worker_that_already_has_it() {
     let up = workers(&[("http://a", &["x86"], 0, 1), ("http://b", &["x86"], 0, 1)]);
     assert_eq!(picked_on(&up, Some("http://b"), &[]), "http://b");
     let up = workers(&[("http://a", &["x86"], 1, 1)]);
-    assert_eq!(
-        picked_on(&up, Some("http://a"), &[]),
-        "busy: http://a is running as many tasks as it takes"
-    );
+    assert_eq!(picked_on(&up, Some("http://a"), &[]), "busy");
     // Still connecting: wait, rather than start the next task of the sandbox elsewhere.
     let mut up = workers(&[]);
     up.insert(
@@ -508,10 +490,7 @@ fn a_sandbox_stays_on_the_worker_that_already_has_it() {
             _watcher: None,
         },
     );
-    assert_eq!(
-        picked_on(&up, Some("http://d"), &[]),
-        "busy: http://d is connecting"
-    );
+    assert_eq!(picked_on(&up, Some("http://d"), &[]), "busy");
 }
 
 #[test]
@@ -523,10 +502,7 @@ fn a_named_worker_url_is_the_one_that_runs() {
     ]);
     assert_eq!(picked_on(&up, Some("http://pinned"), &[]), "http://pinned");
     let up = workers(&[("http://pinned", &["x86"], 1, 1)]);
-    assert_eq!(
-        picked_on(&up, Some("http://pinned"), &[]),
-        "busy: http://pinned is running as many tasks as it takes"
-    );
+    assert_eq!(picked_on(&up, Some("http://pinned"), &[]), "busy");
 }
 
 /// A pipedef may give a worker's url with a slash after it. It is the same worker, and the boss
@@ -536,10 +512,7 @@ fn a_named_worker_url_with_a_slash_after_it_is_that_worker() {
     let up = workers(&[("http://pinned", &["x86"], 0, 1)]);
     assert_eq!(picked_on(&up, Some("http://pinned/"), &[]), "http://pinned");
     let up = workers(&[("http://pinned", &["x86"], 1, 1)]);
-    assert_eq!(
-        picked_on(&up, Some("http://pinned//"), &[]),
-        "busy: http://pinned is running as many tasks as it takes"
-    );
+    assert_eq!(picked_on(&up, Some("http://pinned//"), &[]), "busy");
 }
 
 #[test]
@@ -1185,6 +1158,33 @@ fn log_text(boss: &Boss, task: Uuid) -> Vec<String> {
     log.into_iter().map(|line| line.line).collect()
 }
 
+/// Waits up to 20 s for task `task` to wait for a worker (its place in Boss::waiting), then checks
+/// that it has not started: pending, with no worker and no start time.
+async fn until_waiting(boss: &Boss, task: Uuid) {
+    let queued = async {
+        while !lock(&boss.waiting)
+            .keys()
+            .any(|&(_, waiting)| waiting == task)
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), queued)
+        .await
+        .unwrap_or_else(|_| panic!("task {task} never waited for a worker"));
+    assert_unstarted(boss, task);
+}
+
+/// Task `task` has not started: pending, with no worker and no start time.
+fn assert_unstarted(boss: &Boss, task: Uuid) {
+    let db = boss.db();
+    let (run, _, worker) = db.task(task).expect("task").expect("there");
+    assert_eq!(worker, None);
+    let run = db.run(run).expect("run").expect("there");
+    let found = run.tasks().find(|t| t.id == task).expect("in its run");
+    assert_eq!((found.state, found.started), (TaskState::Pending, None));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1206,37 +1206,25 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
         .await
         .expect("twice runs");
     boss.worker_stopping(&url);
-    // The run goes on, and waits for the worker, down since it said so, until it is back.
-    let connecting = format!("waiting: {url} is connecting");
-    let waiting = async {
-        loop {
-            if let Ok(Event::Log { line, .. }) = events.recv().await
-                && line.line == connecting
-            {
-                return;
-            }
-        }
-    };
-    timeout(Duration::from_secs(20), waiting)
-        .await
-        .expect("twice waits");
+    // The run goes on, and waits for the worker, down since it said so, until it is back: pending
+    // again, its log saying only why, since waiting is no part of running.
+    let twice = run.stages[1].tasks[0].id;
+    until_waiting(&boss, twice).await;
+    let restarting = format!("{url} is restarting");
+    let before = [
+        "first try".to_string(),
+        restarting.clone(),
+        format!("{restarting}: running this again"),
+    ];
+    assert_eq!(log_text(&boss, twice), before);
     let info = workers(&[(&url, &["x86"], 0, 1)])[&url].worker.info.clone();
     boss.change_worker(&url, |w| (w.info, w.problem) = (info, None));
     assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
     // First.once ran once. Second.twice was cut short, and ran again.
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-    let twice = run.stages[1].tasks[0].id;
-    let restarting = format!("{url} is restarting");
-    assert_eq!(
-        log_text(&boss, twice),
-        [
-            "first try",
-            &restarting,
-            &format!("{restarting}: running this again"),
-            &connecting,
-            "exit code 0"
-        ]
-    );
+    let mut after = before.to_vec();
+    after.push("exit code 0".to_string());
+    assert_eq!(log_text(&boss, twice), after);
     let kept = boss.db().run(run.id).expect("db").expect("run");
     assert_eq!(kept.state, RunState::Pass);
     let states: Vec<TaskState> = kept.stages.iter().map(|s| s.tasks[0].state).collect();
@@ -1363,24 +1351,12 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
     };
     let labels = vec!["x86".to_string()];
 
-    let mut events = boss.events.subscribe();
     let waiting = {
         let (older, labels) = (running(&older), labels.clone());
         spawn(async move { older.claim(compile(&older.run), None, &labels).await })
     };
-    let says_waiting = async {
-        loop {
-            if let Ok(Event::Log { task, line }) = events.recv().await
-                && task == compile(&older)
-                && line.line.starts_with("waiting")
-            {
-                return;
-            }
-        }
-    };
-    timeout(Duration::from_secs(5), says_waiting)
-        .await
-        .expect("the older run's task waits");
+    until_waiting(&boss, compile(&older)).await;
+    assert_eq!(log_text(&boss, compile(&older)), Vec::<String>::new());
 
     // The slot frees, and the newer run asks for it before the older one's task has run again.
     boss.task_ended(Uuid::nil());

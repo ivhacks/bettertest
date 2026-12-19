@@ -710,9 +710,18 @@ impl Running {
         self.end(id, false);
     }
 
+    /// Ends task `id`, which got no worker: skipped without a word if the run was cancelled while it
+    /// waited, since it never started; else failed, saying why.
+    fn unclaimed(&self, id: Uuid, why: Unclaimed) {
+        match why {
+            Unclaimed::Cancelled => self.skip(id),
+            Unclaimed::Refused(why) => self.refuse(id, why),
+        }
+    }
+
     /// Sandbox `name` for task `id`, on a slot of the worker it is up on, or of one `sandbox` names
     /// where it is started (that shows in the task's log).
-    async fn bring_up(&self, id: Uuid, name: &str, sandbox: &Sandbox) -> Result<Up, String> {
+    async fn bring_up(&self, id: Uuid, name: &str, sandbox: &Sandbox) -> Result<Up, Unclaimed> {
         let up_on = lock(&self.spanning).get(name).map(|up| up.worker.clone());
         let (named, labels) = match &up_on {
             Some(worker) => (Some(worker.as_str()), &[][..]),
@@ -725,7 +734,8 @@ impl Running {
             None => {
                 // The token lets the worker fetch an image that is an artifact of the run.
                 let io = &mut BossTask::new(self, id);
-                client::start_sandbox(&self.boss.http, &worker, sandbox, io).await?
+                let started = client::start_sandbox(&self.boss.http, &worker, sandbox, io).await;
+                started.map_err(Unclaimed::Refused)?
             }
         };
         Ok(Up {
@@ -793,7 +803,7 @@ pub(super) async fn run_parallel_stage(
             let worker = match r.claim(id, task.worker.as_deref(), &task.labels).await {
                 Ok(worker) => worker,
                 Err(e) => {
-                    r.refuse(id, e);
+                    r.unclaimed(id, e);
                     return false;
                 }
             };
@@ -896,7 +906,7 @@ async fn run_in_sandbox(
         let mut up = match up {
             Ok(up) => up,
             Err(e) => {
-                r.refuse(id, e);
+                r.unclaimed(id, e);
                 passed = false;
                 down = true;
                 continue;
@@ -951,7 +961,7 @@ pub(super) async fn run_shared_stage(
         Ok(up) => run_together(r, &stage.name, &fresh, &up).await,
         // Nothing can run when the sandbox cannot: the first task says why, and the rest are skipped.
         Err(e) => {
-            r.refuse(first, e);
+            r.unclaimed(first, e);
             for (_, id) in fresh.iter().skip(1) {
                 r.skip(*id);
             }
@@ -977,7 +987,7 @@ async fn run_together(r: &Running, stage: &str, tasks_here: &[(&Task, Uuid)], up
         if id != first
             && let Err(e) = r.claim(id, Some(worker), &[]).await
         {
-            r.refuse(id, e);
+            r.unclaimed(id, e);
             left.fetch_sub(1, Ordering::SeqCst);
             passed = false;
             continue;
