@@ -41,7 +41,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -1146,8 +1146,10 @@ impl Shared {
     }
 
     /// Frees disk: what docker keeps that no container uses (images, stopped containers, networks,
-    /// build cache), and what tasks and downloads left behind. Caches that `cache()` keeps, and vm
-    /// images, stay. Docker that fails, or is not there, is logged, and the rest goes on.
+    /// build cache), what tasks and downloads left behind, and caches that `cache()` keeps that no
+    /// task has used for CACHE_MAX_AGE, then more of those, least recently used first, while the
+    /// disk is still low. Vm images stay. Docker that fails, or is not there, is logged, and the
+    /// rest goes on.
     async fn sweep(self, why: &'static str) {
         // A run in progress may need again what it left here, an image it built in an earlier
         // stage say, which pruning removes.
@@ -1171,6 +1173,16 @@ impl Shared {
         }
         vm::remove_stale_temps("vm-images");
         vm::remove_stale_temps("tools");
+        let disk_low = || {
+            self.measure();
+            self.stats.borrow().disk_low()
+        };
+        // While every slot is ours, no task is using a cache.
+        let pruned =
+            workdir::dir("caches").and_then(|dir| prune_caches(&dir, SystemTime::now(), disk_low));
+        if let Err(e) = pruned {
+            eprintln!("sweep: could not remove old caches: {e}");
+        }
         drop(drained);
         self.measure();
         self.stats.send_modify(|stats| {
@@ -1453,6 +1465,57 @@ fn memory(meminfo: &str) -> Option<(u64, u64)> {
         Some(kib.saturating_mul(1024))
     };
     Some((field("MemTotal:")?, field("MemAvailable:")?))
+}
+
+/// How long a cache that no task has used stays on the worker.
+const CACHE_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// Removes the caches under `dir` (caches/) that no task has used for CACHE_MAX_AGE before `now`,
+/// then, least recently used first, more of them for as long as `disk_low` says the disk is low.
+/// A cache's modification time is when a task last used it (cache() in python sets it).
+fn prune_caches(
+    dir: &FsPath,
+    now: SystemTime,
+    mut disk_low: impl FnMut() -> bool,
+) -> io::Result<()> {
+    let mut caches = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        caches.push((entry.metadata()?.modified()?, entry.path()));
+    }
+    // What an earlier sweep failed to remove first, then the least recently used.
+    caches.sort_by_key(|(used, path)| (!removing(path), *used));
+    for (used, path) in caches {
+        let old = now
+            .duration_since(used)
+            .is_ok_and(|age| age > CACHE_MAX_AGE);
+        if !removing(&path) && !old && !disk_low() {
+            break;
+        }
+        if let Err(e) = remove_cache(&path) {
+            eprintln!("sweep: could not remove {}: {e}", path.display());
+        }
+    }
+    Ok(())
+}
+
+/// Removes a cache, renamed first to a name cache() never gives one: removal can fail part way (on
+/// files the container's root wrote, say), which must not leave the key half there for a task.
+fn remove_cache(path: &FsPath) -> io::Result<()> {
+    let mut removed = path.to_path_buf();
+    if !removing(path) {
+        let mut name = OsString::from(".removing-");
+        name.push(path.file_name().unwrap_or_default());
+        removed.set_file_name(name);
+        fs::rename(path, &removed)?;
+    }
+    fs::remove_dir_all(removed)
+}
+
+/// Whether `path` is a cache a sweep has begun to remove.
+fn removing(path: &FsPath) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(".removing-"))
 }
 
 /// Removes the directories under `dir` (tasks/) of tasks no longer running: each goes when its task
