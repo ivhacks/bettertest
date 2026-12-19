@@ -54,10 +54,15 @@ async fn sandbox_worker(exits: Vec<i32>, stop: StatusCode) -> (String, Calls) {
 /// Runs `source`, a pipedef whose WORKER is the worker at `url`, to its end. The run as the db has
 /// it then.
 async fn run_to_end(url: &str, source: &str) -> (Shared, Run) {
+    run_to_end_on(url, 4, source).await
+}
+
+/// run_to_end, on a worker that takes `capacity` tasks at once.
+async fn run_to_end_on(url: &str, capacity: u32, source: &str) -> (Shared, Run) {
     let source = source.replace("WORKER", url);
     let file = std::env::temp_dir().join(format!("sandboxes-{}.py", Uuid::new_v4()));
     fs::write(&file, &source).unwrap();
-    let boss = boss(workers(&[(url, &["x86"], 0, 4)]));
+    let boss = boss(workers(&[(url, &["x86"], 0, capacity)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
     let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
         .await
@@ -1712,5 +1717,240 @@ async fn an_artifact_image_that_was_never_published_fails_the_task_saying_why() 
                 "Build.app_image published no artifact named 'app.tar'. It published: nothing.",
             ]
         );
+    }
+}
+
+/// Makes pipeline `name` of `boss` a pipedef file of `source`, WORKER in it replaced by `url`.
+/// Returns the file, for the test to remove.
+fn pipedef_file(boss: &Boss, name: &str, url: &str, source: &str) -> PathBuf {
+    let file = std::env::temp_dir().join(format!("{name}-{}.py", Uuid::new_v4()));
+    fs::write(&file, source.replace("WORKER", url)).unwrap();
+    lock(&boss.pipedefs).insert(name.into(), Pipedef::File(file.clone()));
+    file
+}
+
+/// Starts a run of pipeline `name`, as New Run does.
+async fn start(boss: &Shared, name: &str) -> Run {
+    let (source, pipeline) = runs::load_pipeline(boss, name, None)
+        .await
+        .unwrap()
+        .unwrap();
+    begin_run(boss, name, source, pipeline, None, &BTreeMap::new(), None).unwrap()
+}
+
+/// A `parallel` stage's sandbox holds a slot of its worker until it has stopped, as a shared stage's
+/// does: a task of another run waiting for that worker (it takes one task at a time) starts only
+/// once the sandbox is gone, not while the worker is still removing it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parallel_stage_keeps_its_slot_until_its_sandbox_has_stopped() {
+    let calls: Calls = Arc::default();
+    let release = Arc::new(Notify::new());
+    let (heard, heard_stop, let_go) = (calls.clone(), calls.clone(), release.clone());
+    // Task a ends once released; the others at once.
+    let start_task = move |mut form: Multipart| async move {
+        let mut task = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            if field.name() == Some("task") {
+                task = field.text().await.unwrap();
+            }
+        }
+        lock(&heard).push(task.clone());
+        if task == "a" {
+            let_go.notified().await;
+        }
+        (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            "event: exit\ndata: 0\n\n",
+        )
+    };
+    // Removing the container takes a while, as docker rm does.
+    let delete = move || async move {
+        lock(&heard_stop).push("stopping c1".into());
+        sleep(Duration::from_millis(300)).await;
+        lock(&heard_stop).push("stopped c1".into());
+        StatusCode::NO_CONTENT
+    };
+    let app = Router::new()
+        .route(
+            "/start-container",
+            post(|| async { Json(json!({ "id": "c1" })) }),
+        )
+        .route("/start-task", post(start_task))
+        .route("/container/{id}", axum::routing::delete(delete));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
+    let together = "from bettertest import Stage, task
+
+
+class Test(Stage):
+    worker = \"WORKER\"
+    image = \"debian\"
+    parallel = True
+
+    @task()
+    def a():
+        pass
+";
+    let alone = "from bettertest import Stage, task
+
+
+class Other(Stage):
+    worker = \"WORKER\"
+
+    @task()
+    def b():
+        pass
+";
+    let files = [
+        pipedef_file(&boss, "app", &url, together),
+        pipedef_file(&boss, "other", &url, alone),
+    ];
+    let (mut events, mut waits) = (boss.events.subscribe(), boss.events.subscribe());
+    let first = start(&boss, "app").await;
+    until_logged(
+        &mut events,
+        first.stages[0].tasks[0].id,
+        "started container",
+    )
+    .await;
+    let second = start(&boss, "other").await;
+    until_logged(&mut waits, second.stages[0].tasks[0].id, "waiting: ").await;
+    release.notify_one();
+    assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
+    assert_eq!(finished(&mut waits, second.id).await, RunState::Pass);
+    files.iter().for_each(|file| fs::remove_file(file).unwrap());
+    assert_eq!(*lock(&calls), ["a", "stopping c1", "stopped c1", "b"]);
+}
+
+/// A task in a Sandbox the pipeline does not have (no pipedef parses so, but the boss does not
+/// count on it) fails saying so, and so does its stage; the stage's other tasks still run to their
+/// end rather than being dropped half way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
+    let url = quick_worker().await;
+    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
+    let stage = Stage {
+        name: "Test".into(),
+        sandbox: None,
+        tasks: vec![
+            task("plain"),
+            Task {
+                sandbox: Some("gone".into()),
+                labels: vec![],
+                ..task("boxed")
+            },
+        ],
+    };
+    let pipeline = Pipeline {
+        stages: vec![stage.clone()],
+        sandboxes: Default::default(),
+    };
+    let run = (boss.db())
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let r = Running {
+        boss: boss.clone(),
+        run: Arc::new(run.clone()),
+        source: "".into(),
+        cancelled: watch::channel(None).1,
+        spanning: Spanning::default(),
+        holds: Holds::default(),
+    };
+    assert!(!run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[("Test.plain", Pass), ("Test.boxed", Fail)])
+    );
+    assert_eq!(
+        log_text(&boss, run.stages[0].tasks[1].id),
+        ["the pipeline has no sandbox gone"]
+    );
+}
+
+const PARALLEL_STAGE: &str = "from bettertest import Stage, task
+
+
+class Deploy(Stage):
+    worker = \"WORKER\"
+    image = \"debian\"
+    parallel = True
+
+    @task()
+    def push():
+        pass
+
+    @task()
+    def smoke():
+        pass
+
+    @task()
+    def check():
+        pass
+";
+
+/// How many of `run`'s tasks are in each state: passed, failed, other.
+fn tally(run: &Run) -> (usize, usize, usize) {
+    let count = |state| run.tasks().filter(|t| t.state == state).count();
+    let (passed, failed) = (count(Pass), count(Fail));
+    (passed, failed, run.tasks().count() - passed - failed)
+}
+
+/// A parallel stage on a worker that takes one task at a time runs its tasks one after another in
+/// its one sandbox, each taking the slot the one before freed, and the last ends once the sandbox
+/// has stopped: no task waits for a slot that only the stage's end would free.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parallel_stage_on_a_worker_of_one_slot_runs_its_tasks_in_turn() {
+    let (url, calls) = sandbox_worker(vec![0, 0, 0], StatusCode::NO_CONTENT).await;
+    let (_boss, run) = run_to_end_on(&url, 1, PARALLEL_STAGE).await;
+    assert_eq!(run.state, RunState::Pass);
+    assert_eq!(tally(&run), (3, 0, 0));
+    assert_eq!(
+        *lock(&calls),
+        [
+            "start c1",
+            "push in container:c1",
+            "smoke in container:c1",
+            "check in container:c1",
+            "stop c1"
+        ]
+    );
+}
+
+/// A failed task of a parallel stage fails the stage, but the others still pass, in the one
+/// sandbox, stopped once they all have ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_task_of_a_parallel_stage_stops_none_of_the_others() {
+    let (url, calls) = sandbox_worker(vec![0, 1, 0], StatusCode::NO_CONTENT).await;
+    let (_boss, run) = run_to_end(&url, PARALLEL_STAGE).await;
+    assert_eq!(run.state, RunState::Fail);
+    assert_eq!(tally(&run), (2, 1, 0));
+    let calls = lock(&calls);
+    assert_eq!(calls.first().map(String::as_str), Some("start c1"));
+    assert_eq!(calls.last().map(String::as_str), Some("stop c1"));
+    assert_eq!(calls.len(), 5, "{calls:?}");
+}
+
+/// A parallel stage's sandbox that does not stop fails the task that ended last, whose log says
+/// why, and the run with it; the others keep their pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parallel_stage_s_sandbox_that_will_not_stop_fails_its_last_task() {
+    let (url, _) = sandbox_worker(vec![0, 0, 0], StatusCode::INTERNAL_SERVER_ERROR).await;
+    let (boss, run) = run_to_end(&url, PARALLEL_STAGE).await;
+    assert_eq!(run.state, RunState::Fail);
+    assert_eq!(tally(&run), (2, 1, 0));
+    let failed = run.tasks().find(|t| t.state == Fail).unwrap();
+    let said = format!("{url}/container/c1 said 500 Internal Server Error: docker rm failed");
+    assert_eq!(log_text(&boss, failed.id).last(), Some(&said));
+    // The others ended before it, and say nothing of the sandbox stopping.
+    for task in run.tasks().filter(|t| t.state == Pass) {
+        assert!(
+            failed.ended >= task.ended,
+            "{failed:?} ended before {task:?}"
+        );
+        assert!(!log_text(&boss, task.id).contains(&said));
     }
 }
