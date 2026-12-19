@@ -2,9 +2,9 @@
 // reach what it keeps private.
 
 use super::{
-    EMULATED_KERNEL_ARGS, MARKER, Vm, Vms, cmdline_stamp, console_excerpt, ensure_emulated_cmdline,
-    extend_linux_cmdline, find_grub, largest_partition_offset, remove_stale_temps, sibling,
-    user_data, write_marker,
+    EMULATED_KERNEL_ARGS, MARKER, Vm, Vms, cmdline_stamp, console_excerpt, debugfs,
+    ensure_emulated_cmdline, extend_linux_cmdline, find_grub, largest_partition_offset,
+    remove_stale_temps, sibling, tool as run_tool, user_data, write_marker,
 };
 use crate::lock;
 use std::{
@@ -859,4 +859,74 @@ async fn a_boot_call_back_reaches_only_whoever_waits_for_it() {
 
     assert_eq!(vms.delete("unknown").await, Err("no vm unknown".into()));
     assert_eq!(vms.reboot("unknown").await, Err("no vm unknown".into()));
+}
+
+/// Timeouts an earlier worker wrote, with other values, give way to these rather than stack: the
+/// kernel would take the last of each, but the line would grow with every change. Other words of
+/// the line stay as they were, in their order.
+#[test]
+fn old_timeout_values_give_way_to_the_new_ones() {
+    let cfg = "\tlinux /vmlinuz systemd.default_device_timeout_sec=90 ro \
+               systemd.default_timeout_start_sec=120 quiet\n";
+    let extended = extend_linux_cmdline(cfg).unwrap();
+    assert_eq!(
+        extended,
+        format!("\tlinux /vmlinuz ro quiet {EMULATED_KERNEL_ARGS}\n")
+    );
+    // Only grub's linux commands: a word that starts like one, or a linux16, is something else.
+    let others = "linuxfoo /x\nlinux16 /x\n# linux /x\n";
+    let err = extend_linux_cmdline(others).unwrap_err();
+    assert!(err.contains("no linux command"), "{err}");
+}
+
+/// A GPT header cut short, or one whose entries are not what a worker parses, is an error, never
+/// an index out of bounds.
+#[test]
+fn a_gpt_this_worker_cannot_read_is_refused() {
+    let disk = gpt(&[(10, 19)]);
+    for len in [520, 512 + 80, 512 + 87] {
+        let err = largest_partition_offset(&disk[..len]).unwrap_err();
+        assert_eq!(err, "truncated partition table", "{len}");
+    }
+    let unusual = "vm image has a GPT this worker will not parse";
+    for (count, size) in [(129u32, 128u32), (128, 64), (128, 1024)] {
+        let mut disk = gpt(&[(10, 19)]);
+        disk[512 + 80..512 + 84].copy_from_slice(&count.to_le_bytes());
+        disk[512 + 84..512 + 88].copy_from_slice(&size.to_le_bytes());
+        let err = largest_partition_offset(&disk).unwrap_err();
+        assert_eq!(err, unusual, "{count} of {size}");
+    }
+    // Bigger entries than 128 bytes are read at their own size.
+    let mut wide = vec![0u8; 512 * 2 + 4 * 256];
+    wide[512..520].copy_from_slice(b"EFI PART");
+    wide[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
+    wide[512 + 80..512 + 84].copy_from_slice(&4u32.to_le_bytes());
+    wide[512 + 84..512 + 88].copy_from_slice(&256u32.to_le_bytes());
+    for (i, (first, last)) in [(10u64, 19u64), (100, 999)].iter().enumerate() {
+        let at = 512 * 2 + i * 256;
+        wide[at] = 1;
+        wide[at + 32..at + 40].copy_from_slice(&first.to_le_bytes());
+        wide[at + 40..at + 48].copy_from_slice(&last.to_le_bytes());
+    }
+    assert_eq!(largest_partition_offset(&wide), Ok(100 * 512));
+}
+
+/// debugfs exits 0 on a disk that holds no filesystem, saying so only in what it prints: that is
+/// a failure all the same, as is a tool that exits non-zero, with what it said.
+#[test]
+fn tools_that_fail_say_so_whatever_their_exit_status() {
+    let dir = &crate::workdir::dir("vm-tool-test").unwrap();
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir).unwrap();
+    let zeros = dir.join("zeros.img");
+    fs::write(&zeros, vec![0u8; 1 << 20]).unwrap();
+    let spec = zeros.display().to_string();
+    let err = debugfs(&["-R", "cat /boot/grub/grub.cfg", &spec]).unwrap_err();
+    assert!(err.starts_with("debugfs failed: "), "{err}");
+    assert!(err.contains("Bad magic"), "{err}");
+    let err = find_grub(&spec).unwrap_err();
+    assert!(err.contains("Bad magic"), "{err}");
+    let err = run_tool("e2fsck", &["-fn", &spec]).unwrap_err();
+    assert!(err.starts_with("e2fsck failed: "), "{err}");
+    let _ = fs::remove_dir_all(dir);
 }

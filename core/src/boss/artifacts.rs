@@ -49,13 +49,13 @@ pub(super) fn find_artifact(
     if let Some(why) = unfinished {
         return Err(format!("{cant} because {producer} {why}"));
     }
-    let published = db.artifacts(id).map_err(text)?;
     if db.deleted(id).map_err(text)?.artifacts.is_some() {
         return Err(format!(
             "{cant}: retention deleted the artifacts of {producer}{in_run}. The settings page \
              says how long they are kept."
         ));
     }
+    let published = db.artifacts(id).map_err(text)?;
     if !published.iter().any(|a| a.name == name) {
         let mut names: Vec<&str> = published.iter().map(|a| a.name.as_str()).collect();
         if names.is_empty() {
@@ -129,8 +129,11 @@ fn check_artifact_name(name: &str) -> Result<(), Failure> {
             "{name} is the task page's, not an artifact"
         )));
     }
-    let why = "artifact names are letters, digits, '.', '-' and '_', not starting with '.'";
-    (valid_artifact_name(name).then_some(())).ok_or_else(|| bad_request(why))
+    if !valid_artifact_name(name) {
+        let why = "artifact names are letters, digits, '.', '-' and '_', not starting with '.'";
+        return Err(bad_request(why));
+    }
+    Ok(())
 }
 
 // Artifacts tasks published with artifact(). Each task has a directory of its own, so names only
@@ -156,8 +159,8 @@ pub(super) async fn get_run_artifact(
     State(boss): State<Shared>,
     AxumPath((id, stage, task, name)): AxumPath<(String, String, String, String)>,
 ) -> Result<Response, Failure> {
-    let run = find_run(&boss.db(), &id)?;
     check_artifact_name(&name)?;
+    let run = find_run(&boss.db(), &id)?;
     let path = find_artifact(&boss.db(), &run, RunNamed::ThisRun, &stage, &task, &name)
         .map_err(|reason| (StatusCode::NOT_FOUND, reason))?;
     file_response(&path, &name).await
@@ -205,7 +208,9 @@ pub(super) async fn get_artifact_file(
     AxumPath((task, path)): AxumPath<(String, String)>,
 ) -> Result<Response, Failure> {
     let (me, _) = who(&boss, &headers, &peer)?;
-    refusal(&me, Role::Read).map_or(Ok(()), Err)?;
+    if let Some(refused) = refusal(&me, Role::Read) {
+        return Err(refused);
+    }
     let dir = task_artifacts_dir(parse_id(&task)?).map_err(internal)?;
     let mut file = dir.clone();
     let (inner, directory) = match path.strip_suffix('/') {
