@@ -1,0 +1,68 @@
+// Tests of dispatch.rs, a child module of it (see the #[path] at its end).
+
+use super::entry;
+use crate::workdir;
+use std::{path::PathBuf, process::ExitCode};
+
+// Nothing listens on port 1: a worker there refuses every connection at once.
+const NOBODY: &str = "http://127.0.0.1:1";
+
+const PIPEDEF: &str = r#"
+from bettertest import Labels, Sandbox, Stage, task
+
+class Label(Labels):
+    x86 = "x86"
+
+SHARED = Sandbox(worker="http://127.0.0.1:1", image="debian:trixie")
+
+class Build(Stage):
+    labels = [Label.x86]
+
+    @task()
+    def by_labels():
+        pass
+
+class Install(Stage):
+    @task(sandbox=SHARED)
+    def in_shared():
+        pass
+"#;
+
+fn pipedef() -> PathBuf {
+    let dir = workdir::dir(&format!("dispatch-{}", uuid::Uuid::new_v4())).unwrap();
+    let path = dir.join("app.py");
+    std::fs::write(&path, PIPEDEF).unwrap();
+    path
+}
+
+async fn dispatch(stage: &str, task: &str, worker: Option<&str>) -> Result<ExitCode, String> {
+    let worker = worker.map(String::from);
+    (entry(&pipedef(), stage, task, worker).await).map_err(|e| e.to_string())
+}
+
+/// A stage or task the pipedef lacks, and a task that picks its worker by labels with no
+/// --worker, are refused before any worker is called, saying which.
+#[tokio::test]
+async fn dispatch_refuses_what_it_cannot_run_saying_why() {
+    let no_stage = dispatch("Deploy", "by_labels", None).await;
+    assert_eq!(no_stage, Err(r#"pipedef has no stage "Deploy""#.into()));
+    let no_task = dispatch("Build", "nope", None).await;
+    assert_eq!(no_task, Err(r#"stage "Build" has no task "nope""#.into()));
+    let by_labels = dispatch("Build", "by_labels", None).await;
+    let refused = "this task picks its worker by labels: name one with --worker";
+    assert_eq!(by_labels, Err(refused.into()));
+}
+
+/// A worker that cannot be reached fails the task (exit 1), rather than dispatch itself. A task in
+/// one of the pipeline's sandboxes goes to the worker the sandbox names, with no --worker.
+#[tokio::test]
+async fn a_worker_out_of_reach_fails_the_task() {
+    assert_eq!(
+        dispatch("Build", "by_labels", Some(NOBODY)).await,
+        Ok(ExitCode::from(1))
+    );
+    assert_eq!(
+        dispatch("Install", "in_shared", None).await,
+        Ok(ExitCode::from(1))
+    );
+}

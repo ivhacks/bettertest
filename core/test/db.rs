@@ -698,3 +698,118 @@ fn a_packed_log_unpacks_to_its_lines_and_garbage_is_an_error() {
     assert_eq!(unpack(&pack(&[]).unwrap()).unwrap(), vec![]);
     assert!(unpack(b"not deflate").is_err());
 }
+
+/// A session is good until the moment it expires, not at it, and ending one sweeps away every
+/// other that has expired by then, but no session still good.
+#[test]
+fn a_session_lasts_until_it_expires_and_ending_one_sweeps_the_expired() {
+    let db = db();
+    let ada = db.add_user("ada", Role::Write).unwrap();
+    db.add_session("good", ada, START + DAY).unwrap();
+    db.add_session("stale", ada, START).unwrap();
+    db.add_session("mine", ada, START + DAY).unwrap();
+    let found = db.session("good", START + DAY - 1).unwrap();
+    assert_eq!(found, Some((ada, "ada".into(), Role::Write, START + DAY)));
+    assert_eq!(db.session("good", START + DAY).unwrap(), None);
+    assert_eq!(db.session("nobody's", START).unwrap(), None);
+
+    db.extend_session("good", START + 2 * DAY).unwrap();
+    let extended = db.session("good", START + DAY).unwrap();
+    assert_eq!(extended.map(|(.., expires)| expires), Some(START + 2 * DAY));
+
+    db.end_session("mine", START).unwrap();
+    let left: Vec<String> =
+        (db.all("SELECT token_hash FROM sessions", [], |row| row.get(0))).unwrap();
+    assert_eq!(left, ["good"]);
+}
+
+/// Removing a user takes their every way in with them: password, certificate, passkey, session
+/// and API token. Logged out is never removed, and revoking never touches a password, which is
+/// replaced instead.
+#[test]
+fn a_removed_user_takes_every_way_in_along_and_logged_out_stays() {
+    let mut db = db();
+    let ada = db.add_user("ada", Role::Admin).unwrap();
+    let bob = db.add_user("bob", Role::Read).unwrap();
+    for user in [ada, bob] {
+        db.set_password(user, "first").unwrap();
+        db.set_password(user, "second").unwrap();
+        let cert = serde_json::json!({ "label": "1", "fingerprint": format!("fp{user}"), "expires": "2028-01-01" });
+        db.add_credential(user, "certificate", &cert).unwrap();
+        db.add_session(&format!("session{user}"), user, START)
+            .unwrap();
+        db.add_api_token(&format!("token{user}"), user).unwrap();
+    }
+    // One password a user, the newest.
+    assert_eq!(db.password("ada").unwrap(), Some((ada, "second".into())));
+    let rows = |db: &Db, user: i64| {
+        let sql = "SELECT (SELECT count(*) FROM credentials WHERE user_id = ?1)
+                        + (SELECT count(*) FROM sessions WHERE user_id = ?1)
+                        + (SELECT count(*) FROM api_tokens WHERE user_id = ?1)";
+        db.one(sql, [user], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(rows(&db, ada), Some(4));
+
+    let password: i64 = (db.one(
+        "SELECT id FROM credentials WHERE user_id = ?1 AND kind = 'password'",
+        [ada],
+        |row| row.get(0),
+    ))
+    .unwrap()
+    .unwrap();
+    db.revoke_credential(password).unwrap();
+    assert_eq!(db.password("ada").unwrap(), Some((ada, "second".into())));
+
+    db.remove_user(ada).unwrap();
+    db.remove_user(0).unwrap();
+    assert_eq!(rows(&db, ada), Some(0));
+    assert_eq!(db.password("ada").unwrap(), None);
+    assert_eq!(db.certificate_user(&format!("fp{ada}")).unwrap(), None);
+    assert_eq!(db.api_token(&format!("token{ada}")).unwrap(), None);
+    // Bob and logged out keep theirs.
+    assert_eq!(rows(&db, bob), Some(4));
+    let bob_by_cert = db.certificate_user(&format!("fp{bob}")).unwrap();
+    assert_eq!(bob_by_cert, Some((bob, "bob".into(), Role::Read)));
+    assert_eq!(db.logged_out().unwrap(), Role::Admin);
+    let names: Vec<String> = db.users().unwrap().into_iter().map(|u| u.name).collect();
+    assert_eq!(names, ["logged out", "bob"]);
+}
+
+/// A task gets the secrets the boss has of those it asked for; the boss tells which it lacks from
+/// what is missing. Setting one again replaces its value.
+#[test]
+fn secrets_named_are_only_those_there_are_with_their_newest_values() {
+    let db = db();
+    db.set_secret("API_KEY", "old").unwrap();
+    db.set_secret("API_KEY", "new").unwrap();
+    db.set_secret("OTHER", "not asked for").unwrap();
+    let asked = ["API_KEY".to_string(), "MISSING".to_string()];
+    let found = db.secrets_named(&asked).unwrap();
+    assert_eq!(found, BTreeMap::from([("API_KEY".into(), "new".into())]));
+    assert_eq!(db.secrets_named(&[]).unwrap(), BTreeMap::new());
+
+    db.remove_secret("API_KEY").unwrap();
+    db.remove_secret("never there").unwrap();
+    assert_eq!(db.secret_names().unwrap(), ["OTHER"]);
+}
+
+/// A worker added twice is one row, in the order it was first added, and forgetting it forgets
+/// when it was last heard from: added back, it is not one that went away a moment ago.
+#[test]
+fn a_forgotten_worker_takes_its_heartbeat_along() {
+    let db = db();
+    db.add_worker("http://b:7358").unwrap();
+    db.add_worker("http://a:7358").unwrap();
+    db.add_worker("http://b:7358").unwrap();
+    assert_eq!(db.workers().unwrap(), ["http://b:7358", "http://a:7358"]);
+
+    db.heartbeat("http://b:7358", START).unwrap();
+    db.heartbeat("http://b:7358", START + 1).unwrap();
+    db.heartbeat("http://a:7358", START).unwrap();
+    assert_eq!(db.last_heartbeat("http://b:7358").unwrap(), Some(START + 1));
+
+    db.forget_worker("http://b:7358").unwrap();
+    assert_eq!(db.workers().unwrap(), ["http://a:7358"]);
+    assert_eq!(db.last_heartbeat("http://b:7358").unwrap(), None);
+    assert_eq!(db.last_heartbeat("http://a:7358").unwrap(), Some(START));
+}
