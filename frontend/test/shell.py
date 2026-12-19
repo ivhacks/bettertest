@@ -311,6 +311,22 @@ USERS = json.dumps([LOGGED_OUT]).encode()
 REFUSED = {}
 
 
+def listed(parts):
+    """Every pipeline any of `parts` lists, in order, then every one they are of."""
+    bodies = [json.loads(part)["Snapshot"]["Pipeline"] for part in parts]
+    names = [name for body in bodies for name in body["pipelines"] + [body["name"]]]
+    return list(dict.fromkeys(names))
+
+
+def listing_the_same(parts):
+    """`parts`, each listing the same pipelines (`listed`), as a boss's snapshots do: the page goes
+    by the newest list."""
+    names = listed(parts)
+    bodies = [json.loads(part)["Snapshot"]["Pipeline"] for part in parts]
+    return [json.dumps({"Snapshot": {"Pipeline": {**body, "pipelines": names}}}).encode()
+            for body in bodies]
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -377,6 +393,7 @@ class Handler(BaseHTTPRequestHandler):
             first = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("first", [""])
             pipelines = list(PIPELINES.values())
             pipelines.sort(key=lambda body: body != PIPELINES.get(first[0]))
+            pipelines = listing_the_same(pipelines)
             self._sse(WORKERS, *pipelines[:1], later=pipelines[1:])
             return
         if path.startswith("/api/task/") and path.endswith("/events"):

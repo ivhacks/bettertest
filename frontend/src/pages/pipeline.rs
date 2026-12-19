@@ -28,6 +28,9 @@ pub struct PipelinePage {
     layouts: HashMap<String, view::GridLayout>,
     // The pipeline on screen. Behind the URL while the one a tab chose loads.
     shown: Option<String>,
+    // Every pipeline the boss has, as its newest snapshot lists them: the tabs, and how a URL
+    // naming one it lacks is told from one still loading. None until the boss has said.
+    names: Option<Vec<String>>,
     notice: Option<String>,
     // The views of the run whose results show, once the boss has drawn them.
     views: Vec<view::View>,
@@ -82,6 +85,9 @@ impl Component for PipelinePage {
             pipelines: HashMap::new(),
             layouts: HashMap::new(),
             shown: None,
+            // A document naming no first pipeline came from a boss with none, which no snapshot
+            // will say.
+            names: crate::first().is_none().then(Vec::new),
             notice: None,
             views: vec![],
             measure: true,
@@ -219,14 +225,17 @@ impl Component for PipelinePage {
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
+        let id = &ctx.props().id;
+        let lacked = self.lacks(id);
         // A run's results start no run: one started there would not show.
         let mut actions = html! {
-            if self.run.is_none() {
+            if self.run.is_none() && !lacked {
                 <button class="primary" onclick={ctx.link().callback(|_| PipelineMsg::StartRun)}>{ "New Run" }</button>
             }
         };
         let shown = self.shown.as_ref().and_then(|n| self.pipelines.get(n));
-        let tabs = shown.map(|snapshot| view::tabs(&snapshot.pipelines, &snapshot.name));
+        let current = shown.map_or(id, |snapshot| &snapshot.name);
+        let tabs = (self.names.as_ref()).map(|names| view::tabs(names, current));
         let mut crumbs = html! {};
         // The grid stays behind a run's results, drawn and scrolled, so going back to it only shows
         // it. Each run's results scroll in a main of their own, which opens at the top.
@@ -256,6 +265,9 @@ impl Component for PipelinePage {
         // Each pipeline laid out so far keeps its grid, hidden but the one on screen, so going back
         // to its tab only shows it: drawing 50 rows of SQLite's 1,521 tasks again took 0.7 s.
         let grids: Html = match shown {
+            None if lacked => {
+                html! { <main>{ view::notice(&format!("no pipeline named {id}")) }</main> }
+            }
             None => html! { <main>{ view::loading() }</main> },
             Some(on_screen) => {
                 let names: std::collections::BTreeSet<&String> =
@@ -316,8 +328,13 @@ impl PipelinePage {
         )
     }
 
-    /// Holds `snapshot` in place of what the page had of its pipeline.
+    /// Holds `snapshot` in place of what the page had of its pipeline, and lets go of the
+    /// pipelines the boss no longer has.
     fn keep(&mut self, snapshot: PipelineSnapshot) {
+        let has = |name: &String| snapshot.pipelines.contains(name);
+        self.pipelines.retain(|name, _| has(name));
+        self.layouts.retain(|name, _| has(name));
+        self.names = Some(snapshot.pipelines.clone());
         let name = snapshot.name.clone();
         let old = self.pipelines.get(&name);
         // Another pipedef lays out another way. The one on screen is measured again as it renders.
@@ -332,9 +349,14 @@ impl PipelinePage {
         }
     }
 
-    /// Shows the pipeline the URL names once it has loaded. Until then the grid that is up stays.
+    /// Shows the pipeline the URL names once it has loaded. Until then the grid that is up stays,
+    /// unless the boss has no such pipeline.
     fn settle(&mut self, ctx: &Context<Self>) {
         let id = &ctx.props().id;
+        if self.lacks(id) {
+            self.shown = None;
+            return;
+        }
         if self.shown.as_ref() == Some(id) || !self.pipelines.contains_key(id) {
             return;
         }
@@ -343,6 +365,11 @@ impl PipelinePage {
         self.shown = Some(id.clone());
         self.notice = None;
         self.open_run(ctx);
+    }
+
+    /// Whether the boss has said it has no pipeline named `id`.
+    fn lacks(&self, id: &str) -> bool {
+        (self.names.as_ref()).is_some_and(|names| !names.iter().any(|name| name == id))
     }
 
     /// Shows the results of the run the URL names, if any, or the grid.

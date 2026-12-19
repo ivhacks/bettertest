@@ -1522,6 +1522,16 @@ fn tabs_mark_the_current_pipeline() {
     );
 }
 
+/// A pipeline the URL names that the boss lacks marks no tab; a boss with none draws no bar.
+#[test]
+fn tabs_mark_no_pipeline_the_boss_lacks_and_none_draw_nothing() {
+    assert_eq!(
+        to_html(&tabs(&["app".into()], "gone")),
+        r#"<nav class="tabs"><a href="/pipeline/app" class="tab">app</a></nav>"#
+    );
+    assert_eq!(to_html(&tabs(&[], "gone")), "");
+}
+
 /// Until its data arrives, a page says so in words: no skeleton, no spinner.
 #[test]
 fn loading_says_so() {
