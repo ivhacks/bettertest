@@ -2536,3 +2536,39 @@ class Check(Stage):
     assert_eq!(log_text(&boss, setup).last(), Some(&said));
     assert_eq!(log_text(&boss, verify), Vec::<String>::new());
 }
+
+/// Starting a task of a big stage costs it the same however many siblings it has: each copies its
+/// own task, never the whole stage (2,000 tasks each copying 2,000 was 4 million copies a stage).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_big_stage_starts_its_tasks_without_copying_the_stage_for_each() {
+    let boss = boss(BTreeMap::new());
+    let stage = Stage {
+        name: "Test".into(),
+        sandbox: None,
+        tasks: (0..2000).map(|i| task(&format!("t{i}"))).collect(),
+    };
+    let pipeline = Pipeline {
+        stages: vec![stage.clone()],
+        sandboxes: Default::default(),
+    };
+    let run = (boss.db())
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let r = Running {
+        boss: boss.clone(),
+        run: Arc::new(run.clone()),
+        source: "".into(),
+        cancelled: watch::channel(None).1,
+        spanning: Spanning::default(),
+        holds: Holds::default(),
+        force: None,
+    };
+    let started = std::time::Instant::now();
+    // No worker has the label: every task fails at once, saying so.
+    assert!(!run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await);
+    let took = started.elapsed();
+    println!("2000 tasks refused in {took:?}");
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert!(kept.tasks().all(|t| t.state == Fail));
+    assert!(took < Duration::from_millis(750), "took {took:?}");
+}

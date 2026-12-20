@@ -1775,7 +1775,7 @@ async fn children_are_every_process_the_worker_started() {
 /// test that failed, its last try.
 #[tokio::test]
 async fn a_playwright_report_arrives_as_a_directory_with_the_trace_to_open() {
-    use bettertest_shared::{Artifact, LogLine, Stage, Task};
+    use bettertest_shared::{Artifact, LogLine, Task};
     use std::os::unix::fs::PermissionsExt;
 
     struct Kept {
@@ -1853,14 +1853,9 @@ class T(Stage):
         secrets: vec![],
         disabled: false,
     };
-    let stage = Stage {
-        name: "T".into(),
-        sandbox: None,
-        tasks: vec![task.clone()],
-    };
     let url = worker(1).await;
     let http = reqwest::Client::new();
-    let passed = client::execute_task(&http, &url, pipedef, &stage, &task, &mut kept).await;
+    let passed = client::execute_task(&http, &url, pipedef, "T", None, &task, &mut kept).await;
     assert!(passed, "{:?}", kept.log);
 
     let report = outputs.join("playwright-report");

@@ -204,7 +204,10 @@ fn a_value_is_hidden_whole_and_a_line_at_a_time() {
         ]
     );
     // The longer first, so none of it is left; a brace alone is no secret.
-    assert_eq!(mask("abcdefg abc { line two", &hidden), "***g *** { ***");
+    assert_eq!(
+        mask("abcdefg abc { line two".into(), &hidden),
+        "***g *** { ***"
+    );
     assert!(super::hidden([String::new()].iter()).is_empty());
 }
 

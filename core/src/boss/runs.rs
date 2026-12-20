@@ -841,7 +841,7 @@ pub(super) async fn run_parallel_stage(
                 .push((task.clone(), task_run.id));
             continue;
         }
-        let (r, stage, task, id) = (r.clone(), stage.clone(), task.clone(), task_run.id);
+        let (r, stage, task, id) = (r.clone(), stage.name.clone(), task.clone(), task_run.id);
         tasks.spawn(async move {
             let worker = match r.claim(id, task.worker.as_deref(), &task.labels).await {
                 Ok(worker) => worker,
@@ -853,7 +853,7 @@ pub(super) async fn run_parallel_stage(
             let mut io = BossTask::new(&r, id);
             let http = &r.boss.http;
             let passed =
-                client::execute_task(http, &worker, &r.source, &stage, &task, &mut io).await;
+                client::execute_task(http, &worker, &r.source, &stage, None, &task, &mut io).await;
             drop(io);
             r.end(id, passed);
             passed
@@ -1124,7 +1124,7 @@ impl Drop for BossTask<'_> {
 
 impl client::TaskIo for BossTask<'_> {
     fn log_line(&mut self, mut line: LogLine) {
-        line.line = mask(&line.line, &self.hidden);
+        line.line = mask(line.line, &self.hidden);
         self.r.boss.log_line(self.id, line);
     }
 
@@ -1223,12 +1223,11 @@ pub(super) fn hidden<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String
 }
 
 /// `text` with everything of `hidden` in it replaced by ***.
-pub(super) fn mask(text: &str, hidden: &[String]) -> String {
-    let mut masked = text.to_string();
+pub(super) fn mask(mut text: String, hidden: &[String]) -> String {
     for secret in hidden {
-        masked = masked.replace(secret.as_str(), "***");
+        text = text.replace(secret.as_str(), "***");
     }
-    masked
+    text
 }
 
 pub(super) async fn get_run(
