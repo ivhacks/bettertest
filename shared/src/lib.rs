@@ -830,18 +830,19 @@ impl PipelineSnapshot {
 }
 
 impl TaskSnapshot {
-    pub fn apply(&mut self, event: &Event) {
-        self.run.apply(event);
+    /// Taken whole, so what it says (a log line, most often) moves in rather than being copied.
+    pub fn apply(&mut self, event: Event) {
+        self.run.apply(&event);
         if event.task() != Some(self.task.id) {
             return;
         }
-        self.task.apply(event);
+        self.task.apply(&event);
         match event {
-            Event::Log { line, .. } => self.lines.push(line.clone()),
-            Event::Artifact { artifact, .. } => self.artifacts.push(artifact.clone()),
-            Event::TaskTests { failures, .. } => self.failures = failures.clone(),
-            Event::PlaywrightTrace { trace, .. } => self.playwright_trace = Some(trace.clone()),
-            Event::TaskStarted { worker, .. } => self.worker = Some(worker.clone()),
+            Event::Log { line, .. } => self.lines.push(line),
+            Event::Artifact { artifact, .. } => self.artifacts.push(artifact),
+            Event::TaskTests { failures, .. } => self.failures = failures,
+            Event::PlaywrightTrace { trace, .. } => self.playwright_trace = Some(trace),
+            Event::TaskStarted { worker, .. } => self.worker = Some(worker),
             // Put back to pending: its artifacts are gone, and a carried task's log was another's.
             Event::TaskState {
                 state: TaskState::Pending,
@@ -861,14 +862,15 @@ impl TaskSnapshot {
 }
 
 impl WorkersSnapshot {
-    pub fn apply(&mut self, event: &Event) {
+    pub fn apply(&mut self, event: Event) {
         match event {
             Event::Worker(worker) => {
-                self.workers.retain(|w| w.url != worker.url);
-                let at = self.workers.partition_point(|w| w.url < worker.url);
-                self.workers.insert(at, (**worker).clone());
+                match self.workers.binary_search_by(|w| w.url.cmp(&worker.url)) {
+                    Ok(at) => self.workers[at] = *worker,
+                    Err(at) => self.workers.insert(at, *worker),
+                }
             }
-            Event::WorkerForgotten { url } => self.workers.retain(|w| w.url != *url),
+            Event::WorkerForgotten { url } => self.workers.retain(|w| w.url != url),
             _ => {}
         }
     }

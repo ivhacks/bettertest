@@ -25,6 +25,7 @@
 - A press on the frame that the app's start would cut in two (begun on the frame's link, ended on
   the app's) still clicks: the app waits for it to end. A press on a users page button that a
   reload of the users lands in still clicks: the reload rebuilds only the role dropdowns.
+- A form whose change the boss refuses keeps what was typed into it; one it takes empties.
 - Each of those pages fits a 320px phone without anything scrolling sideways, and its tables span
   a 1280px screen.
 
@@ -711,9 +712,8 @@ def test_a_refusal_on_any_page_goes_with_the_next_try(browser, base, device):
 
 
 def test_a_short_password_is_refused_before_the_form_empties(browser, base, device):
-    """The boss refuses a password under 8 characters, and the add form empties as it sends, so a
-    short one cost the name and password typed. The browser refuses it first, sending nothing; the
-    set-password window likewise stays open."""
+    """The boss refuses a password under 8 characters. The browser refuses it first, sending
+    nothing, so the add form keeps what was typed; the set-password window likewise stays open."""
     context = browser.new_context(**device)
     page = context.new_page()
     posted = []
@@ -740,6 +740,42 @@ def test_a_short_password_is_refused_before_the_form_empties(browser, base, devi
         assert posted == [], f"a short password went to the boss: {posted}"
         assert window.count() == 1, "the window closed on a password the boss refuses"
     finally:
+        context.close()
+
+
+def test_a_refused_change_keeps_what_was_typed(browser, base, device):
+    """The add-user and set-secret forms empty once the boss takes what they send. They emptied as
+    they sent, so one the boss refused (a name already taken, a session gone) cost what was typed:
+    a secret's value pasted from elsewhere, say. Refused, the form keeps it to send again."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    notice = page.locator("pre.notice:visible")
+    try:
+        for path, url, button, typed in [
+            ("/users", "/api/add-user", "Add User", ("bob", "12345678")),
+            ("/secrets", "/api/set-secret", "Set Secret", ("API_KEY", "n3w-value")),
+        ]:
+            page.goto(base + path)
+            form = page.locator("main form.add:visible")
+            form.wait_for(timeout=10_000)
+            inputs = (form.locator("input[type=text]"), form.locator("input[type=password]"))
+            for field, text in zip(inputs, typed):
+                field.fill(text)
+            shell.REFUSED[url] = "the boss said no"
+            form.locator("button", has_text=button).click()
+            notice.filter(has_text="the boss said no").wait_for(timeout=10_000)
+            kept = tuple(field.input_value() for field in inputs)
+            assert kept == typed, f"{path}: refused, the form kept {kept} of {typed}"
+            del shell.REFUSED[url]
+            form.locator("button", has_text=button).click()
+            for _ in range(200):
+                if all(field.input_value() == "" for field in inputs):
+                    break
+                page.wait_for_timeout(50)
+            emptied = tuple(field.input_value() for field in inputs)
+            assert emptied == ("", ""), f"{path}: taken, the form kept {emptied}"
+    finally:
+        shell.REFUSED.clear()
         context.close()
 
 
@@ -785,7 +821,7 @@ def test_the_secrets_page_sets_and_removes_by_name(browser, base, device):
         value.fill("n3w-value")
         page.locator("main form.add:visible button", has_text="Set Secret").click()
         for _ in range(200):
-            if len(posted) == 1:
+            if len(posted) == 1 and (name.input_value(), value.input_value()) == ("", ""):
                 break
             page.wait_for_timeout(50)
         assert (name.input_value(), value.input_value()) == ("", "")
@@ -968,6 +1004,7 @@ def main():
                     test_a_refusal_shows_until_a_change_goes_through,
                     test_a_refusal_on_any_page_goes_with_the_next_try,
                     test_a_short_password_is_refused_before_the_form_empties,
+                    test_a_refused_change_keeps_what_was_typed,
                     test_someone_logged_in_who_may_read_nothing_is_told_so,
                     test_the_secrets_page_sets_and_removes_by_name,
                     test_the_secrets_page_s_rows_end_in_remove_and_its_hint_is_code,

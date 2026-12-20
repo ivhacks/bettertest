@@ -28,7 +28,7 @@ impl Component for SettingsPage {
     // Settings change rarely and mostly here: as the document says them.
     fn create(_ctx: &Context<Self>) -> Self {
         Self {
-            settings: boot().and_then(|boot| boot.settings),
+            settings: boot(|boot| boot.settings.clone()).flatten(),
             ..Self::default()
         }
     }
@@ -67,7 +67,7 @@ impl Component for SettingsPage {
         let form = (self.settings.as_ref())
             .map(|settings| view::settings(settings, &self.artifacts, &self.logs, onsubmit));
         let body = html! {
-            <>{ for form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(boot().and_then(|boot| boot.https).as_ref()) }</>
+            <>{ for form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(boot(|boot| boot.https.clone()).flatten().as_ref()) }</>
         };
         crate::plain(self.notice.as_deref(), body)
     }

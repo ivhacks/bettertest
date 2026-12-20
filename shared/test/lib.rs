@@ -138,7 +138,7 @@ fn test_counts_land_on_their_task() {
         playwright_trace: None,
         pipeline: None,
     };
-    snapshot.apply(&event);
+    snapshot.apply(event);
     assert_eq!(snapshot.failures, ["select1-1.4"]);
     assert_eq!(snapshot.task.tests, Some(tests));
     assert_eq!(snapshot.run.stages[0].tasks[0].tests, Some(tests));
@@ -164,13 +164,13 @@ fn a_task_s_playwright_trace_comes_to_its_page() {
     };
     let trace = "data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip".to_string();
     let other = Uuid::from_u128(999);
-    snapshot.apply(&Event::PlaywrightTrace {
+    snapshot.apply(Event::PlaywrightTrace {
         task: other,
         trace: trace.clone(),
     });
     assert_eq!(snapshot.playwright_trace, None);
     let task = snapshot.task.id;
-    snapshot.apply(&Event::PlaywrightTrace {
+    snapshot.apply(Event::PlaywrightTrace {
         task,
         trace: trace.clone(),
     });
@@ -237,7 +237,7 @@ fn a_task_s_page_follows_one_try_of_it() {
             at: 9,
         },
     ];
-    for event in &events {
+    for event in events {
         snapshot.apply(event);
     }
     assert_eq!(snapshot.lines, [waiting]);
@@ -276,7 +276,7 @@ fn workers_stay_sorted_by_url_one_each() {
         ("http://e", 3),
         ("http://d", 4),
     ] {
-        snapshot.apply(&Event::Worker(Box::new(worker(url, since))));
+        snapshot.apply(Event::Worker(Box::new(worker(url, since))));
     }
     let want = [
         ("http://a", 2),
@@ -286,7 +286,7 @@ fn workers_stay_sorted_by_url_one_each() {
         ("http://e", 3),
     ];
     assert_eq!(urls(&snapshot), want.map(|(u, s)| (u.to_string(), s)));
-    snapshot.apply(&Event::WorkerForgotten {
+    snapshot.apply(Event::WorkerForgotten {
         url: "http://c".into(),
     });
     assert_eq!(snapshot.workers.len(), 4);
@@ -348,12 +348,12 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         playwright_trace: Some("data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip".into()),
         pipeline: None,
     };
-    task.apply(&rewound);
+    task.apply(rewound);
     let again = LogLine {
         stream: LogStream::Bettertest,
         line: "the boss restarted: running this again".into(),
     };
-    task.apply(&Event::Log {
+    task.apply(Event::Log {
         task: Uuid::from_u128(101),
         line: again.clone(),
     });
@@ -437,16 +437,16 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
     };
     for task in [Uuid::from_u128(101), Uuid::from_u128(999)] {
         let said = format!("from {}", task.as_u128());
-        snapshot.apply(&Event::Log {
+        snapshot.apply(Event::Log {
             task,
             line: line(&said),
         });
         let artifact = artifact.clone();
-        snapshot.apply(&Event::Artifact { task, artifact });
+        snapshot.apply(Event::Artifact { task, artifact });
     }
     assert_eq!(snapshot.lines, [line("from 101")]);
     assert_eq!(snapshot.artifacts, [artifact]);
-    snapshot.apply(&Event::RunFinished {
+    snapshot.apply(Event::RunFinished {
         pipeline: "app".into(),
         run: Uuid::from_u128(1),
         state: RunState::Fail,

@@ -1,6 +1,6 @@
 // The users page: who may do what, and how each logs in.
 
-use crate::{load, passkey, send, submit, taken, value, view};
+use crate::{emptying, load, passkey, send, submit, value, view};
 use bettertest_shared::*;
 use gloo_net::http::Request;
 use serde_json::json;
@@ -139,8 +139,10 @@ impl Component for UsersPage {
             UsersMsg::Add => {
                 let role = self.new_role.cast::<web_sys::HtmlSelectElement>();
                 let role = role.map(|s| s.value()).unwrap_or_default();
-                let body = json!({ "name": taken(&self.new_name), "role": role, "password": taken(&self.new_password) });
-                self.change(ctx, send(Request::post("/api/add-user").json(&body)));
+                let body = json!({ "name": value(&self.new_name), "role": role, "password": value(&self.new_password) });
+                let sent = send(Request::post("/api/add-user").json(&body));
+                let typed = vec![self.new_name.clone(), self.new_password.clone()];
+                self.change(ctx, emptying(sent, typed));
             }
         }
         true
