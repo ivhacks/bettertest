@@ -36,6 +36,9 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - a chart's labels stay inside its box at 320, 390 and 1280px, in Chromium and WebKit: upright,
   they never run out below it into what follows (the 12/18 QA reported the cold load chart's
   doing so at 320px);
+- on a cold load whose font comes after plotly.js, the charts wait for it, then lay out as on a
+  warm load, at 320 and 390px, in Chromium and WebKit (the 12/20 QA found the cold load chart's
+  labels touching, drawn in the fallback font);
 - each task's name in the results keeps to one line, from 320 to 1280px, 641 and 693 among them,
   in Chromium and WebKit (the 12/20 QA found "playwright_i / mage" at 693px);
 - a task's state is a word of its own after its name in the path: "build_image pending", at every
@@ -1037,6 +1040,46 @@ def chart_labels_stay_in_their_chart(engines, base):
                             f"{name} {width}px {chart['name']}: a label at {label} runs out of the chart at {box}"
                         )
             page.close()
+    assert not failures, "\n".join(failures)
+
+
+def charts_wait_for_their_font(engines, base):
+    """Plotly measures a chart's labels once, as it draws them. On a cold load whose Archivo comes
+    after plotly.js, the 12/20 QA found the cold load chart's labels touching at 320 and 390px:
+    drawn in the fallback font, 2.6px apart. Held back that way, the font keeps the charts
+    undrawn, and once it comes they lay out as on a warm load, at 320 and 390px, in Chromium and
+    WebKit."""
+    failures = []
+    url = f"{base}/pipeline/selftest?run={RUN}"
+    for name, engine in engines:
+        for width in PHONES:
+            where = f"{name} {width}px"
+            warm = engine.new_page(viewport={"width": width, "height": 800})
+            settle(warm, url, ".view .xtick")
+            expected = warm.evaluate(CHART_LABELS)
+            warm.close()
+            context = engine.new_context(viewport={"width": width, "height": 800})
+            held = []
+            context.route("**/archivo.*.woff2", lambda route: held.append(route))
+            page = context.new_page()
+            page.goto(url, wait_until="commit")
+            page.wait_for_function("window.Plotly && document.querySelector('.view .figure')")
+            page.wait_for_timeout(500)
+            if not held:
+                failures.append(f"{where}: Archivo was never asked for")
+            if page.locator(".view .xtick").count():
+                failures.append(f"{where}: the charts were drawn before Archivo came")
+            for route in held:
+                route.continue_()
+            page.wait_for_selector(".view .xtick", state="attached")
+            page.evaluate("document.fonts.ready")
+            page.wait_for_timeout(500)
+            for chart, warm_chart in zip(page.evaluate(CHART_LABELS), expected):
+                if chart != warm_chart:
+                    failures.append(
+                        f"{where} {chart['name']}: drawn {chart}, on a warm load {warm_chart}"
+                    )
+            context.close()
     assert not failures, "\n".join(failures)
 
 
@@ -2501,6 +2544,7 @@ def main():
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
                 (charts_name_every_bar, engines),
                 (chart_labels_stay_in_their_chart, engines),
+                (charts_wait_for_their_font, engines),
                 (charts_say_each_time_once, browser),
                 (chart_text_reads_on_a_phone, browser),
                 (unknown_runs_say_why, browser),
