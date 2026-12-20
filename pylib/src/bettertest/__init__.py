@@ -1,5 +1,6 @@
 import enum
 import json
+import math
 import os
 import re
 import select
@@ -183,12 +184,15 @@ def task(
             "a task in a Sandbox runs where the Sandbox is: leave out worker, labels, image, vm"
             " and arch"
         )
+    # Infinity is no JSON, and would not parse: no timeout is None.
     if timeout is not None and (
         isinstance(timeout, bool)
         or not isinstance(timeout, int | float)
-        or not timeout > 0
+        or not 0 < timeout < math.inf
     ):
-        raise ValueError(f"timeout is a number of seconds above 0, not {timeout!r}")
+        raise ValueError(
+            f"timeout is a finite number of seconds above 0, not {timeout!r}"
+        )
     if not isinstance(disabled, bool):
         raise ValueError(f"disabled is True or False, not {disabled!r}")
 

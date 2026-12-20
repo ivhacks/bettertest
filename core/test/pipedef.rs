@@ -508,11 +508,19 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
         ),
         (
             "class S(Stage):\n    @task(labels=[Label.x86], timeout=0)\n    def t():\n        pass\n",
-            "timeout is a number of seconds above 0, not 0",
+            "timeout is a finite number of seconds above 0, not 0",
         ),
         (
             "class S(Stage):\n    @task(labels=[Label.x86], timeout=True)\n    def t():\n        pass\n",
-            "timeout is a number of seconds above 0, not True",
+            "timeout is a finite number of seconds above 0, not True",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], timeout=float(\"inf\"))\n    def t():\n        pass\n",
+            "timeout is a finite number of seconds above 0, not inf",
+        ),
+        (
+            "class S(Stage):\n    @task(labels=[Label.x86], timeout=float(\"nan\"))\n    def t():\n        pass\n",
+            "timeout is a finite number of seconds above 0, not nan",
         ),
         (
             "class S(Stage):\n    @task(labels=[\"x86\"])\n    def t():\n        pass\n",
