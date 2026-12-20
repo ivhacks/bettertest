@@ -31,13 +31,15 @@
        run yet but will. Disabled is a task that will not run: skipped (an earlier stage failed, or
        a cancel came before it started) and cancelled (cut short by a cancel), which looks the same.
        Pass green, fail red, queued light blue, running a darker, deeper blue that pulses, disabled
-       black. On the black ground disabled is a shade off it, edged in gray, so it neither vanishes
-       nor reads as a gap in a packed stage. */
+       black. Every state is a solid fill, never an outline. On the black ground, where black would
+       vanish, disabled is a dark gray, 3:1 from the ground and well apart from the near-black of a
+       task the run predates (--surface), so it reads as neither a gap nor a missing task. */
     --pending: #7cc4ff;
     --running: #1f4fe0;
-    --skipped: #0a0a0a;
-    --skipped-edge: #666666;
+    --skipped: #5c5c5c;
     --fade: 420ms;
+    /* The gap between a grid's stages, whatever their width (see .first). */
+    --stage-gap: 4px;
     --font: "Archivo", system-ui, sans-serif;
     --mono: "Martian Mono", ui-monospace, monospace;
     color-scheme: dark;
@@ -52,7 +54,6 @@
         --muted: #666666;
         --fail: #cf222e;
         --skipped: #000000;
-        --skipped-edge: #000000;
         color-scheme: light;
     }
 }
@@ -359,10 +360,9 @@ span[role="cell"] {
     display: contents;
 }
 
-/* Tasks sit 2px apart and stages 10px, or a tenth of a column if that is less, so no number of
-   stages pushes the grid past the screen: padding the cell's color stays out of (see .first). A
-   stage too narrow for a cell 24px wide a task is one link, its tasks drawn in it with no gaps
-   (.bar). */
+/* Tasks sit 2px apart and stages 4px (--stage-gap), however many tasks a stage has: padding the
+   cell's color stays out of (see .first). A stage too narrow for a cell 24px wide a task is one
+   link, its tasks drawn in it with no gaps (.bar). */
 .task {
     padding-left: 2px;
 }
@@ -382,7 +382,7 @@ span[role="cell"] {
 /* A line under each stage, its tasks' width, past the gap before it: a margin, not padding. */
 .grid .stage {
     grid-column: span var(--tasks);
-    margin-left: min(10px, 10% / var(--tasks));
+    margin-left: var(--stage-gap);
     border-bottom: 1px solid var(--line);
     container-type: inline-size;
 }
@@ -483,7 +483,7 @@ span[role="cell"] {
 .bar:focus-visible::after {
     content: "";
     position: absolute;
-    inset: 0 0 0 min(10px, 10% / var(--span));
+    inset: 0 0 0 var(--stage-gap);
     background: rgb(255 255 255 / 22%);
     pointer-events: none;
 }
@@ -523,7 +523,7 @@ span[role="cell"] {
 
 /* After .bar, so a packed stage keeps its gap before it too. */
 .grid .first {
-    padding-left: min(10px, 10% / var(--span, 1));
+    padding-left: var(--stage-gap);
 }
 
 /* Over a packed stage, its tasks side by side across the whole window, flush against the stage on
@@ -649,7 +649,8 @@ a.chip:focus-visible,
     --fill: var(--pending);
 }
 
-.bar .skipped {
+/* A disabled task's, too: solid, as every state's is, never an edge. */
+:is(.cell, .bar *).skipped {
     --fill: var(--skipped);
 }
 
@@ -694,27 +695,6 @@ a.chip:focus-visible,
 
 .chip.carried span {
     opacity: 0.55;
-}
-
-/* A disabled cell is black inside a 1px edge, which on the dark ground is gray. */
-.cell.skipped {
-    --fill: var(--skipped-edge);
-    background-image: linear-gradient(var(--skipped) 0 0);
-    background-position: center;
-    background-size: calc(100% - 2px) calc(100% - 2px);
-    background-repeat: no-repeat;
-}
-
-/* A tile's edge is inside it, as a cell's is: half of a 2px stroke, the rest clipped. */
-.bar rect.skipped {
-    stroke: var(--skipped-edge);
-    stroke-width: 2px;
-    vector-effect: non-scaling-stroke;
-    clip-path: inset(0) fill-box;
-}
-
-.summary i.skipped {
-    box-shadow: inset 0 0 0 1px var(--skipped-edge);
 }
 
 /* Over its neighbours, where a touch screen widens its taps (see below). */

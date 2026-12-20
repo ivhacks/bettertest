@@ -12,8 +12,7 @@
 #let fail = rgb("#e5484d")
 #let queued = rgb("#7cc4ff")
 #let running = rgb("#1f4fe0")
-#let disabled = rgb("#0a0a0a")
-#let disabled-edge = rgb("#666666")
+#let disabled = rgb("#5c5c5c")
 #let ink = rgb("#111111")
 #let card = rgb("#121212")
 #let paper = rgb("#f3f3f3")
@@ -296,8 +295,8 @@
 
 // 5 · Color
 
-#let swatch(color, name, hex, body, edge: none, tall: true) = box(width: 100%, {
-  block(width: 100%, height: if tall { 0.7in } else { 0.3in }, fill: color, stroke: edge, below: 0pt)
+#let swatch(color, name, hex, body, tall: true) = box(width: 100%, {
+  block(width: 100%, height: if tall { 0.7in } else { 0.3in }, fill: color, below: 0pt)
   block(width: 100%, height: if tall { 0.82in } else { 0.62in }, fill: card, inset: 8pt, above: 0pt, {
     hero(13pt, fill: white, name)
     v(3pt)
@@ -340,7 +339,7 @@
     swatch(fail, [Failed], [\#E5484D · \#CF222E on white], [Red.], tall: false),
     swatch(queued, [Queued], [\#7CC4FF], [Light blue: pending, yet to run.], tall: false),
     swatch(running, [Running], [\#1F4FE0], [Dark blue, flashing: it pulses.], tall: false),
-    swatch(disabled, [Disabled], [Black · \#0A0A0A, edged \#666666, on black], [Skipped or cancelled: will not run.], edge: 1pt + disabled-edge, tall: false),
+    swatch(disabled, [Disabled], [\#5C5C5C on black · \#000000 on white], [Skipped or cancelled: will not run. Solid, never edged.], tall: false),
   )
   #v(14pt)
   #rect(width: 100%, height: 0.32in, fill: brand-gradient)
@@ -509,10 +508,10 @@
       ..grid-runs.map(((id, state)) => (
         mono(size: 6pt, fill: muted, id),
         ..range(grid-labels.len()).map(i => {
-          // After a failure the rest is disabled: black, edged so it shows on the black ground.
+          // After a failure the rest is disabled: on the black ground a solid dark gray, never an edge.
           if state == "pass" { rect(width: cell, height: 0.13in, fill: pass) }
           else if i == 0 { rect(width: cell, height: 0.13in, fill: fail) }
-          else { rect(width: cell, height: 0.13in, fill: disabled, stroke: 0.5pt + disabled-edge) }
+          else { rect(width: cell, height: 0.13in, fill: disabled) }
         }),
       )).flatten(),
     )

@@ -2032,45 +2032,95 @@ fn retention_names_only_what_it_deleted() {
 }
 
 /// A stage shows a cell a task while each is 24px wide or more. Narrower, it is one link, its tasks
-/// tiles in rows of the 24px row's height shared: one more row each time the tiles would be
-/// narrower than they are tall, down to twelve rows of 2px squares. Narrower still, a summary.
+/// tiles in rows of the 24px row's height shared: the most rows whose tiles are no wider than they
+/// are tall, so a tile is a square or taller, never a wide band. One row of tiles the row's full
+/// height, until two rows' would be square, and so on down to twelve rows of tiles 2px tall, then
+/// narrower, down to a pixel wide. Narrower still, a summary.
 #[test]
-fn packing_adds_rows_until_tasks_are_square() {
+fn packing_adds_rows_once_tasks_would_be_square() {
     use Packing::*;
     // 10 tasks: 24px each or wider is a cell each.
     assert_eq!(packing(240.0, 10), Cells);
     assert_eq!(packing(1000.0, 10), Cells);
-    // Under 24px each: 2 rows of 5 columns, 12px tall, as long as they are 12px wide.
-    assert_eq!(packing(239.0, 10), Tiles(2));
+    // Under 24px each: one row of tiles 24px tall, while two rows' would be wider than 12px.
+    assert_eq!(packing(239.0, 10), Tiles(1));
+    assert_eq!(packing(61.0, 10), Tiles(1));
+    // 60px: 2 rows of 5 columns, 12px squares.
     assert_eq!(packing(60.0, 10), Tiles(2));
-    // 59px: 5 columns of 11.8px, narrower than 12. 3 rows: 4 columns, 14.75px wide, 8px tall.
-    assert_eq!(packing(59.0, 10), Tiles(3));
+    assert_eq!(packing(33.0, 10), Tiles(2));
+    // 32px: 3 rows, 4 columns of 8px squares.
     assert_eq!(packing(32.0, 10), Tiles(3));
-    // 31px: 7.75px wide, 8px tall. 4 rows: 3 columns of 10.3px, 6px tall.
-    assert_eq!(packing(31.0, 10), Tiles(4));
+    // Never more rows than tasks: 3 tasks 2px wide are one column of three.
+    assert_eq!(packing(2.0, 3), Tiles(3));
     // Every number of rows in turn: 1,520 tasks (SQLite's Test).
     let rows = |width| match packing(width, 1520) {
         Tiles(rows) => rows,
         other => panic!("{width}px: {other:?}"),
     };
-    // 6 rows: 254 columns, each 4px wide and 4px tall at 1,016px.
-    assert_eq!(rows(1016.0), 6);
-    assert_eq!(rows(1015.0), 7);
-    // 12 rows of 2px: 127 columns, 2px wide at 254px and no less.
+    assert_eq!(rows(36_479.0), 1);
+    // 2 rows: 760 columns, 12px squares at 9,120px.
+    assert_eq!(rows(9_121.0), 1);
+    assert_eq!(rows(9_120.0), 2);
+    // 6 rows: 254 columns, 4px squares at 1,016px.
+    assert_eq!(rows(1_017.0), 5);
+    assert_eq!(rows(1_016.0), 6);
+    // 12 rows of 2px squares at 254px, then narrower, down to a pixel wide at 127px.
+    assert_eq!(rows(255.0), 11);
     assert_eq!(rows(254.0), 12);
-    assert_eq!(packing(253.0, 1520), Summary);
+    assert_eq!(rows(127.0), 12);
+    assert_eq!(packing(126.0, 1520), Summary);
     assert_eq!(packing(0.0, 1520), Summary);
-    // Each count of rows from 2 to 12 is reached on the way down, none skipped.
-    let reached: std::collections::BTreeSet<u32> = (254..=36_480)
+    // Each count of rows from 1 to 12 is reached on the way down, none skipped.
+    let reached: std::collections::BTreeSet<u32> = (127..=36_480)
         .filter_map(|w| match packing(f64::from(w), 1520) {
             Tiles(rows) => Some(rows),
             _ => None,
         })
         .collect();
-    assert_eq!(reached, (2..=12).collect());
+    assert_eq!(reached, (1..=12).collect());
     // A stage of one task is its cell, however narrow: it is the whole stage already.
     assert_eq!(packing(3.0, 1), Cells);
     assert_eq!(packing(0.0, 0), Cells);
+}
+
+/// However many tasks and however wide the stage, a tile is never wider than it is tall, in a row
+/// of 24px or a touch screen's 32: a whole column's tiles share the row's height by the rows, the
+/// last column's, fewer, share it all.
+#[test]
+fn tiles_are_never_wider_than_they_are_tall() {
+    let mut checked = 0;
+    for tasks in 2..=200usize {
+        for tenth in 1..=(24 * tasks * 10) {
+            let width = tenth as f64 / 10.0;
+            let Packing::Tiles(rows) = packing(width, tasks) else {
+                continue;
+            };
+            let rows = rows as usize;
+            assert!(rows <= tasks, "{tasks} tasks in {rows} rows at {width}px");
+            let columns = tasks.div_ceil(rows);
+            let tile_width = width / columns as f64;
+            // A whole column's tile; the last column's, if it is not whole, is taller still.
+            let tile_height = 24.0 / rows as f64;
+            assert!(
+                tile_width <= tile_height + 1e-9,
+                "{tasks} tasks in {rows} rows at {width}px: {tile_width}x{tile_height}"
+            );
+            // And each as large as the rule allows: one more row would be wider than tall.
+            if rows < 12.min(tasks) {
+                let more = width / tasks.div_ceil(rows + 1) as f64;
+                assert!(
+                    more > 24.0 / (rows + 1) as f64,
+                    "{tasks} tasks at {width}px: fewer rows than they could be"
+                );
+            }
+            assert!(
+                tile_width >= 1.0,
+                "{tasks} tasks at {width}px: tiles {tile_width}px wide"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 100_000, "{checked}");
 }
 
 /// Tiles run down a column, then on to the next: the first task at the top left, the second under
@@ -2199,6 +2249,9 @@ fn scrub_moves_smoothly_through_the_tasks() {
     assert!((column(0.0) - 18.0).abs() < 1e-9);
     assert!((column(0.5) - 21.0).abs() < 1e-9);
     assert!((column(0.99) - 23.94).abs() < 1e-9);
+    // In one row, each task is its own column: the pointer goes through them evenly.
+    assert_eq!(scrub(0.25, 8, Packing::Tiles(1)), 2.0);
+    assert_eq!(scrub(0.5625, 8, Packing::Tiles(1)), 4.5);
     // A summary goes through its tasks evenly, as it draws them.
     assert_eq!(scrub(0.25, 8, Packing::Summary), 2.0);
     assert_eq!(scrub(0.5, 0, Packing::Summary), 0.0);
@@ -2378,6 +2431,20 @@ fn a_packed_stage_is_one_link() {
             r#"<rect class="running" x="1" y="0" width="1" height="2"/>"#,
             r#"<rect class="pass carried" x="1" y="2" width="1" height="4"/>"#,
             r#"<rect class="pass" x="2" y="0" width="1" height="3"/>"#,
+        ))
+    );
+    // In 1 row, each the row's full height: tasks alike side by side are one rectangle.
+    let tiled = &stages(&[Packing::Tiles(1), Packing::Cells])[0];
+    let svg = tiled.split("<svg").nth(1).unwrap_or_default();
+    assert_eq!(
+        svg.split("</svg>").next(),
+        Some(concat!(
+            r#" viewBox="0 0 8 1" preserveAspectRatio="none" shape-rendering="crispEdges" aria-hidden="true">"#,
+            r#"<rect class="pass" x="0" y="0" width="2" height="1"/>"#,
+            r#"<rect class="fail" x="2" y="0" width="1" height="1"/>"#,
+            r#"<rect class="running" x="3" y="0" width="1" height="1"/>"#,
+            r#"<rect class="pass carried" x="4" y="0" width="2" height="1"/>"#,
+            r#"<rect class="pass" x="6" y="0" width="1" height="1"/>"#,
         ))
     );
     // A summary: passed, running, failed, then what has not run, each its share.
