@@ -644,11 +644,9 @@ pub fn popup_tasks<'a>(
     run: &'a Run,
     packing: Packing,
 ) -> Vec<(&'a str, Option<&'a TaskRun>, bool)> {
-    let ran = stage_tasks(stage, run);
     let mut tasks: Vec<_> = (stage.tasks.iter())
-        .map(|task| (task.name.as_str(), task.disabled))
-        .zip(ran)
-        .map(|((name, disabled), ran)| (name, ran, disabled))
+        .zip(stage_tasks(stage, run))
+        .map(|(task, ran)| (task.name.as_str(), ran, task.disabled))
         .collect();
     if packing == Packing::Summary {
         tasks.sort_by_key(|(_, t, _)| SUMMARY.iter().position(|s| *s == state_class(*t)));
