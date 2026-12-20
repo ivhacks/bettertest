@@ -533,16 +533,16 @@ impl SecretsPlace {
 }
 
 impl SecretsFile {
-    /// Writes `secrets` where a task with `target` reads them. Ok is the file's path as the task's
-    /// commands see it, and the file, which removes it.
+    /// Writes `secrets` where a task in `sandbox` (`("vm", id)`, say) reads them. Ok is the file's
+    /// path as the task's commands see it, and the file, which removes it.
     async fn write(
         vms: &Arc<vm::Vms>,
-        target: Option<&str>,
+        sandbox: Option<(&str, &str)>,
         task: Uuid,
         secrets: &BTreeMap<String, String>,
     ) -> Result<(String, SecretsFile), String> {
         let yaml = secrets_yaml(secrets);
-        let (path, place) = match target.and_then(|t| t.split_once(':')) {
+        let (path, place) = match sandbox {
             Some(("vm", id)) => {
                 // Root's, and read-only for everyone else, in /run, which does not outlive the
                 // vm's next boot.
@@ -802,7 +802,8 @@ async fn start_task(
 
     // Where run() in python sends commands: the task's sandbox, as `start-task` names it
     // (`container:<id>`, `vm:<id>`), or none.
-    let target = match req.target.as_deref().map(|t| t.split_once(':')) {
+    let sandbox = req.target.as_deref().map(|t| t.split_once(':'));
+    let target = match sandbox {
         None => serde_json::Value::Null,
         Some(Some(("container", id))) => {
             let commands = channel(id).map_err(internal)?.join("commands");
@@ -847,18 +848,15 @@ async fn start_task(
             .map_err(|e| internal(format!("could not unpack {url}: {e}")))?;
     }
 
-    let written = match &req.secrets {
+    let (secrets_path, secrets) = match &req.secrets {
         Some(secrets) => {
-            let target = req.target.as_deref();
-            let written = SecretsFile::write(&shared.vms, target, files.id, secrets).await;
-            Some(
-                written
-                    .map_err(|e| internal(format!("could not write the task's secrets: {e}")))?,
-            )
+            let written = SecretsFile::write(&shared.vms, sandbox.flatten(), files.id, secrets);
+            let (path, file) = (written.await)
+                .map_err(|e| internal(format!("could not write the task's secrets: {e}")))?;
+            (Some(path), Some(file))
         }
-        None => None,
+        None => (None, None),
     };
-    let (secrets_path, secrets) = written.unzip();
 
     let listener = UnixListener::bind(files.dir.join("s")).map_err(internal)?;
     let payload = line(serde_json::json!({
@@ -927,10 +925,10 @@ async fn start_task(
     spawn(async move {
         let finished = async {
             tokio::try_join!(pump(stdout, stderr, &tx), async {
-                let code = code.next_line().await;
+                let code = code.next_line().await.ok().flatten();
                 // Python kills the group before it passes on the exit code: what the task left
                 // running would hold its pipes open. With none, the python that forked it died.
-                if !matches!(code, Ok(Some(_))) {
+                if code.is_none() {
                     kill().await;
                 }
                 Ok(code)
@@ -952,10 +950,7 @@ async fn start_task(
             secrets.remove().await;
         }
         // No exit code means the python that forked it died, the only one that learns how it ended.
-        let code = match code {
-            Ok(Some(code)) => code.parse().unwrap_or(-1),
-            _ => -1,
-        };
+        let code = code.and_then(|code| code.parse().ok()).unwrap_or(-1);
         let published = match files.published() {
             Ok(published) => published,
             Err(e) => {
@@ -1433,9 +1428,9 @@ impl Drop for Held {
 async fn keep_measuring(shared: Shared) {
     loop {
         shared.measure();
-        let low = needs_sweep(&shared.stats.borrow(), now());
-        if low && shared.start_sweep() {
-            let stats = shared.stats.borrow().clone();
+        // A copy: start_sweep changes the stats, which waits for every borrow of them to end.
+        let stats = shared.stats.borrow().clone();
+        if needs_sweep(&stats, now()) && shared.start_sweep() {
             println!(
                 "sweeping: {} of {} bytes of disk available",
                 stats.disk_available, stats.disk_total
