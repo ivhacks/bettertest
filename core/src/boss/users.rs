@@ -380,9 +380,16 @@ pub(super) async fn new_certificate(
     let made_label = label.clone();
     let made = tokio::task::spawn_blocking(move || tls::client_certificate(&name, &made_label));
     let made = made.await.map_err(internal)?.map_err(internal)?;
+    // Checked again under the db's lock: another made meanwhile would share its label, and the
+    // two could pass the limit.
+    let db = boss.db();
+    if owner(&db, user.id, Few::Certificates)?.1 != label {
+        return Err(conflict(
+            "another certificate was made for them meanwhile: try again",
+        ));
+    }
     let data = serde_json::json!({ "label": label, "fingerprint": made.fingerprint, "expires": made.expires });
-    boss.db()
-        .add_credential(user.id, "certificate", &data)
+    db.add_credential(user.id, "certificate", &data)
         .map_err(internal)?;
     Ok(Json(NewCertificate {
         label,

@@ -1204,3 +1204,29 @@ fn only_a_session_in_use_is_sent_again() {
         "bettertest_session=abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
     );
 }
+
+/// Certificates made for one user at once (two admins, or a double click) still get labels of
+/// their own, and no more than MOST_CERTIFICATES of them: each is checked again once it is made.
+#[tokio::test]
+async fn certificates_made_at_once_never_share_a_label_or_pass_the_limit() {
+    let boss = boss_with_https();
+    let iv = boss.db().add_user("iv", Role::Admin, "hash").unwrap();
+    let mut making = tokio::task::JoinSet::new();
+    for _ in 0..2 * MOST_CERTIFICATES {
+        let id = serde_json::from_value(json!({ "id": iv })).unwrap();
+        making.spawn(new_certificate(State(boss.clone()), Json(id)));
+    }
+    let made = making.join_all().await;
+    let made: Vec<String> = made
+        .into_iter()
+        .filter_map(|m| Some(m.ok()?.0.label))
+        .collect();
+    let users = boss.db().users().unwrap();
+    let user = users.iter().find(|u| u.id == iv).unwrap();
+    let mut labels: Vec<&str> = user.certs.iter().map(|c| c.label.as_str()).collect();
+    labels.sort_unstable();
+    labels.dedup();
+    assert_eq!(labels.len(), user.certs.len(), "{labels:?}");
+    assert_eq!(made.len(), user.certs.len());
+    assert!((1..=MOST_CERTIFICATES).contains(&made.len()), "{made:?}");
+}

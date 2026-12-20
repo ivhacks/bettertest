@@ -934,3 +934,33 @@ fn tools_that_fail_say_so_whatever_their_exit_status() {
     assert!(err.starts_with("e2fsck failed: "), "{err}");
     let _ = fs::remove_dir_all(dir);
 }
+
+/// A caller that hangs up while its vm boots (a boss restarting, say) drops `start` midway: the
+/// vm's directory, its disk and its cloud-init config go with it, as they do when a boot fails.
+#[tokio::test]
+async fn a_vm_whose_caller_hangs_up_while_it_boots_leaves_nothing() {
+    let url = "http://bettertest.invalid/hangs-up.qcow2";
+    let images = crate::workdir::dir("vm-images").unwrap();
+    let base = images.join(format!("{}.qcow2", crate::worker::cache_key(url)));
+    let created = ["create", "-q", "-f", "qcow2", &base.to_string_lossy(), "1M"];
+    run_tool("qemu-img", &created).unwrap();
+    let vms = Vms::new(0);
+    let id = {
+        let start = vms.start(url, None);
+        tokio::pin!(start);
+        loop {
+            if let Some(id) = lock(&vms.cloud_init).keys().next().cloned() {
+                break id;
+            }
+            tokio::select! {
+                started = &mut start => panic!("a vm with an empty disk booted: {started:?}"),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    };
+    let dir = crate::workdir::dir("vms").unwrap().join(&id);
+    assert!(!dir.exists(), "{} is still there", dir.display());
+    assert!(lock(&vms.cloud_init).is_empty());
+    assert!(lock(&vms.waiting).is_empty());
+    fs::remove_file(base).unwrap();
+}
