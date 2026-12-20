@@ -9,7 +9,6 @@ use std::{
     fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
 
 #[derive(Embed)]
@@ -17,58 +16,59 @@ use std::{
 #[cfg_attr(target_arch = "aarch64", folder = "../target/tools/aarch64/")]
 struct Tools;
 
-/// Where the tool `name` is, written out from this binary if it is not there yet.
+/// Where the tool `name` is, written out from this binary if it is not there: on every call, so an
+/// unpacking that failed (a full disk) is tried again, and a tool systemd-tmpfiles aged out of
+/// /var/tmp comes back.
 pub fn path(name: &str) -> Result<PathBuf, String> {
-    static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    let dir =
-        DIR.get_or_init(|| unpack().map_err(|e| format!("could not unpack the vm tools: {e}")));
-    dir.clone().map(|dir| dir.join(name))
+    let dir = unpack().map_err(|e| format!("could not unpack the vm tools: {e}"))?;
+    Ok(dir.join(name))
 }
 
 fn unpack() -> io::Result<PathBuf> {
+    let files: Vec<_> = Tools::iter()
+        .filter_map(|name| Some((Tools::get(&name)?, name)))
+        .collect();
     let mut hash = Sha256::new();
-    for name in Tools::iter() {
+    for (file, name) in &files {
         hash.update(name.as_bytes());
-        if let Some(file) = Tools::get(&name) {
-            hash.update(&file.metadata.sha256_hash());
-        }
+        hash.update(&file.metadata.sha256_hash());
     }
     let version = crate::auth::hex(&hash.finish()[..8]);
     let tools = workdir::dir("tools")?;
     let dir = tools.join(&version);
-    if !dir.exists() {
-        // Written beside it and renamed, so a half-written directory is never taken for a whole
-        // one. Of two workers starting at once, the second finds the first one's there.
-        let partial = tools.join(format!(".{}", uuid::Uuid::new_v4().simple()));
-        if let Err(e) = write_all(&partial).and_then(|()| fs::rename(&partial, &dir)) {
-            let _ = fs::remove_dir_all(&partial);
-            if !dir.exists() {
-                return Err(e);
-            }
+    workdir::shared_dir(&dir)?;
+    let mut wrote = false;
+    for (file, name) in &files {
+        let tool = dir.join(&**name);
+        if tool.exists() {
+            continue;
         }
+        // Written beside it and renamed, so a half-written tool is never taken for a whole one.
+        let partial = tools.join(format!(".{}", uuid::Uuid::new_v4().simple()));
+        if let Err(e) = write(file, &partial).and_then(|()| fs::rename(&partial, &tool)) {
+            let _ = fs::remove_file(&partial);
+            return Err(io::Error::other(format!("{name}: {e}")));
+        }
+        wrote = true;
     }
     // Older versions' tools. Their vms that are still running keep going; qemu has its file open.
-    for entry in fs::read_dir(&tools)?.flatten() {
-        let name = entry.file_name();
-        if name != *version && !name.to_string_lossy().starts_with('.') {
-            let _ = fs::remove_dir_all(entry.path());
+    if wrote {
+        for entry in fs::read_dir(&tools)?.flatten() {
+            let name = entry.file_name();
+            if name != *version && !name.to_string_lossy().starts_with('.') {
+                let _ = fs::remove_dir_all(entry.path());
+            }
         }
     }
     Ok(dir)
 }
 
-fn write_all(dir: &Path) -> io::Result<()> {
-    workdir::shared_dir(dir)?;
-    for name in Tools::iter() {
-        let Some(file) = Tools::get(&name) else {
-            continue;
-        };
-        let mut out = fs::File::create_new(dir.join(&*name))?;
-        out.set_permissions(fs::Permissions::from_mode(0o755))?;
-        let mut decoder = ruzstd::decoding::StreamingDecoder::new(&*file.data)
-            .map_err(|e| io::Error::other(format!("{name}: {e}")))?;
-        io::copy(&mut decoder, &mut out)?;
-    }
+fn write(file: &rust_embed::EmbeddedFile, to: &Path) -> io::Result<()> {
+    let mut out = fs::File::create_new(to)?;
+    out.set_permissions(fs::Permissions::from_mode(0o755))?;
+    let mut decoder =
+        ruzstd::decoding::StreamingDecoder::new(&*file.data).map_err(io::Error::other)?;
+    io::copy(&mut decoder, &mut out)?;
     Ok(())
 }
 

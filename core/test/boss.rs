@@ -2354,3 +2354,272 @@ async fn a_certificate_s_days_left_count_down_while_the_boss_runs() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(days_left(), 29);
 }
+
+/// A browser takes an encoding it names, whatever the case or spacing, unless its weight is zero
+/// (or no weight at all, which a negative or NaN one is). A weight that is no number says nothing,
+/// so the name stands. Only names count: a wildcard, or a name that merely starts the same, is not
+/// gzip.
+#[test]
+fn an_encoding_is_taken_by_name_unless_its_weight_is_zero() {
+    let taking = |accept: &str, encoding: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, accept.parse().unwrap());
+        accepts(&headers, encoding)
+    };
+    for accept in [
+        "gzip",
+        "GZip",
+        "deflate, gzip",
+        "  gzip  ;q=0.5",
+        "gzip; Q = 1",
+        "gzip;q=0.001",
+        "gzip;q=abc",
+        "gzip;level=9",
+        "br;q=0, gzip",
+    ] {
+        assert!(taking(accept, "gzip"), "{accept:?}");
+    }
+    for accept in [
+        "gzip;q=0",
+        "gzip; q=0.000",
+        "gzip;Q=0",
+        "gzip;q=-1",
+        "gzip;q=NaN",
+        "gzip;level=9;q=0",
+        "x-gzip",
+        "gzip2",
+        "*",
+        "br, deflate",
+        "",
+    ] {
+        assert!(!taking(accept, "gzip"), "{accept:?}");
+    }
+    assert!(taking("br;q=1, gzip;q=0", "br"));
+    assert!(!accepts(&HeaderMap::new(), "gzip"));
+}
+
+/// A header that is not text, as a browser could send, reads as none rather than failing.
+#[test]
+fn a_header_that_is_not_text_reads_as_none() {
+    let mut headers = HeaderMap::new();
+    let opaque = header::HeaderValue::from_bytes(b"caf\xe9").unwrap();
+    headers.insert(header::USER_AGENT, opaque);
+    assert_eq!(text_header(&headers, header::USER_AGENT), "");
+    assert_eq!(text_header(&headers, header::HOST), "");
+    headers.insert(header::HOST, "ci:7357".parse().unwrap());
+    assert_eq!(text_header(&headers, header::HOST), "ci:7357");
+}
+
+/// A pipeline's name goes into urls as it is: letters, digits, '-' and '_', and at least one.
+#[test]
+fn a_pipeline_name_is_plain_enough_for_a_url() {
+    for name in ["a", "app", "app-2", "my_app", "A1", "_", "-"] {
+        assert!(valid_pipeline_name(name), "{name:?}");
+    }
+    for name in [
+        "", "a.b", "a b", "é", "a/b", "..", "a?b", "a#b", "a%20b", "app\n",
+    ] {
+        assert!(!valid_pipeline_name(name), "{name:?}");
+    }
+}
+
+/// One SSE message is one `data:` line, however many line breaks the value holds, ended by a blank
+/// line: a line break of its own would end the message halfway.
+#[test]
+fn an_sse_message_is_one_data_line() {
+    let message = sse_message(&serde_json::json!({"line": "one\ntwo\r\nthree"}));
+    assert_eq!(
+        String::from_utf8(message).unwrap(),
+        "data: {\"line\":\"one\\ntwo\\r\\nthree\"}\n\n"
+    );
+}
+
+/// Only the document's first header gets the boot: the frame's, which comes before the app's own.
+#[test]
+fn the_boot_goes_before_the_first_header_only() {
+    let boot = Boot {
+        build: "b".into(),
+        me: Me {
+            name: "logged out".into(),
+            role: Role::Read,
+            logged_in: false,
+        },
+        first: None,
+        https: None,
+        settings: None,
+        artifact_port: 1,
+    };
+    let html = with_boot(b"<header>a</header><header>b</header>", &boot);
+    assert_eq!(html.matches("<script id=\"boot\"").count(), 1);
+    assert!(html.starts_with("<script id=\"boot\""), "{html}");
+    assert!(html.ends_with("</script><header>a</header><header>b</header>"));
+}
+
+/// Gzipped, each message comes out whole as soon as it is sent, not when the next pushes it out:
+/// what has arrived decodes to every message so far. Once the browser is gone, sending says so.
+#[tokio::test]
+async fn a_gzipped_message_is_whole_on_the_wire_at_once() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let mut gzip = Some(GzEncoder::new(vec![], Compression::default()));
+    let mut gunzip = flate2::write::GzDecoder::new(vec![]);
+    let mut sent = String::new();
+    for message in [
+        "data: one\n\n",
+        "event: ping\ndata: ping\n\n",
+        "data: three\n\n",
+    ] {
+        assert!(send(&tx, &mut gzip, message.as_bytes()).await);
+        let chunk = rx.recv().await.unwrap();
+        assert!(!chunk.is_empty());
+        gunzip.write_all(&chunk).unwrap();
+        gunzip.flush().unwrap();
+        sent.push_str(message);
+        assert_eq!(std::str::from_utf8(gunzip.get_ref()).unwrap(), sent);
+    }
+    let mut plain = None;
+    assert!(send(&tx, &mut plain, b"data: as it is\n\n").await);
+    assert_eq!(rx.recv().await.unwrap(), b"data: as it is\n\n");
+    drop(rx);
+    assert!(!send(&tx, &mut gzip, b"data: nobody\n\n").await);
+    assert!(!send(&tx, &mut plain, b"data: nobody\n\n").await);
+}
+
+/// A stream of nothing, such as a task the boss has no record of, is a 404 rather than a stream
+/// that never says anything.
+#[tokio::test]
+async fn a_live_stream_of_nothing_is_not_found() {
+    let boss = boss(BTreeMap::new());
+    let nothing = |_: &Db| Ok(Vec::<Settings>::new());
+    let refused = live(boss.clone(), &HeaderMap::new(), nothing, |_, _| true).unwrap_err();
+    assert_eq!(refused, (StatusCode::NOT_FOUND, "not found".into()));
+    assert_eq!(boss.events.receiver_count(), 0);
+}
+
+/// Once the pipelines changed, a stream that holds them ends, so the browser opens it again to a
+/// snapshot of them as they are now; a stream that does not want it hears nothing of it.
+#[tokio::test]
+async fn a_live_stream_ends_once_the_pipelines_changed() {
+    let boss = boss(BTreeMap::new());
+    let snapshot = |db: &Db| db.settings().map(|settings| vec![settings]);
+    let wanting = |_: &Settings, event: &Event| *event == Event::PipelinesChanged;
+    let response = live(boss.clone(), &HeaderMap::new(), snapshot, wanting).unwrap();
+    let mut wants = response.into_body().into_data_stream();
+    let response = live(boss.clone(), &HeaderMap::new(), snapshot, |_, _| false).unwrap();
+    let mut ignores = response.into_body().into_data_stream();
+    for body in [&mut wants, &mut ignores] {
+        let first = body.next().await.unwrap().unwrap();
+        let first = String::from_utf8(first.to_vec()).unwrap();
+        assert!(
+            first.starts_with(&format!("id: {}\ndata: ", build())),
+            "{first}"
+        );
+    }
+    boss.record(|_| Ok((Event::PipelinesChanged, ()))).unwrap();
+    let ended = timeout(Duration::from_secs(5), wants.next()).await;
+    assert!(ended.unwrap().is_none(), "the stream went on");
+    let quiet = timeout(Duration::from_millis(300), ignores.next()).await;
+    assert!(quiet.is_err(), "a stream that wants none of it heard it");
+}
+
+/// install.sh names where it was reached: bettertest.dev when that proxied it (X-Forwarded-Host,
+/// over https), the boss's own Host otherwise. A host that is not plain is refused, rather than
+/// written into a script strangers run, and so is an arch there is no binary for.
+#[tokio::test]
+async fn the_install_script_names_the_host_it_was_reached_at() {
+    let boss = boss(BTreeMap::new());
+    let script = |pairs: &[(&str, &str)], uri: &str| {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            let name = header::HeaderName::from_bytes(name.as_bytes()).unwrap();
+            headers.insert(name, value.parse().unwrap());
+        }
+        install_sh(State(boss.clone()), headers, uri.parse().unwrap())
+    };
+    let text = |response: Response| async move {
+        let headers = response.headers().clone();
+        assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16).await;
+        String::from_utf8(body.unwrap().to_vec()).unwrap()
+    };
+    let proxied = script(
+        &[
+            ("host", "real-live:7357"),
+            ("x-forwarded-host", "bettertest.dev"),
+        ],
+        "/install.sh?arch=aarch64",
+    );
+    let proxied = text(proxied.await.unwrap()).await;
+    assert_eq!(proxied, install_script("https://bettertest.dev", "aarch64"));
+    let direct = script(&[("host", "ci.corp:7357")], "/install.sh");
+    let direct = text(direct.await.unwrap()).await;
+    assert_eq!(direct, install_script("http://ci.corp:7357", "x86_64"));
+
+    let plain = bad_request("need a plain Host header");
+    for pairs in [
+        &[][..],
+        &[("host", "ci;reboot")][..],
+        &[("host", "ci"), ("x-forwarded-host", "a, b")][..],
+        &[("host", "ci"), ("x-forwarded-host", "$(id)")][..],
+    ] {
+        let refused = script(pairs, "/install.sh").await.unwrap_err();
+        assert_eq!(refused, plain, "{pairs:?}");
+    }
+    let arch = script(&[("host", "ci")], "/install.sh?arch=riscv64").await;
+    assert_eq!(arch.unwrap_err(), bad_request("arch is x86_64 or aarch64"));
+}
+
+/// A boss whose ports another process holds stops before anything else: it fetches no repo (this
+/// one never answers, which held the boss up for good) and goes on with none of the runs the db
+/// has running, which are the other boss's.
+#[tokio::test]
+async fn a_boss_whose_port_is_taken_stops_before_it_does_anything() {
+    let taken = TcpListener::bind(("::", 0)).await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let forge = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let repo = format!("http://{}/team/app.git", forge.local_addr().unwrap());
+    let silent = spawn(async move {
+        let mut held = vec![];
+        while let Ok((connection, _)) = forge.accept().await {
+            held.push(connection);
+        }
+    });
+    let started = entry(vec![repo], None, port, port, None);
+    let stopped = timeout(Duration::from_secs(10), started).await;
+    silent.abort();
+    let error = stopped
+        .expect("the boss fetched the repo first")
+        .unwrap_err();
+    let io = error.downcast_ref::<std::io::Error>().expect("an io error");
+    assert_eq!(io.kind(), ErrorKind::AddrInUse, "{error}");
+}
+
+/// Retention keeps a day at least and a hundred years at most, or forever, and says so when asked
+/// for anything else.
+#[tokio::test]
+async fn retention_is_a_day_to_a_hundred_years_or_forever() {
+    let boss = boss(BTreeMap::new());
+    let put = |artifact_days, log_days| {
+        let settings = Settings {
+            artifact_days,
+            log_days,
+        };
+        put_settings(State(boss.clone()), Json(settings))
+    };
+    for (artifact_days, log_days) in [(Some(1), Some(36500)), (None, None), (None, Some(7))] {
+        let swept = put(artifact_days, log_days).await.unwrap();
+        assert_eq!((swept.logs, swept.artifacts), (0, 0));
+        let kept = boss.db().settings().unwrap();
+        assert_eq!(
+            (kept.artifact_days, kept.log_days),
+            (artifact_days, log_days)
+        );
+    }
+    for (artifact_days, log_days, days) in [(Some(0), None, 0), (Some(3), Some(36501), 36501)] {
+        let refused = put(artifact_days, log_days).await.err().unwrap();
+        let why = format!("keep things 1 to 36500 days, or forever, not {days} days");
+        assert_eq!(refused, bad_request(why));
+        let kept = boss.db().settings().unwrap();
+        assert_eq!((kept.artifact_days, kept.log_days), (None, Some(7)));
+    }
+}
