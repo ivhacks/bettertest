@@ -1114,6 +1114,25 @@ async fn a_user_gets_at_most_five_certificates_and_only_a_user_who_is_there() {
     }
 }
 
+/// A user whose name is longer than a certificate's CN holds (64 characters) still gets one, as
+/// any user does: it was a 500, OpenSSL's "string too long".
+#[tokio::test]
+async fn a_user_with_a_long_name_gets_a_certificate() {
+    let boss = boss_with_https();
+    let name = "an intern on two hours of sleep, with a name longer than x509 holds";
+    assert!(name.len() > 64);
+    let user = boss.db().add_user(name, Role::Read, "hash").unwrap();
+    let id = serde_json::from_value(json!({ "id": user })).unwrap();
+    let made = new_certificate(State(boss.clone()), Json(id))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(made.label, format!("{name} 1"));
+    let users = boss.db().users().unwrap();
+    let certs = users.iter().find(|u| u.id == user).map(|u| u.certs.len());
+    assert_eq!(certs, Some(1));
+}
+
 /// Nobody gets a passkey for logged out or for a user who is not there, from an admin either.
 #[tokio::test]
 async fn no_passkey_for_logged_out_or_a_user_who_is_not_there() {
