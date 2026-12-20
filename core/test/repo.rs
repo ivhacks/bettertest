@@ -460,3 +460,36 @@ async fn the_pipelines_are_the_pipedefs_of_the_commit_by_name() {
         "\"--output=/tmp/x\" is not a commit id"
     );
 }
+
+/// A forge that takes the connection and then says nothing (hung, or a proxy in front of one that
+/// is) fails a fetch and a status report once it has been silent for SILENCE. Either waited for
+/// it forever: a fetch held up every fetch after it, and a run its first status, so the run never
+/// started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forge_that_says_nothing_fails_a_fetch_and_a_report() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = vec![];
+        while let Ok((connection, _)) = listener.accept().await {
+            held.push(connection);
+        }
+    });
+    let repo = Repo::new(&format!("http://ci:token@{address}/team/app.git")).unwrap();
+    let http = crate::client::http().unwrap();
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let both = async {
+        tokio::join!(
+            repo.fetch(),
+            repo.report(&http, sha, "app", "pending", "running", None)
+        )
+    };
+    let waited = super::SILENCE + std::time::Duration::from_secs(15);
+    let (fetched, reported) = tokio::time::timeout(waited, both)
+        .await
+        .expect("still waiting for the forge");
+    let fetched = fetched.unwrap_err();
+    assert!(fetched.contains("Operation too slow"), "{fetched}");
+    let reported = reported.unwrap_err();
+    assert!(reported.contains("timed out"), "{reported}");
+}

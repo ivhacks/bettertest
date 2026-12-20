@@ -10,10 +10,15 @@ use crate::{
 };
 use bettertest_shared::Commit;
 use reqwest::{Client, Url};
-use std::{path::PathBuf, process::Stdio};
+use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::process::Command;
 
 const PIPEDEFS: &str = ".bettertest/";
+
+/// How long the forge may say nothing before a fetch or a status report gives up on it. A forge
+/// that hangs would otherwise hold a fetch, and every one after it, or the run whose status it
+/// takes, forever.
+const SILENCE: Duration = Duration::from_secs(60);
 
 pub struct Repo {
     // As given, credentials included: git fetches with it, and the forge's API takes them too.
@@ -62,11 +67,14 @@ impl Repo {
         })
     }
 
-    /// git in the mirror, which never asks anyone for a password, nor remembers one.
+    /// git in the mirror, which never asks anyone for a password, nor remembers one, and gives up
+    /// on a forge silent for SILENCE.
     fn command(&self) -> Command {
         let mut git = Command::new("git");
         git.arg("-C").arg(&self.dir);
         git.args(["-c", "credential.helper=", "-c", "core.askPass=true"]);
+        let silence = format!("http.lowSpeedTime={}", SILENCE.as_secs());
+        git.args(["-c", "http.lowSpeedLimit=1", "-c", &silence]);
         git.stdin(Stdio::null());
         git
     }
@@ -183,7 +191,8 @@ impl Repo {
         description: &str,
         link: Option<&str>,
     ) -> Result<(), String> {
-        let request = status_call(http, &self.url, sha, context, state, description, link)?;
+        let mut request = status_call(http, &self.url, sha, context, state, description, link)?;
+        *request.timeout_mut() = Some(SILENCE);
         let url = request.url().to_string();
         client::check(&url, http.execute(request).await).await?;
         Ok(())
