@@ -133,40 +133,25 @@ fn column_height(tasks: usize, rows: usize) -> usize {
 fn tiles(from: usize, to: usize, rows: usize, tasks: usize) -> Vec<[usize; 4]> {
     let rows = rows.max(1);
     let to = to.min(tasks);
-    if to <= from {
-        return vec![];
-    }
     // The tasks in whole columns, and how tall each of their tiles is.
     let whole = tasks - tasks % rows;
     let tall = column_height(tasks, rows) / rows;
     let mut rects = vec![];
-    if from < whole {
-        let end = to.min(whole);
-        let ((first, top), (last, bottom)) = (tile(from, rows), tile(end - 1, rows));
-        let mut rect = |x, y, w, h| rects.push([x, y * tall, w, h * tall]);
-        if first == last {
-            rect(first, top, 1, bottom - top + 1);
-        } else {
-            let whole_from = if top > 0 {
-                rect(first, top, 1, rows - top);
-                first + 1
-            } else {
-                first
-            };
-            let whole_to = if bottom + 1 < rows {
-                rect(last, 0, 1, bottom + 1);
-                last
-            } else {
-                last + 1
-            };
-            if whole_from < whole_to {
-                rect(whole_from, 0, whole_to - whole_from, rows);
-            }
-        }
+    let mut at = from;
+    while at < to.min(whole) {
+        let (column, row) = tile(at, rows);
+        let left = to.min(whole) - at;
+        // From a column's top, every whole column the tasks fill; else down the column they are in.
+        let (width, height) = match (row, left / rows) {
+            (0, columns @ 1..) => (columns, rows),
+            _ => (1, (rows - row).min(left)),
+        };
+        rects.push([column, row * tall, width, height * tall]);
+        at += width * height;
     }
     // The last column's tasks, each `rows` units of it.
-    if to > whole {
-        let start = from.max(whole);
+    let start = from.max(whole);
+    if start < to {
         rects.push([whole / rows, (start - whole) * rows, 1, (to - start) * rows]);
     }
     rects
@@ -423,9 +408,10 @@ fn state_class(task_run: Option<&TaskRun>) -> &'static str {
 
 /// The class that fades a task a restart carried over, after its state's.
 fn carried_class(task_run: Option<&TaskRun>) -> &'static str {
-    match task_run.is_some_and(|task_run| task_run.carried_from.is_some()) {
-        true => " carried",
-        false => "",
+    if task_run.is_some_and(|task_run| task_run.carried_from.is_some()) {
+        " carried"
+    } else {
+        ""
     }
 }
 
@@ -452,8 +438,8 @@ fn bar(
     escape(row, &stage_href(run, stage));
     row.push_str(r#"" aria-label=""#);
     escape(row, stage);
-    for (number, words) in counts(tasks.iter().flatten().copied()) {
-        let _ = write!(row, ", {} {words}", count(number));
+    for counted in counts(tasks.iter().flatten().copied()) {
+        let _ = write!(row, ", {counted}");
     }
     row.push_str(r#"" draggable="false">"#);
     let look = |task_run: &Option<&TaskRun>| (state_class(*task_run), carried_class(*task_run));
@@ -497,22 +483,19 @@ fn bar(
     row.push_str("</a>");
 }
 
-/// How many of `tasks` are in each state that has any, in words: "passed", "failed" and so on.
-fn counts<'a>(tasks: impl Iterator<Item = &'a TaskRun> + Clone) -> Vec<(u64, &'static str)> {
-    let words = [
-        ("pass", "passed"),
-        ("running", "running"),
-        ("fail", "failed"),
-        ("pending", "pending"),
-        ("cancelled", "cancelled"),
-        ("skipped", "skipped"),
-    ];
-    (words.into_iter())
-        .map(|(state, words)| {
-            let of = tasks.clone().filter(|t| state_name(t) == state);
-            (of.count() as u64, words)
+/// How many of `tasks` are in each state that has any, in words: "3 passed", "1 failed" and so on.
+fn counts<'a>(tasks: impl Iterator<Item = &'a TaskRun> + Clone) -> Vec<String> {
+    let states = ["pass", "running", "fail", "pending", "cancelled", "skipped"];
+    (states.into_iter())
+        .filter_map(|state| {
+            let of = tasks.clone().filter(|t| state_name(t) == state).count();
+            let words = match state {
+                "pass" => "passed",
+                "fail" => "failed",
+                state => state,
+            };
+            (of > 0).then(|| format!("{} {words}", count(of as u64)))
         })
-        .filter(|(count, _)| *count > 0)
         .collect()
 }
 
@@ -669,8 +652,8 @@ pub fn popup(
     let mut html = String::from(r#"<p class="counts"><b>"#);
     escape(&mut html, stage);
     html.push_str("</b>");
-    for (number, words) in counts(tasks.iter().filter_map(|(_, task_run, _)| *task_run)) {
-        let _ = write!(html, "<span>{} {words}</span>", count(number));
+    for counted in counts(tasks.iter().filter_map(|(_, task_run, _)| *task_run)) {
+        let _ = write!(html, "<span>{counted}</span>");
     }
     let _ = write!(
         html,
@@ -1571,11 +1554,9 @@ fn size(bytes: u64) -> String {
 /// the log at its top. Each block of lines has a key, its place in the log, so one that comes is
 /// added after the others and moves none of them: a reader scrolled up to a failure stays there.
 pub fn log(lines: &[LogLine], failures: &[String]) -> Html {
-    let named = failures
-        .iter()
-        .map(String::as_str)
-        .filter(|name| !name.is_empty());
-    let mut unseen: Vec<&str> = named.collect();
+    let mut unseen: Vec<&str> = (failures.iter().map(String::as_str))
+        .filter(|name| !name.is_empty())
+        .collect();
     html! {
         <pre class="log">
             { for lines.iter().enumerate().map(|(i, l)| html! {

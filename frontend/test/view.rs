@@ -2094,7 +2094,7 @@ fn tiles_run_down_each_column() {
     // From mid-column to mid-column, with whole ones between.
     assert_eq!(
         tiles(2, 13, 3, 15),
-        vec![[0, 2, 1, 1], [4, 0, 1, 1], [1, 0, 3, 3]]
+        vec![[0, 2, 1, 1], [1, 0, 3, 3], [4, 0, 1, 1]]
     );
     // Whole columns only.
     assert_eq!(tiles(3, 9, 3, 15), vec![[1, 0, 2, 3]]);
@@ -2121,7 +2121,12 @@ fn tiles_run_down_each_column() {
             for from in 0..tasks {
                 for to in from + 1..=tasks {
                     let mut covered = vec![0; columns * height];
-                    for [x, y, w, h] in tiles(from, to, rows, tasks) {
+                    let rects = tiles(from, to, rows, tasks);
+                    assert!(
+                        rects.len() <= 4,
+                        "{from}..{to} of {tasks} in {rows}: {rects:?}"
+                    );
+                    for [x, y, w, h] in rects {
                         for column in x..x + w {
                             for unit in y..y + h {
                                 covered[column * height + unit] += 1;

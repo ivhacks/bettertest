@@ -67,7 +67,10 @@
             colorway: [color("--text"), "#ffb700", color("--muted")],
             margin: { l: 16, r: 16, t: 16, b: 16 },
             // Every category labeled, flat or upright: slanted, long names run into each other.
-            xaxis: { ...axis, autotickangles: [0, 90] },
+            // Flat only while each label keeps inside its bar's band, which plotly checks when
+            // ticks stand between the bands (these are clear; a length of 0 stops the check).
+            // Otherwise flat neighbours may touch (the 12/20 QA, at 1248px).
+            xaxis: { ...axis, autotickangles: [0, 90], tickson: "boundaries", ticks: "outside", ticklen: 1, tickcolor: clear },
             yaxis: axis,
             hoverlabel: { bgcolor: color("--surface"), bordercolor: line, font: text },
           },
