@@ -51,7 +51,7 @@ impl Running {
                         let wants = Wants {
                             worker: named.map(str::to_string),
                             labels: labels.to_vec(),
-                            held: held.clone(),
+                            held,
                         };
                         queue.insert(waiting.key, wants);
                         let back = workers.values().filter_map(|w| back_by(&w.worker));
