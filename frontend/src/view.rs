@@ -844,9 +844,9 @@ fn outcome(task: &TaskRun) -> &'static str {
     }
 }
 
-/// One stage of a run's results, open until closed: its name, how many of its tasks passed and
-/// failed, a link to it, then its tasks, failures first, those that failed a test before those that
-/// errored, then the slowest first.
+/// One stage of a run's results, open until closed: its name and a link to it, how many of its
+/// tasks passed and failed, then its tasks, failures first, those that failed a test before those
+/// that errored, then the slowest first.
 fn stage_results(run: &Run, stage: &StageRun) -> Html {
     let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
     let mut tasks: Vec<&TaskRun> = stage.tasks.iter().collect();
@@ -869,11 +869,11 @@ fn stage_results(run: &Run, stage: &StageRun) -> Html {
         <details key={stage.name.as_str()} class="part" id={stage_anchor(&stage.name)} open=true>
             <summary>
                 <h2>{ &stage.name }</h2>
+                <a class="anchor" href={stage_href(run, &stage.name)} title={link.clone()} aria-label={link}>{ "#" }</a>
                 { tally(passed as u64, tasks.len() as u64, "task", "passed") }
                 if failed > 0 {
                     <span class="state fail">{ format!("{} failed", count(failed as u64)) }</span>
                 }
-                <a class="anchor" href={stage_href(run, &stage.name)} title={link.clone()} aria-label={link}>{ "#" }</a>
             </summary>
             <table class="results">
                 { head(&["", "Task", "Took", "Tests", "Failed"]) }

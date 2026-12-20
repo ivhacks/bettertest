@@ -159,8 +159,9 @@ header .context {
     overflow-wrap: anywhere;
 }
 
-/* Each crumb's "/" sits in the gap before it, clipped where the crumb starts a line. */
-header .context > :not(.actions)::before {
+/* Between two crumbs, a "/" sits in the gap before the second, clipped where it starts a line. The
+   first crumb has none: clipped or not, a screen reader would read it out. */
+header .context > :not(.actions) + :not(.actions)::before {
     content: "/";
     margin: 0 10px 0 -16px;
     color: var(--muted);
@@ -911,7 +912,8 @@ input:focus {
 }
 
 /* A stage of a run's results: its heading opens and closes it, its link (#) is where the grid's
-   packed stages lead. Every stage's table has the same columns, so they line up. */
+   packed stages lead. The link follows the name, so a phone wraps the tally, not the link alone.
+   Every stage's table has the same columns, so they line up. */
 .part {
     margin-bottom: 24px;
 }

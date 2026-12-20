@@ -1728,12 +1728,13 @@ fn results_put_failures_first_then_the_slowest() {
             id(n)
         )
     };
-    // Each stage opens and closes, its heading saying how its tasks went and linking to it.
+    // Each stage opens and closes, its heading linking to it beside its name and saying how its tasks
+    // went.
     let stage = |name: &str, said: &str| {
         format!(
             concat!(
-                r#"<details id="stage-{name}" open="open" class="part"><summary><h2>{name}</h2>{said}"#,
-                r#"<a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001#stage-{name}" title="Link to {name}" aria-label="Link to {name}" class="anchor">#</a></summary>"#,
+                r#"<details id="stage-{name}" open="open" class="part"><summary><h2>{name}</h2>"#,
+                r#"<a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001#stage-{name}" title="Link to {name}" aria-label="Link to {name}" class="anchor">#</a>{said}</summary>"#,
                 r#"<table class="results"><thead><tr><th></th><th>Task</th><th>Took</th><th>Tests</th><th>Failed</th></tr></thead><tbody>"#,
             ),
             name = name,
