@@ -50,7 +50,9 @@
         script.onerror = () => failed("could not load /assets/plotly.v1.min.js");
         document.head.append(script);
       });
-      plotly.then(() => {
+      // Plotly measures labels once, as it draws: drawn before the fonts came (a cold load), they
+      // were spaced for the fallback font and ran into each other (the 12/20 QA).
+      Promise.all([plotly, document.fonts.ready]).then(() => {
         const css = getComputedStyle(element);
         const color = (name) => css.getPropertyValue(name).trim();
         const text = { family: css.fontFamily, color: color("--text"), size: 14 };
