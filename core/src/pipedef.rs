@@ -73,16 +73,20 @@ pub async fn ask(
     ]
     .concat();
     // Owning stdin, this closes it once done, which ends a python still waiting for an answer.
+    // None once python stops answering, or reading: what it says on stderr is why.
     let talk = async move {
-        let failed = |e: std::io::Error| format!("python3 failed: {e}");
-        stdin.write_all(&input).await.map_err(failed)?;
+        if stdin.write_all(&input).await.is_err() {
+            return Ok(None);
+        }
         let mut lines = BufReader::new(stdout).lines();
+        let failed = |e: std::io::Error| format!("python3 failed: {e}");
         while let Some(line) = lines.next_line().await.map_err(failed)? {
             let Ok(Ask { log: task }) = serde_json::from_str(&line) else {
                 return Ok(Some(line));
             };
-            let answer = self::line(log(task)?);
-            stdin.write_all(&answer).await.map_err(failed)?;
+            if stdin.write_all(&self::line(log(task)?)).await.is_err() {
+                return Ok(None);
+            }
         }
         Ok::<_, String>(None)
     };
@@ -96,7 +100,15 @@ pub async fn ask(
     let answered = async {
         match talk.await? {
             Some(answer) => Ok(answer),
-            None => Err((&mut reading).await.unwrap_or_default()),
+            None => {
+                let complaint = (&mut reading).await.unwrap_or_default();
+                // A notice is never blank.
+                if complaint.trim().is_empty() {
+                    Err(format!("python3 ended without answering {command}"))
+                } else {
+                    Err(complaint)
+                }
+            }
         }
     };
     let answer = tokio::time::timeout(PYTHON_TIME, answered).await;
