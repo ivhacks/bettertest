@@ -785,7 +785,7 @@ pub fn task_crumbs(snapshot: &TaskSnapshot) -> Html {
             <span>
                 { &snapshot.task.name }
                 if state != "pass" {
-                    <span class={classes!("state", state)}>{ state }</span>
+                    { " " }<span class={classes!("state", state)}>{ state }</span>
                 }
             </span>
         </>

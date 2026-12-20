@@ -35,6 +35,10 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - a chart's labels stay inside its box at 320, 390 and 1280px, in Chromium and WebKit: upright,
   they never run out below it into what follows (the 12/18 QA reported the cold load chart's
   doing so at 320px);
+- each task's name in the results keeps to one line, from 320 to 1280px, 641 and 693 among them,
+  in Chromium and WebKit (the 12/20 QA found "playwright_i / mage" at 693px);
+- a task's state is a word of its own after its name in the path: "build_image pending", at every
+  width, in Chromium and WebKit (the 12/20 QA read "build_imagepending");
 - every task's row of the results lays out alike: its outcome and name on one line, how long it
   took below, under its stage's heading;
 - views leave no gap: each row of them fills the width, a lone view included;
@@ -52,10 +56,11 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - the workers table heads its columns with icons, each named (Worker, IP, Arch, Labels, Version,
   Busy, Memory, Disk, Running; uptime and the buttons have no icon, and there is no Host); a worker
   up shows the name it gives itself, one down its url, and both the IP the boss reaches them at;
-  every row keeps to one line, all as tall, its long text ending in an ellipsis rather than
-  wrapping or widening the table, at 320, 390 and 1280px, in Chromium and WebKit, an uptime of
-  two units whole at 1280px beside a running task whole; Forget is a 44px target in Chromium and
-  WebKit;
+  from 1250px every row keeps to one line, all as tall, its long text ending in an ellipsis rather
+  than wrapping or widening the table, its short fields (IP, arch, version, busy, memory, an
+  uptime of two units) whole, and at 1280px a running task whole; below 1250px, from 320 through
+  693 and 1024, each worker is a block with nothing cut short; in Chromium and WebKit; Forget is a
+  44px target in Chromium and WebKit;
 - a log line longer than the window, unbroken, wraps inside the log at 320, 390 and 1280px, in
   Chromium and WebKit: nothing else scrolls sideways; a word that fits on a line never breaks
   across two at 320 and 390px;
@@ -1120,6 +1125,71 @@ def task_rows_lay_out_alike(browser, base):
     assert not failures, "\n".join(failures)
 
 
+# Each task's name in the results, and how many lines it takes; and how wide the page is.
+NAMES = """() => ({
+    names: [...document.querySelectorAll('.results tbody td a')].map(a => {
+        const range = document.createRange();
+        range.selectNodeContents(a);
+        const rects = [...range.getClientRects()].filter(r => r.width && r.height);
+        return {text: a.textContent, lines: new Set(rects.map(r => Math.round(r.top + r.height / 2))).size};
+    }),
+    width: document.documentElement.scrollWidth,
+})"""
+
+
+def task_names_stay_whole(engines, base):
+    """The 12/20 QA found the results breaking names mid-word at 693px ("playwright_i / mage",
+    "made_on_w / orker"): the Took, Tests and Failed columns were 120px each, leaving a name 86px.
+    At every width, from a phone's to a desktop's, each name of bettertest's own pipeline keeps to
+    one line, and nothing scrolls sideways."""
+    failures = []
+    for name, engine in engines:
+        for width in PHONES + [641, 693, 800, 1024, 1280]:
+            page = engine.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/pipeline/selftest?run={RUN}", ".results")
+            got = page.evaluate(NAMES)
+            where = f"{name} {width}px"
+            if len(got["names"]) != sum(len(tasks) for _, tasks in STAGES):
+                failures.append(f"{where}: {len(got['names'])} names")
+            for task in got["names"]:
+                if task["lines"] != 1:
+                    failures.append(f"{where}: {task['text']} takes {task['lines']} lines")
+            if got["width"] > width:
+                failures.append(f"{where}: the page is {got['width']}px wide")
+            page.close()
+    assert not failures, "\n".join(failures)
+
+
+# A task page's last crumb, as it reads (its text) and as it shows: where its name ends and its
+# state starts.
+LAST_CRUMB = """() => {
+    const state = document.querySelector('.page:not([hidden]) header .context .state');
+    const range = document.createRange();
+    range.selectNodeContents(state.parentElement.firstChild);
+    return {text: state.parentElement.innerText, name: range.getBoundingClientRect().right,
+            state: state.getBoundingClientRect().left};
+}"""
+
+
+def a_tasks_state_is_a_word_of_its_own(engines, base):
+    """The 12/20 QA read "build_imagepending" on a waiting task's page, at every width: the state
+    stood apart from the name by a margin, which copies, and reads aloud, as nothing."""
+    failures = []
+    for name, engine in engines:
+        for width in PHONES + [693, 1280]:
+            page = engine.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/task/{WAITING}", "header .context .state")
+            got = page.evaluate(LAST_CRUMB)
+            where = f"{name} {width}px"
+            if got["text"] != "build_image pending":
+                failures.append(f"{where}: the task's crumb reads {got['text']!r}")
+            # A space and then some: 2.8px alone in WebKit, a gap the eye skips.
+            if got["state"] - got["name"] < 8:
+                failures.append(f"{where}: its state starts {got['state'] - got['name']}px after its name")
+            page.close()
+    assert not failures, "\n".join(failures)
+
+
 # Each results row's outcome's words and its time, and the outcome of the row after it.
 TIMES = """() => [...document.querySelectorAll('.results tbody tr')].map(row => {
     const words = e => {
@@ -1832,14 +1902,20 @@ PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "9.4/16.0 GB", 8: "up 23h 59m"
 PHONE_DOWN = {0: "http://10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
 
 
+# Below this, each worker is a block; from it, a line: the narrowest at which a line has room for
+# every short field whole.
+WORKERS_LINE = 1250
+
+
 def workers_fit(engines, base):
-    """Wider than a phone, each worker a line, its long text cut short with an ellipsis: the 12/17
-    workers page wrapped the running tasks and the sweep's status onto lines of their own. On a
-    phone, each worker a block, nothing cut short: the 12/18 QA found the name, the disk and the
-    running task cut to "be…", "18.8/…" and "bett…" at 320px."""
+    """From 1250px, each worker a line, its long text cut short with an ellipsis: the 12/17
+    workers page wrapped the running tasks and the sweep's status onto lines of their own. Below,
+    each worker a block, nothing cut short: the 12/18 QA found the name, the disk and the running
+    task cut to "be…", "18.8/…" and "bett…" at 320px, and the 12/20 QA every column cut to an
+    ellipsis at 693px."""
     failures = []
     for name, engine in engines:
-        for width in PHONES + [640, 1280]:
+        for width in PHONES + [640, 693, 1024, WORKERS_LINE - 1, WORKERS_LINE, 1280]:
             for touch in (False, True) if width in PHONES else (False,):
                 context = engine.new_context(
                     viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
@@ -1855,10 +1931,10 @@ def workers_fit(engines, base):
                 running, disk = up["cells"][9], up["cells"][7]
                 if "low" not in disk["text"] or "swept" not in disk["text"] or "3.2 GB freed" not in disk["title"]:
                     failures.append(f"{where}: disk {disk}")
-                if width > 640:
+                if width >= WORKERS_LINE:
                     failures += one_line_a_worker(got, where)
                 else:
-                    failures += whole_on_a_phone(got, where)
+                    failures += whole_in_a_block(got, where)
                 if not running["shown"] or running["text"] != RUNNING:
                     failures.append(f"{where}: running {running}")
                 if got["width"] > got["room"] + 0.5:
@@ -1881,14 +1957,15 @@ def one_line_a_worker(got, where):
     if [down["cells"][0]["text"], down["cells"][1]["text"]] != ["http://10.20.0.7:7358", "10.20.0.7"]:
         failures.append(f"{where}: the worker down is {down['cells'][:2]}")
     # A running task shows whole at 1280px, where the 12/18 QA found it cut to "betterte…" (Running
-    # had 75px), and is cut short at 640px.
-    if up["cells"][9]["cut"] != where.endswith("640px"):
-        failures.append(f"{where}: the running task is {'' if up['cells'][9]['cut'] else 'not '}cut short")
-    # Uptime shows whole at 1280px, where the 12/19 QA found "up 57m 38s" cut to "up 57m …".
-    if where.endswith("1280px"):
-        for since in (up["cells"][8], down["cells"][3]):
-            if since["cut"]:
-                failures.append(f"{where}: the uptime {since['text']!r} is cut short")
+    # had 75px).
+    if where.endswith("1280px") and up["cells"][9]["cut"]:
+        failures.append(f"{where}: the running task is cut short")
+    # Every short field shows whole: the IP, arch, version, busy, memory and uptime (the 12/19 QA
+    # found "up 57m 38s" cut to "up 57m …"). Only the long ones, the name, labels, disk and what
+    # runs, may end in an ellipsis, their whole text in their title.
+    for cell in [up["cells"][p] for p in (1, 2, 4, 5, 6, 8)] + [down["cells"][1], down["cells"][3]]:
+        if cell["cut"]:
+            failures.append(f"{where}: {cell['text']!r} is cut short")
     heights = [row["height"] for row in got["rows"]]
     if max(heights) - min(heights) > 0.5 or max(heights) > got["line"] + 0.5:
         failures.append(f"{where}: rows {heights}px tall, a line {got['line']}px")
@@ -1899,7 +1976,7 @@ def one_line_a_worker(got, where):
     return failures
 
 
-def whole_on_a_phone(got, where):
+def whole_in_a_block(got, where):
     failures = []
     up, down = got["rows"]
     for row, expected in ((up, PHONE_UP), (down, PHONE_DOWN)):
@@ -2422,6 +2499,8 @@ def main():
                 (chart_text_reads_on_a_phone, browser),
                 (unknown_runs_say_why, browser),
                 (task_rows_lay_out_alike, browser),
+                (task_names_stay_whole, engines),
+                (a_tasks_state_is_a_word_of_its_own, engines),
                 (views_leave_no_gap, browser),
                 (task_page_fits_a_phone, browser),
                 (failures_stand_out_on_a_phone, browser),
