@@ -71,13 +71,13 @@ class Sandbox:
         arch: Arch | None = None,
         labels: Sequence[Labels] = (),
     ):
-        if (image is None) == (vm is None):
+        _one_place("a Sandbox", worker, labels, image, vm, arch)
+        if image is None and vm is None:
             raise ValueError("a Sandbox is an image or a vm: give it one of them")
-        if (worker is None) == (not labels):
+        if worker is None and not labels:
             raise ValueError(
                 "a Sandbox names its worker or picks one by labels: give it one"
             )
-        _one_place("a Sandbox", worker, labels, image, vm, arch)
         self.worker = worker
         self.image = image
         self.vm = vm
@@ -295,6 +295,13 @@ def dump_json(pipedef: dict[str, Any]) -> str:
     earlier: set[tuple[str, str]] = set()
     for stage in Stage.__subclasses__():
         name = stage.__name__
+        # Only Stage's own subclasses are stages: one of a stage would be left out, unseen.
+        children = stage.__subclasses__()
+        if children:
+            raise ValueError(
+                f"stage {children[0].__name__} subclasses stage {name}: a stage subclasses Stage"
+                " itself (share settings through a variable, like LABELS = [Label.x86])"
+            )
         # Tasks run by the name: a stage defined again replaces the first.
         if pipedef.get(name) is not stage:
             continue
@@ -527,11 +534,7 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         for fifo in ("out", "err", "exit", "alive"):
             os.mkfifo(f"{here}/{fifo}")
             os.chmod(f"{here}/{fifo}", 0o666)
-        try:
-            # Without O_NONBLOCK, opening it waits forever for a container that is gone.
-            fifo = os.open(commands, os.O_WRONLY | os.O_NONBLOCK)
-        except OSError as e:
-            raise RuntimeError(f"the container is not running: {e}") from e
+        fifo = _serving(commands)
         os.write(fifo, f"{name}\n".encode())
         os.close(fifo)
         # Held open while the command runs: if this task dies, so does the command (see run()).
@@ -542,12 +545,28 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         output = _relay(out, err)
         os.close(out)
         os.close(err)
-        with open(f"{here}/exit") as f:
-            code = int(f.read())
+        # A container that went away meanwhile (docker restarted, say) writes no exit code, and
+        # waiting for one would be forever: so the wait asks every second whether it is still there.
+        said = os.open(f"{here}/exit", os.O_RDONLY | os.O_NONBLOCK)
+        exited = select.poll()
+        exited.register(said, select.POLLIN)
+        while not exited.poll(1000):
+            os.close(_serving(commands))
+        code = int(os.read(said, 64))
+        os.close(said)
         os.close(alive)
         return code, output
     finally:
         shutil.rmtree(here)
+
+
+def _serving(commands: str) -> int:
+    """`commands`, open to write, while the container's shell serves it."""
+    try:
+        # Without O_NONBLOCK, opening it waits forever for a container that is gone.
+        return os.open(commands, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError as e:
+        raise RuntimeError(f"the container is not running: {e}") from e
 
 
 def _relay(out: int, err: int) -> bytes:
@@ -619,6 +638,9 @@ def copy(local: str | Path, remote: str) -> None:
     """Copy a file from the worker into this task's container or vm."""
     sandbox = _sandbox()
     print(f"$ copy {local} {remote}", flush=True)
+    # docker cp and scp take a path with a colon in it for a container's or a host's, unless it
+    # starts with a directory.
+    local = os.path.abspath(local)
     if sandbox["kind"] == "container":
         _call(["docker", "cp", local, f"{sandbox['id']}:{remote}"])
     else:
@@ -662,11 +684,13 @@ def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
         os.utime(host)
     except PermissionError:
         pass  # Another user's, not opened to everyone: it only goes sooner.
-    # The worker mounts its caches there in every container (see worker.rs).
+    # The worker mounts its caches there in every container (see worker.rs). A link is there
+    # already where a task before this one in the same container called cache() for `path`.
     linked = shlex.quote(path)
     run(
-        f'mkdir -p "$(dirname {linked})" && {{ [ ! -e {linked} ] || rmdir {linked}; }}'
-        f" && ln -s /.bettertest-caches/{kept} {linked}"
+        f'mkdir -p "$(dirname {linked})"'
+        f" && {{ [ -L {linked} ] || [ ! -e {linked} ] || rmdir {linked}; }}"
+        f" && ln -sfn /.bettertest-caches/{kept} {linked}"
     )
 
 

@@ -886,6 +886,90 @@ class C(Stage):
     }
 }
 
+/// The tasks of a stage that shares its container each call cache() for the same path: the second
+/// finds the link the first made there, and keeps it. rmdir refused it ("Not a directory").
+#[tokio::test]
+async fn cache_again_in_the_same_container_keeps_its_link() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let name = format!("test-{}", Uuid::new_v4());
+    let pipedef = format!(
+        "\
+from pathlib import Path
+
+from bettertest import Stage, cache, run, task
+
+
+class C(Stage):
+    @task()
+    def commands():
+        Path('Cargo.lock').write_text('a')
+        cache('{name}', key_files=['Cargo.lock'], path='/root/.cargo/registry')
+        run('test -d /root/.cargo/registry/')
+"
+    );
+    let id = start_container(&client, &url, "debian:trixie").await;
+    let mut logs = vec![];
+    for _ in 0..2 {
+        logs.push(run_in_container(&client, &url, &id, &pipedef).await);
+    }
+    client
+        .delete(format!("{url}/container/{id}"))
+        .send()
+        .await
+        .unwrap();
+    for entry in fs::read_dir(workdir::dir("caches").unwrap()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().contains(&name) {
+            fs::remove_dir(path).unwrap();
+        }
+    }
+    for log in logs {
+        assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    }
+}
+
+/// A container that goes away while a command runs in it (docker restarting, say) fails the task,
+/// which waited forever for an exit code nobody would write.
+#[tokio::test]
+async fn a_container_gone_mid_command_fails_its_task() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let id = start_container(&client, &url, "debian:trixie").await;
+    let pipedef = "\
+from bettertest import Stage, run, task
+
+
+class C(Stage):
+    @task()
+    def commands():
+        run('echo started; sleep 60')
+";
+    let kill = async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let killed = tokio::process::Command::new("docker")
+            .args(["kill", &id])
+            .output()
+            .await
+            .unwrap();
+        assert!(killed.status.success(), "{killed:?}");
+    };
+    let task = run_in_container(&client, &url, &id, pipedef);
+    let ended = tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(task, kill) });
+    let ended = ended.await;
+    client
+        .delete(format!("{url}/container/{id}"))
+        .send()
+        .await
+        .unwrap();
+    let (log, ()) = ended.expect("the task never ended");
+    assert_eq!(events(&log, "exit"), ["1"], "{log}");
+    assert!(
+        log.contains("RuntimeError: the container is not running"),
+        "{log}"
+    );
+}
+
 /// Makes a cache named `name` under `dir`, with a file in it, last used `days` days before `now`.
 fn old_cache(dir: &FsPath, name: &str, now: SystemTime, days: u64) -> PathBuf {
     let cache = dir.join(name);
