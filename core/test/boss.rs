@@ -1511,9 +1511,11 @@ async fn an_artifact_names_its_file_and_its_run() {
 
     let path = AxumPath((task.to_string(), "app.deb".to_string()));
     let peer = ConnectInfo(tls::Peer { certificate: None });
-    let served = artifacts::get_artifact_file(State(boss.clone()), peer, HeaderMap::new(), path)
-        .await
-        .expect("served");
+    let uri = Uri::from_static("/task/app.deb");
+    let served =
+        artifacts::get_artifact_file(State(boss.clone()), peer, HeaderMap::new(), uri, path)
+            .await
+            .expect("served");
     assert_eq!(header(&served, "content-length").as_deref(), Some("3"));
 
     let path = [name.as_str(), "latest", "Stage0", "task_0_0", "app.deb"].map(str::to_string);

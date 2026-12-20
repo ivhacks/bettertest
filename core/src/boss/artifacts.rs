@@ -205,6 +205,7 @@ pub(super) async fn get_artifact_file(
     State(boss): State<Shared>,
     ConnectInfo(peer): ConnectInfo<tls::Peer>,
     headers: HeaderMap,
+    uri: Uri,
     AxumPath((task, path)): AxumPath<(String, String)>,
 ) -> Result<Response, Failure> {
     let (me, _) = who(&boss, &headers, &peer)?;
@@ -213,12 +214,10 @@ pub(super) async fn get_artifact_file(
     }
     let dir = task_artifacts_dir(parse_id(&task)?).map_err(internal)?;
     let mut file = dir.clone();
-    let (inner, directory) = match path.strip_suffix('/') {
-        Some(inner) => (inner, true),
-        None => (path.as_str(), false),
-    };
+    // A directory's path, without its slash.
+    let directory = path.strip_suffix('/');
     // No way out of the task's artifacts: unpacking one kept no links either (see share_tree).
-    for part in inner.split('/') {
+    for part in directory.unwrap_or(&path).split('/') {
         if matches!(part, "" | "." | "..") {
             return Err(bad_request(format!(
                 "{path:?} is not a path in an artifact"
@@ -226,10 +225,11 @@ pub(super) async fn get_artifact_file(
         }
         file.push(part);
     }
-    if directory {
+    if directory.is_some() {
         file.push("index.html");
     } else if file.is_dir() {
-        return Ok(Redirect::temporary(&format!("/{task}/{path}/")).into_response());
+        // Still percent-encoded: decoded, a '?' or a line break would break it.
+        return Ok(Redirect::temporary(&format!("{}/", uri.path())).into_response());
     }
     let what = format!("{path} in the artifacts of task {task}");
     // The trace viewer of the report playwright() kept, on the task's page.

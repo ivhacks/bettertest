@@ -2387,3 +2387,152 @@ class Check(Stage):
     );
     assert_eq!(*lock(&calls), ["start c1", "ok in container:c1", "stop c1"]);
 }
+
+/// A stand-in worker whose task `hold` ends once `release` is notified, and its others at once,
+/// all passing. Its container c1 will not stop.
+async fn worker_holding(hold: &'static str, release: Arc<Notify>) -> String {
+    let start_task = move |mut form: Multipart| async move {
+        let mut task = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            if field.name() == Some("task") {
+                task = field.text().await.unwrap();
+            }
+        }
+        if task == hold {
+            release.notified().await;
+        }
+        (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            "event: exit\ndata: 0\n\n",
+        )
+    };
+    let app = Router::new()
+        .route(
+            "/start-container",
+            post(|| async { Json(json!({ "id": "c1" })) }),
+        )
+        .route("/start-task", post(start_task))
+        .route(
+            "/container/{id}",
+            axum::routing::delete(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "stuck") }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// Waits up to 20 s for task `task` to end, from `events`: the state it ended in.
+async fn until_ended(events: &mut broadcast::Receiver<Event>, task: Uuid) -> TaskState {
+    let ended = async {
+        loop {
+            if let Ok(Event::TaskState { task: t, state, .. }) = events.recv().await
+                && t == task
+            {
+                return state;
+            }
+        }
+    };
+    timeout(Duration::from_secs(20), ended)
+        .await
+        .unwrap_or_else(|_| panic!("task {task} never ended"))
+}
+
+/// Keeps worker `url` from taking any task, as an update does, so a task waiting for it waits on.
+fn updating(boss: &Boss, url: &str) {
+    let mut workers = lock(&boss.workers);
+    workers.get_mut(url).unwrap().worker.updating = true;
+}
+
+/// In a parallel stage, task a ran and ended while b still waited for a slot; then the run was
+/// cancelled, so b never got one. Its sandbox will not stop: that shows in b's log, the last of
+/// them, and a keeps the pass it ended with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parallel_stage_whose_last_task_never_started_leaves_the_others_as_they_ended() {
+    let release = Arc::new(Notify::new());
+    let url = worker_holding("a", release.clone()).await;
+    let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
+    let source = "from bettertest import Stage, task
+
+
+class Test(Stage):
+    worker = \"WORKER\"
+    image = \"debian\"
+    parallel = True
+
+    @task()
+    def a():
+        pass
+
+    @task()
+    def b():
+        pass
+";
+    let file = pipedef_file(&boss, "app", &url, source);
+    let mut events = boss.events.subscribe();
+    let run = start(&boss, "app").await;
+    let (a, b) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
+    until_waiting(&boss, b).await;
+    updating(&boss, &url);
+    release.notify_one();
+    assert_eq!(until_ended(&mut events, a).await, Pass);
+    until_waiting(&boss, b).await;
+
+    assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    fs::remove_file(&file).unwrap();
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[("Test.a", Pass), ("Test.b", Skipped)])
+    );
+    let said = format!("{url}/container/c1 said 500 Internal Server Error: stuck");
+    assert_eq!(log_text(&boss, b), [said]);
+    assert!(!log_text(&boss, a).iter().any(|line| line.contains("stuck")));
+}
+
+/// A pipeline's sandbox whose last stage's task never got it (the run was cancelled while it
+/// waited for a slot) is stopped all the same. It will not stop: the earlier stage's task, the last
+/// to use it, says so in its log, but keeps the pass it ended with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pipeline_sandbox_that_will_not_stop_leaves_its_last_task_as_it_ended() {
+    let release = Arc::new(Notify::new());
+    let url = worker_holding("setup", release.clone()).await;
+    let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
+    let source = "from bettertest import Sandbox, Stage, task
+
+DEBIAN = Sandbox(worker=\"WORKER\", image=\"debian\")
+
+
+class Install(Stage):
+    @task(sandbox=DEBIAN)
+    def setup():
+        pass
+
+
+class Check(Stage):
+    @task(sandbox=DEBIAN)
+    def verify():
+        pass
+";
+    let file = pipedef_file(&boss, "app", &url, source);
+    let mut events = boss.events.subscribe();
+    let run = start(&boss, "app").await;
+    let (setup, verify) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
+    until_logged(&mut events, setup, "started container").await;
+    updating(&boss, &url);
+    release.notify_one();
+    until_waiting(&boss, verify).await;
+
+    assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    fs::remove_file(&file).unwrap();
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[("Install.setup", Pass), ("Check.verify", Skipped)])
+    );
+    let said = format!("{url}/container/c1 said 500 Internal Server Error: stuck");
+    assert_eq!(log_text(&boss, setup).last(), Some(&said));
+    assert_eq!(log_text(&boss, verify), Vec::<String>::new());
+}

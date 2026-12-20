@@ -554,11 +554,11 @@ impl Db {
         Ok(ids.len())
     }
 
-    /// Up to 100 tasks that ended before `cutoff` and still have artifacts.
+    /// Up to 100 tasks that ended before `cutoff` and still have artifacts or a Playwright report.
     pub fn expiring_artifacts(&self, cutoff: u64) -> rusqlite::Result<Vec<Uuid>> {
-        let sql = "SELECT DISTINCT task_artifacts.task_run_id FROM task_artifacts
-             JOIN task_runs ON task_runs.id = task_artifacts.task_run_id
-             WHERE task_runs.ended_at < ?1 LIMIT 100";
+        let sql = "SELECT task_run_id FROM (SELECT task_run_id FROM task_artifacts
+             UNION SELECT task_run_id FROM playwright_traces)
+             JOIN task_runs ON task_runs.id = task_run_id WHERE ended_at < ?1 LIMIT 100";
         self.all(sql, [to_sql(cutoff)], |row| text(row, 0, uuid))
     }
 

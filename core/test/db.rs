@@ -600,6 +600,36 @@ fn a_playwright_trace_goes_with_the_artifacts() {
     assert_eq!(db.playwright_trace(unit).unwrap(), None);
 }
 
+/// A task that kept only a Playwright report, and no artifact, has its report deleted by retention
+/// all the same, once its days are up.
+#[test]
+fn a_playwright_report_alone_goes_once_its_days_are_up() {
+    let mut db = db();
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Test".into(),
+            sandbox: None,
+            tasks: vec![task("e2e")],
+        }],
+        sandboxes: Default::default(),
+    };
+    let run = db
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let e2e = run.stages[0].tasks[0].id;
+    db.set_playwright_trace(e2e, "").unwrap();
+    db.set_task_state(e2e, TaskState::Fail, START).unwrap();
+    assert!(db.expiring_artifacts(START).unwrap().is_empty());
+
+    let now = START + 8 * DAY;
+    let expiring = db.expiring_artifacts(now - 7 * DAY).unwrap();
+    assert_eq!(expiring, [e2e]);
+    db.forget_artifacts(&expiring, now).unwrap();
+    assert_eq!(db.playwright_trace(e2e).unwrap(), None);
+    assert_eq!(db.deleted(e2e).unwrap(), deleted(None, Some(now)));
+    assert!(db.expiring_artifacts(now).unwrap().is_empty());
+}
+
 /// A db with today's schema opens again as it is, its packed logs and its lines since kept.
 #[test]
 fn a_db_opens_again_as_it_is() {
