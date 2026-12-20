@@ -282,8 +282,11 @@ impl Component for PipelinePage {
                     } else {
                         NodeRef::default()
                     };
+                    // Hidden, it still lays out (main[hidden] in style.css): only aria-hidden keeps
+                    // it from being a second, empty main to a screen reader.
+                    let hidden = !shown || results.is_some();
                     html! {
-                        <main key={snapshot.name.as_str()} hidden={!shown || results.is_some()} onscroll={self.popup.on(|p| p.hide())}>
+                        <main key={snapshot.name.as_str()} {hidden} aria-hidden={hidden.then_some("true")} onscroll={self.popup.on(|p| p.hide())}>
                             { self.draw_grid(snapshot, &node) }
                         </main>
                     }

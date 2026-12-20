@@ -14,7 +14,12 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   line at 390, two at 320, no crumb broken across lines; a running run's page offers Cancel Run,
   labelled, at the head of its results, in the same place at every width, and its task page in
   the header;
-- no "/" between crumbs starts or ends a line on a task's page, at any width;
+- no "/" between crumbs starts or ends a line on a task's page, at any width, and none comes before
+  the first crumb, on a run's page or a task's, even unseen (the 12/19 QA's "/ 5e1f7e");
+- every page has one main, to a screen reader and on screen: a run's results hide the grid behind
+  them from both (the 12/19 QA found an empty second main);
+- a stage's link (#) in a run's results stays on its name's line at 320 and 390px, a finger's
+  size, and a pointer's at 1280 (the 12/19 QA found it on a line of its own at 320px);
 - only a failure is a badge: a running run's "1 running" and its running task read like "passed";
 - a run's totals each stay on one line, whole, and its page never scrolls sideways, at 320 and 390
   with the scrollbars a desktop browser draws (Playwright hides them by default) and on a phone;
@@ -693,6 +698,131 @@ def separators_never_dangle(browser, base):
                             f"{where}: the {s['side']} of {s['crumb']!r} ends a line"
                         )
             context.close()
+    assert not failures, "\n".join(failures)
+
+
+# What comes before each crumb of the header's path.
+BEFORE_CRUMBS = """() => [...document.querySelector('.page:not([hidden]) header .context').children]
+    .filter(crumb => !crumb.classList.contains('actions'))
+    .map(crumb => getComputedStyle(crumb, '::before').content)"""
+CRUMB_SEPARATOR = '"/"'
+
+
+def paths_start_with_their_first_crumb(engines, base):
+    """The 12/19 QA found "/" before the run's id in its header: every crumb had a "/" before it,
+    and clipping hid the first one's from the eye but not from a screen reader, which read "/
+    5e1f7e". A run's path and a task's start with their first crumb, with a "/" between each two."""
+    pages = [(f"/pipeline/selftest?run={RUN}", ".results", 1), (f"/task/{FINISHED}", ".artifacts", 4)]
+    failures = []
+    for name, engine in engines:
+        for width in PHONES + [1280]:
+            page = engine.new_page(viewport={"width": width, "height": 800})
+            for path, ready, crumbs in pages:
+                settle(page, f"{base}{path}", ready)
+                where = f"{name} {width}px {path}"
+                first = page.locator(f"{SHOWN} header .context").aria_snapshot().splitlines()[0]
+                if not first.startswith('- link "') or first.startswith('- link "/'):
+                    failures.append(f"{where}: the path reads {first!r} first")
+                separators = [CRUMB_SEPARATOR] * (crumbs - 1)
+                if page.evaluate(BEFORE_CRUMBS) != ["none"] + separators:
+                    failures.append(f"{where}: before its crumbs, {page.evaluate(BEFORE_CRUMBS)}")
+            page.close()
+    assert not failures, "\n".join(failures)
+
+
+def one_main_a_page(engines, base):
+    """The 12/19 QA found two mains on a run's page, the first empty: the grid's, kept laid out
+    behind the results so going back finds it as it was left, was a landmark still. Every page, and
+    a run's however it was reached, has one main a screen reader finds, and one shown."""
+    pages = [
+        ("/pipeline/selftest", ".grid a.cell"),
+        (f"/pipeline/selftest?run={RUN}", ".results"),
+        (f"/task/{FINISHED}", ".artifacts"),
+        ("/workers", "table.workers .worker"),
+        ("/settings", "form.settings"),
+        ("/users", "form.add"),
+        ("/secrets", "form.add"),
+        ("/login", "form.login"),
+    ]
+    failures = []
+
+    def check(page, where):
+        landmarks = [
+            line for line in page.locator("body").aria_snapshot().splitlines()
+            if line.strip() == "- main" or line.strip().startswith("- main:")
+        ]
+        shown = page.locator(f"{SHOWN} main:not([hidden])").count()
+        if len(landmarks) != 1 or shown != 1:
+            failures.append(f"{where}: {len(landmarks)} main landmarks, {shown} mains shown")
+
+    for name, engine in engines:
+        page = engine.new_page(viewport={"width": 390, "height": 800})
+        for path, ready in pages:
+            settle(page, f"{base}{path}", ready)
+            check(page, f"{name} {path}")
+        # In the app: another pipeline's grid, then back, then a run's results over the grid.
+        settle(page, f"{base}/pipeline/selftest", ".grid a.cell")
+        page.click(f"{SHOWN} nav.tabs a[href='/pipeline/app']")
+        page.wait_for_selector(f"{SHOWN} main:not([hidden]) .grid a.cell")
+        check(page, f"{name} app's grid after selftest's")
+        page.click(f"{SHOWN} nav.tabs a[href='/pipeline/selftest']")
+        page.click(f"{SHOWN} main:not([hidden]) .grid .run a[href$='{RUN}']")
+        page.wait_for_selector(f"{SHOWN} .results")
+        check(page, f"{name} a run's results from the grid")
+        page.close()
+    assert not failures, "\n".join(failures)
+
+
+# Each stage heading of a run's results: whether its link (#) sits on its name's line, after it,
+# how big it is, and whether a tap at its middle lands on it; then how far main scrolls sideways.
+STAGE_LINKS = """() => {
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
+    const links = [...main.querySelectorAll('.part summary')].map(summary => {
+        summary.scrollIntoView({block: 'center'});
+        const name = summary.querySelector('h2').getBoundingClientRect();
+        const link = summary.querySelector('.anchor');
+        const box = link.getBoundingClientRect();
+        const middle = name.top + name.height / 2;
+        return {
+            stage: summary.querySelector('h2').textContent, width: box.width, height: box.height,
+            beside: box.top < middle && middle < box.bottom && box.left >= name.right,
+            hit: document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest('a') === link,
+        };
+    });
+    return {links, sideways: main.scrollWidth - main.clientWidth};
+}"""
+
+
+def stage_links_stay_by_their_names(engines, base):
+    """The 12/19 QA found a stage's link (#) on a line of its own at 320px, below the tally. It
+    follows the stage's name on its line, a failure's badge or not, at 320 and 390px, by touch or
+    not, with a desktop's scrollbars too, taking a finger (44px square) there and a pointer (24px)
+    at 1280, and nothing scrolls sideways."""
+    runs = [RUN, f"{RUN[:-1]}3"]
+    failures = []
+    for name, engine in engines:
+        for width in PHONES + [1280]:
+            for touch in (False, True) if width in PHONES else (False,):
+                context = engine.new_context(
+                    viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
+                )
+                page = context.new_page()
+                least = FINGER if width in PHONES else 24
+                for run in runs:
+                    settle(page, f"{base}/pipeline/selftest?run={run}", ".results")
+                    where = f"{name} {width}px{' touch' if touch else ''} {run[:6]}"
+                    got = page.evaluate(STAGE_LINKS)
+                    if len(got["links"]) != len(STAGES):
+                        failures.append(f"{where}: {len(got['links'])} stage headings")
+                    for link in got["links"]:
+                        if not link["beside"] or not link["hit"]:
+                            failures.append(f"{where}: {link['stage']}'s # {link}")
+                        if min(link["width"], link["height"]) < least:
+                            failures.append(f"{where}: {link['stage']}'s # is {link['width']}x{link['height']}px")
+                    if got["sideways"] > 0:
+                        failures.append(f"{where}: main scrolls {got['sideways']}px sideways")
+                    failures += [f"{where}: {m}" for m in page.evaluate(MISFITS)]
+                context.close()
     assert not failures, "\n".join(failures)
 
 
@@ -2277,6 +2407,12 @@ def main():
                 (paths_keep_to_a_line, browser),
                 (running_runs_offer_cancel, browser),
                 (separators_never_dangle, browser),
+                (paths_start_with_their_first_crumb, engines),
+                (one_main_a_page, engines),
+                (
+                    stage_links_stay_by_their_names,
+                    engines + [("chromium with scrollbars", scrollbars)],
+                ),
                 (totals_stay_whole, scrollbars),
                 (only_failures_are_badges, browser),
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
