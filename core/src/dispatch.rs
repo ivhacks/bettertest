@@ -16,7 +16,7 @@ pub async fn entry(
     task_name: &str,
     worker: Option<String>,
 ) -> Result<ExitCode, Box<dyn Error>> {
-    let source = std::fs::read_to_string(path)?;
+    let source = read(path)?;
     let pipeline = pipedef::parse(&source).await?;
     let stage = pipeline.stages.iter().find(|s| s.name == stage_name);
     let stage = stage.ok_or_else(|| format!("pipedef has no stage {stage_name:?}"))?;
@@ -40,10 +40,14 @@ pub async fn entry(
 
 /// Prints the pipedef's stages and tasks as JSON. Does not touch a worker.
 pub async fn parse(path: &Path) -> Result<(), Box<dyn Error>> {
-    let source = std::fs::read_to_string(path)?;
-    let pipeline = pipedef::parse(&source).await?;
+    let pipeline = pipedef::parse(&read(path)?).await?;
     println!("{}", serde_json::to_string_pretty(&pipeline)?);
     Ok(())
+}
+
+/// The pipedef at `path`. Err names it: std's error alone ("No such file or directory") does not.
+fn read(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))
 }
 
 /// Dispatch runs one task outside any run. Its log goes to the terminal, and the artifacts it

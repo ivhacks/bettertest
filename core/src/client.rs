@@ -548,28 +548,42 @@ impl SseDecoder {
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         self.buffer.extend_from_slice(chunk);
         let mut events = vec![];
+        // Where the next event starts. The events before it go from the buffer at once, at the
+        // end: draining each in turn moved all that followed it, for every event of the chunk.
+        let mut start = 0;
         loop {
             let unsearched = self.buffer.get(self.searched..).unwrap_or_default();
             let Some(end) = unsearched.windows(2).position(|w| w == b"\n\n") else {
-                // The last byte may be the first of a blank line's two.
-                self.searched = self.buffer.len().saturating_sub(1);
-                return events;
+                break;
             };
-            let block: Vec<u8> = self.buffer.drain(..self.searched + end + 2).collect();
-            self.searched = 0;
-            let mut event = String::from("message");
-            let mut data: Vec<&str> = vec![];
-            let block = String::from_utf8_lossy(&block);
-            for line in block.lines() {
-                if let Some(value) = line.strip_prefix("event:") {
-                    event = value.trim_start().to_string();
-                } else if let Some(value) = line.strip_prefix("data:") {
-                    data.push(value.strip_prefix(' ').unwrap_or(value));
-                }
-            }
-            let data = data.join("\n");
-            events.push(SseEvent { event, data });
+            let end = self.searched + end + 2;
+            events.push(SseEvent::parse(
+                self.buffer.get(start..end).unwrap_or_default(),
+            ));
+            (start, self.searched) = (end, end);
         }
+        self.buffer.drain(..start);
+        // The last byte may be the first of a blank line's two.
+        self.searched = self.buffer.len().saturating_sub(1);
+        events
+    }
+}
+
+impl SseEvent {
+    /// The event in `block`, its lines up to the blank one that ends it.
+    fn parse(block: &[u8]) -> SseEvent {
+        let mut event = String::from("message");
+        let mut data: Vec<&str> = vec![];
+        let block = String::from_utf8_lossy(block);
+        for line in block.lines() {
+            if let Some(value) = line.strip_prefix("event:") {
+                event = value.trim_start().to_string();
+            } else if let Some(value) = line.strip_prefix("data:") {
+                data.push(value.strip_prefix(' ').unwrap_or(value));
+            }
+        }
+        let data = data.join("\n");
+        SseEvent { event, data }
     }
 }
 

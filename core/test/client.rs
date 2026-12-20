@@ -694,6 +694,22 @@ fn a_huge_event_in_small_chunks_decodes_in_time() {
     assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
+/// A chunk can hold many events, a busy task's whole burst. The decoder moved what followed each
+/// one along the buffer as it took it: 200,000 events in one 1.8 MB chunk took over 2 s.
+#[test]
+fn many_events_in_one_chunk_decode_in_time() {
+    let stream = "data: x\n\n".repeat(200_000);
+    let mut decoder = SseDecoder::default();
+    let started = std::time::Instant::now();
+    let events = decoder.feed(stream.as_bytes());
+    let took = started.elapsed();
+    assert_eq!(events.len(), 200_000);
+    assert!(events.iter().all(|e| *e == sse("message", "x")));
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    // Nothing of them is left to come out again.
+    assert_eq!(decoder.feed(b"data: y\n\n"), vec![sse("message", "y")]);
+}
+
 /// What a task's stream from its worker says, and what the task's log then ends with.
 async fn followed(stream: &str) -> (bool, Vec<String>) {
     let (url, _) = serve(vec![http_reply("200 OK", stream)]);

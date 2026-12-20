@@ -1,6 +1,6 @@
 // Tests of dispatch.rs, a child module of it (see the #[path] at its end).
 
-use super::entry;
+use super::{entry, parse};
 use crate::workdir;
 use std::{path::PathBuf, process::ExitCode};
 
@@ -65,4 +65,21 @@ async fn a_worker_out_of_reach_fails_the_task() {
         dispatch("Install", "in_shared", None).await,
         Ok(ExitCode::from(1))
     );
+}
+
+/// A pipedef that cannot be read is named in the error, by dispatch and by parse: std's own said
+/// only "No such file or directory (os error 2)", whichever of the arguments was wrong.
+#[tokio::test]
+async fn a_pipedef_that_cannot_be_read_is_named() {
+    let missing = workdir::dir("")
+        .unwrap()
+        .join(format!("missing-{}.py", uuid::Uuid::new_v4()));
+    let said = format!(
+        "could not read {}: No such file or directory (os error 2)",
+        missing.display()
+    );
+    let dispatched = entry(&missing, "Build", "by_labels", None).await;
+    assert_eq!(dispatched.map_err(|e| e.to_string()), Err(said.clone()));
+    let parsed = parse(&missing).await;
+    assert_eq!(parsed.map_err(|e| e.to_string()), Err(said));
 }

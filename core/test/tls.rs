@@ -191,6 +191,30 @@ async fn sockets_are_no_delay_over_https_and_plain_http() {
     assert!(stream.nodelay().unwrap());
 }
 
+/// Once nobody serves an HTTPS listener (its server stopped), its port is free: the task accepting
+/// connections for it kept the socket, and took and shook hands with every client forever.
+#[tokio::test]
+async fn a_listener_nobody_serves_lets_its_port_go() {
+    let (cert, key) = localhost_certificate();
+    let tls = load(&cert, &key).unwrap();
+    let https = listen(TcpListener::bind("127.0.0.1:0").await.unwrap(), &tls).unwrap();
+    let addr = https.local_addr().unwrap();
+    assert!(TcpStream::connect(addr).await.is_ok());
+    drop(https);
+    let started = std::time::Instant::now();
+    while TcpStream::connect(addr).await.is_ok() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{addr} still takes connections"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        TcpListener::bind(addr).await.is_ok(),
+        "{addr} is still taken"
+    );
+}
+
 /// A certificate authority of its own, made fresh, as an infosec team's is: never in any trust
 /// store until someone puts it there.
 fn certificate_authority(name: &str) -> (X509, PKey<Private>) {
