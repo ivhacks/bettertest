@@ -143,22 +143,23 @@ fn artifacts_origin() -> String {
     let location = window().location();
     let protocol = location.protocol().unwrap_or_default();
     let host = location.hostname().unwrap_or_default();
-    let port = boot().map_or(0, |boot| boot.artifact_port);
+    let port = boot(|boot| boot.artifact_port).unwrap_or_default();
     format!("{protocol}//{host}:{port}")
 }
 
-fn boot() -> Option<Boot> {
-    BOOT.with(|cell| cell.borrow().clone())
+/// What `read` reads of what the boss wrote into the document, if it wrote it.
+fn boot<T>(read: impl FnOnce(&Boot) -> T) -> Option<T> {
+    BOOT.with(|cell| cell.borrow().as_ref().map(read))
 }
 
 /// Who this browser is.
 fn me() -> Option<Me> {
-    boot().map(|boot| boot.me)
+    boot(|boot| boot.me.clone())
 }
 
 /// The first pipeline, which `/` shows.
 fn first() -> Option<String> {
-    boot()?.first
+    boot(|boot| boot.first.clone())?
 }
 
 /// Where the app sends a browser opening `url` instead: to log in first, if the boss lets nobody in
@@ -267,7 +268,8 @@ impl Component for App {
         match msg {
             AppMsg::Go(url) => self.go(url, Entry::Push),
             AppMsg::Pop => self.go(here(), Entry::Replace),
-            AppMsg::Warm => self.keep_all(),
+            // Once every page is up, the next snapshot changes none of them.
+            AppMsg::Warm => return self.keep_all(),
         }
         true
     }
@@ -294,17 +296,19 @@ impl Component for App {
 }
 
 impl App {
-    /// Every kept page. The pipeline page, which holds the tab's stream, is there even with no
-    /// pipelines.
-    fn keep_all(&mut self) {
+    /// Every kept page, and whether any was not there yet. The pipeline page, which holds the tab's
+    /// stream, is there even with no pipelines.
+    fn keep_all(&mut self) -> bool {
         let grid = format!("/pipeline/{}", first().unwrap_or_default());
         // Kept for anyone, as the users page is: only an admin's asks the boss for anything.
         let urls = [grid.as_str(), "/workers", "/settings", "/users", "/secrets"];
+        let kept = self.pages.len();
         for url in urls.map(String::from) {
             if !self.pages.iter().any(|page| kind(page) == kind(&url)) {
                 self.pages.push(url);
             }
         }
+        self.pages.len() > kept
     }
 
     /// Shows `url`, or the login page to a browser that has to log in first. `/` is the grid of
@@ -541,7 +545,7 @@ fn follow_data(
                         heard = monotonic();
                         // A boss deployed anew under the page: this app may not read it right.
                         let build = message.last_event_id();
-                        if boot().is_some_and(|boot| !build.is_empty() && build != boot.build) {
+                        if boot(|boot| !build.is_empty() && build != boot.build) == Some(true) {
                             let _ = window().location().reload();
                             return;
                         }
@@ -687,11 +691,20 @@ fn value(input: &NodeRef) -> String {
     (input.cast::<web_sys::HtmlInputElement>()).map_or_else(String::new, |i| i.value())
 }
 
-/// What was typed into `input`, which is emptied for the next.
-fn taken(input: &NodeRef) -> String {
-    (input.cast::<web_sys::HtmlInputElement>()).map_or_else(String::new, |input| {
-        let typed = input.value();
-        input.set_value("");
-        typed
-    })
+/// `sent`, a change typed into `inputs`, which empty for the next once the boss takes it. One it
+/// refuses keeps what was typed, to fix and send again.
+async fn emptying(
+    sent: impl Future<Output = Result<String, String>>,
+    inputs: Vec<NodeRef>,
+) -> Result<String, String> {
+    let reply = sent.await;
+    if reply.is_ok() {
+        for input in inputs
+            .iter()
+            .filter_map(NodeRef::cast::<web_sys::HtmlInputElement>)
+        {
+            input.set_value("");
+        }
+    }
+    reply
 }

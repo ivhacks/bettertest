@@ -1,7 +1,7 @@
 // The secrets page: the values tasks get by naming them, for an admin to set and remove. It
 // never shows a value: the boss hands them only to the tasks that declare them.
 
-use crate::{change, load, send, submit, taken, view};
+use crate::{change, emptying, load, send, submit, value, view};
 use gloo_net::http::Request;
 use serde_json::json;
 use yew::prelude::*;
@@ -26,9 +26,12 @@ pub enum SecretsMsg {
 
 impl SecretsPage {
     /// Sends a change, then reloads the names, or shows why it was refused.
-    fn change(&mut self, ctx: &Context<Self>, url: &'static str, body: serde_json::Value) {
+    fn change(
+        &mut self,
+        ctx: &Context<Self>,
+        sent: impl Future<Output = Result<String, String>> + 'static,
+    ) {
         self.notice = None;
-        let sent = send(Request::post(url).json(&body));
         change(ctx.link(), sent, SecretsMsg::Notice, SecretsMsg::Load);
     }
 }
@@ -57,11 +60,14 @@ impl Component for SecretsPage {
             SecretsMsg::Notice(text) => self.notice = Some(text),
             SecretsMsg::Set => {
                 let body =
-                    json!({ "name": taken(&self.new_name), "value": taken(&self.new_value) });
-                self.change(ctx, "/api/set-secret", body);
+                    json!({ "name": value(&self.new_name), "value": value(&self.new_value) });
+                let sent = send(Request::post("/api/set-secret").json(&body));
+                let typed = vec![self.new_name.clone(), self.new_value.clone()];
+                self.change(ctx, emptying(sent, typed));
             }
             SecretsMsg::Remove(name) => {
-                self.change(ctx, "/api/remove-secret", json!({ "name": name }));
+                let body = json!({ "name": name });
+                self.change(ctx, send(Request::post("/api/remove-secret").json(&body)));
             }
         }
         true

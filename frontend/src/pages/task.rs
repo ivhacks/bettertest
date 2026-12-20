@@ -79,7 +79,7 @@ impl Component for TaskPage {
                 }
                 Live::Event(event) => {
                     if let Some(snapshot) = &mut self.snapshot {
-                        snapshot.apply(&event);
+                        snapshot.apply(event);
                     }
                 }
             },
@@ -96,8 +96,10 @@ impl Component for TaskPage {
     // A failed task's log opens at its first failed test, as the log names it, rather than at its
     // end. A task with a Playwright trace opens at the trace instead, which the log is under.
     fn rendered(&mut self, _ctx: &Context<Self>, _first_render: bool) {
-        let trace = (self.snapshot.as_ref()).is_some_and(|s| s.playwright_trace.is_some());
-        if self.opened || trace {
+        // Nothing is marked, nor will be until the task names its failures: no need to look.
+        let marked = (self.snapshot.as_ref())
+            .is_some_and(|s| !s.failures.is_empty() && s.playwright_trace.is_none());
+        if self.opened || !marked {
             return;
         }
         // A task page is the only one with a log.

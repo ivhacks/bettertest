@@ -59,12 +59,13 @@ impl Component for WorkersPage {
             }
             WorkersMsg::Live(Live::Event(event)) => {
                 if let Some(snapshot) = &mut self.snapshot {
-                    snapshot.apply(&event);
+                    snapshot.apply(event);
                 }
             }
             WorkersMsg::Notice(text) => self.notice = Some(text),
-            // Hidden, the clock moves nothing anyone sees; showing the page again renders it.
-            WorkersMsg::Tick => return ctx.props().shown,
+            // Hidden, or before the workers came, the clock moves nothing anyone sees; showing the
+            // page again renders it.
+            WorkersMsg::Tick => return ctx.props().shown && self.snapshot.is_some(),
             WorkersMsg::Add => {
                 let Some(url) =
                     gloo::dialogs::prompt("Worker url", Some("http://worker-host:7358"))
