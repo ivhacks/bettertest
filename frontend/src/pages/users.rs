@@ -114,6 +114,7 @@ impl Component for UsersPage {
                 return false;
             }
             UsersMsg::NewToken(id) => {
+                self.notice = None;
                 let name = self.name(id).to_string();
                 let request = Request::post("/api/new-token").json(&json!({ "id": id }));
                 let made = move |NewToken { token }| {
@@ -155,7 +156,7 @@ impl Component for UsersPage {
                     <option value="write" selected=true>{ "write" }</option>
                     <option value="admin">{ "admin" }</option>
                 </select>
-                <input ref={self.new_password.clone()} type="password" placeholder="password, 8 or more" autocomplete="new-password" required=true />
+                <input ref={self.new_password.clone()} type="password" placeholder="password, 8 or more" autocomplete="new-password" minlength="8" required=true />
                 <button class="primary" type="submit">{ "Add User" }</button>
             </form>
         };
@@ -163,7 +164,7 @@ impl Component for UsersPage {
             let name = self.name(id);
             let form = html! {
                 <form onsubmit={submit(link, || UsersMsg::SetPassword)}>
-                    <p><input ref={self.password.clone()} type="password" placeholder="8 or more characters" autocomplete="new-password" required=true /></p>
+                    <p><input ref={self.password.clone()} type="password" placeholder="8 or more characters" autocomplete="new-password" minlength="8" required=true /></p>
                     <div class="buttons">
                         <button type="button" onclick={link.callback(|_| UsersMsg::Cancel)}>{ "Cancel" }</button>
                         <button class="primary" type="submit">{ "Set Password" }</button>

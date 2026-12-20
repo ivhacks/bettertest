@@ -282,6 +282,8 @@ RELEASED = threading.Event()
 RELEASED.set()
 # Paths whose next stream opens and then says nothing, not even a ping, as a dead connection does.
 SILENT = set()
+# Streams, by path, whose next connection sends its snapshot and then nothing, not even pings.
+HUSHED = set()
 # For a task: the events its stream sends after the snapshot, each a message's body.
 TASK_EVENTS = {}
 TASKS = {
@@ -347,12 +349,14 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(refusal)
             return
+        # A token the boss makes is handed over in the reply; anything else says nothing.
+        reply = b'{"token":"t0ken"}' if path == "/api/new-token" else b"{}"
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", "2")
+        self.send_header("Content-Length", str(len(reply)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(b"{}")
+        self.wfile.write(reply)
 
     def do_HEAD(self):
         """A task's stream, as the boss answers HEAD: its status alone, 404 for a task it has not."""
@@ -492,6 +496,10 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Event().wait(gap)
                 self.wfile.write(b"event: message\ndata: " + body + b"\n\n")
                 self.wfile.flush()
+            if path in HUSHED:
+                HUSHED.discard(path)
+                threading.Event().wait(120)
+                return
             while True:
                 threading.Event().wait(15)
                 self.wfile.write(b"event: ping\ndata: \n\n")
@@ -1453,6 +1461,26 @@ def test_a_stream_that_says_nothing_is_opened_again(browser, base):
         page.close()
 
 
+def test_the_grid_says_the_boss_went_unheard_until_it_is_heard_again(browser, base):
+    """A stream that said its snapshot, then nothing for a minute, is opened again, and the grid
+    says meanwhile that the boss went unheard. It kept saying so once the boss was heard again:
+    only a switch to another pipeline took the notice away."""
+    HUSHED.add("/api/events")
+    page = browser.new_page()
+    streams = []
+    page.on("request", lambda r: "/api/events" in r.url and streams.append(r.url))
+    unheard = page.locator("pre.notice:visible", has_text="has not been heard from")
+    try:
+        page.goto(base + "/pipeline/app")
+        page.wait_for_selector(".grid .run >> visible=true")
+        unheard.wait_for(timeout=80_000)
+        unheard.wait_for(state="detached", timeout=10_000)
+        assert len(streams) == 2, f"the page opened the stream {len(streams)} times"
+    finally:
+        HUSHED.discard("/api/events")
+        page.close()
+
+
 def test_a_page_loads_anew_once_its_boss_runs_another_build(browser, base):
     """A tab left open across a deploy ran its old app against the new boss, whose messages it may
     not read (the snapshot's runs changed shape on 12/13). Every live stream names the boss's
@@ -1514,6 +1542,7 @@ TESTS = [
     test_an_asset_that_changes_changes_its_name,
     test_tabs_out_of_sight_let_go_of_their_streams,
     test_a_stream_that_says_nothing_is_opened_again,
+    test_the_grid_says_the_boss_went_unheard_until_it_is_heard_again,
     test_a_tab_holds_one_stream_for_all_its_pages,
     test_a_boss_without_pipelines_still_shows_its_workers,
     test_six_tabs_load_at_once,

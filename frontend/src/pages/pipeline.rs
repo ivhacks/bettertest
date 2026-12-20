@@ -128,6 +128,10 @@ impl Component for PipelinePage {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             PipelineMsg::All(Live::Snapshot(Part::Pipeline(snapshot))) => {
+                // The stream says the page's pipeline anew: whatever went wrong with it is over.
+                if snapshot.name == ctx.props().id {
+                    self.notice = None;
+                }
                 self.keep(snapshot);
                 self.settle(ctx);
             }
@@ -187,11 +191,12 @@ impl Component for PipelinePage {
                     .retain(|name, _| Some(name) == self.shown.as_ref());
                 self.measure = true;
             }
+            // A refusal left up would read as this run failing to start too.
             PipelineMsg::StartRun => {
+                self.notice = None;
                 let request = Request::post(&format!("/api/start-run/{}", ctx.props().id)).build();
                 let notice = ctx.link().callback(PipelineMsg::Notice);
                 act(request, "could not start a run", notice);
-                return false;
             }
         }
         true
@@ -209,16 +214,7 @@ impl Component for PipelinePage {
             return;
         };
         let layout = measure_grid(&grid, pipeline);
-        // Only a real change renders again, so this settles after one round.
-        let moved = |a: view::Tilt, b: view::Tilt| {
-            (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
-        };
-        let moved = self.layouts.get(name).is_none_or(|old| {
-            moved(layout.stages, old.stages)
-                || moved(layout.tasks, old.tasks)
-                || layout.packings != old.packings
-        });
-        if moved {
+        if moved(self.layouts.get(name), &layout) {
             ctx.link()
                 .send_message(PipelineMsg::Measured(name.clone(), layout));
         }
@@ -240,16 +236,8 @@ impl Component for PipelinePage {
         // The grid stays behind a run's results, drawn and scrolled, so going back to it only shows
         // it. Each run's results scroll in a main of their own, which opens at the top.
         let results = shown.zip(self.run.as_ref()).map(|(snapshot, id)| {
-            let mut runs = snapshot
-                .runs
-                .iter()
-                .skip_while(|run| run.id.to_string() != *id);
-            let results = match runs.next() {
-                Some(run) => {
-                    // The newest run older than this one that is over, to compare it with.
-                    let before = runs
-                        .map(|run| &**run)
-                        .find(|run| run.state != RunState::Running);
+            let results = match and_before(&snapshot.runs, id) {
+                Some((run, before)) => {
                     crumbs = view::run_crumb(run);
                     actions = view::commit(run);
                     let figure = |figure: &serde_json::Value| {
@@ -400,6 +388,26 @@ impl PipelinePage {
         section.scroll_into_view();
         self.reveal = None;
     }
+}
+
+/// Whether the grid lays out as `new` rather than as it did, `old` (None: never measured). Only a
+/// real change renders again, so measuring settles after one round.
+fn moved(old: Option<&view::GridLayout>, new: &view::GridLayout) -> bool {
+    let moved = |a: view::Tilt, b: view::Tilt| {
+        (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
+    };
+    old.is_none_or(|old| {
+        moved(new.stages, old.stages) || moved(new.tasks, old.tasks) || new.packings != old.packings
+    })
+}
+
+/// Run `id` of `runs` (newest first), and the newest run older than it that is over, to compare
+/// it with. None when `runs` lacks it.
+fn and_before<'a>(runs: &'a [Arc<Run>], id: &str) -> Option<(&'a Run, Option<&'a Run>)> {
+    let mut runs = runs.iter().skip_while(|run| run.id.to_string() != id);
+    let run = runs.next()?;
+    let before = runs.find(|run| run.state != RunState::Running);
+    Some((run, before.map(|run| &**run)))
 }
 
 /// How long live events wait to be drawn, together: a second's worth is one layout of the grid.
@@ -992,3 +1000,7 @@ fn reduced_motion() -> bool {
         .flatten()
         .is_some_and(|query| query.matches())
 }
+
+#[cfg(test)]
+#[path = "../../test/pages/pipeline.rs"]
+mod tests;
