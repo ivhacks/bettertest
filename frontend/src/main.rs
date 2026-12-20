@@ -298,13 +298,8 @@ impl App {
     /// pipelines.
     fn keep_all(&mut self) {
         let grid = format!("/pipeline/{}", first().unwrap_or_default());
-        // Secrets are for an admin: logged out too, on a boss nobody locked down.
-        let secrets = me()
-            .is_some_and(|me| me.logged_in || me.role == Role::Admin)
-            .then_some("/secrets");
-        let urls = [grid.as_str(), "/workers", "/settings", "/users"]
-            .into_iter()
-            .chain(secrets);
+        // Kept for anyone, as the users page is: only an admin's asks the boss for anything.
+        let urls = [grid.as_str(), "/workers", "/settings", "/users", "/secrets"];
         for url in urls.map(String::from) {
             if !self.pages.iter().any(|page| kind(page) == kind(&url)) {
                 self.pages.push(url);
@@ -629,7 +624,19 @@ async fn send(request: Result<Request, gloo_net::Error>) -> Result<String, Strin
     let response = request.map_err(|e| e.to_string())?.send().await;
     let response = response.map_err(|e| e.to_string())?;
     let body = response.text().await.map_err(|e| e.to_string())?;
-    if response.ok() { Ok(body) } else { Err(body) }
+    match response.ok() {
+        true => Ok(body),
+        false => Err(refusal(response.status(), &response.status_text(), body)),
+    }
+}
+
+/// Why the boss refused a request: what it said, or with nothing said (a proxy before it, say),
+/// its status, so a notice is never blank.
+fn refusal(status: u16, text: &str, body: String) -> String {
+    match body.trim().is_empty() {
+        true => format!("{status} {text}").trim_end().to_string(),
+        false => body,
+    }
 }
 
 /// Sends `request`, whose effect arrives through the live stream; `notice` hears `failed` and why

@@ -1032,6 +1032,34 @@ fn a_failed_test_s_first_line_is_marked() {
     assert_eq!(to_html(&log(&lines, &unnamed)), to_html(&log(&lines, &[])));
 }
 
+/// tests(failures=[""]) names no test: every line contains "", so marking it would open the log at
+/// its first line, which names no failure.
+#[test]
+fn an_empty_failure_name_marks_no_line() {
+    let lines = vec![
+        LogLine {
+            stream: LogStream::Bettertest,
+            line: "$ make test".into(),
+        },
+        LogLine {
+            stream: LogStream::Stdout,
+            line: "FAIL parse".into(),
+        },
+    ];
+    let failures = [String::new(), "parse".to_string()];
+    assert_eq!(
+        to_html(&log(&lines, &failures)),
+        concat!(
+            r#"<pre class="log"><div class="bettertest">$ make test</div>"#,
+            r#"<div class="stdout"><span class="failure">FAIL parse</span></div></pre>"#,
+        )
+    );
+    assert_eq!(
+        to_html(&log(&lines, &[String::new()])),
+        to_html(&log(&lines, &[]))
+    );
+}
+
 /// A run that was cancelled says so at the head of its line, and the run before it, compared
 /// against, says it too, whether or not a task had failed before the cancel. A run that failed for
 /// a task, and so skipped the rest, was not cancelled.
