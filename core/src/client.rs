@@ -269,33 +269,29 @@ pub async fn run_task(
     let secrets =
         (!secrets.is_empty()).then(|| serde_json::to_string(&secrets).unwrap_or_default());
     let target = (target.as_ref()).map(|Sandboxed { kind, id }| format!("{kind}:{id}"));
+    let mut fields = vec![
+        ("pipedef", Some(pipedef.to_string())),
+        ("stage", Some(stage.to_string())),
+        ("task", Some(task.name.clone())),
+        ("target", target),
+        ("secrets", secrets),
+    ];
+    if let Some(boss) = io.boss() {
+        fields.extend([
+            ("pipeline", Some(boss.run.pipeline.clone())),
+            ("run", Some(boss.run.id.to_string())),
+            ("boss_port", Some(boss.port.to_string())),
+            ("commit", boss.run.commit.as_ref().map(|c| c.sha.clone())),
+            ("boss_token", boss.token.map(str::to_string)),
+            ("boss_name", boss.name.map(str::to_string)),
+        ]);
+    }
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
     let started = loop {
-        let mut form = Form::new()
-            .text("pipedef", pipedef.to_string())
-            .text("stage", stage.to_string())
-            .text("task", task.name.clone());
-        let mut optional = vec![
-            ("target", target.as_deref()),
-            ("secrets", secrets.as_deref()),
-        ];
-        if let Some(boss) = io.boss() {
-            form = form
-                .text("pipeline", boss.run.pipeline.clone())
-                .text("run", boss.run.id.to_string())
-                .text("boss_port", boss.port.to_string());
-            let sha = boss.run.commit.as_ref().map(|commit| commit.sha.as_str());
-            optional.extend([
-                ("commit", sha),
-                ("boss_token", boss.token),
-                ("boss_name", boss.name),
-            ]);
-        }
-        for (field, value) in optional {
-            if let Some(value) = value {
-                form = form.text(field, value.to_string());
-            }
-        }
+        let form = (fields.iter()).fold(Form::new(), |form, (field, value)| match value {
+            Some(value) => form.text(*field, value.clone()),
+            None => form,
+        });
         // The worker answers once the task runs: after fetching its checkout, which a cancel need
         // not wait for.
         let sent = tokio::select! {
@@ -318,7 +314,7 @@ pub async fn run_task(
     };
     let ended = match started {
         // Giving up drops the connection to the worker, which kills the task and all it started.
-        Ok(response) => tokio::time::timeout(limit, follow_task(http, worker, &url, response, io))
+        Ok(response) => tokio::time::timeout(limit, follow_task(http, worker, response, io))
             .await
             .unwrap_or_else(|_| {
                 let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
@@ -347,10 +343,10 @@ struct Said {
 async fn follow_task(
     http: &Client,
     worker: &str,
-    url: &str,
     mut response: Response,
     io: &mut impl TaskIo,
 ) -> Result<i32, String> {
+    let url = response.url().clone();
     let mut events = SseDecoder::default();
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
     loop {
