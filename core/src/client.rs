@@ -7,8 +7,8 @@ use crate::{
     worker::{FromBoss as ImageFromBoss, StartSandbox, Started},
 };
 use bettertest_shared::{
-    Artifact, ArtifactImage, Image, LogLine, LogStream, PLAYWRIGHT_REPORT, Run, Sandbox, Stage,
-    Task, Tests, duration, valid_artifact_name,
+    Artifact, ArtifactImage, Image, LogLine, LogStream, PLAYWRIGHT_REPORT, Run, Sandbox, Task,
+    Tests, duration, valid_artifact_name,
 };
 use reqwest::{Client, Response, header::CONTENT_TYPE, multipart::Form};
 use std::{collections::BTreeMap, fs, io::Read, path::Path, path::PathBuf, time::Duration};
@@ -98,17 +98,17 @@ pub struct FromBoss<'a> {
 const BUSY_AGAIN: Duration = Duration::from_millis(200);
 
 /// Runs one task on `worker` in a sandbox of its own: start it, run the task body, stop it. The
-/// sandbox is the stage's if the stage declares one, else the task's. Returns whether the task
-/// passed.
+/// sandbox is `sandbox` (the stage's, say), else the task's. Returns whether the task passed.
 pub async fn execute_task(
     http: &Client,
     worker: &str,
     pipedef: &str,
-    stage: &Stage,
+    stage: &str,
+    sandbox: Option<&Sandbox>,
     task: &Task,
     io: &mut impl TaskIo,
 ) -> bool {
-    let sandbox = stage.sandbox.clone().unwrap_or_else(|| Sandbox {
+    let sandbox = sandbox.cloned().unwrap_or_else(|| Sandbox {
         image: task.image.clone(),
         vm: task.vm.clone(),
         arch: task.arch,
@@ -116,7 +116,7 @@ pub async fn execute_task(
     });
     let ran = async {
         let target = start_sandbox(http, worker, &sandbox, io).await?;
-        let passed = run_task(http, worker, pipedef, &stage.name, task, &target, io).await;
+        let passed = run_task(http, worker, pipedef, stage, task, &target, io).await;
         // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
         stop_sandbox(http, worker, &target).await.map(|()| passed)
     };

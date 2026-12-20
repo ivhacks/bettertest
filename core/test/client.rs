@@ -621,11 +621,6 @@ async fn dispatch_cannot_start_a_container_from_an_artifact() {
         image: Some(bettertest_shared::Image::Artifact(image)),
         ..task()
     };
-    let stage = bettertest_shared::Stage {
-        name: "Use".into(),
-        sandbox: None,
-        tasks: vec![task.clone()],
-    };
     let mut dispatched = memo(false);
     // Nothing listens there: asking would fail otherwise.
     let worker = "http://127.0.0.1:9";
@@ -633,7 +628,8 @@ async fn dispatch_cannot_start_a_container_from_an_artifact() {
         &http().unwrap(),
         worker,
         "P",
-        &stage,
+        "Use",
+        None,
         &task,
         &mut dispatched,
     )
