@@ -2501,6 +2501,14 @@ def a_right_click_opens_the_popup(browser, base):
         page.mouse.click((l + r) / 2, (t + b) / 2)
         page.wait_for_function("() => location.search.startsWith('?run=')")
         expect("clicked Thousand", None)
+        # So does a click on the stage it shows.
+        page.go_back()
+        page.wait_for_function("() => !location.search")
+        right_click(page, "Many")
+        l, t, r, b = stage_box(page, "Many")
+        page.mouse.click((l + r) / 2, (t + b) / 2)
+        page.wait_for_function("() => location.search.startsWith('?run=')")
+        expect("clicked Many", None)
     finally:
         page.close()
         shell.PIPELINES = global_pipelines
@@ -3017,6 +3025,39 @@ def switching_tabs_never_flickers(chromium, webkit, base):
         shell.PIPELINES = global_pipelines
 
 
+def a_run_opened_while_another_tab_loads_shows(browser, base):
+    """While a tab's pipeline is still loading, the grid on screen stays, and its run ids still
+    open their results: the URL is back on the pipeline shown, now with a run."""
+    global_pipelines = shell.PIPELINES
+    shell.PIPELINES = {
+        "red": shell.part("Pipeline", flicker_pipeline("red", RED_STAGES, 3)),
+        "blue": shell.part("Pipeline", flicker_pipeline("blue", BLUE_STAGES, 1)),
+    }
+    shell.RELEASED.clear()
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    try:
+        page.goto(f"{base}/pipeline/red", wait_until="domcontentloaded")
+        page.wait_for_selector(".grid .cell")
+        page.locator("nav.tabs a.tab", has_text=re.compile(r"^blue$")).click()
+        page.wait_for_url(re.compile(r"/pipeline/blue$"))
+        # Blue is held back: red's grid is still up, and its run ids still links.
+        link = page.locator("main:not([hidden]) .grid .run a").first
+        href = link.get_attribute("href")
+        link.click()
+        page.wait_for_url(re.compile(r"\?run="))
+        assert page.url.endswith(href), page.url
+        page.wait_for_timeout(300)
+        shows = page.evaluate("""() => ({
+            results: [...document.querySelectorAll('main .totals')].some(e => e.checkVisibility()),
+            grid: [...document.querySelectorAll('main .grid')].some(e => e.checkVisibility()),
+        })""")
+        assert shows == {"results": True, "grid": False}, f"at {href} the page shows {shows}"
+    finally:
+        shell.RELEASED.set()
+        page.close()
+        shell.PIPELINES = global_pipelines
+
+
 # What the pipeline page on screen shows: its notices and "Loading…", whether a grid and New Run
 # are up, its tabs (sorted) and the current one.
 PAGE_SHOWS = """() => {
@@ -3171,6 +3212,7 @@ def main():
                 the_wheel_scrolls_the_popup,
                 a_packed_stage_opens_its_place_in_the_results,
                 switching_pipelines_draws_at_once,
+                a_run_opened_while_another_tab_loads_shows,
                 a_pipeline_the_boss_lacks_says_so,
                 a_boss_with_no_pipelines_says_so,
                 live_changes_show_at_once_then_wait_a_second,

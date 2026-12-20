@@ -109,20 +109,19 @@ impl Component for PipelinePage {
         if ctx.props().live != old.live {
             self.all = follow_all(ctx);
         }
-        if ctx.props().id != old.id {
-            self.settle(ctx);
-            return true;
+        let props = ctx.props();
+        if (&props.id, &props.run, &props.stage) == (&old.id, &old.run, &old.stage) {
+            // Drawn and measured while hidden, the page shows as it is.
+            return false;
         }
-        if ctx.props().run != old.run {
+        self.settle(ctx);
+        // settle opens the URL's run as it switches pipelines. Back on the one still on screen
+        // while another loaded (a run id clicked on its grid meanwhile), it switches nothing.
+        if self.shown.as_ref() == Some(&props.id) && self.run != props.run {
             self.open_run(ctx);
-            return true;
         }
-        if ctx.props().stage != old.stage {
-            self.reveal = ctx.props().stage.clone();
-            return true;
-        }
-        // Drawn and measured while hidden, the page shows as it is.
-        false
+        self.reveal = props.stage.clone();
+        true
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
@@ -582,16 +581,8 @@ impl Component for RunRow {
                 event.prevent_default();
             }
         });
-        // A press opens the stage's results, where the pointer is no longer over it. A right press
-        // is the start of a right click, which opens the popup instead.
-        let popup = props.popup.clone();
-        let press = Callback::from(move |event: PointerEvent| {
-            if event.button() != RIGHT_BUTTON {
-                popup.hide();
-            }
-        });
         html! {
-            <div role="row" onpointermove={moved} onpointerdown={press} oncontextmenu={menu}>
+            <div role="row" onpointermove={moved} oncontextmenu={menu}>
                 { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run, &props.packings).into()) }
             </div>
         }
@@ -638,8 +629,6 @@ struct Shows {
     pipeline: Arc<Pipeline>,
     run: Arc<Run>,
     stage: usize,
-    // The stage's link in the grid, as drawn when the popup opened on it.
-    bar: Element,
     packing: view::Packing,
     strip: view::Strip,
     wide: f64,
@@ -703,12 +692,13 @@ impl Popup {
         scrub.target = scrub.shown;
     }
 
-    /// A press anywhere: one outside the popup and its stage closes it. A right press on a packed
-    /// stage leaves it to the right click, which moves the popup there.
+    /// A press anywhere but in the popup closes it: on its stage too, which then opens the stage's
+    /// results. A right press on a packed stage leaves it to the right click, which moves the popup
+    /// there, or keeps it where it is.
     fn pressed(&self, event: &web_sys::Event) {
-        let Some(bar) = (self.scrub.borrow().shows.as_ref()).map(|shows| shows.bar.clone()) else {
+        if self.scrub.borrow().shows.is_none() {
             return;
-        };
+        }
         let Some(target) = event.target().and_then(|t| t.dyn_into::<Node>().ok()) else {
             return;
         };
@@ -718,9 +708,7 @@ impl Popup {
         let on_bar = (target.dyn_ref::<Element>())
             .and_then(|e| e.closest("a.bar").ok().flatten())
             .is_some();
-        let popup = self.node.get();
-        let inside =
-            bar.contains(Some(&target)) || popup.is_some_and(|popup| popup.contains(Some(&target)));
+        let inside = (self.node.get()).is_some_and(|popup| popup.contains(Some(&target)));
         if !inside && !(right && on_bar) {
             self.hide();
         }
@@ -807,7 +795,6 @@ fn point(
                 pipeline: pipeline.clone(),
                 run: run.clone(),
                 stage: s,
-                bar: bar.clone(),
                 packing,
                 strip: view::strip(wide, stage.tasks.len(), 0.0),
                 wide,

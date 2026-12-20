@@ -800,7 +800,8 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
     let of = |o: &str| run.tasks().filter(|task| outcome(task) == o).count();
     // Passed tasks lead, as how far the run got; the rest say what needs a look.
     let others = ["failed", "errored", "running", "pending", "cancelled", "skipped"].map(|o| {
-        html! { if of(o) > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", count(of(o) as u64)) }</span> } }
+        let n = of(o) as u64;
+        html! { if n > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", count(n)) }</span> } }
     });
     let previous = before.map(|before| {
         let lead = html! {
