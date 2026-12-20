@@ -649,6 +649,120 @@ def test_a_refusal_shows_until_a_change_goes_through(browser, base, device):
         context.close()
 
 
+def test_a_refusal_on_any_page_goes_with_the_next_try(browser, base, device):
+    """A refusal stays until the next try on its page: New Run on the grid, New Worker and Forget
+    on the workers page, New Token on the users page. Each left the refusal up, and with the next try
+    going through it read as that one failing too."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    users = shell.USERS
+    iv = {
+        "id": 1,
+        "name": "iv",
+        "role": "admin",
+        "passwords": 1,
+        "tokens": 0,
+        "certs": [],
+        "keys": [],
+    }
+    shell.USERS = json.dumps([shell.LOGGED_OUT, iv]).encode()
+    refusal = "the boss said no"
+    notice = page.locator("pre.notice:visible")
+
+    def refused_then_through(path, press):
+        shell.REFUSED[path] = refusal
+        press()
+        notice.filter(has_text=refusal).wait_for(timeout=10_000)
+        del shell.REFUSED[path]
+        press()
+        notice.wait_for(state="detached", timeout=10_000)
+
+    try:
+        page.goto(base + "/pipeline/app")
+        page.wait_for_selector(".grid .run >> visible=true")
+        new_run = page.locator("header button:visible", has_text="New Run")
+        refused_then_through("/api/start-run/app", new_run.click)
+
+        page.goto(base + "/workers")
+        page.on("dialog", lambda dialog: dialog.accept("http://new-worker:7358"))
+        new_worker = page.locator("main button:visible", has_text="New Worker")
+        refused_then_through("/api/add-worker", new_worker.click)
+        def forget():
+            page.locator("main button[title=Forget]:visible").first.click()
+            page.locator(".window button.primary", has_text="Forget").click()
+
+        refused_then_through("/api/forget-worker", forget)
+
+        page.goto(base + "/users")
+        row = page.locator("table.users tr:visible").filter(
+            has=page.locator("td.name", has_text="iv")
+        )
+        shell.REFUSED["/api/remove-user"] = refusal
+        row.locator("button", has_text="Remove").click()
+        notice.filter(has_text=refusal).wait_for(timeout=10_000)
+        del shell.REFUSED["/api/remove-user"]
+        row.locator("button", has_text="New Token").click()
+        page.locator(".window pre.token", has_text="Bearer").wait_for(timeout=10_000)
+        assert notice.count() == 0, "the refusal stayed up behind the new token"
+    finally:
+        shell.REFUSED.clear()
+        shell.USERS = users
+        context.close()
+
+
+def test_a_short_password_is_refused_before_the_form_empties(browser, base, device):
+    """The boss refuses a password under 8 characters, and the add form empties as it sends, so a
+    short one cost the name and password typed. The browser refuses it first, sending nothing; the
+    set-password window likewise stays open."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    posted = []
+    page.on("request", lambda r: r.method == "POST" and posted.append(urlparse(r.url).path))
+    try:
+        page.goto(base + "/users")
+        form = page.locator("main form.add:visible").filter(has=page.locator("select"))
+        form.locator("input[type=text]").fill("bob")
+        form.locator("input[type=password]").fill("1234567")
+        form.locator("button", has_text="Add User").click()
+        page.wait_for_timeout(500)
+        assert posted == [], f"a short password went to the boss: {posted}"
+        assert form.locator("input[type=text]").input_value() == "bob"
+        assert form.locator("input[type=password]").input_value() == "1234567"
+
+        row = page.locator("table.users tr:visible").filter(
+            has=page.locator("td.name", has_text="alice")
+        )
+        row.locator("button", has_text="Set Password").click()
+        window = page.locator(".window")
+        window.locator("input[type=password]").fill("1234567")
+        window.locator("button", has_text="Set Password").click()
+        page.wait_for_timeout(500)
+        assert posted == [], f"a short password went to the boss: {posted}"
+        assert window.count() == 1, "the window closed on a password the boss refuses"
+    finally:
+        context.close()
+
+
+def test_someone_logged_in_who_may_read_nothing_is_told_so(browser, base, device):
+    """A user whose role is none logs in, and the login page loads again, as for everyone: it sends
+    on whoever may read. It sent them nowhere and said nothing, so the form read as a failed login.
+    It says why, as the boss would."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    logged_in = shell.ME
+    try:
+        shell.ME = b'{"name":"bob","role":"none","logged_in":true}'
+        page.goto(base + "/workers")
+        page.wait_for_url(base + "/login?next=/workers", timeout=10_000)
+        page.wait_for_selector("body[data-started] form.login")
+        notice = page.locator("pre.notice:visible")
+        notice.wait_for(timeout=10_000)
+        assert notice.inner_text() == "bob has none access, and this needs read", notice.inner_text()
+    finally:
+        shell.ME = logged_in
+        context.close()
+
+
 def test_the_secrets_page_sets_and_removes_by_name(browser, base, device):
     """One form sets a secret, new or not, and empties itself for the next; each row removes its
     secret. The page sends values to the boss and shows none, nor offers another way to set one."""
@@ -852,6 +966,9 @@ def main():
                     test_a_run_s_results_then_its_grid,
                     test_the_grid_is_drawn_before_it_first_shows,
                     test_a_refusal_shows_until_a_change_goes_through,
+                    test_a_refusal_on_any_page_goes_with_the_next_try,
+                    test_a_short_password_is_refused_before_the_form_empties,
+                    test_someone_logged_in_who_may_read_nothing_is_told_so,
                     test_the_secrets_page_sets_and_removes_by_name,
                     test_the_secrets_page_s_rows_end_in_remove_and_its_hint_is_code,
                     test_a_press_across_the_app_s_start_still_clicks,

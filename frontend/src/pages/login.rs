@@ -1,6 +1,7 @@
 // The login page: a name and password, or a passkey.
 
 use crate::{passkey, send, submit, value};
+use bettertest_shared::Role;
 use gloo_net::http::Request;
 use wasm_bindgen_futures::spawn_local;
 use yew::prelude::*;
@@ -37,8 +38,14 @@ impl Component for LoginPage {
     type Message = LoginMsg;
     type Properties = ();
 
+    // Someone logged in is sent on from here (see `redirect`), unless they may read nothing:
+    // without a word, the form would read as their login having failed.
     fn create(_: &Context<Self>) -> Self {
-        Self::default()
+        let me = crate::me().filter(|me| me.logged_in);
+        Self {
+            notice: me.map(|me| me.refused(Role::Read)),
+            ..Self::default()
+        }
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {

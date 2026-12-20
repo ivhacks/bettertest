@@ -71,22 +71,20 @@ impl Component for WorkersPage {
                 else {
                     return false;
                 };
-                post(ctx, "/api/add-worker", url, "could not add it");
-                return false;
+                self.post(ctx, "/api/add-worker", url, "could not add it");
             }
             WorkersMsg::Sweep(url) => {
-                post(ctx, "/api/sweep-worker", url, "could not sweep it");
-                return false;
+                self.post(ctx, "/api/sweep-worker", url, "could not sweep it")
             }
             // The window closes now.
             WorkersMsg::Confirm => match self.asking.take() {
                 Some((Ask::Forget, url)) => {
-                    post(ctx, "/api/forget-worker", url, "could not forget it");
+                    self.post(ctx, "/api/forget-worker", url, "could not forget it");
                 }
                 // The boss answers once the worker has installed the binary, which waits for its
                 // tasks; meanwhile the row says it is updating.
                 Some((Ask::Update, url)) => {
-                    post(ctx, "/api/update-worker", url, "could not update it");
+                    self.post(ctx, "/api/update-worker", url, "could not update it");
                 }
                 None => return false,
             },
@@ -127,9 +125,13 @@ impl Component for WorkersPage {
     }
 }
 
-/// Posts worker `url` to `path`, telling the page `failed` and why if the boss refuses. What it
-/// changes, the worker added, swept, updated or forgotten, arrives through the live stream.
-fn post(ctx: &Context<WorkersPage>, path: &str, url: String, failed: &'static str) {
-    let request = Request::post(path).json(&json!({ "url": url }));
-    act(request, failed, ctx.link().callback(WorkersMsg::Notice));
+impl WorkersPage {
+    /// Posts worker `url` to `path`, telling the page `failed` and why if the boss refuses. What it
+    /// changes, the worker added, swept, updated or forgotten, arrives through the live stream. A
+    /// refusal before it goes: left up, it would read as this failing too.
+    fn post(&mut self, ctx: &Context<Self>, path: &str, url: String, failed: &'static str) {
+        self.notice = None;
+        let request = Request::post(path).json(&json!({ "url": url }));
+        act(request, failed, ctx.link().callback(WorkersMsg::Notice));
+    }
 }

@@ -65,16 +65,10 @@ impl Component for TaskPage {
                 load(ctx.link(), request, TaskMsg::Restarted, refused);
                 return false;
             }
-            // Off to this task in the new run, to watch it run again.
             TaskMsg::Restarted(restart) => {
-                let Some(snapshot) = &self.snapshot else {
-                    return false;
-                };
-                let page = match restart.task(&snapshot.stage, &snapshot.task.name) {
-                    Some(t) => format!("/task/{}", t.id),
-                    None => format!("/pipeline/{}", restart.pipeline),
-                };
-                crate::navigate(&page);
+                if let Some(snapshot) = &self.snapshot {
+                    crate::navigate(&restarted(&restart, &snapshot.stage, &snapshot.task.name));
+                }
                 return false;
             }
             TaskMsg::Live(live) => match *live {
@@ -167,6 +161,15 @@ impl Component for TaskPage {
     }
 }
 
+/// Where to go once `restart` has started: this task, `stage.task`, in the new run, to watch it run
+/// again, or the grid of the new run's pipeline where the run has no such task.
+fn restarted(restart: &Run, stage: &str, task: &str) -> String {
+    match restart.task(stage, task) {
+        Some(t) => format!("/task/{}", t.id),
+        None => format!("/pipeline/{}", restart.pipeline),
+    }
+}
+
 fn follow_task(ctx: &Context<TaskPage>) -> Option<crate::Followed> {
     ctx.props().shown.then(|| {
         let url = format!("/api/task/{}/events", ctx.props().id);
@@ -192,3 +195,7 @@ fn fit_frame(event: &web_sys::Event) {
         let _ = frame.set_attribute("style", &format!("height: {height}px"));
     }
 }
+
+#[cfg(test)]
+#[path = "../../test/pages/task.rs"]
+mod tests;
