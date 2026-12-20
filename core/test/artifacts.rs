@@ -208,9 +208,20 @@ fn a_run_is_named_by_latest_or_by_its_id() {
 /// What the artifact port answers for `path` in the artifacts of `task`: its status, its type (or
 /// where it redirects to), and its body.
 async fn fetched(boss: &Shared, task: &str, path: &str) -> (StatusCode, String, String) {
+    fetched_at(boss, task, path, &format!("/{task}/{path}")).await
+}
+
+/// fetched, for a path the request had percent-encoded as `uri`.
+async fn fetched_at(
+    boss: &Shared,
+    task: &str,
+    path: &str,
+    uri: &str,
+) -> (StatusCode, String, String) {
     let peer = ConnectInfo(tls::Peer { certificate: None });
     let path = AxumPath((task.to_string(), path.to_string()));
-    let answer = get_artifact_file(State(boss.clone()), peer, HeaderMap::new(), path).await;
+    let uri = Uri::try_from(uri).unwrap();
+    let answer = get_artifact_file(State(boss.clone()), peer, HeaderMap::new(), uri, path).await;
     let response = answer.unwrap_or_else(|failure| failure.into_response());
     let status = response.status();
     let headers = response.headers();
@@ -273,6 +284,28 @@ async fn the_artifact_port_serves_files_and_directories_to_readers() {
     let (status, _, why) = fetched(&boss, &id, "notes.txt").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(why, "log in to do this: it needs read access");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A directory in a directory artifact whose name no URL path holds as it is (a line break, a '?')
+/// is redirected to its slash as the request named it, percent-encoded.
+#[tokio::test]
+async fn a_directory_with_an_odd_name_redirects_to_its_slash() {
+    let boss = boss(BTreeMap::new());
+    let task = Uuid::new_v4();
+    let dir = task_artifacts_dir(task).unwrap();
+    fs::create_dir_all(dir.join("report/a\nb?c")).unwrap();
+    let id = task.to_string();
+    let uri = format!("/{id}/report/a%0Ab%3Fc");
+    let redirected = (
+        StatusCode::TEMPORARY_REDIRECT,
+        format!("{uri}/"),
+        String::new(),
+    );
+    assert_eq!(
+        fetched_at(&boss, &id, "report/a\nb?c", &uri).await,
+        redirected
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 

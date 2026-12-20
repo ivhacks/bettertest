@@ -682,9 +682,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
     // A failed or cancelled run leaves sandboxes up that later stages would have used.
     let left = std::mem::take(&mut *lock(&r.spanning));
     for (_, up) in left {
-        if let Err(e) = client::stop_sandbox(&r.boss.http, &up.worker, &up.target).await {
-            r.boss.log(up.last, e);
-        }
+        r.stop_sandbox(&up, None).await;
     }
     let (boss, run) = (&r.boss, &*r.run);
     let going = lock(&boss.going).remove(&run.id);
@@ -784,24 +782,24 @@ impl Running {
         })
     }
 
-    /// Stops sandbox `up`, then ends its last task, which `passed` or not (None: it ended already),
-    /// so no other task gets that task's slot while the sandbox still stops. Returns whether it
-    /// stopped: one that will not is leaking worker resources, so the last task, whose log says why,
-    /// fails, and its stage with it. In a cancelled run it is skipped instead, like the rest: a
-    /// worker that is restarting cannot stop anything, and takes its sandboxes with it.
+    /// Stops sandbox `up`, then ends its last task, which `passed` or not (None: it ended already,
+    /// and stays as it ended), so no other task gets that task's slot while the sandbox still
+    /// stops. Returns whether it stopped: one that will not is leaking worker resources, so the last
+    /// task, whose log says why, fails, and its stage with it. In a cancelled run it is skipped
+    /// instead, like the rest: a worker that is restarting cannot stop anything, and takes its
+    /// sandboxes with it.
     async fn stop_sandbox(&self, up: &Up, passed: Option<bool>) -> bool {
-        match client::stop_sandbox(&self.boss.http, &up.worker, &up.target).await {
-            Ok(()) => {
-                if let Some(passed) = passed {
-                    self.end(up.last, passed);
-                }
-                true
-            }
+        let stopped = match client::stop_sandbox(&self.boss.http, &up.worker, &up.target).await {
+            Ok(()) => true,
             Err(e) => {
-                self.refuse(up.last, e);
+                self.boss.log(up.last, e);
                 false
             }
+        };
+        if let Some(passed) = passed {
+            self.end(up.last, passed && stopped);
         }
+        stopped
     }
 
     /// Runs task `id`'s body on `worker` in `target`, and records how it went.
@@ -1054,7 +1052,10 @@ async fn run_together(r: &Running, stage: &str, tasks_here: &[(Task, Uuid)], mut
             && let Err(e) = r.claim(id, Some(&up.worker), &[]).await
         {
             r.unclaimed(id, e);
-            left.fetch_sub(1, Ordering::SeqCst);
+            // The rest have ended: the stop shows in this one's log.
+            if left.fetch_sub(1, Ordering::SeqCst) == 1 {
+                up.last = id;
+            }
             passed = false;
             continue;
         }
@@ -1069,7 +1070,7 @@ async fn run_together(r: &Running, stage: &str, tasks_here: &[(Task, Uuid)], mut
             (id, passed, last)
         });
     }
-    // Its stop shows in the log of the last task to end, or else the first's.
+    // Its stop shows in the log of the last task to end, or to fail to start.
     let mut last_passed = None;
     while let Some(joined) = tasks.join_next().await {
         let Ok((id, task_passed, is_last)) = joined else {
