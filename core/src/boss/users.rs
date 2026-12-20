@@ -462,7 +462,7 @@ enum Few {
 }
 
 /// The name of user `id`, who has room for another of `what`, and the label the new one gets: the
-/// name and a number past every one of theirs, so no two share a label, revoked or not. Never
+/// name and a number past every one of theirs, so no two of theirs share a label. Never
 /// logged out, whom no credential is for.
 fn owner(db: &Db, id: i64, what: Few) -> Result<(String, String), Failure> {
     let users = db.users().map_err(internal)?;
