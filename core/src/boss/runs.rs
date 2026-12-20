@@ -1278,12 +1278,11 @@ pub(super) async fn get_source(
     State(boss): State<Shared>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
-    let run = find_run(&boss.db(), &id)?;
-    let commit = run
-        .commit
-        .ok_or_else(|| not_found(format!("commit: run {} tests none", run.id)))?;
-    let pipeline = &run.pipeline;
-    let Ok(Pipedef::Repo(repo)) = boss.pipedef(pipeline) else {
+    let id = parse_id(&id)?;
+    let source = boss.db().run_source(id).map_err(internal)?;
+    let (pipeline, commit) = source.ok_or_else(|| not_found(format!("run {id}")))?;
+    let commit = commit.ok_or_else(|| not_found(format!("commit: run {id} tests none")))?;
+    let Ok(Pipedef::Repo(repo)) = boss.pipedef(&pipeline) else {
         return Err(not_found(format!("repo: pipeline {pipeline} is in none")));
     };
     tar_response(&mut repo.archive(&commit.sha).map_err(internal)?)
@@ -1314,10 +1313,10 @@ pub(super) async fn task_events(
         db.task(id)
             .ok()
             .flatten()
-            .and_then(|(run, ..)| db.run(run).ok().flatten())
+            .and_then(|(run, ..)| db.run_source(run).ok().flatten())
     };
     let pipeline = match of {
-        Some(run) => load_pipeline(&boss, &run.pipeline, run.commit.as_ref())
+        Some((pipeline, commit)) => load_pipeline(&boss, &pipeline, commit.as_ref())
             .await
             .ok()
             .and_then(Result::ok)

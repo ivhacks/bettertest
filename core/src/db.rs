@@ -416,6 +416,19 @@ impl Db {
         Ok(self.runs_where(chosen, [id.to_string()])?.pop())
     }
 
+    /// The pipeline of run `id`, and the commit it tests: what its checkout needs, without its
+    /// tasks.
+    pub fn run_source(&self, id: Uuid) -> rusqlite::Result<Option<(String, Option<Commit>)>> {
+        let sql = "SELECT pipeline, commit_sha, branch FROM pl_runs WHERE id = ?1";
+        self.one(sql, [id.to_string()], |row| {
+            let commit = Option::zip(row.get(1)?, row.get(2)?);
+            Ok((
+                row.get(0)?,
+                commit.map(|(sha, branch)| Commit { sha, branch }),
+            ))
+        })
+    }
+
     /// The newest `limit` runs of `pipeline`, newest first.
     pub fn runs(&self, pipeline: &str, limit: usize) -> rusqlite::Result<Vec<Run>> {
         self.runs_where(
