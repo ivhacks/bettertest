@@ -534,6 +534,8 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         for fifo in ("out", "err", "exit", "alive"):
             os.mkfifo(f"{here}/{fifo}")
             os.chmod(f"{here}/{fifo}", 0o666)
+        # Opened before the shell opens it to write, which would wait for it otherwise.
+        said = os.open(f"{here}/exit", os.O_RDONLY | os.O_NONBLOCK)
         fifo = _serving(commands)
         os.write(fifo, f"{name}\n".encode())
         os.close(fifo)
@@ -545,17 +547,18 @@ def _in_container(commands: str, command: str) -> tuple[int, bytes]:
         output = _relay(out, err)
         os.close(out)
         os.close(err)
-        # A container that went away meanwhile (docker restarted, say) writes no exit code, and
-        # waiting for one would be forever: so the wait asks every second whether it is still there.
-        said = os.open(f"{here}/exit", os.O_RDONLY | os.O_NONBLOCK)
-        exited = select.poll()
-        exited.register(said, select.POLLIN)
-        while not exited.poll(1000):
-            os.close(_serving(commands))
-        code = int(os.read(said, 64))
+        # The shell has it open by now (it opens `alive` after it), so this ends with the shell,
+        # whatever ends that: empty when it was killed, by the command or with its container.
+        os.set_blocking(said, True)
+        code = os.read(said, 64)
         os.close(said)
+        if not code:
+            raise RuntimeError(
+                "the shell running the command was killed before it said how the command"
+                " ended: by the command, or with the container"
+            )
         os.close(alive)
-        return code, output
+        return int(code), output
     finally:
         shutil.rmtree(here)
 

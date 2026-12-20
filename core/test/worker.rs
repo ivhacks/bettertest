@@ -965,9 +965,39 @@ class C(Stage):
     let (log, ()) = ended.expect("the task never ended");
     assert_eq!(events(&log, "exit"), ["1"], "{log}");
     assert!(
-        log.contains("RuntimeError: the container is not running"),
+        log.contains("RuntimeError: the shell running the command was killed"),
         "{log}"
     );
+}
+
+/// A command that kills the shell running it, in a container still up, fails its task: that
+/// shell never wrote the exit code run() waited for, forever.
+#[tokio::test]
+async fn a_command_that_kills_its_shell_fails_its_task() {
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let id = start_container(&client, &url, "debian:trixie").await;
+    let pipedef = |command: &str| {
+        let task = format!("    @task()\n    def commands():\n        run({command:?})\n");
+        format!("from bettertest import Stage, run, task\n\n\nclass C(Stage):\n{task}")
+    };
+    let kills = pipedef("kill -KILL 0");
+    let task = run_in_container(&client, &url, &id, &kills);
+    let ended = tokio::time::timeout(Duration::from_secs(30), task).await;
+    let log = ended.expect("the task never ended");
+    let next = run_in_container(&client, &url, &id, &pipedef("echo next")).await;
+    client
+        .delete(format!("{url}/container/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(events(&log, "exit"), ["1"], "{log}");
+    assert!(
+        log.contains("RuntimeError: the shell running the command was killed"),
+        "{log}"
+    );
+    // The container still runs what comes next.
+    assert_eq!(events(&next, "stdout"), ["$ echo next", "next"]);
 }
 
 /// Makes a cache named `name` under `dir`, with a file in it, last used `days` days before `now`.
