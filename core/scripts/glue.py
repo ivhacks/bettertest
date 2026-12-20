@@ -78,7 +78,13 @@ else:
     for line in sys.stdin:
         payload = json.loads(line)
         channel = socket.socket(socket.AF_UNIX)
-        channel.connect(os.path.join(payload["files"]["dir"], "s"))
+        try:
+            channel.connect(os.path.join(payload["files"]["dir"], "s"))
+        except OSError:
+            # The worker gave up on the task before this python came to it (its caller hung up).
+            # The tasks running still need this python to say how they end.
+            channel.close()
+            continue
         # Held until the task is in `reporting`: report() could find it ended before that.
         with forking:
             task = os.fork()

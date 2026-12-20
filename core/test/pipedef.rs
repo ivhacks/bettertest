@@ -1,6 +1,6 @@
 // Tests of pipedef.rs, a child module of it (see the #[path] at its end).
 
-use super::{LIBRARY, ask, parse};
+use super::{LIBRARY, ask, glue, line, parse};
 use bettertest_shared::*;
 use serde_json::Value;
 use std::future::Future;
@@ -1314,5 +1314,117 @@ def bars(run):
     assert_eq!(
         views[1],
         serde_json::json!({"name": "bars", "wide": false, "figure": {"data": [{"type": "bar", "x": ["unit"], "y": [1]}]}})
+    );
+}
+
+/// A task the worker gave up on before its python came to it (its caller hung up, and its
+/// directory went) is passed over: the python goes on to fork the next, and to say how each task
+/// it forked ends. It crashed, and the tasks it was running failed with no exit code.
+#[test]
+fn a_task_the_worker_gave_up_on_stops_no_other() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let dir = crate::workdir::dir(&format!("glue-{}", Uuid::new_v4())).unwrap();
+    std::fs::create_dir(dir.join("src")).unwrap();
+    let pipedef = "\
+from bettertest import Stage, task
+
+class C(Stage):
+    @task(worker='http://worker:7358')
+    def t():
+        print('ran')
+";
+    let payload = |dir: &std::path::Path| {
+        line(serde_json::json!({
+            "secrets": null,
+            "target": null,
+            "files": {"dir": dir, "boss": null, "run": null},
+            "task": ["C", "t"],
+        }))
+    };
+    let (code, stdout) = run(async {
+        let listener = tokio::net::UnixListener::bind(dir.join("s")).unwrap();
+        let mut python = glue("start").unwrap();
+        let mut stdin = python.stdin.take().unwrap();
+        let input = [
+            line(LIBRARY),
+            line(pipedef),
+            payload(std::path::Path::new("/nonexistent/gone")),
+            payload(&dir),
+        ];
+        stdin.write_all(&input.concat()).await.unwrap();
+        let accepted = async {
+            let accept = async || listener.accept().await.unwrap().0;
+            let (code, mut stdout) = (accept().await, accept().await);
+            let _stderr = accept().await;
+            let mut printed = String::new();
+            stdout.read_to_string(&mut printed).await.unwrap();
+            let code = BufReader::new(code).lines().next_line().await.unwrap();
+            (code, printed)
+        };
+        let ten = std::time::Duration::from_secs(10);
+        tokio::time::timeout(ten, accepted)
+            .await
+            .expect("the task never started")
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(stdout, "ran\n");
+    assert_eq!(code.as_deref(), Some("0"));
+}
+
+/// copy() takes a local path with a colon in it for a file, where docker cp would read it as a
+/// container's and scp as a host's.
+#[test]
+fn copy_takes_a_local_path_with_a_colon_for_a_file() {
+    let said = library_says(
+        r#"
+bin = tempfile.mkdtemp()
+for tool in ("docker", "scp"):
+    fake = pathlib.Path(bin, tool)
+    fake.write_text(f'#!/bin/sh\necho "$@" >> {bin}/args\n')
+    fake.chmod(0o755)
+os.environ["PATH"] = f"{bin}:{os.environ['PATH']}"
+os.chdir(bin)
+library._target = {"kind": "container", "id": "c"}
+library.copy("a:b.txt", "/x")
+library._target = {"kind": "vm", "ssh": "ssh", "scp": "scp", "options": "-p 22"}
+library.copy("a:b.txt", "/x")
+args = pathlib.Path(bin, "args").read_text().replace(bin, "BIN").splitlines()
+print(json.dumps(args))
+"#,
+    );
+    let args: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        args,
+        serde_json::json!([
+            "cp BIN/a:b.txt c:/x",
+            "-r -S ssh -p 22 BIN/a:b.txt bt@127.0.0.1:/x",
+        ])
+    );
+}
+
+/// A stage that subclasses another stage, to share its labels, say, does not parse: it was left
+/// out without a word, and its base showed as a stage of no tasks.
+#[test]
+fn a_stage_of_a_stage_does_not_parse() {
+    let source = r#"
+from bettertest import Labels, Stage, task
+
+class Label(Labels):
+    x86 = "x86"
+
+class Base(Stage):
+    labels = [Label.x86]
+
+class Build(Base):
+    @task()
+    def app():
+        pass
+"#;
+    let err = run(parse(source)).expect_err("a stage of a stage");
+    assert!(
+        err.contains(
+            "ValueError: stage Build subclasses stage Base: a stage subclasses Stage itself"
+        ),
+        "{err}"
     );
 }
