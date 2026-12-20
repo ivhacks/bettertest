@@ -142,6 +142,7 @@ def task(
     sandbox: Sandbox | None = None,
     needs: Sequence[Callable[[], None]] = (),
     secrets: Sequence[str] = (),
+    disabled: bool = False,
 ):
     """Mark a Stage method as a task.
 
@@ -171,6 +172,10 @@ def task(
     a line, under /run/secrets in its container or vm, or on the worker for a task without a
     sandbox; BETTERTEST_SECRETS names it for the task body and run()'s commands. The boss masks the
     values in the task's log. A secret the boss does not have fails the task, naming it.
+
+    `disabled` keeps the task out of a normal run: New Run, a webhook, a restart of the run or of
+    its stage. The boss skips it at once, without a worker, and the skip does not fail the stage
+    or the run. Restart Task on that task runs it, with its secrets, artifacts and logs.
     """
     _one_place("a task", worker, labels, image, vm, arch)
     if sandbox is not None and (labels or (worker, image, vm, arch) != (None,) * 4):
@@ -184,6 +189,8 @@ def task(
         or not timeout > 0
     ):
         raise ValueError(f"timeout is a number of seconds above 0, not {timeout!r}")
+    if not isinstance(disabled, bool):
+        raise ValueError(f"disabled is True or False, not {disabled!r}")
 
     def decorator(fn: Callable[[], None]):
         fn.bettertest_task = {  # ty: ignore[missing-attribute]
@@ -196,6 +203,7 @@ def task(
             "sandbox": sandbox,
             "needs": needs,
             "secrets": secrets,
+            "disabled": disabled,
         }
         return staticmethod(fn)
 
@@ -364,6 +372,7 @@ def dump_json(pipedef: dict[str, Any]) -> str:
                     "needs": _needs(f"{name}.{task_name}", own["needs"], earlier),
                     # The stage's first, each once.
                     "secrets": list(dict.fromkeys([*stage_secrets, *secrets])),
+                    "disabled": own["disabled"],
                 }
             )
         earlier.update((name, t["name"]) for t in tasks)

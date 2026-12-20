@@ -136,6 +136,7 @@ fn test_counts_land_on_their_task() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
+        pipeline: None,
     };
     snapshot.apply(&event);
     assert_eq!(snapshot.failures, ["select1-1.4"]);
@@ -159,6 +160,7 @@ fn a_task_s_playwright_trace_comes_to_its_page() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
+        pipeline: None,
     };
     let trace = "data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip".to_string();
     let other = Uuid::from_u128(999);
@@ -193,6 +195,7 @@ fn a_task_s_page_follows_one_try_of_it() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
+        pipeline: None,
     };
     let task = snapshot.task.id;
     let waiting = LogLine {
@@ -343,6 +346,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         }],
         failures: vec!["select1-1.4".into()],
         playwright_trace: Some("data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip".into()),
+        pipeline: None,
     };
     task.apply(&rewound);
     let again = LogLine {
@@ -366,6 +370,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
+        pipeline: None,
     };
     assert_eq!(task, fresh);
 }
@@ -420,6 +425,7 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
+        pipeline: None,
     };
     let line = |text: &str| LogLine {
         stream: LogStream::Stderr,
@@ -462,6 +468,7 @@ fn a_pipedef_names_its_workers() {
         sandbox: None,
         needs: vec![],
         secrets: vec![],
+        disabled: false,
     };
     let sandbox = |worker: Option<&str>| Sandbox {
         worker: worker.map(Into::into),

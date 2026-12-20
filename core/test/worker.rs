@@ -1555,6 +1555,7 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
         sandbox: None,
         needs: vec![],
         secrets: vec![],
+        disabled: false,
     };
     let mut lines = Lines(vec![]);
     let target = client::Target::None;
@@ -1613,6 +1614,7 @@ class T(Stage):
         sandbox: None,
         needs: vec![],
         secrets: vec![],
+        disabled: false,
     };
     let mut lines = Lines(vec![]);
     let started = std::time::Instant::now();
@@ -1849,6 +1851,7 @@ class T(Stage):
         sandbox: None,
         needs: vec![],
         secrets: vec![],
+        disabled: false,
     };
     let stage = Stage {
         name: "T".into(),

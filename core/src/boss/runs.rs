@@ -165,19 +165,11 @@ pub(super) async fn start_run(
         }
         _ => None,
     };
-    let loaded = load_pipeline(&boss, &name, commit.as_ref()).await?;
-    let (source, pipeline) = loaded.map_err(unprocessable)?;
+    let loaded = load_pipeline(&boss, &name, commit.as_ref())
+        .await?
+        .map_err(unprocessable)?;
     let link = link(&boss, &headers, &name);
-    begin_run(
-        &boss,
-        &name,
-        source,
-        pipeline,
-        commit,
-        &BTreeMap::new(),
-        link,
-    )
-    .map(Json)
+    begin_run(&boss, &name, loaded, commit, &BTreeMap::new(), None, link).map(Json)
 }
 
 /// Where people see pipeline `name`, as the one who called us reached us.
@@ -186,14 +178,15 @@ fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// Starts a run of pipeline `name`, parsed from `source`, at `commit`, carrying over the `carried`
-/// tasks of an earlier run. The forge links to the pipeline at `link`, when known.
+/// tasks of an earlier run. `force` is a disabled task this run is to run, from Restart Task.
+/// The forge links to the pipeline at `link`, when known.
 pub(super) fn begin_run(
     boss: &Shared,
     name: &str,
-    source: String,
-    pipeline: Pipeline,
+    (source, pipeline): (String, Pipeline),
     commit: Option<Commit>,
     carried: &BTreeMap<(String, String), TaskRun>,
+    force: Option<(String, String)>,
     link: Option<String>,
 ) -> Result<Run, Failure> {
     for url in pipeline.workers() {
@@ -205,6 +198,13 @@ pub(super) fn begin_run(
             Ok((Event::RunStarted(run.clone()), run))
         })
         .map_err(internal)?;
+    // A log on the forced task, so a resume after a restart still knows to run it: a normal run
+    // would skip it, and one that never started has no other line.
+    if let Some((stage, task)) = &force
+        && let Some(ran) = run.task(stage, task)
+    {
+        boss.log(ran.id, "Restart Task: running this disabled task".into());
+    }
     let mut going = lock(&boss.going);
     // Only the newest commit of a branch is worth finishing: cancel runs of older ones.
     if let Some(new) = &run.commit {
@@ -218,7 +218,7 @@ pub(super) fn begin_run(
             }
         }
     }
-    go(boss, &mut going, run.clone(), pipeline, source, link);
+    go(boss, &mut going, run.clone(), pipeline, source, force, link);
     Ok(run)
 }
 
@@ -229,6 +229,7 @@ fn go(
     run: Run,
     pipeline: Pipeline,
     source: String,
+    force: Option<(String, String)>,
     link: Option<String>,
 ) {
     let (cancel, cancelled) = watch::channel(None);
@@ -248,6 +249,7 @@ fn go(
         cancelled,
         spanning,
         holds: Holds::default(),
+        force,
     };
     running.hold_where_it_ran();
     spawn(execute_run(running, pipeline, link));
@@ -282,13 +284,35 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
             return end_run(&boss, &run, &why, link.as_deref()).await;
         }
     };
-    for stage in run.stages.iter().skip(from) {
-        for task in stage.tasks.iter().filter(|t| t.state != TaskState::Pending) {
-            rewind(&boss, &run, task, &why);
+    for (stage, defined) in run.stages.iter().zip(&pipeline.stages).skip(from) {
+        for (task, ran) in defined.tasks.iter().zip(&stage.tasks) {
+            // The stage runs again whole, but a disabled task a normal run skipped never ran.
+            let skipped_disabled = task.disabled && ran.state == TaskState::Skipped;
+            if ran.state != TaskState::Pending && !skipped_disabled {
+                rewind(&boss, &run, ran, &why);
+            }
         }
     }
     let Some(run) = read() else { return };
-    go(&boss, &mut lock(&boss.going), run, pipeline, source, link);
+    // A disabled task Restart Task asked for, cut short: run it again. Its log says so, even if
+    // it never started. One a normal run left pending has no such line, and stays skipped.
+    let force = pipeline.stages.iter().find_map(|stage| {
+        stage.tasks.iter().find_map(|task| {
+            let ran = run.task(&stage.name, &task.name)?;
+            let again = task.disabled && ran.state == TaskState::Pending;
+            let logged = again && boss.db().log(ran.id).is_ok_and(|lines| !lines.is_empty());
+            logged.then(|| (stage.name.clone(), task.name.clone()))
+        })
+    });
+    go(
+        &boss,
+        &mut lock(&boss.going),
+        run,
+        pipeline,
+        source,
+        force,
+        link,
+    );
 }
 
 /// Whether `run` has the stages and tasks `pipeline` has, in the same order.
@@ -307,8 +331,14 @@ pub(super) fn resume_from(run: &Run, pipeline: &Pipeline) -> Option<usize> {
     if run.tasks().any(|t| t.state == TaskState::Fail) {
         return None;
     }
-    let not_passed = |s: &StageRun| s.tasks.iter().any(|t| t.state != TaskState::Pass);
-    let at = run.stages.iter().position(not_passed)?;
+    let not_passed = |(stage, defined): (&StageRun, &Stage)| {
+        (defined.tasks.iter().zip(&stage.tasks)).any(|(task, ran)| !task.settled(ran))
+    };
+    let at = run
+        .stages
+        .iter()
+        .zip(&pipeline.stages)
+        .position(not_passed)?;
     Some(restart_start(pipeline, at, None).0)
 }
 
@@ -424,7 +454,7 @@ pub(super) async fn push_hook(
             continue;
         }
         let link = link(&boss, &headers, &name);
-        let (source, pipeline) = match load_pipeline(&boss, &name, Some(&commit)).await? {
+        let loaded = match load_pipeline(&boss, &name, Some(&commit)).await? {
             Ok(loaded) => loaded,
             Err(e) => {
                 eprintln!("{name} at {}: the pipedef is broken: {e}", commit.label());
@@ -436,7 +466,7 @@ pub(super) async fn push_hook(
         };
         let (commit, carried) = (Some(commit.clone()), BTreeMap::new());
         runs.push(begin_run(
-            &boss, &name, source, pipeline, commit, &carried, link,
+            &boss, &name, loaded, commit, &carried, None, link,
         )?);
     }
     Ok(Json(runs))
@@ -484,17 +514,25 @@ pub(super) async fn restart(
         return Err(conflict(why));
     }
     let name = &earlier.pipeline;
-    let loaded = load_pipeline(&boss, name, earlier.commit.as_ref()).await?;
-    let (source, pipeline) = loaded.map_err(unprocessable)?;
+    let (source, pipeline) = load_pipeline(&boss, name, earlier.commit.as_ref())
+        .await?
+        .map_err(unprocessable)?;
     let carried = carry_over(&earlier, &pipeline, stage, task)?;
+    // Restart Task of a disabled task is how it is run: a normal run skips it.
+    let force = stage.zip(task).and_then(|(stage, task)| {
+        pipeline
+            .task(stage, task)
+            .filter(|t| t.disabled)
+            .map(|_| (stage.to_string(), task.to_string()))
+    });
     let link = link(&boss, &headers, name);
     begin_run(
         &boss,
         name,
-        source,
-        pipeline,
+        (source, pipeline),
         earlier.commit,
         &carried,
+        force,
         link,
     )
     .map(Json)
@@ -577,7 +615,7 @@ pub(super) fn carry_over(
                 }
                 continue;
             }
-            if was.state != TaskState::Pass {
+            if !t.settled(was) {
                 let what = match was.state {
                     TaskState::Fail => "failed",
                     _ => "did not run",
@@ -636,11 +674,25 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
                 }
             }
         }
+        // Disabled tasks stay out of a normal run: skipped at once, no worker, no failure.
+        for (task, task_run) in stage.tasks.iter().zip(&mut stage_run.tasks) {
+            if task.disabled && task_run.state == TaskState::Pending && !r.forced(stage, task) {
+                r.skip(task_run.id);
+                task_run.state = TaskState::Skipped;
+            }
+        }
         let passed = match &stage.sandbox {
             Some(sandbox) => run_shared_stage(&r, stage, sandbox, &stage_run).await,
             None => run_parallel_stage(&r, &pipeline, index, stage, &stage_run).await,
         };
-        failed |= !passed || ended.iter().any(|t| t.state != TaskState::Pass);
+        let held = ended.iter().all(|ran| {
+            stage
+                .tasks
+                .iter()
+                .find(|task| task.name == ran.name)
+                .is_some_and(|task| task.settled(ran))
+        });
+        failed |= !passed || !held;
     }
     // A failed or cancelled run leaves sandboxes up that later stages would have used.
     let left = std::mem::take(&mut *lock(&r.spanning));
@@ -682,11 +734,18 @@ pub(super) struct Running {
     pub(super) cancelled: watch::Receiver<Option<String>>,
     pub(super) spanning: Spanning,
     pub(super) holds: Holds,
+    // A disabled task this run is to run, from Restart Task.
+    pub(super) force: Option<(String, String)>,
 }
 
 impl Running {
     fn is_cancelled(&self) -> bool {
         self.cancelled.borrow().is_some()
+    }
+
+    /// Whether this run is to run `task` of `stage`, a disabled one Restart Task asked for.
+    fn forced(&self, stage: &Stage, task: &Task) -> bool {
+        (self.force.as_ref()).is_some_and(|(s, t)| s == &stage.name && t == &task.name)
     }
 
     /// Records that task `id` is over: passed or failed. One cut short because its run was cancelled
@@ -816,7 +875,7 @@ pub(super) async fn run_parallel_stage(
             passed
         });
     }
-    let ends_here = last_used_in(pipeline, index);
+    let ends_here = last_used_in(pipeline, index, r.force.as_ref());
     let mut passed = true;
     for (name, group) in groups {
         // Not returning: dropping `tasks` would abort the tasks started already.
@@ -849,8 +908,12 @@ pub(super) struct Up {
 }
 
 /// The pipeline's sandboxes that no stage after stage `index` uses: they stop once it is over.
-pub(super) fn last_used_in(pipeline: &Pipeline, index: usize) -> BTreeSet<String> {
-    let used = |stage: &Stage| sandboxes(stage, None);
+pub(super) fn last_used_in(
+    pipeline: &Pipeline,
+    index: usize,
+    force: Option<&(String, String)>,
+) -> BTreeSet<String> {
+    let used = |stage: &Stage| running_sandboxes(stage, force);
     let mut stages = pipeline.stages.iter().skip(index);
     let here = stages.next().map(used).unwrap_or_default();
     let later: BTreeSet<String> = stages.flat_map(used).collect();
@@ -862,6 +925,20 @@ fn sandboxes(stage: &Stage, only: Option<&str>) -> BTreeSet<String> {
     let wanted = |t: &&Task| only.is_none_or(|only| t.name == only);
     let tasks = stage.tasks.iter().filter(wanted);
     tasks.filter_map(|t| t.sandbox.clone()).collect()
+}
+
+/// The pipeline's sandboxes the tasks of `stage` that this run will start use. A disabled task
+/// a normal run skips does not keep its sandbox up.
+fn running_sandboxes(stage: &Stage, force: Option<&(String, String)>) -> BTreeSet<String> {
+    let runs = |t: &Task| {
+        !t.disabled || force.is_some_and(|(s, name)| s == &stage.name && name == &t.name)
+    };
+    stage
+        .tasks
+        .iter()
+        .filter(|t| runs(t))
+        .filter_map(|t| t.sandbox.clone())
+        .collect()
 }
 
 /// The tasks of one stage that run in sandbox `name` of the pipeline, one at a time, in order:
@@ -1246,6 +1323,22 @@ pub(super) async fn task_events(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
     let id = parse_id(&id)?;
+    // The db lock ends here: load_pipeline awaits.
+    let of = {
+        let db = boss.db();
+        db.task(id)
+            .ok()
+            .flatten()
+            .and_then(|(run, ..)| db.run(run).ok().flatten())
+    };
+    let pipeline = match of {
+        Some(run) => load_pipeline(&boss, &run.pipeline, run.commit.as_ref())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|(_, pipeline)| pipeline),
+        None => None,
+    };
     let snapshot = move |db: &Db| {
         let Some((run, stage, worker)) = db.task(id)? else {
             return Ok(vec![]);
@@ -1274,6 +1367,7 @@ pub(super) async fn task_events(
             artifacts: db.artifacts(ran)?,
             failures: db.failures(ran)?,
             playwright_trace: db.playwright_trace(ran)?,
+            pipeline: pipeline.clone(),
         }])
     };
     let wanted = |snapshot: &TaskSnapshot, event: &Event| match event {

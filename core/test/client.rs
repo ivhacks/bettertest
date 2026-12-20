@@ -108,6 +108,7 @@ fn task() -> Task {
         sandbox: None,
         needs: vec![],
         secrets: vec![],
+        disabled: false,
     }
 }
 
