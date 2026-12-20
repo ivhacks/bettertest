@@ -98,17 +98,15 @@ impl Vms {
         // 0777 so the next unix user's worker can clean it up if this worker dies.
         let dir = workdir::dir("vms").map_err(text)?.join(&id);
         workdir::shared_dir(&dir).map_err(text)?;
-        match self.boot(&id, &dir, &base, qemu, timeout).await {
-            Ok(vm) => {
-                lock(&self.running).insert(id.clone(), vm);
-                Ok(id)
-            }
-            Err(e) => {
-                self.forget(&id);
-                let _ = fs::remove_dir_all(&dir);
-                Err(e)
-            }
-        }
+        let unbooted = Unbooted {
+            vms: self,
+            id: &id,
+            dir: &dir,
+        };
+        let vm = self.boot(&id, &dir, &base, qemu, timeout).await?;
+        std::mem::forget(unbooted);
+        lock(&self.running).insert(id.clone(), vm);
+        Ok(id)
     }
 
     async fn boot(
@@ -294,6 +292,22 @@ impl Vms {
     }
 }
 
+/// Removes what a vm that did not boot left: its config, whoever waits for it, and its directory,
+/// disk included. A boot that failed drops it, and so does a caller hanging up (a boss restarting,
+/// say), which drops `start` midway.
+struct Unbooted<'a> {
+    vms: &'a Vms,
+    id: &'a str,
+    dir: &'a Path,
+}
+
+impl Drop for Unbooted<'_> {
+    fn drop(&mut self) {
+        self.vms.forget(self.id);
+        let _ = fs::remove_dir_all(self.dir);
+    }
+}
+
 /// This worker's own architecture, which kvm runs at full speed.
 #[cfg(target_arch = "aarch64")]
 pub const NATIVE: Arch = Arch::Aarch64;
@@ -352,8 +366,6 @@ fn console_excerpt(text: &str) -> String {
 /// Downloads the image at `url` the first time it is asked for. The copy is keyed by that URL, so
 /// a later change at the same URL is not fetched again.
 async fn cached_image(url: &str) -> Result<PathBuf, String> {
-    remove_stale_temps("vm-images");
-    remove_stale_temps("tools");
     let images = workdir::dir("vm-images").map_err(text)?;
     let path = images.join(format!("{}.qcow2", worker::cache_key(url)));
     if path.exists() {
