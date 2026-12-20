@@ -80,8 +80,11 @@ pub struct GridLayout {
 
 /// The least a pointer may aim at, across and down: a run's row is this tall.
 const TARGET: f64 = 24.0;
-/// The most rows a packed stage tiles its tasks in: 2px squares in a 24px row.
+/// The most rows a packed stage tiles its tasks in: 2px tall in a 24px row.
 const MOST_ROWS: u32 = 12;
+/// The narrowest a tile is drawn: a pixel's column, which a screen still shows. Narrower, columns
+/// blur into each other, and a summary says more.
+const THINNEST: f64 = 1.0;
 
 /// How a stage's tasks show in a run's row, by how wide the stage is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,28 +92,35 @@ pub enum Packing {
     /// A cell a task, each 24px or wider, each a link to its task.
     Cells,
     /// One link for the whole stage, to its place in the run's results, its tasks tiles in this
-    /// many rows, column by column: the first task at the top left, the second under it.
+    /// many rows (1 to 12), column by column: the first task at the top left, the second under it.
     Tiles(u32),
-    /// One link for the whole stage, too narrow for its tasks as 2px squares: a bar of how many
-    /// are in each state.
+    /// One link for the whole stage, too narrow for its tasks as tiles a pixel wide: a bar of how
+    /// many are in each state.
     Summary,
 }
 
 /// How a stage `width` px wide shows `tasks` tasks: a cell each where each is 24px or wider, or else
-/// tiles in the fewest rows, of the 24px row's height shared, whose tiles are no narrower than they
-/// are tall, down to 2px squares; past those, a summary. A stage of one task is its cell, however
-/// narrow: that is already the whole stage, one rectangle, and links the task itself.
+/// one link, its tasks tiles in rows of the 24px row's height shared. The most rows whose tiles are
+/// no wider than they are tall, so a task's tile is never a wide band, only a square or taller: one
+/// row of tiles the row's full height, narrower than 24px, until two rows' tiles would be square,
+/// and so on down to twelve rows of tiles 2px tall. Past tiles a pixel wide, a summary. A stage of
+/// one task is its cell, however narrow: that is already the whole stage, one rectangle, and links
+/// the task itself.
 pub fn packing(width: f64, tasks: usize) -> Packing {
     if tasks <= 1 || width / tasks as f64 >= TARGET {
         return Packing::Cells;
     }
-    for rows in 2..=MOST_ROWS {
-        let columns = tasks.div_ceil(rows as usize);
-        if width / columns as f64 >= TARGET / f64::from(rows) {
-            return Packing::Tiles(rows);
-        }
+    let tile_width = |rows: u32| width / tasks.div_ceil(rows as usize) as f64;
+    // More rows than tasks would leave rows empty: a column of them shares the row's height.
+    let most = MOST_ROWS.min(u32::try_from(tasks).unwrap_or(MOST_ROWS));
+    let rows = (1..=most)
+        .rev()
+        .find(|&rows| tile_width(rows) <= TARGET / f64::from(rows))
+        .unwrap_or(1);
+    if tile_width(rows) < THINNEST {
+        return Packing::Summary;
     }
-    Packing::Summary
+    Packing::Tiles(rows)
 }
 
 /// Where task `index` of a stage tiled in `rows` rows lies: its column and its row. Column by

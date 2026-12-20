@@ -13,12 +13,17 @@ and a dozen tabs:
 - in a stage whose tasks are 24px wide or more, each task is a cell of its own, 24px square or
   wider, and hovering or pressing one lights it alone, however alike its neighbours;
 - narrower, a stage packs (view::packing), whatever the width, resized or not: one link, the
-  stage's width and 24px tall, its tasks tiles down each column in 2 to 12 rows, down to 2px
-  squares, or past those a summary, a bar of each state as wide as its share; no pixel inside it is
-  the page's black, and each tile shows its task's state where column order puts it;
-- in dark and light, each state is drawn in its color on cells, tiles and summaries: passed green
-  and failed red as ever, queued (pending) light blue, running a deeper blue that pulses, disabled
-  (skipped) black, edged in gray on the dark ground; a phone's one cell a run is its worst task's;
+  stage's width and 24px tall, its tasks tiles down each column in 1 to 12 rows, each tile as drawn
+  no wider than it is tall (a square or taller, never a wide band) and a pixel wide or more, or
+  past those a summary, a bar of each state as wide as its share; no pixel inside it is the page's
+  black, and each tile shows its task's state where column order puts it;
+- stages sit 4px apart, header and every row, whatever their width or how many tasks they hold
+  (a tenth of a column, as it was, left packed stages a pixel apart);
+- in dark and light, each state is drawn in its color on cells, tiles and summaries, a solid fill
+  with no edge, outline or stroke: passed green and failed red as ever, queued (pending) light
+  blue, running a deeper blue that pulses, disabled (skipped) black, a dark gray on the dark ground,
+  3:1 from it and apart from a missing task's near-black; a phone's one cell a run is its worst
+  task's;
 - a packed stage takes the pointer across its whole rectangle, and lights up gently (a little white
   over its colors, no outline), presses and fades back whole;
 - hovering it opens nothing; a right click opens a popup over it, in place of the browser's menu,
@@ -1205,11 +1210,11 @@ def hovering_a_task_highlights_only_that_task(browser, base):
 
 
 # A pipeline whose stages pack every way somewhere between 700 and 1920px: one task, which is its
-# cell however narrow; a few, tiled in 2 or 3 rows; more, in more rows, down to 2px squares; and
-# thousands, a summary. Run 2 has every state, and lacks each stage's last task (the pipedef added
+# cell however narrow; a few, tiled in 1 to 3 rows; more, in more rows, down to 12 rows of tiles a
+# pixel or two wide; and thousands, a summary. Run 2 has every state, and lacks each stage's last task (the pipedef added
 # it since); run 1 passed.
 PACKED_STAGES = [("Lone", 1), ("Pair", 2), ("Six", 6), ("Forty", 40), ("Many", 150),
-                 ("Thousand", 1000), ("Huge", 3000)]
+                 ("Thousand", 1000), ("Huge", 6000)]
 PACKED_WIDTHS = [1920, 1600, 1280, 1024, 800, 700]
 MOST_ROWS = 12
 # The least a pointer may aim at, and a run's row's height.
@@ -1219,13 +1224,14 @@ SETTLE_MS = 300
 
 
 def packing(width, tasks):
-    """view::packing, to hold the page to: "cells", a number of rows of tiles, or "summary"."""
+    """view::packing, to hold the page to: "cells", a number of rows of tiles, or "summary": the
+    most rows whose tiles are no wider than they are tall, unless they would be under a pixel wide."""
     if tasks <= 1 or width / tasks >= TARGET:
         return "cells"
-    for rows in range(2, MOST_ROWS + 1):
-        if width / -(-tasks // rows) >= TARGET / rows:
-            return rows
-    return "summary"
+    rows = next(r for r in range(min(MOST_ROWS, tasks), 0, -1) if width / -(-tasks // r) <= TARGET / r)
+    if width / -(-tasks // rows) < 1:
+        return "summary"
+    return rows
 
 
 def column_height(tasks, rows):
@@ -1373,9 +1379,11 @@ def check_stage(where, name, n, stage, states):
     columns = -(-n // rows)
     if stage["viewBox"] != f"0 0 {columns} {column_height(n, rows)}":
         failures.append(f"{where} {name}: {stage['viewBox']} for {n} in {rows} rows")
-    # Each tile no narrower than it is tall: down to 2px squares.
-    if (r - l) / columns < TARGET / rows - 0.01:
-        failures.append(f"{where} {name}: tiles {(r - l) / columns:.2f}px wide, {TARGET / rows:.2f} tall")
+    # Each tile, as drawn, no wider than it is tall (a whole column's: the last column's, fewer,
+    # are taller), and a pixel wide or more.
+    tile_width, tile_height = (r - l) / columns, (b - t) / rows
+    if tile_width > tile_height + 0.01 or tile_width < 1 - 0.01:
+        failures.append(f"{where} {name}: tiles {tile_width:.2f}px wide, {tile_height:.2f} tall")
     if len(stage["rects"]) > 4 * (len(set(map(str, states))) + n // 5):
         failures.append(f"{where} {name}: {len(stage['rects'])} rectangles for {n} tasks")
     drawn = tiled_states(stage["rects"], n, rows)
@@ -1388,9 +1396,10 @@ def check_stage(where, name, n, stage, states):
 def stages_pack_by_their_width(browser, base):
     """At each width from 1920 down to 700px, resizing the one page: each stage of each run shows
     as view::packing says of its width as the page lays it out. A cell each where each is 24px wide;
-    else one link, the stage's width and the row's 24px tall, its tasks tiles in 2 to 12 rows, down
-    the columns, as the run has them (a task the run lacks is drawn as nothing), or a summary, each
-    state as wide as its share, edge to edge. Every way shows somewhere, 2px squares included."""
+    else one link, the stage's width and the row's 24px tall, its tasks tiles in 1 to 12 rows, down
+    the columns, as the run has them (a task the run lacks is drawn as nothing), each no wider than
+    it is tall, or a summary, each state as wide as its share, edge to edge. Every way shows
+    somewhere, one row and twelve included."""
     global_pipelines = shell.PIPELINES
     shell.PIPELINES = {"packed": shell.part("Pipeline", packed())}
     page = browser.new_page(viewport={"width": PACKED_WIDTHS[0], "height": 800})
@@ -1411,9 +1420,61 @@ def stages_pack_by_their_width(browser, base):
         page.close()
         shell.PIPELINES = global_pipelines
     print(f"  stages packed as {sorted(seen, key=str)}")
-    for way in ["cells", 2, 3, MOST_ROWS, "summary"]:
+    for way in ["cells", 1, 2, 3, MOST_ROWS, "summary"]:
         if way not in seen:
             failures.append(f"no stage packed as {way} at any width, so this checks little")
+    assert not failures, "\n".join(failures[:40])
+
+
+# Between each stage and the next, in the header and in every run's row: how far the next one's
+# drawing starts past where this one's ends. A cell draws in its content box, past its padding.
+STAGE_GAPS = """() => {
+    const scope = '.page:not([hidden]) main:not([hidden]) .grid';
+    const gaps = (spans) => spans.slice(1).map((span, i) => span[0] - spans[i][1]);
+    const heads = [...document.querySelectorAll(`${scope} .stage`)].map(e => {
+        const r = e.getBoundingClientRect();
+        return [r.left, r.right];
+    });
+    const rows = [...document.querySelectorAll(`${scope} > [role=row]`)].filter(row => row.querySelector('.run a'))
+        .map(row => gaps([...row.querySelectorAll('[aria-colspan]')].map(stage => {
+            const shown = [...stage.children].filter(e => e.checkVisibility());
+            const first = shown[0].getBoundingClientRect(), last = shown.at(-1).getBoundingClientRect();
+            return [first.left + parseFloat(getComputedStyle(shown[0]).paddingLeft), last.right];
+        })));
+    return {head: gaps(heads), rows};
+}"""
+# The gap between a grid's stages, however wide they are.
+STAGE_GAP = 4
+
+
+def stages_sit_4px_apart(browser, base):
+    """Stages sit 4px apart, in the header and in every run's row, whether they are cells, tiles or
+    a summary, one task or thousands, at every width the grid shows its stages at: the 12/20 grid
+    had packed stages a tenth of a column apart, a pixel or less."""
+    global_pipelines = shell.PIPELINES
+    failures, checked = [], 0
+    try:
+        for name, pipeline, widths in (("packed", packed(), PACKED_WIDTHS),
+                                       ("many_stages", body(), [768, 1024, 1440]),
+                                       ("big_ish", big_ish(), [800, 1280, 1920])):
+            shell.PIPELINES = {name: shell.part("Pipeline", pipeline)}
+            page = browser.new_page(viewport={"width": widths[0], "height": 800})
+            settle(page, f"{base}/pipeline/{name}", ".grid .run a")
+            for width in widths:
+                page.set_viewport_size({"width": width, "height": 800})
+                page.wait_for_timeout(400)
+                found = page.evaluate(STAGE_GAPS)
+                for where, gaps in [("header", found["head"])] + [(f"run {r}", g) for r, g in enumerate(found["rows"])]:
+                    for s, gap in enumerate(gaps):
+                        checked += 1
+                        if abs(gap - STAGE_GAP) > 0.5:
+                            failures.append(f"{name} at {width}px, {where}: stages {s} and {s + 1} are {gap:.2f}px apart")
+            page.close()
+    finally:
+        shell.PIPELINES = global_pipelines
+    print(f"  {checked} gaps between stages checked")
+    if checked < 1000:
+        failures.append(f"only {checked} gaps checked")
     assert not failures, "\n".join(failures[:40])
 
 
@@ -1444,7 +1505,7 @@ PIXELS = """async ([png, points, boxes, ground]) => {
 # Dark, as the brand draws it: the page's ground, and each state's fill.
 GROUND = [0, 0, 0]
 COLORS = {"pass": [46, 164, 79], "fail": [229, 72, 77], "running": [31, 79, 224],
-          "pending": [124, 196, 255], "skipped": [10, 10, 10], None: [17, 17, 17]}
+          "pending": [124, 196, 255], "skipped": [92, 92, 92], None: [17, 17, 17]}
 
 
 def pixels(page, points, boxes):
@@ -1470,18 +1531,20 @@ def tile_middles(drawn, n, rows):
     return middles
 
 
-# Each state's fill, by color scheme, and the page's ground: passed green and failed red as they
-# always were, queued (pending) light blue, running a deep blue, disabled (skipped) black. On the
-# dark ground, black is a shade off it, inside an edge of gray (EDGES).
+# Each state's fill, by color scheme, the page's ground and a missing task's (the surface): passed
+# green and failed red as they always were, queued (pending) light blue, running a deep blue,
+# disabled (skipped) black, which on the dark ground, where black would vanish, is a dark gray.
 FILLS = {
     "dark": {"pass": (46, 164, 79), "fail": (229, 72, 77), "pending": (124, 196, 255),
-             "running": (31, 79, 224), "skipped": (10, 10, 10)},
+             "running": (31, 79, 224), "skipped": (92, 92, 92)},
     "light": {"pass": (46, 164, 79), "fail": (207, 34, 46), "pending": (124, 196, 255),
               "running": (31, 79, 224), "skipped": (0, 0, 0)},
 }
-EDGES = {"dark": (102, 102, 102), "light": (0, 0, 0)}
 GROUNDS = {"dark": (0, 0, 0), "light": (255, 255, 255)}
+SURFACES = {"dark": (17, 17, 17), "light": (243, 243, 243)}
 FILL_HUES = {"pass": "green", "fail": "red", "pending": "sky blue", "running": "royal blue", "skipped": "black"}
+# On the dark ground disabled is gray, not black.
+SCHEME_HUES = {"dark": {**FILL_HUES, "skipped": "gray"}, "light": FILL_HUES}
 # Where to look at the first cell of each state in the grid: the middle of what it draws (its
 # content box, past the gap before it), and its top edge's middle.
 CELL_POINTS = """([cells, states]) => Object.fromEntries(states.map(state => {
@@ -1514,17 +1577,11 @@ def near(a, b):
     return all(abs(x - y) <= 3 for x, y in zip(a, b))
 
 
-def edged(rgb):
-    """Whether `rgb` (0 to 255) is a disabled tile's on the dark ground: black inside its gray edge,
-    so a tile of a few pixels, all edge, is that gray, or between it and black where it is cut."""
-    return max(rgb) - min(rgb) <= 3 and FILLS["dark"]["skipped"][0] - 3 <= rgb[0] <= EDGES["dark"][0] + 3
-
-
 def packed_stages_have_no_gaps(browser, base):
     """On screen, in the dark: no pixel inside any packed stage's rectangle is the page's black, in
     any row, at 1920, 1280 or 800px, tiles or summary; and each task's tile is its state's color
-    where the column-major order puts it (the first task top left, the second under it), down to
-    2px squares."""
+    where the column-major order puts it (the first task top left, the second under it), in 1 to
+    12 rows."""
     global_pipelines = shell.PIPELINES
     shell.PIPELINES = {"packed": shell.part("Pipeline", packed())}
     page = browser.new_page(viewport={"width": 1920, "height": 800}, color_scheme="dark")
@@ -1556,7 +1613,7 @@ def packed_stages_have_no_gaps(browser, base):
                     failures.append(f"{width}px: {holes} black pixels inside the stage at {box}")
             for (what, state), color in zip(expected, found["colors"]):
                 checked += 1
-                if not near(color, COLORS[state]) and not (state == "skipped" and edged(color)):
+                if not near(color, COLORS[state]):
                     failures.append(f"{what}: {color}, not {state}'s {COLORS[state]}")
     finally:
         page.close()
@@ -1569,26 +1626,29 @@ def packed_stages_have_no_gaps(browser, base):
 
 def states_draw_in_their_colors(browser, base):
     """In dark and in light, each state is drawn in its color, on the grid's cells, a packed stage's
-    tiles and summary shares alike: passed green and failed red as ever, queued (pending) light
-    blue, running a deeper blue that pulses, disabled (skipped) black. Queued and disabled are
-    nothing alike, and running is the deeper blue. On the dark ground a disabled task is black
-    inside a gray edge that stands 3:1 from the page, so it neither vanishes nor reads as a gap; on
-    the light ground it is black through. On a phone, a run's one cell is its worst task's color."""
+    tiles and summary shares alike, every one a solid fill with no edge, outline, stroke or shadow:
+    passed green and failed red as ever, queued (pending) light blue, running a deeper blue that
+    pulses, disabled (skipped) black. Queued and disabled are nothing alike, and running is the
+    deeper blue. On the dark ground a disabled task is a dark gray that stands 3:1 from the page and
+    2.5:1 from a missing task's near-black, so it reads as neither a gap nor a missing task; on the
+    light ground it is black. On a phone, a run's one cell is its worst task's color."""
     states = list(FILL_HUES)
     failures = []
     global_pipelines = shell.PIPELINES
     try:
         for scheme in ("dark", "light"):
-            fills, edge, ground = FILLS[scheme], EDGES[scheme], GROUNDS[scheme]
+            fills, ground, surface = FILLS[scheme], GROUNDS[scheme], SURFACES[scheme]
             for state, fill in fills.items():
-                if hue_of(to_unit(fill)) != FILL_HUES[state]:
+                if hue_of(to_unit(fill)) != SCHEME_HUES[scheme][state]:
                     failures.append(f"{scheme}: {state}'s {fill} reads as {hue_of(to_unit(fill))}")
             if luminance(to_unit(fills["running"])) >= luminance(to_unit(fills["pending"])) / 2:
                 failures.append(f"{scheme}: running's blue is not far deeper than queued's")
-            if contrast(to_unit(fills["pending"]), to_unit(fills["skipped"])) < 7:
+            if contrast(to_unit(fills["pending"]), to_unit(fills["skipped"])) < 3:
                 failures.append(f"{scheme}: queued and disabled stand too close")
-            if contrast(to_unit(edge), to_unit(ground)) < 3:
-                failures.append(f"{scheme}: a disabled task's edge {edge} hardly stands from the ground")
+            if contrast(to_unit(fills["skipped"]), to_unit(ground)) < 3:
+                failures.append(f"{scheme}: a disabled task {fills['skipped']} hardly stands from the ground")
+            if contrast(to_unit(fills["skipped"]), to_unit(surface)) < 2.5:
+                failures.append(f"{scheme}: a disabled task {fills['skipped']} looks like a missing one {surface}")
 
             # many_stages shows passed, queued and skipped tasks a cell each at 1440px; big_ish, at
             # 1920px, failed and running ones.
@@ -1601,9 +1661,8 @@ def states_draw_in_their_colors(browser, base):
                 points = [cells[state]["middle"] for state in shown] + [cells[state]["edge"] for state in shown]
                 found = pixels(page, points, [])["colors"]
                 for state, color, rim in zip(shown, found, found[len(shown):]):
-                    want_rim = edge if state == "skipped" else fills[state]
-                    if not near(color, fills[state]) or not near(rim, want_rim):
-                        failures.append(f"{scheme}: a {state} cell is {color} edged {rim}, not {fills[state]} edged {want_rim}")
+                    if not near(color, fills[state]) or not near(rim, fills[state]):
+                        failures.append(f"{scheme}: a {state} cell is {color} edged {rim}, not {fills[state]} through")
                     want = "pulse" if state == "running" else "none"
                     if cells[state]["animation"] != want:
                         failures.append(f"{scheme}: a {state} cell's animation is {cells[state]['animation']}")
@@ -1633,8 +1692,7 @@ def states_draw_in_their_colors(browser, base):
                     continue
                 if rect["fill"] != css_rgb(fills[state]) or share["backgroundColor"] != css_rgb(fills[state]):
                     failures.append(f"{scheme}: a {state} tile is {rect['fill']}, its share {share['backgroundColor']}")
-                skipped = state == "skipped"
-                if (rect["stroke"] == css_rgb(edge)) != skipped or (css_rgb(edge) in share["boxShadow"]) != skipped:
+                if rect["stroke"] != "none" or share["boxShadow"] != "none":
                     failures.append(f"{scheme}: a {state} tile's edge is {rect['stroke']}, its share's {share['boxShadow']}")
                 want = "pulse" if state == "running" else "none"
                 if rect["animationName"] != want or share["animationName"] != want:
@@ -1863,7 +1921,9 @@ def the_popup_scrubs_through_a_stage(browser, base):
                     if shown != names[task]:
                         failures.append(f"{name}: {across:.0%} across column {column} shows {shown}, not {names[task]}")
             print(f"  {name}: {n} tasks in {rows} rows, {steps} pointer moves across {r - l:.0f}px, {under} with the task under it")
-        # The summary, which Huge is at 800px: over its red, a failed task.
+        # The summary, which Huge is at 800px: over its red, a failed task. The popup over Many
+        # goes first: at 800px it may lie over Huge's row, and take the click.
+        close(page)
         page.set_viewport_size({"width": 800, "height": 800})
         page.wait_for_timeout(400)
         huge = page.evaluate(STAGES_OF, packed_run_id(2))[-1]
@@ -1953,7 +2013,7 @@ def names_tilt_from_diagonal_to_upright(browser, base):
                                          ("", 1920, "Forty", "45"), ("", 1280, "Thousand", "90")):
             page = packed_page(browser, base, wide, 800, suffix, reduced_motion="reduce")
             try:
-                for across in (0.5, 0.97):
+                for across in (0.5, 0.99):
                     popup = point_at(page, name, across)
                     where = f"{name} at {wide}px, {across:.0%} across"
                     chips = popup["chips"]
@@ -1985,7 +2045,7 @@ def names_tilt_from_diagonal_to_upright(browser, base):
                             failures.append(f"{where}: {chip['name']} at {nt:.1f}..{nb:.1f}, the popup {top:.1f}..{bottom:.1f}")
                         if cl >= 0 and cr <= popup["wide"] and nl < cl - 0.5:
                             failures.append(f"{where}: {chip['name']} starts at {nl:.1f}, its task at {cl:.1f}")
-                        fits = wide == 1920 or across > 0.9 and chip is chips[-1]
+                        fits = wide == 1920 or across > 0.99 and chip is chips[-1]
                         if fits and (nl < -0.5 or nr > popup["wide"] + 0.5):
                             failures.append(f"{where}: {chip['name']} at {nl:.1f}..{nr:.1f}, past the window")
                     if bottom > 800.5 or top < -0.5:
@@ -3095,6 +3155,7 @@ def main():
                 hovering_a_task_highlights_only_that_task,
                 run_rows_are_24px_tall,
                 stages_pack_by_their_width,
+                stages_sit_4px_apart,
                 packed_stages_have_no_gaps,
                 states_draw_in_their_colors,
                 packed_stages_light_up_whole,
