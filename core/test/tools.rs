@@ -95,28 +95,41 @@ fn unpacking_leaves_a_real_workers_tools_alone() {
     assert!(!ours.unwrap().starts_with(real));
 }
 
-/// Unpacking again finds this version's tools in place and leaves them as they are, removes an
-/// older version's, and leaves what starts with a dot: the partial directory of an unpacking under
-/// way, another worker's, which renames it into place when it is done.
+/// Unpacking again finds this version's tools in place and leaves them as they are: looked for on
+/// every call, not once a process, which kept a tool that went gone until a restart. One that went
+/// meanwhile (systemd-tmpfiles ages out what /var/tmp has not touched in 30 days) is written out
+/// again, whole and runnable, and an older version's go then. What starts with a dot stays: the
+/// partial file of an unpacking under way, another worker's, which renames it into place when it
+/// is done.
 #[test]
-fn unpacking_keeps_this_version_and_partials_and_removes_older_versions() {
+fn a_tool_that_went_is_written_again_and_older_versions_go() {
     let ours = path("").unwrap();
     let tools = ours.parent().unwrap().to_path_buf();
     let unique = uuid::Uuid::new_v4().simple();
     let older = tools.join(format!("older-{unique}"));
     let partial = tools.join(format!(".{unique}"));
-    for dir in [&older, &partial] {
-        std::fs::create_dir(dir).unwrap();
-        std::fs::write(dir.join("qemu-img"), "old").unwrap();
-    }
+    std::fs::create_dir(&older).unwrap();
+    std::fs::write(older.join("qemu-img"), "old").unwrap();
+    std::fs::write(&partial, "half").unwrap();
     let marker = ours.join(format!("marker-{unique}"));
     std::fs::write(&marker, "left alone").unwrap();
-    let again = super::unpack();
+    // A license, which no test runs, so taking it away fails nothing running beside this.
+    let license = super::Tools::iter()
+        .find(|name| name.starts_with("LICENSE"))
+        .unwrap();
+    let whole = std::fs::read(ours.join(&*license)).unwrap();
+    std::fs::remove_file(ours.join(&*license)).unwrap();
+    let again = path(&license);
     let (older_left, partial_left) = (older.exists(), partial.exists());
     let marker_left = std::fs::read_to_string(&marker);
-    let _ = std::fs::remove_dir_all(&partial);
+    let _ = std::fs::remove_dir_all(&older);
+    let _ = std::fs::remove_file(&partial);
     let _ = std::fs::remove_file(&marker);
-    assert_eq!(again.unwrap(), ours);
+    let again = again.unwrap();
+    assert_eq!(again, ours.join(&*license));
+    assert_eq!(std::fs::read(&again).unwrap(), whole);
+    let mode = std::fs::metadata(&again).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
     assert!(!older_left, "an older version stayed");
     assert!(partial_left, "a partial unpacking went");
     assert_eq!(marker_left.unwrap(), "left alone");

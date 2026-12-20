@@ -45,3 +45,53 @@ fn webauthn_needs_a_host_name() {
     );
     assert!(webauthn("data:text/plain,hi").is_err());
 }
+
+/// What a browser is asked to make a passkey for: this boss by the host name it reached, without
+/// its port or scheme, under the name bettertest, for the user whose handle it keeps.
+#[test]
+fn a_passkey_is_made_for_the_host_and_the_user_handle() {
+    let webauthn = webauthn("https://CI.Example:7357/somewhere").unwrap();
+    let (options, _) = webauthn
+        .start_passkey_registration(handle(42), "iv", "Iv", None)
+        .unwrap();
+    let options = serde_json::to_value(options.public_key).unwrap();
+    assert_eq!(
+        options["rp"],
+        serde_json::json!({"id": "ci.example", "name": "bettertest"})
+    );
+    // Fifteen zero bytes, then 42, in base64url.
+    assert_eq!(options["user"]["id"], "AAAAAAAAAAAAAAAAAAAAKg");
+    assert_eq!(options["user"]["name"], "iv");
+    let (login, _) = webauthn.start_discoverable_authentication().unwrap();
+    let login = serde_json::to_value(login.public_key).unwrap();
+    assert_eq!(login["rpId"], "ci.example");
+}
+
+/// Each ceremony has a challenge of its own, so what a browser signed for one does not log in
+/// through another.
+#[test]
+fn every_ceremony_has_its_own_challenge() {
+    let webauthn = webauthn("http://localhost:7357").unwrap();
+    let challenge = || {
+        let (login, _) = webauthn.start_discoverable_authentication().unwrap();
+        serde_json::to_value(login.public_key).unwrap()["challenge"].clone()
+    };
+    let (one, two) = (challenge(), challenge());
+    assert!(one.as_str().is_some_and(|c| c.len() >= 43), "{one}");
+    assert_ne!(one, two);
+}
+
+/// A host is all a passkey is bound to, so the url's path, query and credentials say nothing.
+#[test]
+fn only_the_host_binds_a_passkey() {
+    let rp = |origin: &str| {
+        let (options, _) = webauthn(origin)
+            .unwrap()
+            .start_passkey_registration(handle(1), "a", "a", None)
+            .unwrap();
+        serde_json::to_value(options.public_key).unwrap()["rp"]["id"].clone()
+    };
+    assert_eq!(rp("https://ci.example"), "ci.example");
+    assert_eq!(rp("https://ci.example:8443/x?y=1"), "ci.example");
+    assert_eq!(rp("http://localhost:7357"), "localhost");
+}

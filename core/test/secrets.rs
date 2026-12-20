@@ -305,3 +305,66 @@ async fn a_secret_needs_a_name_and_a_value_both_strings() {
     }
     assert!(boss.db().secret_names().unwrap().is_empty());
 }
+
+/// What makes a name, character by character: ASCII letters and '_' to start, then digits too.
+/// Digits and letters of other scripts, which Rust's own is_alphanumeric takes, are not, nor is a
+/// NUL, which would end the name for C.
+#[tokio::test]
+async fn a_secret_s_name_is_checked_a_character_at_a_time() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    let set = |name: &'static str| {
+        let anyone = anyone.clone();
+        async move {
+            let body = json!({"name": name, "value": "x"});
+            anyone.post("/api/set-secret", body).await.status
+        }
+    };
+    for name in ["a", "Z", "__", "_9", "a9_b"] {
+        assert_eq!(set(name).await, StatusCode::NO_CONTENT, "{name:?}");
+    }
+    for name in ["9a", "a٣", "ǅ", "ⅷ", "a\u{0}", "a\t", "a=b", " a", "a "] {
+        assert_eq!(set(name).await, StatusCode::BAD_REQUEST, "{name:?}");
+    }
+    assert_eq!(
+        boss.db().secret_names().unwrap(),
+        ["Z", "_9", "__", "a", "a9_b"]
+    );
+}
+
+/// Removing a secret removes that one only, and setting it again afterwards makes it anew.
+#[tokio::test]
+async fn removing_a_secret_leaves_the_others() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    for name in ["A", "B", "C"] {
+        let set = json!({"name": name, "value": format!("value of {name}")});
+        assert_eq!(
+            anyone.post("/api/set-secret", set).await.status,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let removed = anyone
+        .post("/api/remove-secret", json!({"name": "B"}))
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    assert_eq!(anyone.get("/api/secrets").await.body, r#"["A","C"]"#);
+    let names = ["A".to_string(), "B".to_string(), "C".to_string()];
+    let kept = boss.db().secrets_named(&names).unwrap();
+    assert_eq!(
+        kept.into_iter().collect::<Vec<_>>(),
+        [
+            ("A".to_string(), "value of A".to_string()),
+            ("C".to_string(), "value of C".to_string())
+        ]
+    );
+    let again = json!({"name": "B", "value": "new"});
+    assert_eq!(
+        anyone.post("/api/set-secret", again).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(anyone.get("/api/secrets").await.body, r#"["A","B","C"]"#);
+    let missing = anyone.post("/api/remove-secret", json!({})).await;
+    assert_eq!(missing.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(anyone.get("/api/secrets").await.body, r#"["A","B","C"]"#);
+}

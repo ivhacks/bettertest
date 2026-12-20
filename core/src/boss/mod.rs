@@ -186,6 +186,9 @@ pub async fn entry(
         }
     }
 
+    // Before resuming: a second boss here must not go on with the first one's runs.
+    let listener = TcpListener::bind(("::", port)).await?;
+    let artifacts = TcpListener::bind(("::", artifact_port)).await?;
     let db = db::open()?;
     // Runs the previous boss process left going, cut short when it stopped. They go on.
     let interrupted = db.running_runs()?;
@@ -249,8 +252,6 @@ pub async fn entry(
         }
     });
 
-    let listener = TcpListener::bind(("::", port)).await?;
-    let artifacts = TcpListener::bind(("::", artifact_port)).await?;
     match &boss.tls {
         Some(tls) => {
             println!("boss web ui at https://{}:{port}", tls.name);
@@ -846,10 +847,7 @@ impl Boss {
         description: &str,
         link: Option<&str>,
     ) {
-        let Ok(Pipedef::Repo(repo)) = self.pipedef(pipeline) else {
-            return;
-        };
-        let Some(commit) = commit else {
+        let (Ok(Pipedef::Repo(repo)), Some(commit)) = (self.pipedef(pipeline), commit) else {
             return;
         };
         let reported = repo.report(&self.http, &commit.sha, pipeline, state, description, link);
