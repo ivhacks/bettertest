@@ -369,3 +369,208 @@ fn https_is_openssl_with_no_roots_of_its_own() {
         assert!(crates.contains(name), "the binary is built without {name}");
     }
 }
+
+/// A self-signed certificate good for a day, with `common` as its CN (if any) and `dns` and `ips`
+/// as its alternative names, and its key, as PEM files in a fresh directory.
+fn certificate_naming(
+    common: Option<&str>,
+    dns: &[&str],
+    ips: &[&str],
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+    let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+    let mut subject = X509NameBuilder::new().unwrap();
+    subject
+        .append_entry_by_nid(Nid::ORGANIZATIONNAME, "site")
+        .unwrap();
+    if let Some(common) = common {
+        subject
+            .append_entry_by_nid(Nid::COMMONNAME, common)
+            .unwrap();
+    }
+    let subject = subject.build();
+    let mut cert = certificate_good_for_a_day();
+    cert.set_subject_name(&subject).unwrap();
+    cert.set_issuer_name(&subject).unwrap();
+    cert.set_pubkey(&key).unwrap();
+    if !dns.is_empty() || !ips.is_empty() {
+        let mut names = SubjectAlternativeName::new();
+        for name in dns {
+            names.dns(name);
+        }
+        for ip in ips {
+            names.ip(ip);
+        }
+        let names = names.build(&cert.x509v3_context(None, None)).unwrap();
+        cert.append_extension(names).unwrap();
+    }
+    cert.sign(&key, MessageDigest::sha256()).unwrap();
+    write_pair(&cert.build(), &key)
+}
+
+fn write_pair(cert: &X509, key: &PKey<Private>) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bettertest-tls-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (cert_path, key_path) = (dir.join("boss.crt"), dir.join("boss.key"));
+    std::fs::write(&cert_path, cert.to_pem().unwrap()).unwrap();
+    std::fs::write(&key_path, key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+    (cert_path, key_path)
+}
+
+/// Workers check the certificate against one name it covers: its first DNS name, a wildcard's
+/// standing for a host under it. The settings page lists every DNS name, and the CN counts only
+/// for a certificate that has none.
+#[test]
+fn a_certificate_s_names_come_from_its_dns_names_then_its_cn() {
+    let names = |common, dns: &[&str], ips: &[&str]| {
+        let (cert, key) = certificate_naming(common, dns, ips);
+        let tls = load(&cert, &key).unwrap();
+        std::fs::remove_dir_all(cert.parent().unwrap()).unwrap();
+        (tls.name.clone(), tls.https().unwrap().names)
+    };
+    let both = ["ci.site.example", "*.site.example"];
+    assert_eq!(
+        names(Some("ignored"), &both, &["10.0.0.5"]),
+        (
+            "ci.site.example".into(),
+            vec![both[0].into(), both[1].into()]
+        )
+    );
+    assert_eq!(
+        names(None, &["*.site.example", "ci.site.example"], &[]),
+        (
+            "boss.site.example".into(),
+            vec!["*.site.example".into(), "ci.site.example".into()]
+        )
+    );
+    assert_eq!(
+        names(Some("ci.site.example"), &[], &[]),
+        ("ci.site.example".into(), vec!["ci.site.example".into()])
+    );
+    // Only an IP: the CN is still the name workers check, as OpenSSL does.
+    assert_eq!(
+        names(Some("boss"), &[], &["10.0.0.5"]),
+        ("boss".into(), vec!["boss".into()])
+    );
+}
+
+/// A certificate that names no host leaves workers nothing to check it against, so the boss does
+/// not start with it.
+#[test]
+fn a_certificate_naming_no_host_is_refused() {
+    let (cert, key) = certificate_naming(None, &[], &["10.0.0.5"]);
+    let said = format!("{} names no host", cert.display());
+    assert_eq!(load(&cert, &key).err(), Some(said));
+    std::fs::remove_dir_all(cert.parent().unwrap()).unwrap();
+}
+
+/// A key that is not the certificate's, a file that is no PEM certificate, and files that are not
+/// there each stop the boss, saying which file.
+#[test]
+fn a_certificate_and_key_that_do_not_go_together_are_refused_saying_which() {
+    let (cert, key) = localhost_certificate();
+    let (other_cert, other_key) = localhost_certificate();
+    let refused = load(&cert, &other_key).err().unwrap();
+    let start = format!(
+        "could not use {} as the PEM key of {}: ",
+        other_key.display(),
+        cert.display()
+    );
+    assert!(refused.starts_with(&start), "{refused}");
+
+    // A key where the certificate should be, and the other way round.
+    let refused = load(&key, &key).err().unwrap();
+    let start = format!("could not use {} as a PEM certificate: ", key.display());
+    assert!(refused.starts_with(&start), "{refused}");
+    let refused = load(&cert, &cert).err().unwrap();
+    let start = format!("could not use {} as the PEM key of ", cert.display());
+    assert!(refused.starts_with(&start), "{refused}");
+
+    let garbage = cert.with_file_name("garbage.crt");
+    std::fs::write(&garbage, "not a certificate at all").unwrap();
+    let refused = load(&garbage, &key).err().unwrap();
+    let start = format!("could not use {} as a PEM certificate: ", garbage.display());
+    assert!(refused.starts_with(&start), "{refused}");
+
+    let missing = cert.with_file_name("missing.crt");
+    let refused = load(&missing, &key).err().unwrap();
+    let start = format!("could not use {} as a PEM certificate: ", missing.display());
+    assert!(refused.starts_with(&start), "{refused}");
+    let missing = cert.with_file_name("missing.key");
+    let refused = load(&cert, &missing).err().unwrap();
+    let start = format!("could not use {} as the PEM key of ", missing.display());
+    assert!(refused.starts_with(&start), "{refused}");
+
+    for dir in [cert.parent().unwrap(), other_cert.parent().unwrap()] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// A certificate in date says how long it has left, for the settings page's warning.
+#[test]
+fn a_certificate_says_how_long_it_has_left() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = now.as_secs() as i64;
+    let (cert, key) = localhost_certificate_good(now - 86_400, now + 20 * 86_400 + 3600);
+    let https = load(&cert, &key).unwrap().https().unwrap();
+    assert_eq!(https.days_left, 20);
+    let expires = Asn1Time::from_unix(now + 20 * 86_400 + 3600).unwrap();
+    assert_eq!(https.expires, expires.to_string());
+    std::fs::remove_dir_all(cert.parent().unwrap()).unwrap();
+}
+
+/// What New Certificate hands over: a PKCS#12 file its password opens, holding a key and the
+/// certificate for it, a client certificate for two years, named for its user, whose fingerprint
+/// is the one the boss keeps. A user's name longer than X.509 holds is cut to 64 characters rather
+/// than failing (it was a 500), each character whole.
+#[test]
+fn a_client_certificate_is_its_user_s_whatever_the_name() {
+    let long = "a".repeat(200);
+    let wide = "ü".repeat(70);
+    let mut fingerprints = std::collections::HashSet::new();
+    for (user, common) in [
+        ("intern", "intern".to_string()),
+        (long.as_str(), "a".repeat(64)),
+        (wide.as_str(), "ü".repeat(64)),
+        ("x", "x".into()),
+    ] {
+        let made = client_certificate(user, "laptop 1").unwrap();
+        assert_eq!(made.password.len(), 12);
+        assert!(
+            made.password.chars().all(|c| c.is_ascii_alphanumeric()),
+            "{}",
+            made.password
+        );
+        let opened = Pkcs12::from_der(&made.p12)
+            .unwrap()
+            .parse2(&made.password)
+            .unwrap();
+        assert!(
+            Pkcs12::from_der(&made.p12)
+                .unwrap()
+                .parse2("wrong")
+                .is_err()
+        );
+        let (cert, key) = (opened.cert.unwrap(), opened.pkey.unwrap());
+        assert!(cert.public_key().unwrap().public_eq(&key));
+        assert!(cert.verify(&key).unwrap());
+        let name = cert.subject_name();
+        let entry = |nid| {
+            let mut entries = name.entries_by_nid(nid);
+            entries.next().unwrap().data().to_string().unwrap()
+        };
+        assert_eq!(entry(Nid::COMMONNAME), common);
+        assert_eq!(entry(Nid::ORGANIZATIONNAME), "bettertest");
+        assert_eq!(made.fingerprint, fingerprint(&cert).unwrap());
+        assert_eq!(made.fingerprint.len(), 64);
+        assert!(fingerprints.insert(made.fingerprint));
+        assert_eq!(made.expires, cert.not_after().to_string());
+        let lasts = cert.not_before().diff(cert.not_after()).unwrap();
+        assert_eq!(lasts.days, 730);
+        let text = String::from_utf8(cert.to_text().unwrap()).unwrap();
+        assert!(text.contains("TLS Web Client Authentication"), "{text}");
+        assert!(text.contains("CA:FALSE"), "{text}");
+    }
+}

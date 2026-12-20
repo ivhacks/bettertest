@@ -585,3 +585,406 @@ fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
         plain.len()
     );
 }
+
+/// Each unit takes over where the one below it would read badly: no "0.0s" for a quick test, no
+/// seconds past an hour.
+#[test]
+fn durations_read_in_the_unit_that_fits() {
+    let cases = [
+        (0, "0ms"),
+        (60, "60ms"),
+        (999, "999ms"),
+        (1000, "1.0s"),
+        (3_450, "3.4s"),
+        (9_999, "9.9s"),
+        (10_000, "10s"),
+        (59_999, "59s"),
+        (60_000, "1m 00s"),
+        (83_000, "1m 23s"),
+        (3_599_999, "59m 59s"),
+        (3_600_000, "1h 00m"),
+        (3_720_000, "1h 02m"),
+        (100 * 3_600_000, "100h 00m"),
+        (u64::MAX, "5124095576030h 25m"),
+    ];
+    for (ms, said) in cases {
+        assert_eq!(duration(ms), said, "{ms} ms");
+    }
+}
+
+/// A disk is low under 15% free, or under 20 GiB once 15% would be more; a worker that has not
+/// measured (all zeros) is never low.
+#[test]
+fn a_disk_is_low_under_15_percent_or_20_gib() {
+    const GIB: u64 = 1 << 30;
+    let low = |total, available| {
+        let stats = WorkerStats {
+            disk_total: total,
+            disk_available: available,
+            ..WorkerStats::default()
+        };
+        stats.disk_low()
+    };
+    assert!(!low(0, 0));
+    assert!(low(100 * GIB, 15 * GIB - 1));
+    assert!(!low(100 * GIB, 15 * GIB));
+    assert!(low(1000 * GIB, 20 * GIB - 1));
+    assert!(!low(1000 * GIB, 20 * GIB));
+    assert!(!low(1000 * GIB, 100 * GIB));
+    assert!(!low(u64::MAX, u64::MAX / 2));
+    assert!(low(u64::MAX, 20 * GIB - 1));
+}
+
+/// Artifact names go into paths and urls as they are, so only plain ones pass: nothing hidden,
+/// no separators, nothing that climbs out.
+#[test]
+fn only_plain_artifact_names_are_valid() {
+    for good in [
+        "app.deb",
+        "report.html",
+        "a",
+        "x86_64-app_1.2.tar.gz",
+        "a..b",
+        "-v",
+    ] {
+        assert!(valid_artifact_name(good), "{good}");
+    }
+    for bad in [
+        "", ".", "..", ".hidden", "a/b", "../x", "a\\b", "a b", "a%2fb", "café", "a\nb", "a?b",
+    ] {
+        assert!(!valid_artifact_name(bad), "{bad:?}");
+    }
+}
+
+/// Ids and commits are cut the way git cuts them, and a sha shorter than that stays whole.
+#[test]
+fn run_ids_and_commits_read_short() {
+    let id = Uuid::parse_str("6dfde7a1-0000-4000-8000-000000000000").unwrap();
+    assert_eq!(short_id(id), "6dfde7");
+    let commit = |sha: &str| Commit {
+        sha: sha.into(),
+        branch: "main".into(),
+    };
+    assert_eq!(commit("3fe66e3c0ffee").label(), "main @ 3fe66e3");
+    assert_eq!(commit("3fe").label(), "main @ 3fe");
+}
+
+/// Logged out, the answer says to log in; logged in, who has what, and what it needs.
+#[test]
+fn a_refusal_says_what_to_do() {
+    let me = |logged_in| Me {
+        name: "intern".into(),
+        role: Role::Read,
+        logged_in,
+    };
+    assert_eq!(
+        me(false).refused(Role::Write),
+        "log in to do this: it needs write access"
+    );
+    assert_eq!(
+        me(true).refused(Role::Admin),
+        "intern has read access, and this needs admin"
+    );
+}
+
+/// Each role may do all the one before it may, and each state sorts by how much it needs a look.
+#[test]
+fn roles_and_states_sort_as_they_matter() {
+    assert!(Role::None < Role::Read && Role::Read < Role::Write && Role::Write < Role::Admin);
+    let mut states = [
+        TaskState::Pass,
+        TaskState::Skipped,
+        TaskState::Pending,
+        TaskState::Running,
+        TaskState::Fail,
+    ];
+    states.sort();
+    assert_eq!(
+        states,
+        [
+            TaskState::Fail,
+            TaskState::Running,
+            TaskState::Pending,
+            TaskState::Skipped,
+            TaskState::Pass,
+        ]
+    );
+    let over: Vec<bool> = states.iter().map(|s| s.is_over()).collect();
+    assert_eq!(over, [true, false, false, true, true]);
+}
+
+/// The names the db and CSS use are the ones the wire uses, and each reads back as itself.
+#[test]
+fn names_are_the_wire_s_and_read_back() {
+    fn check<T: Serialize + PartialEq + std::fmt::Debug + Copy>(
+        all: &[T],
+        name: fn(T) -> &'static str,
+        parse: fn(&str) -> Option<T>,
+    ) {
+        for &value in all {
+            let wire = serde_json::to_string(&value).unwrap();
+            assert_eq!(wire, format!("\"{}\"", name(value)));
+            assert_eq!(parse(name(value)), Some(value));
+        }
+        assert_eq!(parse("nonsense"), None);
+        assert_eq!(parse(""), None);
+    }
+    check(&[Arch::X86_64, Arch::Aarch64], Arch::as_str, Arch::parse);
+    let roles = [Role::None, Role::Read, Role::Write, Role::Admin];
+    check(&roles, Role::as_str, Role::parse);
+    let states = [
+        TaskState::Pending,
+        TaskState::Running,
+        TaskState::Pass,
+        TaskState::Fail,
+        TaskState::Skipped,
+    ];
+    check(&states, TaskState::as_str, TaskState::parse);
+    let runs = [RunState::Running, RunState::Pass, RunState::Fail];
+    check(&runs, RunState::as_str, RunState::parse);
+    let streams = [LogStream::Stdout, LogStream::Stderr, LogStream::Bettertest];
+    check(&streams, LogStream::as_str, LogStream::parse);
+    assert_eq!(Role::parse("Admin"), None);
+    assert_eq!(Arch::X86_64.label(), "x86");
+    assert_eq!(Arch::Aarch64.label(), "arm");
+}
+
+/// An image is a name or a tarball's url as a plain string, an artifact as an object, and either
+/// reads back as it was.
+#[test]
+fn an_image_is_a_name_or_an_artifact_on_the_wire() {
+    let name = Image::Name("debian:trixie".into());
+    let artifact = Image::Artifact(ArtifactImage {
+        stage: "Build".into(),
+        task: "app_image".into(),
+        name: "app.tar".into(),
+    });
+    assert_eq!(serde_json::to_string(&name).unwrap(), "\"debian:trixie\"");
+    let wire = serde_json::to_string(&artifact).unwrap();
+    assert_eq!(
+        wire,
+        r#"{"stage":"Build","task":"app_image","name":"app.tar"}"#
+    );
+    for image in [name, artifact] {
+        let wire = serde_json::to_string(&image).unwrap();
+        assert_eq!(serde_json::from_str::<Image>(&wire).unwrap(), image);
+    }
+    let url = Image::Name("https://example.com/app.tar".into());
+    assert_eq!(url.to_string(), "https://example.com/app.tar");
+    let artifact: Image =
+        serde_json::from_str(r#"{"stage":"Build","task":"app_image","name":"app.tar"}"#).unwrap();
+    assert_eq!(artifact.to_string(), "artifact app.tar of Build.app_image");
+    // An object missing a field is no image, rather than a name.
+    assert!(serde_json::from_str::<Image>(r#"{"stage":"Build"}"#).is_err());
+}
+
+/// A pipedef of an older boss, with no `disabled`, reads as every task enabled.
+#[test]
+fn a_task_without_disabled_is_enabled() {
+    let task: Task = serde_json::from_str(
+        r#"{"name":"unit","worker":null,"labels":["x86"],"image":null,"vm":null,"arch":null,
+            "timeout":null,"sandbox":null,"needs":[],"secrets":[]}"#,
+    )
+    .unwrap();
+    assert!(!task.disabled);
+}
+
+/// A stage counts as done when each task passed, or was disabled and skipped. A task that failed or
+/// was skipped for a failure, or one disabled that ran and failed, holds it back.
+#[test]
+fn a_task_is_settled_when_it_passed_or_was_disabled_and_skipped() {
+    let task = |disabled| Task {
+        name: "unit".into(),
+        worker: None,
+        labels: vec![],
+        image: None,
+        vm: None,
+        arch: None,
+        timeout: None,
+        sandbox: None,
+        needs: vec![],
+        secrets: vec![],
+        disabled,
+    };
+    let ran = |state| TaskRun {
+        state,
+        ..TaskRun::pending(Uuid::nil(), "unit".into())
+    };
+    for disabled in [false, true] {
+        assert!(task(disabled).settled(&ran(TaskState::Pass)));
+        assert!(!task(disabled).settled(&ran(TaskState::Fail)));
+        assert!(!task(disabled).settled(&ran(TaskState::Pending)));
+        assert!(!task(disabled).settled(&ran(TaskState::Running)));
+    }
+    assert!(!task(false).settled(&ran(TaskState::Skipped)));
+    assert!(task(true).settled(&ran(TaskState::Skipped)));
+}
+
+/// A task's runtime counts up from its start while it runs, stops at its end, and is none before it
+/// starts. A clock that went back reads as no time, never as a wrapped one.
+#[test]
+fn a_task_s_runtime_counts_while_it_runs_and_stops_at_its_end() {
+    let task = |state, started, ended| TaskRun {
+        state,
+        started,
+        ended,
+        ..TaskRun::pending(Uuid::nil(), "unit".into())
+    };
+    assert_eq!(task(TaskState::Pending, None, None).runtime(5_000), None);
+    assert_eq!(
+        task(TaskState::Running, Some(1_000), None).runtime(5_000),
+        Some(4_000)
+    );
+    assert_eq!(
+        task(TaskState::Pass, Some(1_000), Some(3_000)).runtime(5_000),
+        Some(2_000)
+    );
+    // Skipped without starting: no time at all.
+    assert_eq!(
+        task(TaskState::Skipped, None, Some(3_000)).runtime(5_000),
+        None
+    );
+    // A task that has ended but whose end the page has not heard of yet.
+    assert_eq!(
+        task(TaskState::Fail, Some(1_000), None).runtime(5_000),
+        None
+    );
+    assert_eq!(
+        task(TaskState::Running, Some(9_000), None).runtime(5_000),
+        Some(0)
+    );
+}
+
+/// What an event is about: a run's events name it, a task's name the task, and the workers' and
+/// the pipelines' name neither.
+#[test]
+fn an_event_names_the_run_and_the_task_it_is_about() {
+    let (run_id, task) = (Uuid::from_u128(1), Uuid::from_u128(101));
+    let pipeline = || "app".to_string();
+    let line = LogLine {
+        stream: LogStream::Stdout,
+        line: "hi".into(),
+    };
+    let cases = [
+        (Event::RunStarted(run(1)), Some(("app", run_id)), None),
+        (
+            Event::TaskStarted {
+                pipeline: pipeline(),
+                run: run_id,
+                task,
+                worker: "http://w:7358".into(),
+                at: 1,
+            },
+            Some(("app", run_id)),
+            Some(task),
+        ),
+        (
+            Event::TaskState {
+                pipeline: pipeline(),
+                run: run_id,
+                task,
+                state: TaskState::Pass,
+                at: 2,
+            },
+            Some(("app", run_id)),
+            Some(task),
+        ),
+        (
+            Event::TaskTests {
+                pipeline: pipeline(),
+                run: run_id,
+                task,
+                tests: Tests {
+                    total: 1,
+                    failed: 0,
+                },
+                failures: vec![],
+            },
+            Some(("app", run_id)),
+            Some(task),
+        ),
+        (
+            Event::RunFinished {
+                pipeline: pipeline(),
+                run: run_id,
+                state: RunState::Pass,
+            },
+            Some(("app", run_id)),
+            None,
+        ),
+        (Event::Log { task, line }, None, Some(task)),
+        (
+            Event::Artifact {
+                task,
+                artifact: Artifact {
+                    name: "app.deb".into(),
+                    size: 3,
+                },
+            },
+            None,
+            Some(task),
+        ),
+        (
+            Event::PlaywrightTrace {
+                task,
+                trace: "data/1.zip".into(),
+            },
+            None,
+            Some(task),
+        ),
+        (Event::PipelinesChanged, None, None),
+        (Event::Worker(Box::default()), None, None),
+        (
+            Event::WorkerForgotten {
+                url: "http://w:7358".into(),
+            },
+            None,
+            None,
+        ),
+    ];
+    for (event, about, task) in cases {
+        assert_eq!(event.run(), about, "{event:?}");
+        assert_eq!(event.task(), task, "{event:?}");
+    }
+}
+
+/// A run ends in the state its last event says, and a task finds its stage by its id.
+#[test]
+fn a_run_finishes_and_locates_its_tasks() {
+    let mut run = run(1);
+    run.apply(&Event::RunFinished {
+        pipeline: "app".into(),
+        run: Uuid::from_u128(1),
+        state: RunState::Fail,
+    });
+    assert_eq!(run.state, RunState::Fail);
+    assert_eq!(run.locate(Uuid::from_u128(101)), Some(("Test", "unit")));
+    assert_eq!(run.locate(Uuid::from_u128(1)), None);
+    let names: Vec<&str> = run.tasks().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["unit"]);
+}
+
+/// A snapshot with no runs, and runs with no stages or a stage with no tasks, travel too.
+#[test]
+fn an_empty_snapshot_comes_back_from_the_wire() {
+    let mut bare = run(1);
+    bare.stages = vec![];
+    let mut empty_stage = run(2);
+    empty_stage.stages[0].tasks.clear();
+    for runs in [vec![], vec![Arc::new(bare), Arc::new(empty_stage)]] {
+        let snapshot = PipelineSnapshot {
+            name: "app".into(),
+            pipelines: vec![],
+            pipeline: Ok(Arc::new(Pipeline {
+                stages: vec![],
+                sandboxes: BTreeMap::new(),
+            })),
+            runs,
+        };
+        let wire = serde_json::to_string(&snapshot).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PipelineSnapshot>(&wire).unwrap(),
+            snapshot
+        );
+    }
+}

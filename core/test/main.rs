@@ -208,3 +208,157 @@ fn a_task_still_going_as_the_command_ends_is_not_refused() {
     let timeout = std::time::Duration::from_secs(10);
     assert_eq!(result.recv_timeout(timeout), Ok(Ok(())));
 }
+
+/// A file in a fresh scratch directory, holding `text`.
+fn sources_file(text: &str) -> PathBuf {
+    let dir = crate::workdir::dir("tests")
+        .unwrap()
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("sources.txt");
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+/// What `boss --sources <file> <more>` says, for a boss that cannot start: it says why before it
+/// listens, so nothing here takes a port.
+async fn boss_with_sources(file: &std::path::Path, more: &[&str]) -> String {
+    let mut args = vec!["bettertest", "boss", "--sources", file.to_str().unwrap()];
+    args.extend(more);
+    let Command::Boss(boss) = parse(&args) else {
+        panic!("expected boss");
+    };
+    boss.serve(None).await.unwrap_err().to_string()
+}
+
+/// Blank lines, indentation, `#` comments and the carriage returns of a file written on Windows
+/// are no sources: a file of only those lists none, and the boss does not start. The sources on
+/// the command line do not make up for it.
+#[tokio::test]
+async fn a_sources_file_of_comments_and_blank_lines_lists_no_sources() {
+    let file = sources_file("# the forge, later\r\n\r\n   \t\n  # http://ci:TOKEN@forge/app.git\n");
+    let said = format!("{} lists no sources", file.display());
+    assert_eq!(boss_with_sources(&file, &[]).await, said);
+    assert_eq!(boss_with_sources(&file, &["app.py"]).await, said);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// A sources file that lists one goes on to the next check: here a certificate that is not there.
+#[tokio::test]
+async fn a_sources_file_that_lists_one_is_taken() {
+    let file = sources_file("# the forge\r\n  pipedefs  \r\n");
+    let missing = file.with_file_name("missing.crt");
+    let flags = [
+        "--cert",
+        missing.to_str().unwrap(),
+        "--key",
+        missing.to_str().unwrap(),
+    ];
+    let said = boss_with_sources(&file, &flags).await;
+    let start = format!("could not use {} as a PEM certificate", missing.display());
+    assert!(said.starts_with(&start), "{said}");
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// A sources file that is not there keeps the boss from starting, saying which.
+#[tokio::test]
+async fn a_missing_sources_file_is_refused_saying_which() {
+    let missing = std::path::Path::new("/nonexistent/bettertest/sources.txt");
+    let said = boss_with_sources(missing, &["app.py"]).await;
+    let start = format!("could not read sources from {}: ", missing.display());
+    assert!(said.starts_with(&start), "{said}");
+    assert!(said.contains("No such file"), "{said}");
+}
+
+/// --cert and --key come together or not at all, and ports past 65535 are refused.
+#[test]
+fn https_needs_both_a_certificate_and_its_key() {
+    let both = [
+        "bettertest",
+        "boss",
+        "--cert",
+        "c.pem",
+        "--key",
+        "k.pem",
+        "app.py",
+    ];
+    let Command::Boss(boss) = parse(&both) else {
+        panic!("expected boss");
+    };
+    assert_eq!(boss.cert, Some("c.pem".into()));
+    assert_eq!(boss.key, Some("k.pem".into()));
+    assert!(Command::try_parse_from(["bettertest", "boss", "--cert", "c.pem", "app.py"]).is_err());
+    assert!(Command::try_parse_from(["bettertest", "boss", "--key", "k.pem", "app.py"]).is_err());
+    let big = ["bettertest", "worker", "--worker-port", "65536"];
+    assert!(Command::try_parse_from(big).is_err());
+}
+
+/// A worker runs one task at a time unless told otherwise, never none, and takes labels one a flag.
+#[test]
+fn a_worker_takes_labels_and_a_task_count_of_one_or_more() {
+    let Command::Worker { labels, tasks, .. } = parse(&["bettertest", "worker"]) else {
+        panic!("expected worker");
+    };
+    assert_eq!((labels.len(), tasks), (0, 1));
+    let flags = [
+        "bettertest",
+        "worker",
+        "--label",
+        "gpu",
+        "--label",
+        "pcba",
+        "--tasks",
+        "8",
+    ];
+    let Command::Worker { labels, tasks, .. } = parse(&flags) else {
+        panic!("expected worker");
+    };
+    assert_eq!((labels, tasks), (vec!["gpu".into(), "pcba".into()], 8));
+    assert!(Command::try_parse_from(["bettertest", "worker", "--tasks", "0"]).is_err());
+}
+
+/// Dispatch needs a stage and a task, and takes a worker's url; parse needs a pipedef.
+#[test]
+fn dispatch_needs_a_stage_and_a_task() {
+    let flags = [
+        "bettertest",
+        "dispatch",
+        "app.py",
+        "-s",
+        "Test",
+        "-t",
+        "unit",
+        "-w",
+        "http://w:7358",
+    ];
+    let Command::Dispatch {
+        pipedef,
+        stage,
+        task,
+        worker,
+    } = parse(&flags)
+    else {
+        panic!("expected dispatch");
+    };
+    assert_eq!(pipedef, PathBuf::from("app.py"));
+    assert_eq!((stage.as_str(), task.as_str()), ("Test", "unit"));
+    assert_eq!(worker.as_deref(), Some("http://w:7358"));
+    assert!(Command::try_parse_from(["bettertest", "dispatch", "app.py", "-s", "Test"]).is_err());
+    assert!(Command::try_parse_from(["bettertest", "parse"]).is_err());
+}
+
+/// A poisoned mutex still locks, its data as the panicking thread left it.
+#[test]
+fn a_poisoned_mutex_still_locks() {
+    let mutex = std::sync::Arc::new(Mutex::new(1));
+    let held = mutex.clone();
+    let panicked = std::thread::spawn(move || {
+        let mut guard = held.lock().unwrap();
+        *guard = 2;
+        panic!("on purpose");
+    })
+    .join();
+    assert!(panicked.is_err());
+    assert!(mutex.is_poisoned());
+    assert_eq!(*lock(&mutex), 2);
+}
