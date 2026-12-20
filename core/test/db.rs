@@ -99,7 +99,7 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
 
 #[test]
 fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -191,7 +191,7 @@ fn logs_go_once_their_days_are_up() {
 /// Retention deals with 100 tasks at a time, so running tasks can log in between batches.
 #[test]
 fn retention_takes_a_hundred_tasks_at_a_time() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -261,7 +261,7 @@ fn artifacts_go_once_their_days_are_up() {
 
 #[test]
 fn running_tasks_are_never_expired() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -301,7 +301,7 @@ fn settings_default_to_keeping_everything() {
 
 #[test]
 fn test_counts_stay_with_their_task_and_carry_over() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -410,7 +410,7 @@ fn a_user_is_added_with_their_password_or_not_at_all() {
 /// a run with no stages, are rows with nothing joined, and still read back in their places.
 #[test]
 fn stages_without_tasks_and_runs_without_stages_read_back_in_place() {
-    let mut db = db();
+    let db = db();
     let stage = |name: &str, tasks: &[&str]| Stage {
         name: name.into(),
         sandbox: None,
@@ -515,7 +515,7 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
          INSERT INTO heartbeats (who, at) VALUES ('boss', 2000);",
     )
     .unwrap();
-    let mut db = prepare(conn).unwrap();
+    let db = prepare(conn).unwrap();
 
     let old = db.runs("sqlite", 50).unwrap();
     assert_eq!(old.len(), 1);
@@ -633,7 +633,7 @@ fn a_playwright_report_alone_goes_once_its_days_are_up() {
 /// A db with today's schema opens again as it is, its packed logs and its lines since kept.
 #[test]
 fn a_db_opens_again_as_it_is() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -670,7 +670,7 @@ fn a_db_opens_again_as_it_is() {
 /// random ones were half of it gzipped. Two runs share none.
 #[test]
 fn a_run_s_tasks_take_consecutive_ids() {
-    let mut db = db();
+    let db = db();
     let stage = |name: &str, tasks: &[&str]| Stage {
         name: name.into(),
         sandbox: None,
@@ -896,7 +896,7 @@ fn a_forgotten_worker_takes_its_heartbeat_along() {
 /// What a task's checkout needs of its run, its pipeline and commit, comes without its tasks.
 #[test]
 fn a_run_s_source_is_its_pipeline_and_commit() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -919,4 +919,15 @@ fn a_run_s_source_is_its_pipeline_and_commit() {
     );
     assert_eq!(db.run_source(file.id).unwrap(), Some(("file".into(), None)));
     assert_eq!(db.run_source(Uuid::new_v4()).unwrap(), None);
+}
+
+/// Asked on every request, through a statement prepared once, logged out's role is always the one
+/// set last.
+#[test]
+fn logged_out_s_role_is_the_one_set_last() {
+    let db = db();
+    for role in [Role::None, Role::Read, Role::Write, Role::Admin, Role::Read] {
+        db.set_role(0, role).unwrap();
+        assert_eq!(db.logged_out().unwrap(), role);
+    }
 }

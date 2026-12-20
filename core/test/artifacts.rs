@@ -5,7 +5,7 @@ use super::*;
 
 /// A run of pipeline() in a fresh boss's db, under `name`.
 fn inserted(boss: &Boss, name: &str) -> Run {
-    let mut db = boss.db();
+    let db = boss.db();
     db.insert_run(name, &pipeline(), None, &BTreeMap::new())
         .unwrap()
 }

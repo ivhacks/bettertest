@@ -427,7 +427,7 @@ fn live<S: Serialize + Send + Sync + 'static>(
         loop {
             for part in &current {
                 let message = [build.as_bytes(), &sse_message(&Live::Snapshot(part))].concat();
-                if !send(&tx, &mut wire, &message).await {
+                if !send(&tx, &mut wire, message).await {
                     return;
                 }
             }
@@ -455,7 +455,7 @@ fn live<S: Serialize + Send + Sync + 'static>(
                     // a quiet one. It has data, since browsers drop an event without any.
                     None => b"event: ping\ndata: ping\n\n".to_vec(),
                 };
-                if !send(&tx, &mut wire, &message).await {
+                if !send(&tx, &mut wire, message).await {
                     return;
                 }
                 ping.set(sleep(PING));
@@ -485,12 +485,12 @@ fn live<S: Serialize + Send + Sync + 'static>(
 async fn send(
     tx: &mpsc::Sender<Vec<u8>>,
     gzip: &mut Option<GzEncoder<Vec<u8>>>,
-    message: &[u8],
+    message: Vec<u8>,
 ) -> bool {
     let bytes = match gzip {
-        None => message.to_vec(),
+        None => message,
         // A sync flush: everything written so far comes out, and the stream goes on after it.
-        Some(gzip) => match gzip.write_all(message).and_then(|()| gzip.flush()) {
+        Some(gzip) => match gzip.write_all(&message).and_then(|()| gzip.flush()) {
             Ok(()) => std::mem::take(gzip.get_mut()),
             Err(_) => return false,
         },
@@ -644,7 +644,8 @@ pub(crate) async fn file_body(
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|e| match e.kind() {
-            ErrorKind::NotFound => not_found(&what),
+            // A path under a file (`app.deb/x`) is no more there than one under nothing.
+            ErrorKind::NotFound | ErrorKind::NotADirectory => not_found(&what),
             _ => internal(e),
         })?;
     let metadata = file.metadata().await.map_err(internal)?;
@@ -827,10 +828,8 @@ impl Boss {
             if let Err((_, e)) = shown_pipeline(self, &name).await {
                 eprintln!("could not read pipeline {name}: {e}");
             }
-            let after = lock(&self.shown)
-                .get(&name)
-                .map(|shown| shown.source.clone());
-            changed |= before != after;
+            let shown = lock(&self.shown);
+            changed |= before.as_ref() != shown.get(&name).map(|shown| &shown.source);
         }
         // Open tabs show the pipelines as their streams' snapshots had them.
         if changed {
