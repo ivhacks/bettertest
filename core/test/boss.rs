@@ -1557,6 +1557,34 @@ async fn an_artifact_names_its_file_and_its_run() {
     std::fs::remove_file(&file).expect("remove pipedef");
 }
 
+/// A file of an artifact that is not there is 404, whether nothing is where it would be or a file
+/// artifact stands where a directory would.
+#[tokio::test]
+async fn a_path_under_a_file_artifact_is_not_found() {
+    let boss = boss(BTreeMap::new());
+    let task = Uuid::new_v4();
+    let dir = artifacts::task_artifacts_dir(task).expect("dir");
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("app.deb"), "deb").expect("write");
+    for path in [
+        "app.deb/index.html",
+        "app.deb/",
+        "missing/index.html",
+        "missing",
+    ] {
+        let peer = ConnectInfo(tls::Peer { certificate: None });
+        let uri: Uri = format!("/{task}/{path}").parse().unwrap();
+        let named = AxumPath((task.to_string(), path.to_string()));
+        let answer =
+            artifacts::get_artifact_file(State(boss.clone()), peer, HeaderMap::new(), uri, named)
+                .await;
+        let (status, why) = answer.expect_err("refused");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {why}");
+        assert_eq!(why, format!("no {path} in the artifacts of task {task}"));
+    }
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// Asked for an artifact a task did not publish, the boss says what it did publish.
 #[tokio::test]
 async fn a_missing_artifact_lists_what_the_task_published() {
@@ -1710,7 +1738,7 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
         .expect("parses");
     let mut newest = vec![];
     for i in 0..300 {
-        let mut db = boss.db();
+        let db = boss.db();
         let run = db
             .insert_run("big", &pipeline, None, &BTreeMap::new())
             .expect("run");
@@ -1768,7 +1796,7 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         .expect("parses");
     let start = 1_765_400_000_000;
     for i in 0..RECENT_RUNS as u64 {
-        let mut db = boss.db();
+        let db = boss.db();
         let run = db
             .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
             .expect("run");
@@ -2470,7 +2498,7 @@ async fn a_gzipped_message_is_whole_on_the_wire_at_once() {
         "event: ping\ndata: ping\n\n",
         "data: three\n\n",
     ] {
-        assert!(send(&tx, &mut gzip, message.as_bytes()).await);
+        assert!(send(&tx, &mut gzip, message.as_bytes().to_vec()).await);
         let chunk = rx.recv().await.unwrap();
         assert!(!chunk.is_empty());
         gunzip.write_all(&chunk).unwrap();
@@ -2479,11 +2507,11 @@ async fn a_gzipped_message_is_whole_on_the_wire_at_once() {
         assert_eq!(std::str::from_utf8(gunzip.get_ref()).unwrap(), sent);
     }
     let mut plain = None;
-    assert!(send(&tx, &mut plain, b"data: as it is\n\n").await);
-    assert_eq!(rx.recv().await.unwrap(), b"data: as it is\n\n");
+    assert!(send(&tx, &mut plain, b"data: as it is\n\n".to_vec()).await);
+    assert_eq!(rx.recv().await.unwrap(), b"data: as it is\n\n".to_vec());
     drop(rx);
-    assert!(!send(&tx, &mut gzip, b"data: nobody\n\n").await);
-    assert!(!send(&tx, &mut plain, b"data: nobody\n\n").await);
+    assert!(!send(&tx, &mut gzip, b"data: nobody\n\n".to_vec()).await);
+    assert!(!send(&tx, &mut plain, b"data: nobody\n\n".to_vec()).await);
 }
 
 /// A stream of nothing, such as a task the boss has no record of, is a 404 rather than a stream

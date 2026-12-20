@@ -221,13 +221,13 @@ impl Db {
     /// Records a new run of `pipeline` at `commit`, every task pending, except those `carried`
     /// over from an earlier run, by (stage, task) name.
     pub fn insert_run(
-        &mut self,
+        &self,
         name: &str,
         pipeline: &Pipeline,
         commit: Option<Commit>,
         carried: &BTreeMap<(String, String), TaskRun>,
     ) -> rusqlite::Result<Run> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.unchecked_transaction()?;
         // Consecutive ids from a random one: random ids were half the gzipped pipeline page.
         let mut last = Uuid::new_v4().as_u128();
         let mut id = || {
@@ -264,7 +264,7 @@ impl Db {
         };
 
         let (sha, branch) = run.commit.as_ref().map(|c| (&c.sha, &c.branch)).unzip();
-        tx.execute(
+        self.write(
             "INSERT INTO pl_runs (id, pipeline, state, commit_sha, branch)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             (run.id.to_string(), name, run.state.as_str(), sha, branch),
@@ -272,9 +272,9 @@ impl Db {
         for stage in &run.stages {
             let stage_id = Uuid::new_v4().to_string();
             let sql = "INSERT INTO stage_runs (id, pl_run_id, name) VALUES (?1, ?2, ?3)";
-            tx.execute(sql, (&stage_id, run.id.to_string(), &stage.name))?;
+            self.write(sql, (&stage_id, run.id.to_string(), &stage.name))?;
             for task in &stage.tasks {
-                tx.execute(
+                self.write(
                     "INSERT INTO task_runs
                      (id, stage_run_id, name, state, started_at, ended_at, carried_from, tests,
                       tests_failed, worker)
@@ -303,7 +303,7 @@ impl Db {
         let tx = self.conn.unchecked_transaction()?;
         let sql = "UPDATE task_runs SET state = ?1, ended_at = ?2 WHERE id = ?3";
         let task = task.to_string();
-        tx.execute(sql, (state.as_str(), to_sql(at), &task))?;
+        self.write(sql, (state.as_str(), to_sql(at), &task))?;
         self.pack_log(&task)?;
         tx.commit()
     }
@@ -558,10 +558,10 @@ impl Db {
             "SELECT id FROM task_runs WHERE log_deleted_at IS NULL AND ended_at < ?1 LIMIT 100";
         let ids: Vec<String> = self.all(sql, [to_sql(cutoff)], |row| row.get(0))?;
         for id in &ids {
-            tx.execute("DELETE FROM log_lines WHERE task_run_id = ?1", [id])?;
-            tx.execute("DELETE FROM logs WHERE task_run_id = ?1", [id])?;
+            self.write("DELETE FROM log_lines WHERE task_run_id = ?1", [id])?;
+            self.write("DELETE FROM logs WHERE task_run_id = ?1", [id])?;
             let sql = "UPDATE task_runs SET log_deleted_at = ?1 WHERE id = ?2";
-            tx.execute(sql, (to_sql(now), id))?;
+            self.write(sql, (to_sql(now), id))?;
         }
         tx.commit()?;
         Ok(ids.len())
@@ -681,8 +681,8 @@ impl Db {
     /// What a logged-out request may do.
     pub fn logged_out(&self) -> rusqlite::Result<Role> {
         let sql = "SELECT role FROM users WHERE id = 0";
-        self.conn
-            .query_row(sql, [], |row| text(row, 0, Role::parse))
+        let mut statement = self.conn.prepare_cached(sql)?;
+        statement.query_row([], |row| text(row, 0, Role::parse))
     }
 
     /// The id, name and role of the user whose client certificate has this fingerprint.
@@ -849,7 +849,8 @@ impl Db {
     /// Where run `id` comes in the order runs were started.
     pub fn run_order(&self, id: Uuid) -> rusqlite::Result<i64> {
         let sql = "SELECT rowid FROM pl_runs WHERE id = ?1";
-        self.conn.query_row(sql, [id.to_string()], |row| row.get(0))
+        let mut statement = self.conn.prepare_cached(sql)?;
+        statement.query_row([id.to_string()], |row| row.get(0))
     }
 
     /// Puts a task back to pending, as if it had never run, but for its log: a resumed run runs it
