@@ -103,6 +103,10 @@ fn largest_partition_is_the_root_not_the_efi_one() {
     // So does the partition's own offset. Whatever it saturates to, debugfs finds no filesystem.
     let huge = gpt(&[(u64::MAX - 10, u64::MAX)]);
     assert_eq!(largest_partition_offset(&huge).unwrap(), u64::MAX);
+    // A partition of every sector a u64 counts is larger than any other, not one that overflows
+    // (a panic in a debug build, a size of 0 in a release one).
+    let whole = gpt(&[(10, 19), (0, u64::MAX)]);
+    assert_eq!(largest_partition_offset(&whole).unwrap(), 0);
 }
 
 /// debugfs rewrite of a real grub.cfg inside a qcow2, the same path a worker takes.

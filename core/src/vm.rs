@@ -251,14 +251,11 @@ impl Vms {
                 stdin.write_all(input.as_bytes()).await.map_err(text)?;
             }
             let out = child.wait_with_output().await.map_err(text)?;
-            match out.status.success() {
-                true => Ok(()),
-                false => Err(format!(
-                    "ssh {}: {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr)
-                )),
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                return Err(format!("ssh {}: {stderr}", out.status));
             }
+            Ok(())
         };
         let limit = Duration::from_secs(60);
         let ran = tokio::time::timeout(limit, ran).await;
@@ -487,13 +484,15 @@ fn largest_partition_offset(disk: &[u8]) -> Result<u64, String> {
     let end = start.saturating_add(u64::from(nent) * u64::from(entsz));
     let table = (disk.get(start as usize..end as usize))
         .ok_or("vm image partition table is past the start of the disk")?;
+    // The largest's first sector, and its last less its first: its size less one, which cannot
+    // overflow.
     let mut best: Option<(u64, u64)> = None;
     for entry in table.chunks_exact(entsz as usize) {
         let first = u64::from_le_bytes(le(entry, 32)?);
         let last = u64::from_le_bytes(le(entry, 40)?);
         let used = entry.iter().take(16).any(|b| *b != 0);
-        if used && last >= first && best.is_none_or(|(_, got)| last - first + 1 > got) {
-            best = Some((first, last - first + 1));
+        if used && last >= first && best.is_none_or(|(_, got)| last - first > got) {
+            best = Some((first, last - first));
         }
     }
     let (first, _) = best.ok_or("vm image GPT has no partitions")?;
