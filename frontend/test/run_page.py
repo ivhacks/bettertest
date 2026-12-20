@@ -30,8 +30,9 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - no chart text is smaller than its axis labels, at 320, 390 and 1280px (the 12/13 QA found bar
   labels shrunk to 6px on a phone);
 - a link to a run the page no longer holds says so, naming the run;
-- a chart labels every bar at every width, and no label runs into another (the 12/11 QA could not
-  read the names of half the bars on a phone);
+- a chart labels every bar at every width, in Chromium and WebKit, and no label comes within 4px of
+  another (the 12/11 QA could not read the names of half the bars on a phone; the 12/20 QA found
+  two touching at 1248px);
 - a chart's labels stay inside its box at 320, 390 and 1280px, in Chromium and WebKit: upright,
   they never run out below it into what follows (the 12/18 QA reported the cold load chart's
   doing so at 320px);
@@ -991,24 +992,29 @@ CHART_LABELS = """() => [...document.querySelectorAll('.view')].map(view => ({
 }))"""
 
 
-def charts_name_every_bar(browser, base):
+def charts_name_every_bar(engines, base):
+    """Every bar is labelled, and side by side no two labels come within 4px of each other: the
+    12/20 QA found "cold first paint pipeline" running into "cold loaded pipeline" at 1248px, flat
+    labels plotly drew 2.9px apart."""
     failures = []
-    for width in PHONES + [1280]:
-        page = browser.new_page(viewport={"width": width, "height": 800})
-        settle(page, f"{base}/pipeline/selftest?run={RUN}", ".view .xtick")
-        for chart, view in zip(page.evaluate(CHART_LABELS), VIEWS):
-            where = f"{width}px {chart['name']}"
-            boxes = chart["boxes"]
-            categories = len(view["figure"]["data"][0]["x"])
-            if not boxes:
-                failures.append(f"{where}: no labels")
-            pairs = list(zip(boxes, boxes[1:]))
-            # Slanted, a long label's box reaches over its neighbour's.
-            if any(a["right"] > b["left"] and a["bottom"] > b["top"] for a, b in pairs):
-                failures.append(f"{where}: labels run into each other: {boxes}")
-            if len(boxes) != categories:
-                failures.append(f"{where}: {len(boxes)} labels for {categories} bars")
-        page.close()
+    for name, engine in engines:
+        for width in PHONES + [693, 1248, 1280]:
+            page = engine.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/pipeline/selftest?run={RUN}", ".view .xtick")
+            for chart, view in zip(page.evaluate(CHART_LABELS), VIEWS):
+                where = f"{name} {width}px {chart['name']}"
+                boxes = chart["boxes"]
+                categories = len(view["figure"]["data"][0]["x"])
+                if not boxes:
+                    failures.append(f"{where}: no labels")
+                # Slanted, a long label's box reaches over its neighbour's, so only side by side
+                # counts: boxes that share some height.
+                for a, b in zip(boxes, boxes[1:]):
+                    if b["left"] - a["right"] < 4 and a["bottom"] > b["top"]:
+                        failures.append(f"{where}: labels {b['left'] - a['right']:.1f}px apart: {a}, {b}")
+                if len(boxes) != categories:
+                    failures.append(f"{where}: {len(boxes)} labels for {categories} bars")
+            page.close()
     assert not failures, "\n".join(failures)
 
 
@@ -2493,7 +2499,7 @@ def main():
                 (totals_stay_whole, scrollbars),
                 (only_failures_are_badges, browser),
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
-                (charts_name_every_bar, browser),
+                (charts_name_every_bar, engines),
                 (chart_labels_stay_in_their_chart, engines),
                 (charts_say_each_time_once, browser),
                 (chart_text_reads_on_a_phone, browser),
