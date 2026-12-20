@@ -1,6 +1,7 @@
-// Drives the frontend in a browser: the shell (navigation, history, the bytes on the wire), and the
-// pipeline page (nothing scrolls sideways, grid cells answer like buttons). The browser runs in
-// Playwright's own image, so this needs nothing from the machine but docker. It tests the frontend
+// Tests of main.rs. Most drive the frontend in a browser: the shell (navigation, history, the bytes
+// on the wire), and the pipeline page (nothing scrolls sideways, grid cells answer like buttons);
+// `urls` tests the shell's logic that needs none. The browser runs in Playwright's own image, so
+// this needs nothing from the machine but docker. It tests the frontend
 // that frontend/build.sh built (./build.sh runs it), and fails saying so when that is missing or
 // older than the frontend or shared. By hand, from the repo, once this test has built the image:
 //   docker run --rm --init -v "$PWD:/repo:ro,z" -w /repo bettertest-test-playwright \
@@ -133,4 +134,114 @@ fn require_docker() {
         "this test needs docker, the one thing the tests need from the machine: install it and \
          start its daemon, as the cloud VM's start script does. docker info said: {why}"
     );
+}
+
+// The shell's own logic, without a browser: which page a url is, and where a browser goes
+// instead of it.
+mod urls {
+    use crate::*;
+
+    fn boot(role: Role, logged_in: bool) {
+        let me = Me {
+            name: "ada".into(),
+            role,
+            logged_in,
+        };
+        let boot = Boot {
+            build: "b".into(),
+            me,
+            first: Some("app".into()),
+            https: None,
+            settings: None,
+            artifact_port: 0,
+        };
+        BOOT.with(|cell| *cell.borrow_mut() = Some(boot));
+    }
+
+    #[test]
+    fn a_url_s_kind_is_the_first_part_of_its_path() {
+        assert_eq!(kind("/"), "");
+        assert_eq!(kind("/?run=1"), "");
+        assert_eq!(kind("/pipeline/app?run=1#stage-Build"), "pipeline");
+        assert_eq!(kind("/task/1#x"), "task");
+        assert_eq!(kind("/login?next=/workers"), "login");
+        assert!(kept("/") && kept("/pipeline/app?run=1") && kept("/secrets"));
+        assert!(!kept("/task/1") && !kept("/login"));
+    }
+
+    #[test]
+    fn only_the_shell_s_own_pages_are_pages() {
+        for url in [
+            "/",
+            "/pipeline/app",
+            "/pipeline/app?run=1",
+            "/task/1",
+            "/workers",
+            "/secrets",
+        ] {
+            assert!(page(url, true, true).is_some(), "{url}");
+        }
+        for url in [
+            "",
+            "/pipeline",
+            "/pipeline/a/b",
+            "//elsewhere/x",
+            "/api/run/1",
+            "/workers/",
+        ] {
+            assert!(page(url, true, true).is_none(), "{url}");
+        }
+    }
+
+    /// Locked out, every page waits behind the login page, which names it to come back to. Logged
+    /// in, the login page sends the browser on, but only to one of the shell's own pages.
+    #[test]
+    fn a_browser_logs_in_first_and_comes_back_to_the_shell_alone() {
+        boot(Role::None, false);
+        assert_eq!(
+            redirect("/workers").as_deref(),
+            Some("/login?next=/workers")
+        );
+        assert_eq!(redirect("/login?next=/workers"), None);
+        boot(Role::Read, false);
+        assert_eq!(redirect("/workers"), None);
+        assert_eq!(redirect("/login"), None, "logged out may still log in");
+        boot(Role::Read, true);
+        let on = |next: &str| redirect(&format!("/login?next={next}"));
+        assert_eq!(on("/task/1").as_deref(), Some("/task/1"));
+        assert_eq!(
+            on("/pipeline/app?run=1").as_deref(),
+            Some("/pipeline/app?run=1")
+        );
+        for elsewhere in [
+            "//evil.example/x",
+            "https://evil.example/",
+            "/login",
+            "/api/users",
+            "",
+        ] {
+            assert_eq!(on(elsewhere).as_deref(), Some("/"), "{elsewhere}");
+        }
+        boot(Role::None, true);
+        assert_eq!(
+            redirect("/login?next=/workers"),
+            None,
+            "logged in, but may read nothing"
+        );
+    }
+
+    /// A refusal with nothing said, from a proxy in front of the boss say, gives its status rather
+    /// than a blank notice ("could not cancel the run: ").
+    #[test]
+    fn a_refusal_always_says_why() {
+        let body = "run 1 is over".to_string();
+        assert_eq!(refusal(409, "Conflict", body.clone()), body);
+        assert_eq!(
+            refusal(502, "Bad Gateway", String::new()),
+            "502 Bad Gateway"
+        );
+        assert_eq!(refusal(502, "Bad Gateway", "\n".into()), "502 Bad Gateway");
+        // HTTP/2 has no status text.
+        assert_eq!(refusal(404, "", String::new()), "404");
+    }
 }

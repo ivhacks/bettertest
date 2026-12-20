@@ -341,12 +341,16 @@ pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
             .map(|(t, _)| t);
         let n = stage.tasks.len();
         let packing = packings.get(s).copied().unwrap_or(Packing::Cells);
+        let task_cell = |row: &mut String, t: usize| {
+            let disabled = stage.tasks.get(t).is_some_and(|task| task.disabled);
+            let task_run = tasks.get(t).copied().flatten();
+            cell(row, task_run, disabled, t == 0, most == Some(t));
+        };
         // A link cannot be a table's cell (ARIA), so the stage's sit in one that makes no box.
         if packing == Packing::Cells {
             let _ = write!(row, r#"<span role="cell" aria-colspan="{n}">"#);
-            for (t, task_run) in tasks.iter().enumerate() {
-                let disabled = stage.tasks.get(t).is_some_and(|task| task.disabled);
-                cell(&mut row, *task_run, disabled, t == 0, most == Some(t));
+            for t in 0..n {
+                task_cell(&mut row, t);
             }
         } else {
             let _ = write!(
@@ -356,14 +360,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
             bar(&mut row, run, &stage.name, s, &tasks, packing);
             // A phone shows the stage as the one cell; elsewhere it stays hidden (see style.css).
             if let Some(t) = most {
-                let disabled = stage.tasks.get(t).is_some_and(|task| task.disabled);
-                cell(
-                    &mut row,
-                    tasks.get(t).copied().flatten(),
-                    disabled,
-                    t == 0,
-                    true,
-                );
+                task_cell(&mut row, t);
             }
         }
         row.push_str("</span>");
@@ -1572,10 +1569,15 @@ fn size(bytes: u64) -> String {
 }
 
 /// A task's log. The first line naming each of `failures`, the tests the task failed, is marked:
-/// the page opens there. Each block of lines has a key, its place in the log, so one that comes is
+/// the page opens there. An empty name names no line: every line contains it, so it would open
+/// the log at its top. Each block of lines has a key, its place in the log, so one that comes is
 /// added after the others and moves none of them: a reader scrolled up to a failure stays there.
 pub fn log(lines: &[LogLine], failures: &[String]) -> Html {
-    let mut unseen: Vec<&str> = failures.iter().map(String::as_str).collect();
+    let named = failures
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !name.is_empty());
+    let mut unseen: Vec<&str> = named.collect();
     html! {
         <pre class="log">
             { for lines.iter().enumerate().map(|(i, l)| html! {
