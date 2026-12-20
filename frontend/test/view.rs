@@ -473,12 +473,13 @@ fn runs_show_their_commit() {
         to_html(&commit(&snapshot.run)),
         r#"<span class="commit">main @ 3fe66e3</span>"#
     );
-    // Any other state shares its name's crumb, so it never starts a line of the path.
+    // Any other state shares its name's crumb, so it never starts a line of the path, a word of its
+    // own after the name: the 12/20 QA read "build_imagepending", the margin between them no text.
     let mut failed = snapshot.clone();
     failed.task.state = TaskState::Fail;
     assert_eq!(
         to_html(&task_crumbs(&failed)),
-        format!(r#"{path}<span class="state fail">fail</span></span>"#)
+        format!(r#"{path} <span class="state fail">fail</span></span>"#)
     );
 }
 
@@ -612,7 +613,7 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         to_html(&task_crumbs(&snapshot)),
         concat!(
             r#"<a href="/pipeline/app">app</a><span class="run"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
-            r#"<a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001#stage-Build">Build</a><span>packages<span class="state cancelled">cancelled</span></span>"#,
+            r#"<a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001#stage-Build">Build</a><span>packages <span class="state cancelled">cancelled</span></span>"#,
         )
     );
 }

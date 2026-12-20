@@ -167,8 +167,9 @@ header .context > :not(.actions) + :not(.actions)::before {
     color: var(--muted);
 }
 
+/* Further from the task's name than the space between them alone, under 3px in WebKit. */
 header .state {
-    margin-left: 10px;
+    margin-left: 6px;
 }
 
 header .links {
@@ -878,8 +879,8 @@ input:focus {
 }
 
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
-   below, each row is a block of labelled values instead, so no text is cut off. Wider, the workers
-   keep to a line a row, see below. */
+   below, each row is a block of labelled values instead, so no text is cut off; a worker is one
+   below 1250px. Wider, the workers keep to a line a row, see below. */
 .workers,
 .users,
 .results {
@@ -968,13 +969,10 @@ input:focus {
     text-decoration: none;
 }
 
-.results {
-    table-layout: fixed;
-}
-
-/* Every column but the task's name. */
+/* Every column but the task's name, as wide as the longest of their words ("cancelled", "59m 59s"),
+   so a name has the rest: at 693px, 120px each broke "playwright_image" (the 12/20 QA). */
 .results th:not(:nth-child(2)) {
-    width: 120px;
+    width: 80px;
 }
 
 code {
@@ -1020,8 +1018,9 @@ code {
 /* A line a row, whatever its cells hold: each column keeps the width its `col` gives it, and what
    does not fit ends in an ellipsis, the whole of it in the cell's title. Running takes what is
    left, the most of any: at 1280px, a task's pipeline, run, stage and name whole. Widths are
-   shares of the page, so however narrow it gets, they never add up past it. */
-.workers {
+   shares of the page, so they never add up past it. */
+.workers,
+.results {
     table-layout: fixed;
 }
 
@@ -1260,6 +1259,82 @@ select {
     white-space: nowrap;
 }
 
+/* Narrower, the table's columns shrink past their words (all of them at 693px, the 12/20 QA). A
+   worker is a block: its name and buttons, then its memory and disk free and its uptime, then a
+   line a running task, all whole. Its IP, arch, labels, version and busy wait for 1250px. */
+@media (max-width: 1249px) {
+    .workers,
+    .workers :is(tbody, td) {
+        display: block;
+    }
+
+    .workers thead {
+        display: none;
+    }
+
+    .workers tr {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 32px;
+        padding: 8px 0 8px 10px;
+        border-top: 1px solid var(--line);
+        border-left: 4px solid transparent;
+    }
+
+    .workers .down {
+        border-left-color: var(--fail);
+    }
+
+    .workers td {
+        padding: 0;
+        border: none;
+        overflow: visible;
+        white-space: normal;
+    }
+
+    .workers td:is(:empty, :not(.worker, .problem, [data-label], .since, .tasks, .buttons)) {
+        display: none;
+    }
+
+    .workers .worker {
+        padding-left: 0;
+        border-left: none;
+    }
+
+    .workers :is(.worker, .buttons) {
+        order: -1;
+    }
+
+    .workers tr::after {
+        content: "";
+        flex-basis: 100%;
+        order: -1;
+    }
+
+    .workers .buttons {
+        margin-left: auto;
+    }
+
+    .workers .tasks {
+        flex-basis: 100%;
+    }
+
+    .workers .tasks a {
+        display: block;
+    }
+
+    .workers .tasks a + a {
+        margin-left: 0;
+    }
+
+    .workers td[data-label]::before {
+        content: attr(data-label) " ";
+        color: var(--muted);
+        font-family: var(--font);
+    }
+}
+
 /* Phones. The mark goes, since the Pipelines icon goes home too. A page's path takes a line of its
    own; a button alone stays beside the icons where it fits. Either way a line that wraps goes below
    the icons, which stay put. */
@@ -1284,16 +1359,16 @@ select {
         font-stretch: 62%;
     }
 
-    :is(.workers, .users, .results),
-    :is(.workers, .users, .results) :is(tbody, td) {
+    :is(.users, .results),
+    :is(.users, .results) :is(tbody, td) {
         display: block;
     }
 
-    :is(.workers, .users, .results) thead {
+    :is(.users, .results) thead {
         display: none;
     }
 
-    :is(.workers, .users, .results) tr {
+    :is(.users, .results) tr {
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;
@@ -1302,68 +1377,18 @@ select {
         border-top: 1px solid var(--line);
     }
 
-    :is(.workers, .users, .results) td {
+    :is(.users, .results) td {
         padding: 0;
         border: none;
     }
 
-    :is(.workers, .users, .results) td:empty {
+    :is(.users, .results) td:empty {
         display: none;
     }
 
-    /* A worker: its name and buttons, then what its machine has free and how long it has been up
-       or down, then what runs on it, a line a task. Its IP, arch, labels, version and how busy it
-       is wait for a wider screen. */
-    .workers tr {
-        align-items: center;
-        padding-left: 10px;
-        border-left: 4px solid transparent;
-    }
-
-    .workers .down {
-        border-left-color: var(--fail);
-    }
-
-    .workers td {
-        overflow: visible;
-        white-space: normal;
-    }
-
-    .workers td:not(.worker, .problem, [data-label], .since, .tasks, .buttons) {
-        display: none;
-    }
-
-    .workers .worker {
-        padding-left: 0;
-        border-left: none;
-    }
-
-    /* The buttons beside the name where both fit, on a line of their own where not; then the rest
-       on a line below. */
-    .workers :is(.worker, .buttons),
-    .workers tr::after {
-        order: -1;
-    }
-
-    .workers .buttons {
-        margin-left: auto;
-    }
-
-    :is(.workers, .results) tr::after {
+    .results tr::after {
         content: "";
         flex-basis: 100%;
-    }
-
-    .workers .tasks {
-        flex-basis: 100%;
-    }
-
-    .workers .tasks a {
-        display: block;
-    }
-
-    .workers .tasks a + a {
-        margin-left: 0;
     }
 
     td[data-label]::before {

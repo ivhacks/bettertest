@@ -1,10 +1,11 @@
-"""Every page at phone widths: nothing makes the page scroll sideways, and every stage name in the
-grid shows whole. Needs a boss and worker running long_names.py, and Playwright's Chromium:
+"""Every page at phone widths and a tablet's: nothing makes the page scroll sideways, and every
+stage name in the grid shows whole. Needs a boss and worker running long_names.py, and
+Playwright's Chromium:
 
     bettertest unified frontend/test/long_names.py
     python3 frontend/test/narrow.py [http://[::1]:7357]
 
-It starts a run of long_names, waits for it to end, and checks each page at 320 and 390px.
+It starts a run of long_names, waits for it to end, and checks each page at 320, 390 and 693px.
 """
 
 import json
@@ -14,7 +15,7 @@ import urllib.request
 from playwright.sync_api import Page, sync_playwright
 
 BOSS = sys.argv[1] if len(sys.argv) > 1 else "http://[::1]:7357"
-WIDTHS = [320, 390]
+WIDTHS = [320, 390, 693]
 STAGES = 6
 
 PROBLEMS = """() => {
