@@ -2883,3 +2883,61 @@ async fn a_refused_update_leaves_the_worker_running_tasks() {
     let why = again.text().await.unwrap();
     assert!(why.contains("it changed on the way"), "{why}");
 }
+
+/// Every task of a boss fetches its checkout with the one client the worker keeps for that boss:
+/// making one sets up OpenSSL, about 8 ms of CPU a task. So the tasks' requests go over one
+/// connection, which the client keeps open between them.
+#[tokio::test]
+async fn the_tasks_of_a_boss_share_its_client_and_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let connections = Arc::new(Mutex::new(0));
+    let counted = connections.clone();
+    let listener = listener.tap_io(move |_| *counted.lock().unwrap() += 1);
+    let app = axum::Router::new().route("/api/run/{run}/source.tar", get(|| async { "tar" }));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    for _ in 0..3 {
+        let source = format!("/api/run/{}/source.tar", Uuid::new_v4());
+        let (_, request) = boss_get(None, address, &source, None).unwrap();
+        assert_eq!(request.send().await.unwrap().text().await.unwrap(), "tar");
+    }
+    assert_eq!(*connections.lock().unwrap(), 1);
+}
+
+/// A boss over HTTPS gets a client of its own name and address, and a worker that hears from
+/// ever more of them keeps no more than BOSS_CLIENTS.
+#[test]
+fn a_worker_keeps_a_client_for_each_of_a_few_bosses() {
+    for port in 1..=3 * BOSS_CLIENTS as u16 {
+        boss_client(Some("boss.example"), address(port)).unwrap();
+        assert!(lock(&CLIENTS).len() <= BOSS_CLIENTS);
+    }
+}
+
+/// An image that is the URL of a `docker save` tarball is fetched from that URL, by the worker
+/// itself, and loaded under a name of the URL's.
+#[tokio::test]
+async fn an_image_url_is_a_tarball_the_worker_fetches_and_loads() {
+    crate::tests::require_docker();
+    let (tarball, _) = saved_image("url");
+    let app = axum::Router::new().route(
+        "/app.tar",
+        get(move || {
+            let tarball = tarball.clone();
+            async move { tarball }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let image = format!("http://{}/app.tar", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let url = worker(1).await;
+    let client = reqwest::Client::new();
+    let id = start_container(&client, &url, &image).await;
+    assert_eq!(which(&id), "url");
+    let deleted = client.delete(format!("{url}/container/{id}")).send();
+    assert!(deleted.await.unwrap().status().is_success());
+    let name = format!("bettertest-artifact:{}", cache_key(&image));
+    let _ = std::process::Command::new("docker")
+        .args(["rmi", "--force", &name])
+        .output();
+}

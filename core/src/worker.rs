@@ -370,7 +370,7 @@ async fn start_container(
         Some(from) => artifact_image(&req.image, from, caller).await?,
         None if req.image.starts_with("http://") || req.image.starts_with("https://") => {
             let name = format!("bettertest-artifact:{}", cache_key(&req.image));
-            let request = reqwest::Client::new().get(&req.image);
+            let request = client::http().map_err(internal)?.get(&req.image);
             load_image(&name, &req.image, request)
                 .await
                 .map_err(internal)?;
@@ -1007,15 +1007,36 @@ fn boss_get(
     token: Option<&str>,
 ) -> Result<(String, reqwest::RequestBuilder), Failure> {
     let url = format!("{}{path}", boss_base(name, address)?);
-    let mut http = reqwest::Client::builder();
-    if let Some(name) = name {
-        http = http.resolve(name, address);
-    }
-    let mut request = http.build().map_err(internal)?.get(&url);
+    let mut request = boss_client(name, address).map_err(internal)?.get(&url);
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
     Ok((url, request))
+}
+
+/// The clients boss_get has made, one per boss name and the address it resolves to (none over
+/// plain HTTP): making one sets up OpenSSL, about 8 ms of CPU, too much for every task. A worker
+/// hears from few bosses; one that hears from more than BOSS_CLIENTS starts over.
+static CLIENTS: Mutex<BTreeMap<Option<(String, SocketAddr)>, reqwest::Client>> =
+    Mutex::new(BTreeMap::new());
+const BOSS_CLIENTS: usize = 16;
+
+fn boss_client(name: Option<&str>, address: SocketAddr) -> reqwest::Result<reqwest::Client> {
+    let key = name.map(|name| (name.to_string(), address));
+    let mut clients = lock(&CLIENTS);
+    if let Some(client) = clients.get(&key) {
+        return Ok(client.clone());
+    }
+    let mut http = reqwest::Client::builder();
+    if let Some(name) = name {
+        http = http.resolve(name, address);
+    }
+    let client = http.build()?;
+    if clients.len() >= BOSS_CLIENTS {
+        clients.clear();
+    }
+    clients.insert(key, client.clone());
+    Ok(client)
 }
 
 /// Kills process `pid` and waits until it is gone, GOODBYE at most. A zombie is gone too: whoever
