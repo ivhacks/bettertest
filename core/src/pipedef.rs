@@ -1,6 +1,5 @@
 use bettertest_shared::{Pipeline, Run};
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
 use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -13,8 +12,11 @@ pub const LIBRARY: &str = include_str!("../../pylib/src/bettertest/__init__.py")
 const GLUE: &str = include_str!("../scripts/glue.py");
 
 /// A line of glue.py's input: the library, then the pipedef, then what to do with it (see glue.py).
-pub fn line(value: impl Into<Value>) -> Vec<u8> {
-    format!("{}\n", value.into()).into_bytes()
+pub fn line(value: impl Serialize) -> Vec<u8> {
+    // Strings and JSON values always serialize.
+    let mut line = serde_json::to_vec(&value).unwrap_or_default();
+    line.push(b'\n');
+    line
 }
 
 /// glue.py, started to do `command` with the pipedef, its pipes ready to talk to.

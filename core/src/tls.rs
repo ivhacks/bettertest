@@ -118,7 +118,12 @@ pub fn listen(listener: TcpListener, tls: &Tls) -> io::Result<HttpsListener> {
     let (tx, rx) = mpsc::channel(64);
     spawn(async move {
         loop {
-            let (stream, addr) = listener.accept().await;
+            // Once nobody serves the connections, the port goes with this, rather than staying
+            // taken and shaking hands with clients nobody answers.
+            let (stream, addr) = tokio::select! {
+                accepted = listener.accept() => accepted,
+                () = tx.closed() => return,
+            };
             let (acceptor, tx) = (acceptor.clone(), tx.clone());
             spawn(async move {
                 // None for a client that could not shake hands (plain HTTP, say).
@@ -247,7 +252,7 @@ impl Listener for HttpsListener {
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         match self.rx.recv().await {
             Some(accepted) => accepted,
-            // The accepting task never ends, so neither does this.
+            // The accepting task ends only once this is gone.
             None => std::future::pending().await,
         }
     }
