@@ -385,6 +385,16 @@ async fn a_later_task_gets_an_artifact_of_its_run_or_why_not() {
     let other = of_run(&boss, &id, "Build", "compile", "app.rpm").await;
     let published = "Build.compile published no artifact named 'app.rpm'. It published: app.deb.";
     assert_eq!(other, (StatusCode::NOT_FOUND, published.to_string()));
+    // A directory artifact is no file a task can get, though the task page lists it.
+    let site = Artifact {
+        name: "site".into(),
+        size: 0,
+    };
+    boss.db().add_artifact(compile, &site).unwrap();
+    fs::create_dir(dir.join("site")).unwrap();
+    let got = of_run(&boss, &id, "Build", "compile", "site").await;
+    let directory = "artifact site is a directory".to_string();
+    assert_eq!(got, (StatusCode::NOT_FOUND, directory));
     let unknown = Uuid::new_v4().to_string();
     let no_run = of_run(&boss, &unknown, "Build", "compile", "app.deb").await;
     assert_eq!(no_run, (StatusCode::NOT_FOUND, format!("no run {unknown}")));
