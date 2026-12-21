@@ -1583,21 +1583,28 @@ fn size(bytes: u64) -> String {
     shown
 }
 
-/// A task's log. The first line naming each of `failures`, the tests the task failed, is marked:
-/// the page opens there. An empty name names no line: every line contains it, so it would open
-/// the log at its top. Each block of lines has a key, its place in the log, so one that comes is
-/// added after the others and moves none of them: a reader scrolled up to a failure stays there.
-pub fn log(lines: &[LogLine], failures: &[String]) -> Html {
-    let mut unseen: Vec<&str> = (failures.iter().map(String::as_str))
-        .filter(|name| !name.is_empty())
-        .collect();
+/// A chunk of a task's log (see pages/task.rs). The first line naming each of `unseen`, the tests
+/// the task failed that no earlier chunk names, is marked: the page opens there. Each block of
+/// lines has a key, its place in the chunk, so one that comes is added after the others and moves
+/// none of them: a reader scrolled up to a failure stays there.
+pub fn log_lines(lines: &[LogLine], unseen: &[String]) -> Html {
+    let mut unseen: Vec<&str> = unseen.iter().map(String::as_str).collect();
     html! {
-        <pre class="log">
-            { for lines.iter().enumerate().map(|(i, l)| html! {
-                <div key={i} class={l.stream.as_str()}>{ marked(&l.line, &mut unseen) }</div>
-            }) }
-        </pre>
+        { for lines.iter().enumerate().map(|(i, l)| html! {
+            <div key={i} class={l.stream.as_str()}>{ marked(&l.line, &mut unseen) }</div>
+        }) }
     }
+}
+
+/// Those of `unseen` that no line of `lines` names, as `log_lines` finds them: a chunk after
+/// `lines` marks only those.
+pub fn unseen_after(lines: &[LogLine], unseen: &[String]) -> Vec<String> {
+    let named =
+        |name: &str| (lines.iter()).any(|l| l.line.split('\n').any(|line| line.contains(name)));
+    (unseen.iter())
+        .filter(|name| !named(name))
+        .cloned()
+        .collect()
 }
 
 /// `text`, its first line naming any of `unseen` marked as a failure, as is the first line naming
