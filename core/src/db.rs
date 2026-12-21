@@ -136,25 +136,10 @@ fn unpack(packed: &[u8]) -> io::Result<Vec<LogLine>> {
     Ok(serde_json::from_slice(&json)?)
 }
 
-/// Gives `user` the password `hash` in place of any they had.
-fn replace_password(tx: &rusqlite::Transaction, user: i64, hash: &str) -> rusqlite::Result<()> {
-    tx.execute(
-        "DELETE FROM credentials WHERE user_id = ?1 AND kind = 'password'",
-        [user],
-    )?;
-    let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, 'password', ?2)";
-    tx.execute(sql, (user, hash))?;
-    Ok(())
-}
-
-/// Deletes the rows of `task`'s artifacts, and of the trace its page opens in one of them.
-fn delete_artifacts(tx: &rusqlite::Transaction, task: &str) -> rusqlite::Result<()> {
-    tx.execute("DELETE FROM task_artifacts WHERE task_run_id = ?1", [task])?;
-    tx.execute(
-        "DELETE FROM playwright_traces WHERE task_run_id = ?1",
-        [task],
-    )?;
-    Ok(())
+/// The commit of a run, from its sha and branch columns at `idx` and the one after.
+fn commit(row: &Row, idx: usize) -> rusqlite::Result<Option<Commit>> {
+    let found = Option::zip(row.get(idx)?, row.get(idx + 1)?);
+    Ok(found.map(|(sha, branch)| Commit { sha, branch }))
 }
 
 impl Db {
@@ -186,6 +171,23 @@ impl Db {
             .prepare_cached(sql)?
             .query_map(params, read)?
             .collect()
+    }
+
+    /// Gives `user` the password `hash` in place of any they had.
+    fn replace_password(&self, user: i64, hash: &str) -> rusqlite::Result<()> {
+        let sql = "DELETE FROM credentials WHERE user_id = ?1 AND kind = 'password'";
+        self.write(sql, [user])?;
+        let sql = "INSERT INTO credentials (user_id, kind, data) VALUES (?1, 'password', ?2)";
+        self.write(sql, (user, hash))
+    }
+
+    /// Deletes the rows of `task`'s artifacts, and of the trace its page opens in one of them.
+    fn delete_artifacts(&self, task: &str) -> rusqlite::Result<()> {
+        self.write("DELETE FROM task_artifacts WHERE task_run_id = ?1", [task])?;
+        self.write(
+            "DELETE FROM playwright_traces WHERE task_run_id = ?1",
+            [task],
+        )
     }
 
     /// The log of task `task`: what was packed of it, then the lines it logged since.
@@ -354,7 +356,7 @@ impl Db {
     }
 
     /// The newest run of `pipeline` in which task `stage.task` passed and published artifact
-    /// `name`.
+    /// `name`, itself or as the task a restart carried it over from.
     pub fn latest_run_with_artifact(
         &self,
         pipeline: &str,
@@ -365,7 +367,8 @@ impl Db {
         let sql = "SELECT pl_runs.id FROM pl_runs
              JOIN stage_runs ON stage_runs.pl_run_id = pl_runs.id
              JOIN task_runs ON task_runs.stage_run_id = stage_runs.id
-             JOIN task_artifacts ON task_artifacts.task_run_id = task_runs.id
+             JOIN task_artifacts
+               ON task_artifacts.task_run_id = COALESCE(task_runs.carried_from, task_runs.id)
              WHERE pl_runs.pipeline = ?1 AND stage_runs.name = ?2 AND task_runs.name = ?3
                AND task_runs.state = 'pass' AND task_artifacts.name = ?4
              ORDER BY pl_runs.rowid DESC LIMIT 1";
@@ -421,11 +424,7 @@ impl Db {
     pub fn run_source(&self, id: Uuid) -> rusqlite::Result<Option<(String, Option<Commit>)>> {
         let sql = "SELECT pipeline, commit_sha, branch FROM pl_runs WHERE id = ?1";
         self.one(sql, [id.to_string()], |row| {
-            let commit = Option::zip(row.get(1)?, row.get(2)?);
-            Ok((
-                row.get(0)?,
-                commit.map(|(sha, branch)| Commit { sha, branch }),
-            ))
+            Ok((row.get(0)?, commit(row, 1)?))
         })
     }
 
@@ -469,8 +468,7 @@ impl Db {
                     pipeline: row.get(2)?,
                     state: text(row, 3, RunState::parse)?,
                     stages: vec![],
-                    commit: Option::zip(row.get(4)?, row.get(5)?)
-                        .map(|(sha, branch)| Commit { sha, branch }),
+                    commit: commit(row, 4)?,
                 });
             }
             let Some(run) = runs.last_mut() else { continue };
@@ -533,18 +531,18 @@ impl Db {
         })
     }
 
-    pub fn set_settings(&mut self, settings: &Settings) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
+    pub fn set_settings(&self, settings: &Settings) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
         for (name, days) in [
             (ARTIFACT_DAYS, settings.artifact_days),
             (LOG_DAYS, settings.log_days),
         ] {
             match days {
-                Some(days) => tx.execute(
+                Some(days) => self.write(
                     "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, ?2)",
                     (name, days.to_string()),
                 )?,
-                None => tx.execute("DELETE FROM settings WHERE name = ?1", [name])?,
+                None => self.write("DELETE FROM settings WHERE name = ?1", [name])?,
             };
         }
         tx.commit()
@@ -576,13 +574,13 @@ impl Db {
     }
 
     /// The artifacts of `tasks` are gone, deleted by retention at `now`.
-    pub fn forget_artifacts(&mut self, tasks: &[Uuid], now: u64) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
+    pub fn forget_artifacts(&self, tasks: &[Uuid], now: u64) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
         for task in tasks {
             let task = task.to_string();
-            delete_artifacts(&tx, &task)?;
+            self.delete_artifacts(&task)?;
             let sql = "UPDATE task_runs SET artifacts_deleted_at = ?1 WHERE id = ?2";
-            tx.execute(sql, (to_sql(now), task))?;
+            self.write(sql, (to_sql(now), task))?;
         }
         tx.commit()
     }
@@ -699,14 +697,12 @@ impl Db {
 
     /// Adds a user with their password (its Argon2id hash), in one transaction, so a user is never
     /// left without the password they were added with.
-    pub fn add_user(&mut self, name: &str, role: Role, hash: &str) -> rusqlite::Result<i64> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO users (name, role) VALUES (?1, ?2)",
-            (name, role.as_str()),
-        )?;
-        let user = tx.last_insert_rowid();
-        replace_password(&tx, user, hash)?;
+    pub fn add_user(&self, name: &str, role: Role, hash: &str) -> rusqlite::Result<i64> {
+        let tx = self.conn.unchecked_transaction()?;
+        let sql = "INSERT INTO users (name, role) VALUES (?1, ?2)";
+        self.write(sql, (name, role.as_str()))?;
+        let user = self.conn.last_insert_rowid();
+        self.replace_password(user, hash)?;
         tx.commit()?;
         Ok(user)
     }
@@ -722,9 +718,9 @@ impl Db {
     }
 
     /// Replaces a user's password (its Argon2id hash).
-    pub fn set_password(&mut self, user: i64, hash: &str) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        replace_password(&tx, user, hash)?;
+    pub fn set_password(&self, user: i64, hash: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.replace_password(user, hash)?;
         tx.commit()
     }
 
@@ -777,10 +773,13 @@ impl Db {
         self.write(sql, (to_sql(expires), token_hash))
     }
 
-    /// Ends one session, and every one that has expired by `now`.
-    pub fn end_session(&self, token_hash: &str, now: u64) -> rusqlite::Result<()> {
-        let sql = "DELETE FROM sessions WHERE token_hash = ?1 OR expires_at <= ?2";
-        self.write(sql, (token_hash, to_sql(now)))
+    pub fn end_session(&self, token_hash: &str) -> rusqlite::Result<()> {
+        self.write("DELETE FROM sessions WHERE token_hash = ?1", [token_hash])
+    }
+
+    /// Deletes the sessions that have expired by `now`, whether or not anyone logged out.
+    pub fn expire_sessions(&self, now: u64) -> rusqlite::Result<()> {
+        self.write("DELETE FROM sessions WHERE expires_at <= ?1", [to_sql(now)])
     }
 
     /// The names of the secrets, sorted. Never their values: those go only to the tasks that
@@ -855,11 +854,11 @@ impl Db {
 
     /// Puts a task back to pending, as if it had never run, but for its log: a resumed run runs it
     /// again. Its artifacts' files are the caller's to delete.
-    pub fn rewind_task(&mut self, task: Uuid) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
+    pub fn rewind_task(&self, task: Uuid) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
         let task = task.to_string();
-        delete_artifacts(&tx, &task)?;
-        tx.execute(
+        self.delete_artifacts(&task)?;
+        self.write(
             "UPDATE task_runs SET state = 'pending', worker = NULL, started_at = NULL,
              ended_at = NULL, carried_from = NULL, tests = NULL, tests_failed = NULL, failures = NULL,
              log_deleted_at = NULL, artifacts_deleted_at = NULL WHERE id = ?1",

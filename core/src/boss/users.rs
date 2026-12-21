@@ -215,9 +215,8 @@ pub(super) async fn logout(
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
     if let Some(token) = auth::session_token(text_header(&headers, header::COOKIE)) {
-        boss.db()
-            .end_session(&auth::token_hash(token), now())
-            .map_err(internal)?;
+        let ended = boss.db().end_session(&auth::token_hash(token));
+        ended.map_err(internal)?;
     }
     Ok((set_cookie("", 0), StatusCode::NO_CONTENT).into_response())
 }

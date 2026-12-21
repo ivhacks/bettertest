@@ -2653,3 +2653,17 @@ async fn retention_is_a_day_to_a_hundred_years_or_forever() {
         assert_eq!((kept.artifact_days, kept.log_days), (None, Some(7)));
     }
 }
+
+/// A session that expired goes with the hourly sweep, though nobody logged out: otherwise every
+/// login of five years stays in the db.
+#[test]
+fn expired_sessions_go_without_anyone_logging_out() {
+    let boss = boss(BTreeMap::new());
+    let then = now();
+    (boss.db().add_session("stale", 0, then - 1)).unwrap();
+    (boss.db().add_session("good", 0, then + 60_000)).unwrap();
+    boss.sweep().unwrap();
+    // As of 1970 every session is unexpired: whichever is found is still in the db.
+    assert_eq!(boss.db().session("stale", 0).unwrap(), None);
+    assert!(boss.db().session("good", 0).unwrap().is_some());
+}
