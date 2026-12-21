@@ -2842,6 +2842,54 @@ async fn a_container_that_cannot_start_leaves_nothing_behind() {
     assert_eq!(containers_of(image), "");
 }
 
+/// A caller that hangs up while its container starts (a boss restarting, say) leaves no container
+/// behind: nothing but the worker's next start would remove it.
+#[tokio::test]
+async fn a_container_whose_caller_hangs_up_while_it_starts_leaves_nothing() {
+    crate::tests::require_docker();
+    // An image of its own, so the containers of other tests are none of this one's.
+    let image = "bettertest-test-hangup";
+    let mut build = std::process::Command::new("docker")
+        .args(["buildx", "build", "--load", "--quiet", "--tag", image, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let dockerfile = b"FROM debian:trixie\nLABEL bettertest.test=hangup\n";
+    build.stdin.take().unwrap().write_all(dockerfile).unwrap();
+    assert!(build.wait().unwrap().success());
+    let url = worker(1).await;
+    // A connection of its own, closed by dropping it, which is what a boss that dies does.
+    let mut connection = tokio::net::TcpStream::connect(url.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    let body = serde_json::json!({"image": image}).to_string();
+    let request = format!(
+        "POST /start-container HTTP/1.1\r\nhost: worker\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    connection.write_all(request.as_bytes()).await.unwrap();
+    // Hung up on once docker has the container, before the worker has answered.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while containers_of(image).is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no container started"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(connection);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !containers_of(image).is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a container is left"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Deleting a container removes what the worker kept for it too: its command channel and the
 /// directory its tasks' secrets go in.
 #[tokio::test]
