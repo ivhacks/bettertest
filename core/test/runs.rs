@@ -5,6 +5,7 @@
 use super::*;
 use axum::extract::Multipart;
 use serde_json::{Value, json};
+use std::sync::atomic::AtomicBool;
 use std::{path::Path, process::Command};
 
 type Calls = Arc<Mutex<Vec<String>>>;
@@ -459,6 +460,8 @@ struct Forge {
     work: PathBuf,
     url: String,
     statuses: Arc<Mutex<Vec<(String, Value)>>>,
+    // Set, it answers git a second late, as a forge with a big repo would.
+    slow: Arc<AtomicBool>,
 }
 
 impl Forge {
@@ -469,7 +472,12 @@ impl Forge {
         git(&work, &["init", "--quiet", "--initial-branch=main"]);
         let statuses: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let (files, posted) = (root.clone(), statuses.clone());
+        let slow = Arc::new(AtomicBool::new(false));
+        let late = slow.clone();
         let serve = move |AxumPath(path): AxumPath<String>| async move {
+            if late.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             match fs::read(files.join(&path)) {
                 Ok(bytes) => (StatusCode::OK, bytes),
                 Err(_) => (StatusCode::NOT_FOUND, vec![]),
@@ -490,6 +498,7 @@ impl Forge {
             work,
             url,
             statuses,
+            slow,
         }
     }
 
@@ -544,6 +553,37 @@ async fn a_ping_is_answered_and_starts_nothing() {
     let pushed = json!({"ref": "refs/heads/main", "repository": {"full_name": "team/app"}});
     let refused = hook(pushed).await.map(|_| ()).unwrap_err();
     assert_eq!(refused, unprocessable("missing field `after`"));
+}
+
+/// The forge hangs up on a webhook it has waited 5 s for (Gitea and Forgejo; GitHub 10), and axum
+/// then drops the request. A push whose fetch took longer than that started nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_the_forge_hung_up_on_still_runs() {
+    let forge = Forge::new().await;
+    let app = "from bettertest import Labels, Stage, task\n\n\nclass Label(Labels):\n    gpu = \"gpu\"\n\n\n\
+               class Test(Stage):\n    labels = (Label.gpu,)\n\n    @task()\n    def unit():\n        pass\n";
+    forge.commit(&[(".bettertest/app.py", app)]);
+    let mut owned = Arc::into_inner(boss(BTreeMap::new())).unwrap();
+    owned.repos = vec![Arc::new(Repo::new(&forge.url).unwrap())];
+    let boss = Arc::new(owned);
+    boss.fetch(&boss.repos[0]).await;
+    assert_eq!(boss.pipelines(), ["app"]);
+
+    let sha = forge.commit(&[("README", "pushed")]);
+    forge.slow.store(true, Ordering::SeqCst);
+    let push =
+        json!({"ref": "refs/heads/main", "after": sha, "repository": {"full_name": "team/app"}});
+    let hook = push_hook(State(boss.clone()), HeaderMap::new(), Json(push));
+    let hung_up = timeout(Duration::from_millis(500), hook).await;
+    assert!(hung_up.is_err(), "the fetch was too quick to hang up on");
+    let started = async {
+        while !forge.statuses().iter().any(|(at, ..)| *at == sha) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), started)
+        .await
+        .expect("the pushed commit never ran");
 }
 
 /// The next pipeline change on `changes`, skipping a worker event that is not one.

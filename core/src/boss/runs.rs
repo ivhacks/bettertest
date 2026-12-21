@@ -452,17 +452,28 @@ pub(super) async fn push_hook(
     headers: HeaderMap,
     Json(hook): Json<serde_json::Value>,
 ) -> Result<Json<Vec<Run>>, Failure> {
+    // On its own task, so it goes on once the forge hangs up: Gitea and Forgejo wait 5 s for an
+    // answer, GitHub 10, and axum then drops the request. A fetch that took longer started nothing.
+    let pushed = tokio::spawn(push(boss, headers, hook)).await;
+    pushed.map_err(internal)?.map(Json)
+}
+
+async fn push(
+    boss: Shared,
+    headers: HeaderMap,
+    hook: serde_json::Value,
+) -> Result<Vec<Run>, Failure> {
     // Not a push: GitHub's ping, sent when the webhook is made, says only that it works.
     if hook.get("ref").is_none() {
-        return Ok(Json(vec![]));
+        return Ok(vec![]);
     }
     let push: Push = serde_json::from_value(hook).map_err(unprocessable)?;
     // A tag, or a deleted branch, has nothing to run.
     let Some(branch) = push.git_ref.strip_prefix("refs/heads/") else {
-        return Ok(Json(vec![]));
+        return Ok(vec![]);
     };
     if push.after.chars().all(|c| c == '0') {
-        return Ok(Json(vec![]));
+        return Ok(vec![]);
     }
     let pushed = &push.repository.full_name;
     let found = (boss.repos.iter()).find(|repo| repo.full_name.eq_ignore_ascii_case(pushed));
@@ -495,7 +506,7 @@ pub(super) async fn push_hook(
         let run = begin_run(&boss, &name, loaded, at, &BTreeMap::new(), None, link)?;
         runs.push(run);
     }
-    Ok(Json(runs))
+    Ok(runs)
 }
 
 /// Cancels a running run, all of it: its running tasks are hung up on (which kills them on their
