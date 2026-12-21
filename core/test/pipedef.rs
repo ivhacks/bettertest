@@ -1436,3 +1436,32 @@ class Build(Base):
         "{err}"
     );
 }
+
+/// A python that stops reading its stdin (one too old for the library, say, which has the rest of
+/// the input still to read) says why on stderr: that is the complaint, not the broken pipe.
+#[test]
+fn a_python_that_stops_reading_says_why() {
+    let source = r#"
+import json, os, sys, time
+import bettertest
+from bettertest import view
+
+@view()
+def gone(run):
+    os.close(0)
+    print(json.dumps({"log": "00000000-0000-0000-0000-000000000002"}), file=bettertest._answers, flush=True)
+    time.sleep(0.5)
+    print("python stopped reading", file=sys.stderr, flush=True)
+    os._exit(1)
+"#;
+    let err =
+        run(ask("views", source, Some(&a_run()), |_| Ok("a log".into()))).expect_err("no answer");
+    assert_eq!(err, "python stopped reading\n");
+}
+
+/// One that ends without a word still says something: a blank notice reads as nothing wrong.
+#[test]
+fn a_python_that_ends_silently_says_so() {
+    let err = run(parse("import os\nos._exit(0)")).expect_err("no answer");
+    assert_eq!(err, "python3 ended without answering parse");
+}
