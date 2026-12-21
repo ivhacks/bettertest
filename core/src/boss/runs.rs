@@ -384,8 +384,8 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
             at: now(),
         })
     });
-    // After the event, which forgets a carried task's log (another run's) on pages that follow it.
-    if task.started.is_some() {
+    // A carried task's start is the earlier run's: here it never ran.
+    if task.started.is_some() && task.carried_from.is_none() {
         let line = format!("{why}: running this again");
         boss.log(task.id, line);
     }
@@ -393,7 +393,7 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
 
 /// Ends `run`, which will not go on. A task the restart cut short fails, its log saying `why`, so
 /// a failed run shows where it failed; the tasks still to come are skipped. The run passed if every
-/// task did.
+/// task did, or was disabled and skipped.
 async fn end_run(boss: &Boss, run: &Run, why: &str, link: Option<&str>) {
     for task in run.tasks() {
         // Started here, and neither passed nor failed: running, or skipped once a worker restarted.
@@ -407,7 +407,9 @@ async fn end_run(boss: &Boss, run: &Run, why: &str, link: Option<&str>) {
             boss.set_task_state(run, task.id, TaskState::Skipped);
         }
     }
-    let passed = run.tasks().all(|t| t.state == TaskState::Pass);
+    let settled =
+        |t: &TaskRun| t.state == TaskState::Pass || (t.disabled && t.state == TaskState::Skipped);
+    let passed = run.tasks().all(settled);
     finish(boss, run, None, passed, link).await;
 }
 
