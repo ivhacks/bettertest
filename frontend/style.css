@@ -844,6 +844,19 @@ main.follow > * {
     color: var(--fail);
 }
 
+/* A chunk of the log (CHUNK blocks of lines, see pages/task.rs) out of sight is neither laid out
+   nor painted, so a line that comes costs the chunks in sight, not a log of 50,000 blocks. Until
+   it has been drawn, it stands as tall as a line a block; after, as tall as it was. */
+.log > div {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 256lh;
+}
+
+/* The log opens at its first failure: Safari scrolls to no line of a chunk it has not laid out. */
+.log > div:has(.failure) {
+    content-visibility: visible;
+}
+
 .add {
     display: flex;
     flex-wrap: wrap;
