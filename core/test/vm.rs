@@ -865,6 +865,21 @@ async fn a_boot_call_back_reaches_only_whoever_waits_for_it() {
     assert_eq!(vms.reboot("unknown").await, Err("no vm unknown".into()));
 }
 
+/// ssh that ends before it has read what it was to pass on (a vm whose sshd is gone) says why:
+/// writing to it fails too, but a broken pipe says nothing of the vm. A file of secrets bigger
+/// than the pipe holds is the case where that write fails every time.
+#[tokio::test]
+async fn ssh_that_cannot_reach_its_vm_says_why_whatever_it_was_given() {
+    let vms = Vms::new(0);
+    let dir = silent_vm(&vms, "unreachable");
+    let input = "x".repeat(1 << 20);
+    let why = vms.as_root("unreachable", "cat", &input).await.unwrap_err();
+    assert!(why.starts_with("ssh exit status: 255: "), "{why}");
+    assert!(why.contains("Connection refused"), "{why}");
+    vms.delete("unreachable").await.unwrap();
+    assert!(!dir.exists());
+}
+
 /// Timeouts an earlier worker wrote, with other values, give way to these rather than stack: the
 /// kernel would take the last of each, but the line would grow with every change. Other words of
 /// the line stay as they were, in their order.
