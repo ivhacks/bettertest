@@ -346,6 +346,7 @@ async fn follow_task(
     let url = response.url().clone();
     let mut events = SseDecoder::default();
     let mut cancelled = io.boss().map(|boss| boss.cancelled);
+    let mut report = None;
     loop {
         // Hanging up makes the worker kill the task. The caller still stops its sandbox.
         let chunk = tokio::select! {
@@ -370,13 +371,13 @@ async fn follow_task(
                     let stream = LogStream::parse(&event).unwrap_or(LogStream::Stdout);
                     io.log_line(LogLine { stream, line: data });
                 }
+                // playwright()'s report, no artifact: saved with its trace, which retention goes by.
+                "artifact" if data.ends_with(&format!("/{PLAYWRIGHT_REPORT}")) => {
+                    report = Some(data)
+                }
                 "artifact" => {
                     let outputs = io.outputs()?;
                     let artifact = save_artifact(http, worker, &data, &outputs).await?;
-                    // The report playwright() kept is the task page's, not an artifact.
-                    if artifact.name == PLAYWRIGHT_REPORT {
-                        continue;
-                    }
                     let kept = format!("kept artifact {} ({} bytes)", artifact.name, artifact.size);
                     io.log(kept);
                     io.saved(artifact);
@@ -390,6 +391,9 @@ async fn follow_task(
                 }
                 // A path in the report, which goes in a url: nothing that leads out of it.
                 "playwright" if data.is_empty() || data.split('/').all(valid_artifact_name) => {
+                    if let Some(report) = report.take() {
+                        save_artifact(http, worker, &report, &io.outputs()?).await?;
+                    }
                     io.playwright_trace(data)
                 }
                 "playwright" => return Err(format!("bad Playwright trace {data:?}")),
