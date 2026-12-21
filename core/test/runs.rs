@@ -635,6 +635,21 @@ async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
     forge.commit(&[(".bettertest/docs.py", &app.replace("unit", "lint"))]);
     boss.fetch(&boss.repos[0]).await;
     pipelines_changed(&mut changes);
+    // Only a comment changed: the page shows the same pipeline.
+    let commented = format!("# docs\n{}", app.replace("unit", "lint"));
+    forge.commit(&[(".bettertest/docs.py", &commented)]);
+    boss.fetch(&boss.repos[0]).await;
+    while let Ok(event) = changes.try_recv() {
+        assert_ne!(event, Event::PipelinesChanged);
+    }
+    // A broken pipedef broken another way shows another error: its source alone, "" for every
+    // pipedef that does not parse, said nothing changed.
+    forge.commit(&[(".bettertest/docs.py", "this is not python(")]);
+    boss.fetch(&boss.repos[0]).await;
+    pipelines_changed(&mut changes);
+    forge.commit(&[(".bettertest/docs.py", "raise ValueError('nor this')")]);
+    boss.fetch(&boss.repos[0]).await;
+    pipelines_changed(&mut changes);
 }
 
 /// A push starts every pipeline the pushed commit has, at that commit, and tells the forge how each
