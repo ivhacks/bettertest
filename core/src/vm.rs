@@ -245,8 +245,9 @@ impl Vms {
             .kill_on_drop(true);
         let ran = async {
             let mut child = ssh.spawn().map_err(|e| format!("could not run ssh: {e}"))?;
+            // A write fails only when ssh has ended without reading it all, whose exit says why.
             if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(input.as_bytes()).await.map_err(text)?;
+                let _ = stdin.write_all(input.as_bytes()).await;
             }
             let out = child.wait_with_output().await.map_err(text)?;
             if !out.status.success() {

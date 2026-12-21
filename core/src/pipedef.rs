@@ -1,4 +1,5 @@
 use bettertest_shared::{Pipeline, Run};
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -27,6 +28,8 @@ pub fn glue(command: &str) -> Result<Child, String> {
         // Tracebacks are read in the UI: plain, though Python 3.13+ colors them wherever the
         // machine sets FORCE_COLOR (to anything, even 0).
         .env("PYTHON_COLORS", "0")
+        // With what it starts, so the boss can end all of it (see ask).
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -61,6 +64,9 @@ pub async fn ask(
     log: impl Fn(Uuid) -> Result<String, String>,
 ) -> Result<String, String> {
     let mut child = glue(command)?;
+    let group = child
+        .id()
+        .and_then(|pid| Pid::from_raw(pid.try_into().ok()?));
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -98,7 +104,17 @@ pub async fn ask(
         String::from_utf8_lossy(&complaint).into_owned()
     });
     let answered = async {
-        match talk.await? {
+        let talked = talk.await;
+        // A python that stopped answering has said why once it has ended.
+        if let Ok(None) = talked {
+            let _ = child.wait().await;
+        }
+        // The pipedef's top level ran here for this answer alone. What it started and left running
+        // goes with python, rather than stay on the boss, holding stderr open.
+        if let Some(group) = group {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+        match talked? {
             Some(answer) => Ok(answer),
             None => {
                 let complaint = (&mut reading).await.unwrap_or_default();
