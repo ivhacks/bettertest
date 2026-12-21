@@ -18,6 +18,7 @@ fn run(n: u128) -> Run {
                 ended: None,
                 carried_from: None,
                 tests: None,
+                disabled: false,
             }],
         }],
         commit: None,
@@ -538,6 +539,7 @@ fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
         ended,
         carried_from: None,
         tests: None,
+        disabled: false,
     };
     // Ids counting up from one random id, as the boss makes them, and ids that do not; times
     // going back (tasks of a stage run at once), none at all, and the ends of the clock.
@@ -548,6 +550,7 @@ fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
         total: 1520,
         failed: 3,
     });
+    odd.disabled = true;
     let many = (0..30).map(|i| {
         task(
             base.wrapping_add(i),
@@ -576,6 +579,9 @@ fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
     let wire = serde_json::to_string(&snapshot).unwrap();
     let back: PipelineSnapshot = serde_json::from_str(&wire).unwrap();
     assert_eq!(back, snapshot);
+    // Enabled tasks leave `disabled` off the wire; a disabled one ends with true.
+    assert!(wire.contains("true"));
+    assert!(!wire.contains("false"));
     let plain = serde_json::to_string(&snapshot.runs).unwrap();
     let compact = serde_json::to_string(&Part::Pipeline(snapshot)).unwrap();
     assert!(

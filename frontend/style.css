@@ -339,23 +339,34 @@ main {
     box-shadow: inset 0 -2px var(--accent);
 }
 
-/* Run grid: one row per run, one column per task, grouped under its stage. A CSS grid whose tracks
-   the view sizes by stage; the rows, and the cells a screen reader finds each link in, step aside
-   so every link is a grid item: showing the grid styles and lays out every element in it again.
-   A run's row is as tall as its cells, set rather than measured from each. Square corners, labels
-   narrowed to width 62 rather than shrunk. */
+/* Run grid: one row per run. Each row is a CSS grid of its own, its tracks sized by the pipedef
+   that row shows: the header the pipedef as it is now, each run the one it ran. The cells a screen
+   reader finds each link in step aside so every link is a grid item. A run's row is as tall as its
+   cells, set rather than measured from each. Square corners, labels narrowed to width 62 rather
+   than shrunk. */
 
 .grid {
-    display: grid;
-    grid-template-rows: auto auto;
-    grid-auto-rows: 24px;
+    display: flex;
+    flex-direction: column;
     row-gap: 3px;
     color: var(--muted);
     font: 500 20px/1.2 var(--font);
     font-stretch: 62%;
 }
 
-.grid > div,
+.grid > .head,
+.grid > [role="row"] {
+    display: grid;
+}
+
+/* A run's row is 24px, as the shared grid's auto rows were: a packed stage's SVG is 100% of that,
+   and with only a minimum it takes the viewBox's aspect ratio instead (46px at 1440). The row's
+   track is that height too, so a grid item's min-height: auto cannot grow it to the SVG. */
+.grid > [role="row"]:not(.head) {
+    height: 24px;
+    grid-auto-rows: 24px;
+}
+
 span[role="cell"] {
     display: contents;
 }
@@ -1394,9 +1405,13 @@ select {
        five at 320px); the rest wrap onto more lines under the run's id, their names alike, or a run
        is one cell (see `grid`). */
     .grid {
-        grid-template-columns: 56px repeat(auto-fill, minmax(max(46px, (100% - 57px) / var(--stages)), 1fr)) !important;
         font-size: 17px;
         container-type: inline-size;
+    }
+
+    .grid > .head,
+    .grid > [role="row"] {
+        grid-template-columns: 56px repeat(auto-fill, minmax(max(46px, (100% - 57px) / var(--stages)), 1fr)) !important;
     }
 
     .grid .run {
@@ -1479,8 +1494,13 @@ select {
        anywhere in it, gap too. A column narrower than a finger can give no more: wider would land
        taps on the neighbour, and the grid never scrolls sideways. */
     .grid {
-        grid-auto-rows: auto;
         row-gap: 0;
+    }
+
+    .grid > [role="row"]:not(.head) {
+        height: auto;
+        min-height: 44px;
+        grid-auto-rows: auto;
     }
 
     .grid .failed {

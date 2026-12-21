@@ -147,6 +147,10 @@ impl Component for PipelinePage {
                 if let Some(snapshot) = self.pipelines.get_mut(name) {
                     snapshot.apply(&event);
                 }
+                // A new run's row is laid out from the pipedef that run ran.
+                if matches!(event, bettertest_shared::Event::RunStarted(_)) {
+                    self.measure |= shown;
+                }
                 // Views drawn while the run ran showed it unfinished.
                 if shown
                     && let (bettertest_shared::Event::RunFinished { run, .. }, Some(id)) =
@@ -212,7 +216,12 @@ impl Component for PipelinePage {
         let Some(Ok(pipeline)) = self.pipelines.get(name).map(|shown| &shown.pipeline) else {
             return;
         };
-        let layout = measure_grid(&grid, pipeline);
+        let runs = self
+            .pipelines
+            .get(name)
+            .map(|shown| shown.runs.as_slice())
+            .unwrap_or(&[]);
+        let layout = measure_grid(&grid, pipeline, runs);
         if moved(self.layouts.get(name), &layout) {
             ctx.link()
                 .send_message(PipelineMsg::Measured(name.clone(), layout));
@@ -304,14 +313,34 @@ impl PipelinePage {
         };
         let layout = self.layouts.get(&snapshot.name);
         let rows = layout.into_iter().flat_map(|layout| {
-            snapshot.runs.iter().map(|run| {
+            snapshot.runs.iter().enumerate().map(|(i, run)| {
+                // A new run at the top shifts every later row: until the rows are measured again,
+                // packings by index would belong to another run.
+                let packings = layout
+                    .runs
+                    .get(i)
+                    .filter(|_| layout.runs.len() == snapshot.runs.len())
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        // Until this row is measured, a run whose stages match the header packs as
+                        // the header does; one whose pipedef differs draws a cell a task.
+                        let same = run.stages.len() == pipeline.stages.len()
+                            && (run.stages.iter().zip(pipeline.stages.iter()))
+                                .all(|(ran, stage)| ran.tasks.len() == stage.tasks.len());
+                        if same {
+                            layout.packings.clone()
+                        } else {
+                            vec![view::Packing::Cells; run.stages.len()]
+                        }
+                    });
                 html! {
-                    <RunRow key={run.id.to_string()} pipeline={pipeline.clone()} run={run.clone()} packings={layout.packings.clone()} popup={self.popup.clone()} />
+                    <RunRow key={run.id.to_string()} run={run.clone()} packings={packings} popup={self.popup.clone()} />
                 }
             })
         });
         view::grid(
             pipeline,
+            &snapshot.runs,
             layout.unwrap_or(&view::GridLayout::default()),
             html! { { for rows } },
             node,
@@ -329,7 +358,20 @@ impl PipelinePage {
         let old = self.pipelines.get(&name);
         // Another pipedef lays out another way. The one on screen is measured again as it renders.
         let other = old.is_some_and(|old| old.pipeline != snapshot.pipeline);
-        self.measure |= other;
+        let shape = |snap: &PipelineSnapshot| {
+            (snap.runs.iter())
+                .map(|run| {
+                    (
+                        run.id,
+                        (run.stages.iter())
+                            .map(|stage| stage.tasks.len())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        // A new run, or one whose stages changed, packs by its own columns.
+        self.measure |= other || old.is_some_and(|old| shape(old) != shape(&snapshot));
         if other && self.shown.as_ref() != Some(&name) {
             self.layouts.remove(&name);
         }
@@ -396,7 +438,10 @@ fn moved(old: Option<&view::GridLayout>, new: &view::GridLayout) -> bool {
         (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
     };
     old.is_none_or(|old| {
-        moved(new.stages, old.stages) || moved(new.tasks, old.tasks) || new.packings != old.packings
+        moved(new.stages, old.stages)
+            || moved(new.tasks, old.tasks)
+            || new.packings != old.packings
+            || new.runs != old.runs
     })
 }
 
@@ -414,7 +459,7 @@ const REDRAW_MS: u32 = 1000;
 
 /// How the grid `root` lays its names out. Rotation leaves offset sizes alone, so these are the
 /// flat sizes whatever the angle.
-fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
+fn measure_grid(root: &Element, pipeline: &Pipeline, runs: &[Arc<Run>]) -> view::GridLayout {
     let sizes = |selector: &str, size: &dyn Fn(&HtmlElement) -> f64| -> Vec<f64> {
         elements(root, selector).iter().map(size).collect()
     };
@@ -426,36 +471,88 @@ fn measure_grid(root: &Element, pipeline: &Pipeline) -> view::GridLayout {
             edge - r.left() - r.width() * from
         })
     };
-    let columns = sizes(".task", &|e| e.get_bounding_client_rect().width());
-    let labels = sizes(".task span", &|e| e.offset_width().into());
-    let widths = sizes(".stage", &|e| e.get_bounding_client_rect().width());
+    let columns = sizes(".head .task", &|e| e.get_bounding_client_rect().width());
+    let labels = sizes(".head .task span", &|e| e.offset_width().into());
+    let widths = sizes(".head .stage", &|e| e.get_bounding_client_rect().width());
     // Stage names are as tall as task names, which a phone hides.
     let line = sizes(".head span", &|e| e.offset_height().into());
     let line = line.into_iter().fold(0.0, f64::max);
     // A stage too narrow for a cell a task 24px wide is one link, and cannot show its tasks'
     // names, even upright: the popup over it names them.
-    let mut packings = vec![];
+    let pack_stages = |widths: &[f64], counts: &[usize]| -> Vec<view::Packing> {
+        counts
+            .iter()
+            .enumerate()
+            .map(|(s, n)| view::packing(widths.get(s).copied().unwrap_or(0.0), *n))
+            .collect()
+    };
+    let header_counts: Vec<usize> = pipeline.stages.iter().map(|s| s.tasks.len()).collect();
+    let packings = pack_stages(&widths, &header_counts);
     let mut shown = vec![];
     let mut at = 0;
-    for (s, stage) in pipeline.stages.iter().enumerate() {
-        let packing = view::packing(widths.get(s).copied().unwrap_or(0.0), stage.tasks.len());
-        packings.push(packing);
-        let names = labels.iter().skip(at).take(stage.tasks.len());
-        let packed = packing != view::Packing::Cells;
+    for (s, n) in header_counts.iter().enumerate() {
+        let names = labels.iter().skip(at).take(*n);
+        let packed = packings.get(s).is_some_and(|p| *p != view::Packing::Cells);
         shown.extend(names.map(|&label| if packed { 0.0 } else { label }));
-        at += stage.tasks.len();
+        at += n;
     }
+    // Each run's own stages: a branch run's columns are not the header's. Until the rows are in,
+    // their packing waits: a width of 0 would pack every stage as a summary.
+    let rows = elements(root, "[role=row]:not(.head)");
+    let run_packings = if rows.len() == runs.len() {
+        runs.iter()
+            .enumerate()
+            .map(|(i, run)| {
+                let counts: Vec<usize> = run.stages.iter().map(|s| s.tasks.len()).collect();
+                let widths = rows
+                    .get(i)
+                    .map(|row| {
+                        // The stage's span is display:contents, so it has no box: a packed
+                        // stage's width is its bar's, a stage of cells from its first to its last.
+                        elements(row, "span[aria-colspan]")
+                            .iter()
+                            .map(stage_width)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                pack_stages(&widths, &counts)
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     view::GridLayout {
         // A stage's name rises from where the stage starts.
         stages: view::label_layout(
             &widths,
-            &rooms(".stage", 0.0),
-            &sizes(".stage span", &|e| e.offset_width().into()),
+            &rooms(".head .stage", 0.0),
+            &sizes(".head .stage span", &|e| e.offset_width().into()),
             line,
         ),
-        tasks: view::label_layout(&columns, &rooms(".task", 0.5), &shown, line),
+        tasks: view::label_layout(&columns, &rooms(".head .task", 0.5), &shown, line),
         packings,
+        runs: run_packings,
     }
+}
+
+/// How wide a run's stage is on screen. Its `span` is display:contents, so the box is the packed
+/// stage's bar, or the cells from the first shown to the last.
+fn stage_width(stage: &HtmlElement) -> f64 {
+    if let Ok(Some(bar)) = stage.query_selector(".bar")
+        && let Ok(bar) = bar.dyn_into::<HtmlElement>()
+    {
+        return bar.get_bounding_client_rect().width();
+    }
+    let mut left = f64::INFINITY;
+    let mut right = f64::NEG_INFINITY;
+    for cell in elements(stage, ".cell") {
+        let box_ = cell.get_bounding_client_rect();
+        if box_.width() > 0.0 {
+            left = left.min(box_.left());
+            right = right.max(box_.right());
+        }
+    }
+    if right > left { right - left } else { 0.0 }
 }
 
 /// The elements under `root` that `selector` finds.
@@ -536,7 +633,6 @@ struct RunRow;
 
 #[derive(Properties)]
 struct RunRowProps {
-    pipeline: Arc<Pipeline>,
     run: Arc<Run>,
     // By stage: how its tasks show (see view::packing).
     packings: Vec<view::Packing>,
@@ -548,9 +644,7 @@ impl PartialEq for RunRowProps {
     fn eq(&self, other: &Self) -> bool {
         // The snapshot replaces a run that changes, so the pointer says whether it did.
         // A new tilt alone draws no row again; a stage packed another way does.
-        Arc::ptr_eq(&self.pipeline, &other.pipeline)
-            && Arc::ptr_eq(&self.run, &other.run)
-            && self.packings == other.packings
+        Arc::ptr_eq(&self.run, &other.run) && self.packings == other.packings
     }
 }
 
@@ -565,10 +659,10 @@ impl Component for RunRow {
     /// Only a changed run renders: the row's cells are this run's now.
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
-        let (pipeline, run) = (props.pipeline.clone(), props.run.clone());
+        let run = props.run.clone();
         let (packings, popup) = (props.packings.clone(), props.popup.clone());
         let pointed = Rc::new(move |event: &MouseEvent, opens: bool| {
-            point(&popup, event, &pipeline, &run, &packings, opens)
+            point(&popup, event, &run, &packings, opens)
         });
         // Over the stage the popup shows, its tasks follow the pointer; it opens nowhere else.
         let at = pointed.clone();
@@ -582,8 +676,8 @@ impl Component for RunRow {
             }
         });
         html! {
-            <div role="row" onpointermove={moved} oncontextmenu={menu}>
-                { Html::from_html_unchecked(view::run_row(&props.pipeline, &props.run, &props.packings).into()) }
+            <div role="row" data-stages={props.run.stages.len().to_string()} style={view::row_style(&props.run)} onpointermove={moved} oncontextmenu={menu}>
+                { Html::from_html_unchecked(view::run_row(&props.run, &props.packings).into()) }
             </div>
         }
     }
@@ -626,7 +720,6 @@ struct Scrub {
 
 /// The packed stage the popup shows, of which run, laid out how.
 struct Shows {
-    pipeline: Arc<Pipeline>,
     run: Arc<Run>,
     stage: usize,
     packing: view::Packing,
@@ -635,8 +728,8 @@ struct Shows {
 }
 
 impl Shows {
-    fn stage(&self) -> Option<&Stage> {
-        self.pipeline.stages.get(self.stage)
+    fn stage(&self) -> Option<&StageRun> {
+        self.run.stages.get(self.stage)
     }
 
     /// How many tasks the stage has.
@@ -750,7 +843,6 @@ fn wheel(popup: &Rc<Popup>, event: &WheelEvent) {
 fn point(
     popup: &Rc<Popup>,
     event: &MouseEvent,
-    pipeline: &Arc<Pipeline>,
     run: &Arc<Run>,
     packings: &[view::Packing],
     opens: bool,
@@ -762,7 +854,7 @@ fn point(
     let bar = target.and_then(|t| t.closest("a.bar").ok().flatten());
     let found = bar.and_then(|bar| {
         let s = bar.get_attribute("data-stage")?.parse::<usize>().ok()?;
-        Some((bar, s, pipeline.stages.get(s)?, *packings.get(s)?))
+        Some((bar, s, run.stages.get(s)?, *packings.get(s)?))
     });
     let Some((bar, s, stage, packing)) = found else {
         return false;
@@ -790,7 +882,6 @@ fn point(
     if new {
         *scrub = Scrub {
             shows: Some(Shows {
-                pipeline: pipeline.clone(),
                 run: run.clone(),
                 stage: s,
                 packing,
@@ -936,7 +1027,7 @@ fn make(scrub: &mut Scrub, element: &HtmlElement) {
     }
     let half = index(wide / 2.0);
     let shown = needed.start.saturating_sub(half)..(needed.end + half).min(tasks);
-    let in_order = view::popup_tasks(stage, &shows.run, shows.packing);
+    let in_order = view::popup_tasks(stage, shows.packing);
     element.set_inner_html(&view::popup(
         &stage.name,
         &in_order,

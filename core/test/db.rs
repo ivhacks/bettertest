@@ -77,6 +77,7 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         ended: None,
         carried_from: None,
         tests: None,
+        disabled: false,
     };
     assert_eq!(*task, fresh);
     assert!(
@@ -126,6 +127,40 @@ fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
     let carried = BTreeMap::from([(("Test".into(), "unit".into()), again.clone())]);
     let third = db.insert_run("app", &pipeline, None, &carried).unwrap();
     assert_eq!(db.log(third.stages[0].tasks[0].id).unwrap(), [line]);
+}
+
+#[test]
+fn a_run_keeps_whether_each_task_was_disabled() {
+    let db = db();
+    let mut off = task("off");
+    off.disabled = true;
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Test".into(),
+            sandbox: None,
+            tasks: vec![task("on"), off],
+        }],
+        sandboxes: Default::default(),
+    };
+    let run = db
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    assert!(!run.stages[0].tasks[0].disabled);
+    assert!(run.stages[0].tasks[1].disabled);
+    let stored = db.run(run.id).unwrap().unwrap();
+    assert!(!stored.stages[0].tasks[0].disabled);
+    assert!(stored.stages[0].tasks[1].disabled);
+    // A restart is a new run of the pipedef as it is now, so the carried task takes that flag.
+    let mut carried_pipeline = pipeline.clone();
+    carried_pipeline.stages[0].tasks[1].disabled = false;
+    let carried = BTreeMap::from([(
+        ("Test".into(), "off".into()),
+        stored.stages[0].tasks[1].clone(),
+    )]);
+    let restart = db
+        .insert_run("app", &carried_pipeline, None, &carried)
+        .unwrap();
+    assert!(!restart.stages[0].tasks[1].disabled);
 }
 
 /// A run of two tasks: `old` ended on day 0, `newer` on day 20.

@@ -3,7 +3,7 @@
 
 use bettertest_shared::*;
 // Writing to a String cannot fail, so the results of write! are ignored.
-use std::{collections::HashMap, fmt::Write};
+use std::{fmt::Write, sync::Arc};
 use yew::prelude::*;
 
 /// The top of every page, one row: the mark, what this page is about and can do, then an icon for
@@ -70,12 +70,16 @@ pub fn tabs(names: &[String], current: &str) -> Html {
 
 /// How the grid lays out the stage and task names and cells, measured in the browser (see
 /// `label_layout` and `packing`).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct GridLayout {
     pub stages: Tilt,
     pub tasks: Tilt,
-    // By stage: how its tasks show in a run's row.
+    // By stage of the pipedef as it is now: how its tasks show in the header, and in a run whose
+    // pipedef still matches it.
     pub packings: Vec<Packing>,
+    // By run, then by that run's stages: packing measured on the row, for a run whose pipedef
+    // differs from the one the header shows.
+    pub runs: Vec<Vec<Packing>>,
 }
 
 /// The least a pointer may aim at, across and down: a run's row is this tall.
@@ -236,28 +240,81 @@ pub fn label_layout(columns: &[f64], rooms: &[f64], labels: &[f64], line: f64) -
     }
 }
 
-/// One row per run, newest on top. The columns are the tasks of the pipedef as it is now. A run
-/// from before a task existed shows an empty cell there. A CSS grid, one track per task, each
-/// stage as wide as the square root of its tasks: more tasks make a stage wider, but each of them
-/// narrower, so each of a stage of 2 gets 71% of a single task's width, not 50%. Stages sit
-/// further apart than tasks. `rows` are rows whose cells `run_row` makes.
-pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html, node: &NodeRef) -> Html {
-    // The run ids' own width: a running run is cancelled from its results or a task's page.
+/// CSS grid tracks: the run id, then one per task. Each stage is as wide as the square root of
+/// its tasks: more tasks make a stage wider, but each of them narrower, so each of a stage of 2
+/// gets 71% of a single task's width, not 50%.
+pub fn columns(task_counts: impl IntoIterator<Item = usize>) -> String {
     let mut columns = String::from("max-content");
-    for stage in &pipeline.stages {
-        let each = (stage.tasks.len() as f64).sqrt() / stage.tasks.len() as f64;
+    for n in task_counts {
+        if n == 0 {
+            continue;
+        }
+        let each = (n as f64).sqrt() / n as f64;
         // minmax(0, …): the weights alone size the columns, never the names in them.
-        columns += &format!(" minmax(0, {}fr)", decimal(each, 4)).repeat(stage.tasks.len());
+        columns += &format!(" minmax(0, {}fr)", decimal(each, 4)).repeat(n);
     }
+    columns
+}
+
+/// The columns and stage count of one run's row, from the pipedef that run ran.
+pub fn row_style(run: &Run) -> String {
+    format!(
+        "grid-template-columns: {}; --stages: {}",
+        columns(run.stages.iter().map(|stage| stage.tasks.len())),
+        run.stages.len()
+    )
+}
+
+/// Where a phone's stages do not fit a finger (46px) each beside the run's id (56px and a pixel
+/// spare), that row is one cell. The header follows the pipedef as it is now; each run follows
+/// its own stage count, so a branch run with more stages still collapses on its own.
+fn collapse(pipeline: &Pipeline, runs: &[Arc<Run>]) -> String {
+    let mut css = String::new();
+    // A pipeline yet to run keeps its stage names.
+    if !runs.is_empty() {
+        let _ = write!(
+            css,
+            "@container (width<{}px){{.grid .head{{display:none}}}}",
+            57 + 46 * pipeline.stages.len()
+        );
+    }
+    let mut counts: Vec<usize> = runs.iter().map(|run| run.stages.len()).collect();
+    counts.sort_unstable();
+    counts.dedup();
+    for n in counts {
+        let _ = write!(
+            css,
+            "@container (width<{}px){{.grid [data-stages=\"{n}\"]>span{{display:none}}.grid [data-stages=\"{n}\"] .whole{{display:contents}}.grid [data-stages=\"{n}\"] .whole a{{grid-column:2/-1}}}}",
+            57 + 46 * n
+        );
+    }
+    css
+}
+
+/// One row per run, newest on top. The header is the pipedef as it is now: what New Run would
+/// start. Each run's row is the pipedef that run ran, so a branch run shows its own tasks, not
+/// empty slots of master's. Each row is a CSS grid of its own, one track per task. `rows` are
+/// rows whose cells `run_row` makes. Stages sit further apart than tasks.
+pub fn grid(
+    pipeline: &Pipeline,
+    runs: &[Arc<Run>],
+    layout: &GridLayout,
+    rows: Html,
+    node: &NodeRef,
+) -> Html {
+    let columns = columns(pipeline.stages.iter().map(|stage| stage.tasks.len()));
+    let tracks = format!(
+        "grid-template-columns: {columns}; --stages: {}",
+        pipeline.stages.len()
+    );
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
-        <div class="grid" ref={node} role="table" style={format!("grid-template-columns: {columns}; --stages: {}", pipeline.stages.len())}>
+        <div class="grid" ref={node} role="table">
             <style>
-                // Where a phone's stages do not fit a finger (46px) each beside the run's id (56px
-                // and a pixel spare), a run is one cell. A pipeline yet to run keeps its stage names.
-                { format!("@container (width<{}px){{.grid:has(.whole) .head,.grid>div>span{{display:none}}.grid .whole{{display:contents}}.whole a{{grid-column:2/-1}}}}", 57 + 46 * pipeline.stages.len()) }
+                // A pipeline yet to run keeps its stage names.
+                { collapse(pipeline, runs) }
             </style>
-            <div class={classes!("head", stages.class())} role="row">
+            <div class={classes!("head", stages.class())} role="row" style={tracks.clone()}>
                 <div class="run" role="columnheader"></div>
                 { for pipeline.stages.iter().map(|stage| html! {
                     <div class="stage" role="columnheader" style={format!("--tasks: {}; {}", stage.tasks.len(), stages.height().unwrap_or_default())}>
@@ -265,8 +322,8 @@ pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html, node: &NodeRef
                     </div>
                 }) }
             </div>
-            <div class={classes!("head", tasks.class())} role="row">
-                <div role="columnheader" style={tasks.height()}></div>
+            <div class={classes!("head", tasks.class())} role="row" style={tracks}>
+                <div class="run" role="columnheader" style={tasks.height()}></div>
                 { for pipeline.stages.iter().enumerate().flat_map(|(s, stage)| {
                     stage.tasks.iter().enumerate().map(move |(t, task)| html! {
                         // `first` opens a stage, after the wider gap between stages; `dense` packs its tasks.
@@ -296,13 +353,12 @@ impl Tilt {
 }
 
 /// One run's row of the grid, as HTML, for `RunRow`: the run's id, then each stage of the pipedef
-/// as it is now, as `packings` (by stage) has it. A task the run predates shows an empty cell. A
-/// stage of cells has a link for each task, which lights up alone. A packed one is one link, to the
-/// stage in the run's results, its tasks drawn in it with no gaps: a few rectangles of tasks alike,
-/// however many tasks (as an element each, SQLite's 76,000 cells took 100 ms to paint), which the
-/// pointer lights up whole. Built as text and handed over in one piece, which a browser takes in far
-/// quicker than a node at a time.
-pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
+/// that run ran, as `packings` (by stage) has it. A stage of cells has a link for each task, which
+/// lights up alone. A packed one is one link, to the stage in the run's results, its tasks drawn
+/// in it with no gaps: a few rectangles of tasks alike, however many tasks (as an element each,
+/// SQLite's 76,000 cells took 100 ms to paint), which the pointer lights up whole. Built as text
+/// and handed over in one piece, which a browser takes in far quicker than a node at a time.
+pub fn run_row(run: &Run, packings: &[Packing]) -> String {
     let mut row = format!(
         r#"<div class="run {}" role="rowheader""#,
         run.state.as_str()
@@ -317,24 +373,23 @@ pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
     let id = short_id(run.id);
     let _ = write!(row, r#"><a href="{href}">{id}</a></div>"#);
     let mut failed = vec![];
-    for (s, stage) in pipeline.stages.iter().enumerate() {
-        let tasks = stage_tasks(stage, run);
-        for task_run in tasks.iter().flatten() {
+    for (s, stage) in run.stages.iter().enumerate() {
+        for task_run in &stage.tasks {
             if task_run.state == TaskState::Fail {
                 failed.push(format!("{}.{}", stage.name, task_run.name));
             }
         }
         // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all,
         // the task most in need of a look (see style.css), then one that has not run.
-        let most = (tasks.iter().enumerate())
-            .min_by_key(|(_, task_run)| (task_run.is_none(), task_run.map(|t| t.state)))
+        let most = (stage.tasks.iter().enumerate())
+            .min_by_key(|(_, task_run)| task_run.state)
             .map(|(t, _)| t);
         let n = stage.tasks.len();
         let packing = packings.get(s).copied().unwrap_or(Packing::Cells);
         let task_cell = |row: &mut String, t: usize| {
-            let disabled = stage.tasks.get(t).is_some_and(|task| task.disabled);
-            let task_run = tasks.get(t).copied().flatten();
-            cell(row, task_run, disabled, t == 0, most == Some(t));
+            if let Some(task_run) = stage.tasks.get(t) {
+                cell(row, task_run, t == 0, most == Some(t));
+            }
         };
         // A link cannot be a table's cell (ARIA), so the stage's sit in one that makes no box.
         if packing == Packing::Cells {
@@ -347,7 +402,7 @@ pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
                 row,
                 r#"<span role="cell" class="packed" aria-colspan="{n}">"#
             );
-            bar(&mut row, run, &stage.name, s, &tasks, packing);
+            bar(&mut row, run, stage, s, packing);
             // A phone shows the stage as the one cell; elsewhere it stays hidden (see style.css).
             if let Some(t) = most {
                 task_cell(&mut row, t);
@@ -370,23 +425,10 @@ pub fn run_row(pipeline: &Pipeline, run: &Run, packings: &[Packing]) -> String {
     row
 }
 
-/// The tasks of `stage` in `run`, in the pipedef's order: None for one the run predates. By name,
-/// since the pipedef may have changed since the run.
-fn stage_tasks<'a>(stage: &Stage, run: &'a Run) -> Vec<Option<&'a TaskRun>> {
-    let ran = run.stages.iter().find(|s| s.name == stage.name);
-    // A stage can have thousands of tasks, too many to search for each.
-    let by_name: HashMap<&str, &TaskRun> = (ran.into_iter())
-        .flat_map(|s| s.tasks.iter().map(|t| (t.name.as_str(), t)))
-        .collect();
-    (stage.tasks.iter())
-        .map(|task| by_name.get(task.name.as_str()).copied())
-        .collect()
-}
-
-/// Appends a task's cell to `row`: a link to it, or for a task with no page (skipped, or one the
-/// run predates) a cell that opens nothing. `first` opens its stage, after the gap between stages;
-/// `most` is the one a phone shows.
-fn cell(row: &mut String, task_run: Option<&TaskRun>, disabled: bool, first: bool, most: bool) {
+/// Appends a task's cell to `row`: a link to it, or for a task with no page (skipped) a cell that
+/// opens nothing. `first` opens its stage, after the gap between stages; `most` is the one a phone
+/// shows.
+fn cell(row: &mut String, task_run: &TaskRun, first: bool, most: bool) {
     let state = state_class(task_run);
     let carried = carried_class(task_run);
     let first = if first { " first" } else { "" };
@@ -394,7 +436,7 @@ fn cell(row: &mut String, task_run: Option<&TaskRun>, disabled: bool, first: boo
     let class = format!(r#"class="cell {state}{carried}{first}{most}""#);
     // A skipped task never ran: it has no page worth opening, unless it is disabled and Restart
     // Task is how it is run.
-    match task_run.and_then(|task_run| cell_link(task_run, disabled)) {
+    match cell_link(task_run) {
         None => {
             let _ = write!(row, "<span {class}></span>");
         }
@@ -406,14 +448,14 @@ fn cell(row: &mut String, task_run: Option<&TaskRun>, disabled: bool, first: boo
     }
 }
 
-/// The class of a task's state, "" for one the run predates.
-fn state_class(task_run: Option<&TaskRun>) -> &'static str {
-    task_run.map_or("", |task_run| task_run.state.as_str())
+/// The class of a task's state.
+fn state_class(task_run: &TaskRun) -> &'static str {
+    task_run.state.as_str()
 }
 
 /// The class that fades a task a restart carried over, after its state's.
-fn carried_class(task_run: Option<&TaskRun>) -> &'static str {
-    if task_run.is_some_and(|task_run| task_run.carried_from.is_some()) {
+fn carried_class(task_run: &TaskRun) -> &'static str {
+    if task_run.carried_from.is_some() {
         " carried"
     } else {
         ""
@@ -421,54 +463,45 @@ fn carried_class(task_run: Option<&TaskRun>) -> &'static str {
 }
 
 /// How each state looks in a packed stage, in the order a summary draws them: passed, running,
-/// failed, then what has not run. "" is a task the run predates.
-const SUMMARY: [&str; 6] = ["pass", "running", "fail", "pending", "skipped", ""];
+/// failed, then what has not run.
+const SUMMARY: [&str; 5] = ["pass", "running", "fail", "pending", "skipped"];
 
-/// Appends the link packed stage `stage` (the `s`th) of `run` is, its `tasks` drawn in it as
+/// Appends the link packed stage `stage` (the `s`th) of `run` is, its tasks drawn in it as
 /// `packing` says: tiles, a rectangle for each stretch of tasks alike, or a summary, a bar each
 /// state as wide as its share of the tasks.
-fn bar(
-    row: &mut String,
-    run: &Run,
-    stage: &str,
-    s: usize,
-    tasks: &[Option<&TaskRun>],
-    packing: Packing,
-) {
+fn bar(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing: Packing) {
+    let tasks = &stage.tasks;
     let n = tasks.len();
     let _ = write!(
         row,
         r#"<a class="bar first" style="--span: {n}" data-stage="{s}" href=""#
     );
-    escape(row, &stage_href(run, stage));
+    escape(row, &stage_href(run, &stage.name));
     row.push_str(r#"" aria-label=""#);
-    escape(row, stage);
-    for counted in counts(tasks.iter().flatten().copied()) {
+    escape(row, &stage.name);
+    for counted in counts(tasks.iter()) {
         let _ = write!(row, ", {counted}");
     }
     row.push_str(r#"" draggable="false">"#);
-    let look = |task_run: &Option<&TaskRun>| (state_class(*task_run), carried_class(*task_run));
+    let look = |task_run: &TaskRun| (state_class(task_run), carried_class(task_run));
     match packing {
         Packing::Tiles(rows) => {
             let rows = rows as usize;
             let _ = write!(
                 row,
                 r#"<svg viewBox="0 0 {} {}" preserveAspectRatio="none" shape-rendering="crispEdges" aria-hidden="true">"#,
-                n.div_ceil(rows),
+                n.div_ceil(rows.max(1)),
                 column_height(n, rows),
             );
             let mut from = 0;
             for alike in tasks.chunk_by(|a, b| look(a) == look(b)) {
                 let to = from + alike.len();
                 let (state, carried) = alike.first().map_or(("", ""), look);
-                // A task the run predates is the bar's own ground.
-                if !state.is_empty() {
-                    for [x, y, width, height] in tiles(from, to, rows, n) {
-                        let _ = write!(
-                            row,
-                            r#"<rect class="{state}{carried}" x="{x}" y="{y}" width="{width}" height="{height}"/>"#
-                        );
-                    }
+                for [x, y, width, height] in tiles(from, to, rows, n) {
+                    let _ = write!(
+                        row,
+                        r#"<rect class="{state}{carried}" x="{x}" y="{y}" width="{width}" height="{height}"/>"#
+                    );
                 }
                 from = to;
             }
@@ -477,7 +510,7 @@ fn bar(
         _ => {
             row.push_str(r#"<span class="summary" aria-hidden="true">"#);
             for state in SUMMARY {
-                let count = tasks.iter().filter(|t| state_class(**t) == state).count();
+                let count = tasks.iter().filter(|t| state_class(t) == state).count();
                 if count > 0 {
                     let _ = write!(row, r#"<i class="{state}" style="flex-grow: {count}"></i>"#);
                 }
@@ -617,19 +650,14 @@ pub fn wheeled(target: f64, forward: f64, least: f64) -> f64 {
     (target - forward).clamp(least.min(0.0), 0.0)
 }
 
-/// The tasks of packed stage `stage` of `run` in the order the popup shows them, and the pointer
-/// goes through them (see `scrub`): the pipedef's, or a summary's, by state.
-pub fn popup_tasks<'a>(
-    stage: &'a Stage,
-    run: &'a Run,
-    packing: Packing,
-) -> Vec<(&'a str, Option<&'a TaskRun>, bool)> {
+/// The tasks of packed stage `stage` in the order the popup shows them, and the pointer goes
+/// through them (see `scrub`): the run's, or a summary's, by state.
+pub fn popup_tasks(stage: &StageRun, packing: Packing) -> Vec<(&str, &TaskRun, bool)> {
     let mut tasks: Vec<_> = (stage.tasks.iter())
-        .zip(stage_tasks(stage, run))
-        .map(|(task, ran)| (task.name.as_str(), ran, task.disabled))
+        .map(|task| (task.name.as_str(), task, task.disabled))
         .collect();
     if packing == Packing::Summary {
-        tasks.sort_by_key(|(_, t, _)| SUMMARY.iter().position(|s| *s == state_class(*t)));
+        tasks.sort_by_key(|(_, t, _)| SUMMARY.iter().position(|s| *s == state_class(t)));
     }
     tasks
 }
@@ -639,18 +667,17 @@ pub fn popup_tasks<'a>(
 /// `strip.width` wide, placed by where it is among them on a track that slides along under the
 /// pointer. Each shows its name inside it, in its state's color, tilted `strip.angle`; the last is
 /// wider by `--tail`, the rest of the window where they all fit.
-/// A task with no page (skipped, unless it is disabled, or one the run predates) is the same
-/// place, opening nothing.
+/// A task with no page (skipped, unless it is disabled) is the same place, opening nothing.
 pub fn popup(
     stage: &str,
-    tasks: &[(&str, Option<&TaskRun>, bool)],
+    tasks: &[(&str, &TaskRun, bool)],
     strip: Strip,
     shown: std::ops::Range<usize>,
 ) -> String {
     let mut html = String::from(r#"<p class="counts"><b>"#);
     escape(&mut html, stage);
     html.push_str("</b>");
-    for counted in counts(tasks.iter().filter_map(|(_, task_run, _)| *task_run)) {
+    for counted in counts(tasks.iter().map(|(_, task_run, _)| *task_run)) {
         let _ = write!(html, "<span>{counted}</span>");
     }
     let _ = write!(
@@ -660,11 +687,9 @@ pub fn popup(
         decimal(strip.inset, 2)
     );
     let each = decimal(strip.width, 3);
-    for (t, (name, task_run, disabled)) in
-        tasks.iter().enumerate().take(shown.end).skip(shown.start)
-    {
-        let state = task_run.map_or("", state_name);
-        let carried = carried_class(*task_run);
+    for (t, (name, task_run, _)) in tasks.iter().enumerate().take(shown.end).skip(shown.start) {
+        let state = state_name(task_run);
+        let carried = carried_class(task_run);
         let left = decimal(t as f64 * strip.width, 3);
         let width = if t + 1 == tasks.len() {
             format!("calc({each}px + var(--tail, 0px))")
@@ -673,7 +698,7 @@ pub fn popup(
         };
         let class =
             format!(r#"class="chip {state}{carried}" style="left: {left}px; width: {width}""#);
-        let (tag, title) = match task_run.and_then(|task_run| cell_link(task_run, *disabled)) {
+        let (tag, title) = match cell_link(task_run) {
             Some((href, title)) => {
                 let _ = write!(html, r#"<a {class} href="{href}" draggable="false""#);
                 ("a", title)
@@ -712,9 +737,9 @@ fn short_name(name: &str) -> String {
 /// skipped one never ran, unless it is disabled and Restart Task is how it is run. The cell names
 /// its task, which a dense stage's header hides. A running task's time would go stale in a
 /// tooltip, so only a finished one says it.
-fn cell_link(task_run: &TaskRun, disabled: bool) -> Option<(String, String)> {
+fn cell_link(task_run: &TaskRun) -> Option<(String, String)> {
     let state = state_name(task_run);
-    if state == "skipped" && !disabled {
+    if state == "skipped" && !task_run.disabled {
         return None;
     }
     let mut title = format!("{}: {state}", task_run.name);
@@ -984,7 +1009,8 @@ pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
 /// A failed task's own is the one to press, and so is a disabled one a normal run skipped: Restart
 /// Task is how it is run. A stage after one that failed never ran, so there is nothing to restart
 /// from it: only the whole run. A disabled task skipped in an earlier stage still lets the stages
-/// after it restart. `pipeline` is the pipedef as it is now; without it, only a passed task counts.
+/// after it restart. Disabled is the run's own, as the pipedef that started it had it; `pipeline`
+/// fills that in for a db that predates the flag. Without either, only a passed task counts.
 pub fn restart_buttons(
     run: &Run,
     pipeline: Option<&Pipeline>,
@@ -998,17 +1024,19 @@ pub fn restart_buttons(
         let onclick = restart.reform(move |_| url.clone());
         html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
     };
-    let settled = |stage: &StageRun, ran: &TaskRun| match pipeline {
-        Some(pipeline) => pipeline
-            .task(&stage.name, &ran.name)
-            .is_some_and(|defined| defined.settled(ran)),
-        None => ran.state == TaskState::Pass,
+    let disabled = |stage: &str, ran: &TaskRun| {
+        ran.disabled
+            || pipeline
+                .and_then(|pipeline| pipeline.task(stage, &ran.name))
+                .is_some_and(|defined| defined.disabled)
+    };
+    let settled = |stage: &StageRun, ran: &TaskRun| {
+        ran.state == TaskState::Pass
+            || (disabled(&stage.name, ran) && ran.state == TaskState::Skipped)
     };
     let mut before = run.stages.iter().take_while(|s| s.name != stage);
     let ran = before.all(|s| s.tasks.iter().all(|t| settled(s, t)));
-    let disabled = pipeline
-        .and_then(|pipeline| pipeline.task(stage, &task.name))
-        .is_some_and(|defined| defined.disabled);
+    let disabled = disabled(stage, task);
     let primary = task.state == TaskState::Fail || (disabled && task.state == TaskState::Skipped);
     html! {
         <span class="restart" role="group" aria-label="Restart">

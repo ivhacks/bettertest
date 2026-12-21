@@ -216,7 +216,11 @@ def wire(run):
             step, last = (n - last) % (1 << 128), n
             tests = t.get("tests") and [t["tests"]["total"], t["tests"]["failed"]]
             started, ended = time(t.get("started")), time(t.get("ended"))
-            tasks.append([step, t["name"], t["state"], started, ended, t.get("carried_from"), tests])
+            row = [step, t["name"], t["state"], started, ended, t.get("carried_from"), tests]
+            # A disabled task ends with true; an enabled one leaves that out (shared's compact).
+            if t.get("disabled"):
+                row.append(True)
+            tasks.append(row)
         stages.append([stage["name"], tasks])
     return [run["id"], run["pipeline"], run["state"], run["commit"], stages]
 

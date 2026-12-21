@@ -80,6 +80,7 @@ fn run(states: &[(&str, &[(&str, TaskState)])]) -> Run {
                         ended: None,
                         carried_from: None,
                         tests: None,
+                        disabled: false,
                     })
                     .collect(),
             })

@@ -1212,8 +1212,8 @@ def hovering_a_task_highlights_only_that_task(browser, base):
 
 # A pipeline whose stages pack every way somewhere between 700 and 1920px: one task, which is its
 # cell however narrow; a few, tiled in 1 to 3 rows; more, in more rows, down to 12 rows of tiles a
-# pixel or two wide; and thousands, a summary. Run 2 has every state, and lacks each stage's last task (the pipedef added
-# it since); run 1 passed.
+# pixel or two wide; and thousands, a summary. Run 2 has every state; run 1 passed. Both ran the
+# pipedef as it is now, so packing tests measure the same columns as the header.
 PACKED_STAGES = [("Lone", 1), ("Pair", 2), ("Six", 6), ("Forty", 40), ("Many", 150),
                  ("Thousand", 1000), ("Huge", 6000)]
 PACKED_WIDTHS = [1920, 1600, 1280, 1024, 800, 700]
@@ -1274,7 +1274,7 @@ def packed(suffix="", every=1):
                     {"id": f"{number:08x}-0000-4000-8{s:03x}-{t:012x}", "name": named(name, t, suffix, every),
                      "state": state(t), "started": None if state(t) in ("pending", "skipped") else 1_000,
                      "ended": 2_000 if state(t) in ("pass", "fail") else None}
-                    for t in range(n - 1 if mixed and n > 1 else n)]}
+                    for t in range(n)]}
                 for s, (name, n) in enumerate(PACKED_STAGES)
             ],
         }
@@ -1293,23 +1293,29 @@ def named(stage, t, suffix, every):
 
 
 def packed_states(name, n):
-    """Stage `name`'s states in the mixed run, in the pipedef's order: None for the task it lacks."""
-    return [packed_state(t) for t in range(n - 1)] + [None] if n > 1 else ["pass"]
+    """Stage `name`'s states in the mixed run, in the pipedef's order."""
+    return [packed_state(t) for t in range(n)]
 
 
-# Each stage of run `run`'s row: its header's box, the links shown in it, and what its bar draws.
+# Each stage of run `run`'s row: the box that stage draws in (the header may name another pipedef),
+# the links shown in it, and what its bar draws. Width is the stage as laid out, padding included,
+# as measure_grid packs it.
 STAGES_OF = """(run) => {
     const scope = '.page:not([hidden]) main:not([hidden]) .grid';
-    const heads = [...document.querySelectorAll(`${scope} .stage`)];
     const row = [...document.querySelectorAll(`${scope} > [role=row]`)]
         .find(row => row.querySelector(`.run a[href$="${run}"]`));
     const box = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
-    return [...row.querySelectorAll('[aria-colspan]')].map((stage, s) => {
+    return [...row.querySelectorAll('[aria-colspan]')].map(stage => {
         const bar = stage.querySelector('a.bar');
         const svg = bar?.querySelector('svg');
         const summary = bar?.querySelector('.summary');
+        // A phone hides a packed stage's bar and, where the stage has no task to stand for it, all
+        // of it: then the stage's own box.
+        const shown = [...stage.children].filter(e => e.checkVisibility());
+        const first = (shown[0] ?? stage).getBoundingClientRect();
+        const last = (shown.at(-1) ?? stage).getBoundingClientRect();
         return {
-            head: box(heads[s]),
+            head: [first.left, first.top, last.right, last.bottom],
             links: [...stage.querySelectorAll('a')].filter(a => a.checkVisibility())
                 .map(a => ({bar: a.matches('.bar'), box: box(a), href: a.getAttribute('href')})),
             drawn: bar ? box(bar.firstElementChild) : null,
@@ -1359,8 +1365,9 @@ def check_stage(where, name, n, stage, states):
         return want, failures
     l, t, r, b = stage["drawn"]
     bl, bt, br, bb = links[0]["box"]
-    # One rectangle across the whole stage, the row's height, past the gap before it.
-    if abs(l - left) > 0.5 or abs(r - right) > 0.5 or abs(br - right) > 0.5 or bl > left:
+    # One rectangle across the whole stage, the row's height, past the gap before it. The stage's
+    # box includes that gap (padding); the drawing starts after it.
+    if l < left - 0.5 or abs(r - right) > 0.5 or abs(br - right) > 0.5 or bl > l + 0.5:
         failures.append(f"{where} {name}: draws {l:.1f}..{r:.1f}, the stage is {left:.1f}..{right:.1f}")
     if abs(b - t - TARGET) > 0.5 or abs(bb - bt - TARGET) > 0.5:
         failures.append(f"{where} {name}: {b - t:.1f}px tall")
@@ -1403,7 +1410,7 @@ def stages_pack_by_their_width(browser, base):
     """At each width from 1920 down to 700px, resizing the one page: each stage of each run shows
     as view::packing says of its width as the page lays it out. A cell each where each is 24px wide;
     else one link, the stage's width and the row's 24px tall, its tasks tiles in 1 to 12 rows, down
-    the columns, as the run has them (a task the run lacks is drawn as nothing), each no wider than
+    the columns, as the run has them, each no wider than
     it is tall, or a summary, each state as wide as its share, edge to edge. Every way shows
     somewhere, one row and twelve included."""
     global_pipelines = shell.PIPELINES
@@ -3215,6 +3222,117 @@ def grid_of(name, tabs):
     return {"notices": [], "loading": 0, "grid": 1, "new_run": 1, "tabs": tabs, "current": [name]}
 
 
+def a_run_draws_the_pipedef_it_ran(browser, base):
+    """A branch run's row is the pipedef that run ran: its own tasks, no empty slots of the
+    pipedef as it is now, and none of its tasks missing. A disabled task of that run is skipped
+    and a link, not a missing column. At 1280px, 320px and 390px the page does not scroll
+    sideways, and a phone's run cell is 44px tall."""
+    master = {
+        "name": "Soundscrape",
+        "sandbox": None,
+        "tasks": [
+            {"name": name, "worker": None, "labels": ["x86"], "image": None, "vm": None,
+             "arch": None, "timeout": None, "sandbox": None, "needs": [], "secrets": [],
+             "disabled": False}
+            for name in ("python_a", "python_b", "shared")
+        ],
+    }
+    branch_tasks = [
+        {"id": "aaaaaaaa-0000-4000-8000-000000000001", "name": "rust_a", "state": "pass",
+         "started": 1_000, "ended": 2_000, "carried_from": None, "tests": None, "disabled": False},
+        {"id": "aaaaaaaa-0000-4000-8000-000000000002", "name": "shared", "state": "pass",
+         "started": 1_000, "ended": 2_000, "carried_from": None, "tests": None, "disabled": False},
+        {"id": "aaaaaaaa-0000-4000-8000-000000000003", "name": "rust_off", "state": "skipped",
+         "started": None, "ended": None, "carried_from": None, "tests": None, "disabled": True},
+        {"id": "aaaaaaaa-0000-4000-8000-000000000004", "name": "rust_b", "state": "fail",
+         "started": 1_000, "ended": 2_000, "carried_from": None, "tests": None, "disabled": False},
+    ]
+    master_run_tasks = [
+        {"id": f"bbbbbbbb-0000-4000-8000-{i:012x}", "name": name, "state": "pass",
+         "started": 1_000, "ended": 2_000, "carried_from": None, "tests": None, "disabled": False}
+        for i, name in enumerate(("python_a", "python_b", "shared"))
+    ]
+    snapshot = {
+        "name": "branchy",
+        "pipelines": ["branchy"],
+        "pipeline": {"Ok": {"stages": [master], "sandboxes": {}}},
+        "runs": [
+            {"id": "aaaaaaaa-0000-4000-8000-000000000000", "pipeline": "branchy", "state": "fail",
+             "commit": {"sha": "abc1234", "branch": "rust-soundscrape-rewrite"},
+             "stages": [{"name": "Soundscrape", "tasks": branch_tasks}]},
+            {"id": "bbbbbbbb-0000-4000-8000-000000000000", "pipeline": "branchy", "state": "pass",
+             "commit": {"sha": "def5678", "branch": "master"},
+             "stages": [{"name": "Soundscrape", "tasks": master_run_tasks}]},
+        ],
+    }
+    saved = dict(shell.PIPELINES)
+    shell.PIPELINES = {"branchy": shell.part("Pipeline", snapshot)}
+    failures = []
+    try:
+        for width, height in ((1280, 800), (320, 640), (390, 844)):
+            page = browser.new_page(viewport={"width": width, "height": height})
+            try:
+                page.goto(f"{base}/pipeline/branchy")
+                page.wait_for_selector(".grid .run a")
+                page.wait_for_timeout(200)
+                seen = page.evaluate("""() => {
+                    const header = [...document.querySelectorAll('.grid .head .task span')].map(s => s.textContent);
+                    const rows = [...document.querySelectorAll('.grid [role=row]:not(.head)')].map(row => {
+                        const cells = [...row.querySelectorAll('.cell, .bar')].filter(c => c.checkVisibility());
+                        return {
+                            titles: cells.map(c => c.getAttribute('title') || c.getAttribute('aria-label') || ''),
+                            hrefs: cells.map(c => c.getAttribute('href') || ''),
+                            empty: cells.filter(c => c.tagName === 'SPAN' && !c.className.includes('skipped') && !c.className.includes('pass') && !c.className.includes('fail')).length,
+                            stages: row.getAttribute('data-stages'),
+                        };
+                    });
+                    return {
+                        header,
+                        rows,
+                        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+                    };
+                }""")
+                if seen["header"] != ["python_a", "python_b", "shared"]:
+                    failures.append(f"{width}px: header {seen['header']}")
+                if seen["overflow"]:
+                    failures.append(f"{width}px: the page scrolls sideways")
+                if len(seen["rows"]) != 2:
+                    failures.append(f"{width}px: {len(seen['rows'])} rows")
+                    continue
+                branch, master_row = seen["rows"]
+                titles = " ".join(branch["titles"])
+                if "python_a" in titles or "python_b" in titles:
+                    failures.append(f"{width}px: branch row shows master's tasks: {branch['titles']}")
+                if width > 640:
+                    for name in ("rust_a", "shared", "rust_off", "rust_b"):
+                        if not any(name in t for t in branch["titles"]):
+                            failures.append(f"{width}px: branch row lacks {name}: {branch['titles']}")
+                    if branch["empty"]:
+                        failures.append(f"{width}px: branch row has {branch['empty']} empty slots")
+                    if not any("/task/aaaaaaaa-0000-4000-8000-000000000003" in h for h in branch["hrefs"]):
+                        failures.append(f"{width}px: disabled rust_off is no link")
+                    master_titles = " ".join(master_row["titles"])
+                    if "rust_a" in master_titles or "rust_b" in master_titles:
+                        failures.append(f"{width}px: master row shows branch tasks: {master_row['titles']}")
+                    if not any("python_a" in t for t in master_row["titles"]):
+                        failures.append(f"{width}px: master row lacks python_a: {master_row['titles']}")
+                else:
+                    # One stage fits a finger at 320px, so the phone shows that stage's cell.
+                    # The first cell in the row may be hidden: a phone shows the one most in need.
+                    cell = page.locator(".grid [role=row]:not(.head) .most").first
+                    box = cell.bounding_box()
+                    if not box or box["height"] < 44:
+                        failures.append(f"{width}px: stage cell {box}")
+                    if not any("rust_b" in t for t in branch["titles"]):
+                        failures.append(f"{width}px: branch row lacks rust_b: {branch['titles']}")
+            finally:
+                page.close()
+    finally:
+        shell.PIPELINES.clear()
+        shell.PIPELINES.update(saved)
+    assert not failures, "\n".join(failures)
+
+
 def a_pipeline_the_boss_lacks_says_so(browser, base):
     """A pipeline the boss lacks says so, under the tabs, without New Run: opened cold, with ?run=,
     and from another pipeline's grid (which used to stay up, the address naming another pipeline).
@@ -3327,6 +3445,7 @@ def main():
                 a_packed_stage_opens_its_place_in_the_results,
                 switching_pipelines_draws_at_once,
                 a_run_opened_while_another_tab_loads_shows,
+                a_run_draws_the_pipedef_it_ran,
                 a_pipeline_the_boss_lacks_says_so,
                 a_boss_with_no_pipelines_says_so,
                 live_changes_show_at_once_then_wait_a_second,

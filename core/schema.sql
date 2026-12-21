@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS task_runs (
     tests_failed     INTEGER,
     -- The tests it failed, a name a line, if it named them with tests().
     failures         TEXT,
+    -- Out of a normal run, as the pipedef that started this run had it.
+    disabled         INTEGER NOT NULL DEFAULT 0,
     -- When retention deleted its log and its artifacts, so its page can say why they are gone.
     -- log_deleted_at is set on every task retention has dealt with, log or not.
     log_deleted_at   INTEGER,

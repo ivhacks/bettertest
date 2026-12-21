@@ -58,6 +58,7 @@ fn layout(stages: (f64, f64), tasks: (f64, f64), packings: Vec<view::Packing>) -
         stages: tilt(stages),
         tasks: tilt(tasks),
         packings,
+        runs: vec![],
     }
 }
 
@@ -116,4 +117,15 @@ fn a_stage_packed_another_way_has_moved() {
     ));
     // A stage the pipedef added or took away.
     assert!(moved(Some(&old), &new(vec![view::Packing::Cells])));
+}
+
+#[test]
+fn a_run_packed_another_way_has_moved() {
+    let mut old = layout((0.0, 0.0), (0.0, 0.0), vec![view::Packing::Cells]);
+    old.runs = vec![vec![view::Packing::Cells]];
+    let mut new = old.runs.clone();
+    new[0] = vec![view::Packing::Tiles(2)];
+    let mut layout = old.clone();
+    layout.runs = new;
+    assert!(moved(Some(&old), &layout));
 }
