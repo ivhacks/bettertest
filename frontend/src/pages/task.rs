@@ -22,6 +22,13 @@ pub struct TaskPage {
     notice: Option<String>,
     // Whether the log has opened at the first failure it marks, which happens once.
     opened: bool,
+    // The pane that follows the log's end: there is none under a Playwright trace.
+    pane: NodeRef,
+    // Whether the pane was at the log's end before the next render, which keeps it there.
+    // column-reverse does that by itself, but in WebKit, once a pane of a fractional height
+    // (565.5px, under a phone's header) grows, its end is -1 and no longer 0, where WebKit
+    // follows: the pane fell behind with every line.
+    at_end: bool,
     // Lines come every 20 ms while the task prints, and each redraw lays out the log's end again.
     redraw: Throttle<Timeout>,
     _tick: Interval,
@@ -56,6 +63,8 @@ impl Component for TaskPage {
             clock: BossClock::default(),
             notice: None,
             opened: false,
+            pane: NodeRef::default(),
+            at_end: false,
             redraw: Throttle::every(ctx.link(), LOG_MS, || TaskMsg::Redraw),
             _tick: Interval::new(1_000, move || tick.emit(())),
             _frame: EventListener::new(&window(), "message", fit_frame),
@@ -73,6 +82,7 @@ impl Component for TaskPage {
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
+        self.at_end = (self.pane.cast::<web_sys::Element>()).is_some_and(|p| p.scroll_top() >= -1);
         match msg {
             TaskMsg::Restart(url) => {
                 let request = Request::post(&url).build();
@@ -123,6 +133,12 @@ impl Component for TaskPage {
     // A failed task's log opens at its first failed test, as the log names it, rather than at its
     // end. A task with a Playwright trace opens at the trace instead, which the log is under.
     fn rendered(&mut self, _ctx: &Context<Self>, _first_render: bool) {
+        if std::mem::take(&mut self.at_end)
+            && let Some(pane) = self.pane.cast::<web_sys::Element>()
+        {
+            // As far down as it goes: 0, or -1 in WebKit's off-by-one.
+            pane.set_scroll_top(0);
+        }
         // Nothing is marked, nor will be until the task names its failures: no need to look.
         let marked = (self.snapshot.as_ref())
             .is_some_and(|s| !s.failures.is_empty() && s.playwright_trace.is_none());
@@ -183,7 +199,7 @@ impl Component for TaskPage {
                     </main>
                 } else {
                     { view::artifacts(&files, &snapshot.artifacts) }
-                    <main class="follow">{ log }</main>
+                    <main class="follow" ref={self.pane.clone()}>{ log }</main>
                 }
             </>
         }
