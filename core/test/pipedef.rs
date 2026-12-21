@@ -154,6 +154,7 @@ fn a_run() -> Run {
             total: 12,
             failed: 1,
         }),
+        disabled: false,
     };
     Run {
         id: Uuid::from_u128(1),

@@ -53,7 +53,7 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
 
 /// Turns on foreign keys, and gives the db the schema: all of it to a new db, and to an older one,
 /// kept through an upgrade, the tables it predates. Such a db gets the columns it predates too: the
-/// test counts (0.2.0's) and the failed tests' names.
+/// test counts (0.2.0's), the failed tests' names, and whether each task was disabled.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
@@ -62,6 +62,7 @@ pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
         ("tests", "INTEGER"),
         ("tests_failed", "INTEGER"),
         ("failures", "TEXT"),
+        ("disabled", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !has(&format!("SELECT {column} FROM task_runs")) {
             conn.execute(&format!("ALTER TABLE task_runs ADD {column} {kind}"), [])?;
@@ -254,9 +255,13 @@ impl Db {
                                     id: id(),
                                     // A carried task points at the one that really ran.
                                     carried_from: Some(earlier.carried_from.unwrap_or(earlier.id)),
+                                    disabled: task.disabled,
                                     ..earlier.clone()
                                 },
-                                None => TaskRun::pending(id(), task.name.clone()),
+                                None => TaskRun {
+                                    disabled: task.disabled,
+                                    ..TaskRun::pending(id(), task.name.clone())
+                                },
                             }
                         })
                         .collect(),
@@ -279,9 +284,9 @@ impl Db {
                 self.write(
                     "INSERT INTO task_runs
                      (id, stage_run_id, name, state, started_at, ended_at, carried_from, tests,
-                      tests_failed, worker)
+                      tests_failed, worker, disabled)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-                             (SELECT worker FROM task_runs WHERE id = ?7))",
+                             (SELECT worker FROM task_runs WHERE id = ?7), ?10)",
                     (
                         task.id.to_string(),
                         &stage_id,
@@ -292,6 +297,7 @@ impl Db {
                         task.carried_from.map(String::from),
                         task.tests.map(|t| to_sql(t.total)),
                         task.tests.map(|t| to_sql(t.failed)),
+                        task.disabled,
                     ),
                 )?;
             }
@@ -448,7 +454,7 @@ impl Db {
         let sql = format!(
             "SELECT r.rowid, r.id, r.pipeline, r.state, r.commit_sha, r.branch, s.rowid, s.name,
                     t.id, t.name, t.state, t.started_at, t.ended_at, t.carried_from, t.tests,
-                    t.tests_failed
+                    t.tests_failed, t.disabled
              FROM pl_runs r
              LEFT JOIN stage_runs s ON s.pl_run_id = r.id
              LEFT JOIN task_runs t ON t.stage_run_id = s.id
@@ -496,6 +502,7 @@ impl Db {
                     total: from_sql(total),
                     failed: from_sql(failed),
                 }),
+                disabled: row.get::<_, i64>(16)? != 0,
             });
         }
         Ok(runs)

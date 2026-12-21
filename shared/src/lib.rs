@@ -148,6 +148,10 @@ pub struct TaskRun {
     pub carried_from: Option<Uuid>,
     // What the task said of its tests with tests(). None if it said nothing.
     pub tests: Option<Tests>,
+    // Out of a normal run, as the pipedef that started this run had it: skipped without a worker,
+    // unless Restart Task asks for it. Kept on the run so a later pipedef cannot rewrite history.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 /// How many tests a task ran, and how many of them failed.
@@ -187,7 +191,12 @@ impl TaskRun {
             Event::TaskState {
                 state: TaskState::Pending,
                 ..
-            } => *self = TaskRun::pending(self.id, std::mem::take(&mut self.name)),
+            } => {
+                *self = TaskRun {
+                    disabled: self.disabled,
+                    ..TaskRun::pending(self.id, std::mem::take(&mut self.name))
+                }
+            }
             Event::TaskState { state, at, .. } => {
                 self.state = *state;
                 if state.is_over() {
@@ -321,20 +330,76 @@ pub struct PipelineSnapshot {
 
 /// A snapshot's runs on the wire, a quarter of their JSON as the API and views have it: each task a
 /// list rather than an object, its id the difference from the one before it (a run's ids count up
-/// from one random id) and each of its times the difference from the time before it.
+/// from one random id) and each of its times the difference from the time before it. A disabled
+/// task ends with `true`; an enabled one leaves that out, so a pipeline of thousands of tasks does
+/// not grow by a `false` on every one.
 mod compact {
     use super::*;
-    use serde::{Deserializer, Serializer};
+    use serde::{
+        Deserializer, Serializer,
+        de::{self, SeqAccess, Visitor},
+        ser::SerializeSeq,
+    };
+    use std::marker::PhantomData;
 
-    type Task<S> = (
-        u128,
-        S,
-        TaskState,
-        Option<i64>,
-        Option<i64>,
-        Option<Uuid>,
-        Option<(u64, u64)>,
-    );
+    struct Task<S> {
+        id: u128,
+        name: S,
+        state: TaskState,
+        started: Option<i64>,
+        ended: Option<i64>,
+        carried_from: Option<Uuid>,
+        tests: Option<(u64, u64)>,
+        disabled: bool,
+    }
+
+    impl<S: serde::Serialize> serde::Serialize for Task<S> {
+        fn serialize<Ser: Serializer>(&self, to: Ser) -> Result<Ser::Ok, Ser::Error> {
+            let mut seq = to.serialize_seq(Some(if self.disabled { 8 } else { 7 }))?;
+            seq.serialize_element(&self.id)?;
+            seq.serialize_element(&self.name)?;
+            seq.serialize_element(&self.state)?;
+            seq.serialize_element(&self.started)?;
+            seq.serialize_element(&self.ended)?;
+            seq.serialize_element(&self.carried_from)?;
+            seq.serialize_element(&self.tests)?;
+            if self.disabled {
+                seq.serialize_element(&true)?;
+            }
+            seq.end()
+        }
+    }
+
+    impl<'de, S: serde::Deserialize<'de>> serde::Deserialize<'de> for Task<S> {
+        fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+            from.deserialize_seq(TaskVisitor(PhantomData))
+        }
+    }
+
+    struct TaskVisitor<S>(PhantomData<S>);
+
+    impl<'de, S: serde::Deserialize<'de>> Visitor<'de> for TaskVisitor<S> {
+        type Value = Task<S>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a task of a snapshot")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let missing = |n| de::Error::invalid_length(n, &self);
+            Ok(Task {
+                id: seq.next_element()?.ok_or_else(|| missing(0))?,
+                name: seq.next_element()?.ok_or_else(|| missing(1))?,
+                state: seq.next_element()?.ok_or_else(|| missing(2))?,
+                started: seq.next_element()?.ok_or_else(|| missing(3))?,
+                ended: seq.next_element()?.ok_or_else(|| missing(4))?,
+                carried_from: seq.next_element()?.ok_or_else(|| missing(5))?,
+                tests: seq.next_element()?.ok_or_else(|| missing(6))?,
+                disabled: seq.next_element()?.unwrap_or(false),
+            })
+        }
+    }
+
     type Wire<S> = (Uuid, S, RunState, Option<Commit>, Vec<(S, Vec<Task<S>>)>);
 
     pub fn serialize<S: Serializer>(runs: &[Arc<Run>], to: S) -> Result<S::Ok, S::Error> {
@@ -347,15 +412,16 @@ mod compact {
                     let id =
                         t.id.as_u128()
                             .wrapping_sub(std::mem::replace(&mut last, t.id.as_u128()));
-                    (
+                    Task {
                         id,
-                        t.name.as_str(),
-                        t.state,
-                        time(t.started),
-                        time(t.ended),
-                        t.carried_from,
-                        t.tests.map(|tests| (tests.total, tests.failed)),
-                    )
+                        name: t.name.as_str(),
+                        state: t.state,
+                        started: time(t.started),
+                        ended: time(t.ended),
+                        carried_from: t.carried_from,
+                        tests: t.tests.map(|tests| (tests.total, tests.failed)),
+                        disabled: t.disabled,
+                    }
                 });
                 (stage.name.as_str(), tasks.collect())
             });
@@ -383,20 +449,19 @@ mod compact {
                     })
                 };
                 let stages = stages.into_iter().map(|(name, tasks)| {
-                    let tasks = tasks.into_iter().map(
-                        |(id, name, state, started, ended, carried_from, tests)| {
-                            last = last.wrapping_add(id);
-                            TaskRun {
-                                id: Uuid::from_u128(last),
-                                name,
-                                state,
-                                started: time(started),
-                                ended: time(ended),
-                                carried_from,
-                                tests: tests.map(|(total, failed)| Tests { total, failed }),
-                            }
-                        },
-                    );
+                    let tasks = tasks.into_iter().map(|task| {
+                        last = last.wrapping_add(task.id);
+                        TaskRun {
+                            id: Uuid::from_u128(last),
+                            name: task.name,
+                            state: task.state,
+                            started: time(task.started),
+                            ended: time(task.ended),
+                            carried_from: task.carried_from,
+                            tests: task.tests.map(|(total, failed)| Tests { total, failed }),
+                            disabled: task.disabled,
+                        }
+                    });
                     StageRun {
                         name,
                         tasks: tasks.collect(),
@@ -436,8 +501,8 @@ pub struct TaskSnapshot {
     // The trace the page opens in the Playwright report the task kept, by its path in the report,
     // or '' for the report itself (the test had no trace).
     pub playwright_trace: Option<String>,
-    // The pipedef as it is now, so the page knows which skipped tasks are disabled. None if it
-    // does not parse.
+    // The pipedef of this run's commit, so Restart can tell which skipped tasks were disabled
+    // on an older db that predates TaskRun::disabled. None if it does not parse.
     #[serde(default)]
     pub pipeline: Option<Pipeline>,
 }
