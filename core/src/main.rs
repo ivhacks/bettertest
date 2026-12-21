@@ -16,6 +16,7 @@ mod dispatch;
 mod passkey;
 mod pipedef;
 mod repo;
+mod selinux;
 mod tls;
 mod tools;
 mod vm;
@@ -169,6 +170,12 @@ fn block_on<F: Future>(command: F) -> std::io::Result<F::Output> {
 }
 
 async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
+    if matches!(
+        command,
+        Command::Boss(_) | Command::Worker { .. } | Command::Unified { .. }
+    ) {
+        selinux::warn_if_systemd_cannot_execute();
+    }
     match command {
         Command::Boss(boss) => boss.serve(None).await?,
         Command::Worker {
