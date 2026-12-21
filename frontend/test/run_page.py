@@ -1679,6 +1679,44 @@ def a_short_log_follows_its_end_as_it_outgrows_its_pane(engines, base):
     assert not failures, "\n".join(failures)
 
 
+LONG_PASSED = "f1a15ed0-0000-4000-8000-00000000000a"
+
+
+def long_passed_log():
+    """A task that passed after 2,000 blocks of log and named no failures: it opens at its end."""
+    body = long_log(LONG_PASSED)
+    body["task"].update(state="pass", tests=None)
+    body["failures"] = []
+    return body
+
+
+def a_log_scrolled_up_stays_there_as_its_tab_hides(engines, base):
+    """A finished task's log, scrolled up from its end, stays where it was through its tab going out
+    of sight and coming back. The page noted whether its log was at its end at every message, a
+    second passing among them, and the redraw its tab hiding brings used that: scrolled up less
+    than a second before, the log went back to its end."""
+    failures = []
+    for engine, browser in engines:
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        settle(page, f"{base}/task/{LONG_PASSED}", ".log")
+        # A second passes, at the log's end.
+        page.wait_for_timeout(1_200)
+        page.evaluate("""() => {
+            document.querySelectorAll('.page:not([hidden]) .log > div > div')[1000]
+                .scrollIntoView({block: 'center'});
+            Object.defineProperty(document, "hidden", { value: true, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+        }""")
+        page.wait_for_timeout(300)
+        shell.hide_tab(page, False)
+        page.wait_for_timeout(800)
+        got = page.evaluate(FOLLOWED)
+        page.close()
+        if got["middle"] is None or abs(got["middle"] - 400) > 100:
+            failures.append(f"{engine}: block 1000 stands at {got['middle']}px, not in the middle")
+    assert not failures, "\n".join(failures)
+
+
 PLAYWRIGHT = "f1a15ed0-0000-4000-8000-000000000004"
 PUBLISHED = "f1a15ed0-0000-4000-8000-000000000005"
 PLAYWRIGHT_TRACE = "data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip"
@@ -2659,6 +2697,7 @@ def main():
     shell.TASK_EVENTS[LONG_RUNNING] = long_log_events(LONG_RUNNING, [], 15)
     shell.TASKS[SHORT_RUNNING] = shell.snapshot(short_running_log())
     shell.TASK_EVENTS[SHORT_RUNNING] = long_log_events(SHORT_RUNNING, [], 25)
+    shell.TASKS[LONG_PASSED] = shell.snapshot(long_passed_log())
     shell.TASKS[PLAYWRIGHT] = shell.snapshot(playwright_task(PLAYWRIGHT, PLAYWRIGHT_TRACE))
     shell.TASKS[PUBLISHED] = shell.snapshot(playwright_task(PUBLISHED, None))
     shell.RUN = RUN
@@ -2728,6 +2767,7 @@ def main():
                 (a_long_logs_first_failure_opens_in_sight, engines),
                 (a_long_log_follows_its_end_until_scrolled_up, engines),
                 (a_short_log_follows_its_end_as_it_outgrows_its_pane, engines),
+                (a_log_scrolled_up_stays_there_as_its_tab_hides, engines),
                 (a_cancelled_run_says_so, browser),
                 (a_playwright_task_opens_at_its_trace, browser),
                 (a_cut_short_task_says_cancelled, engines),
