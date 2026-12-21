@@ -66,8 +66,15 @@ impl Component for SettingsPage {
         let onsubmit = submit(ctx.link(), || SettingsMsg::Save);
         let form = (self.settings.as_ref())
             .map(|settings| view::settings(settings, &self.artifacts, &self.logs, onsubmit));
+        let https = boot(|boot| boot.https.clone()).flatten();
         let body = html! {
-            <>{ for form }if let Some(text) = &self.saved { <p class="saved">{ text }</p> }{ view::https(boot(|boot| boot.https.clone()).flatten().as_ref()) }</>
+            <>
+                { for form }
+                if let Some(text) = &self.saved {
+                    <p class="saved">{ text }</p>
+                }
+                { view::https(https.as_ref()) }
+            </>
         };
         crate::plain(self.notice.as_deref(), body)
     }

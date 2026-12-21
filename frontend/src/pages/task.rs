@@ -84,10 +84,9 @@ impl Component for TaskPage {
                 }
             },
             TaskMsg::Notice(text) => self.notice = Some(text),
-            // Only a running task's time changes.
             TaskMsg::Tick => {
-                return (self.snapshot.as_ref())
-                    .is_some_and(|s| s.task.state == TaskState::Running);
+                let task = self.snapshot.as_ref().map(|s| &s.task);
+                return counts_up(task, ctx.props().shown);
             }
         }
         true
@@ -170,6 +169,13 @@ fn restarted(restart: &Run, stage: &str, task: &str) -> String {
         Some(t) => format!("/task/{}", t.id),
         None => format!("/pipeline/{}", restart.pipeline),
     }
+}
+
+/// Whether a second passing changes what the page shows: only a running task's time, and only in
+/// sight. Hidden, a redraw each second would draw the whole log again for nobody; shown again, the
+/// page draws anyway.
+fn counts_up(task: Option<&TaskRun>, shown: bool) -> bool {
+    shown && task.is_some_and(|task| task.state == TaskState::Running)
 }
 
 fn follow_task(ctx: &Context<TaskPage>) -> Option<crate::Followed> {

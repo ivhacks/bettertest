@@ -51,3 +51,14 @@ fn a_restart_without_the_task_goes_to_its_pipeline() {
         "/pipeline/app"
     );
 }
+
+#[test]
+fn only_a_running_task_in_sight_counts_up() {
+    let mut task = TaskRun::pending(Uuid::from_u128(1), "unit".into());
+    assert!(!counts_up(Some(&task), true), "pending: no time to count");
+    task.state = TaskState::Running;
+    assert!(counts_up(Some(&task), true));
+    // A task page left in a tab out of sight drew its whole log again every second.
+    assert!(!counts_up(Some(&task), false), "hidden");
+    assert!(!counts_up(None, true), "before the snapshot");
+}
