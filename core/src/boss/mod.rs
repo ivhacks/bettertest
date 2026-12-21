@@ -863,10 +863,10 @@ impl Boss {
     /// `subscribe`, this is what makes "snapshot, then live events" gapless.
     fn record<T>(
         &self,
-        write: impl FnOnce(&mut Db) -> rusqlite::Result<(Event, T)>,
+        write: impl FnOnce(&Db) -> rusqlite::Result<(Event, T)>,
     ) -> rusqlite::Result<T> {
-        let mut db = self.db();
-        let (event, value) = write(&mut db)?;
+        let db = self.db();
+        let (event, value) = write(&db)?;
         self.broadcast(event);
         Ok(value)
     }
@@ -891,7 +891,7 @@ impl Boss {
     fn record_or_log(
         &self,
         what: std::fmt::Arguments,
-        write: impl FnOnce(&mut Db) -> rusqlite::Result<Event>,
+        write: impl FnOnce(&Db) -> rusqlite::Result<Event>,
     ) {
         if let Err(e) = self.record(|db| Ok((write(db)?, ()))) {
             eprintln!("could not record {what}: {e}");
@@ -915,11 +915,12 @@ impl Boss {
     }
 
     /// Deletes the logs and artifacts the settings keep no longer, a batch at a time so that
-    /// running tasks can log in between. Says how many tasks lost their log, and how many their
-    /// artifacts.
+    /// running tasks can log in between, and the sessions that expired. Says how many tasks lost
+    /// their log, and how many their artifacts.
     fn sweep(&self) -> Result<Swept, Box<dyn Error>> {
         let now = now();
         const DAY: u64 = 24 * 60 * 60 * 1000;
+        self.db().expire_sessions(now)?;
         let settings = self.db().settings()?;
         let cutoff = |days: u32| now.saturating_sub(u64::from(days) * DAY);
         let (mut logs, mut artifacts) = (0, 0);

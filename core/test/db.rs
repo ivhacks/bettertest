@@ -34,7 +34,7 @@ fn task(name: &str) -> Task {
 
 #[test]
 fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -129,7 +129,7 @@ fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
 }
 
 /// A run of two tasks: `old` ended on day 0, `newer` on day 20.
-fn two_tasks(db: &mut Db) -> (Uuid, Uuid) {
+fn two_tasks(db: &Db) -> (Uuid, Uuid) {
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -162,8 +162,8 @@ fn two_tasks(db: &mut Db) -> (Uuid, Uuid) {
 
 #[test]
 fn logs_go_once_their_days_are_up() {
-    let mut db = db();
-    let (old, newer) = two_tasks(&mut db);
+    let db = db();
+    let (old, newer) = two_tasks(&db);
     let keep = 30 * DAY;
 
     // Day 29: nothing is 30 days old yet.
@@ -239,8 +239,8 @@ fn retention_takes_a_hundred_tasks_at_a_time() {
 
 #[test]
 fn artifacts_go_once_their_days_are_up() {
-    let mut db = db();
-    let (old, newer) = two_tasks(&mut db);
+    let db = db();
+    let (old, newer) = two_tasks(&db);
     let keep = 7 * DAY;
 
     let now = START + 6 * DAY;
@@ -287,7 +287,7 @@ fn running_tasks_are_never_expired() {
 
 #[test]
 fn settings_default_to_keeping_everything() {
-    let mut db = db();
+    let db = db();
     assert_eq!(db.settings().unwrap(), Settings::default());
     let settings = Settings {
         artifact_days: Some(30),
@@ -335,7 +335,7 @@ fn test_counts_stay_with_their_task_and_carry_over() {
 
 #[test]
 fn each_user_comes_with_their_own_certificates_and_passkeys() {
-    let mut db = db();
+    let db = db();
     let ada = db.add_user("ada", Role::Admin, "hash").unwrap();
     let bob = db.add_user("bob", Role::Read, "hash").unwrap();
     let cert = |label, fingerprint, expires| serde_json::json!({ "label": label, "fingerprint": fingerprint, "expires": expires });
@@ -362,7 +362,7 @@ fn each_user_comes_with_their_own_certificates_and_passkeys() {
 /// leaves no user behind, who could never log in and would hold the name.
 #[test]
 fn a_user_is_added_with_their_password_or_not_at_all() {
-    let mut db = db();
+    let db = db();
     let ada = db.add_user("ada", Role::Admin, "ada's hash").unwrap();
     assert_eq!(
         db.password("ada").unwrap(),
@@ -466,8 +466,8 @@ fn stages_without_tasks_and_runs_without_stages_read_back_in_place() {
 /// new log in its time, rather than keeping it forever.
 #[test]
 fn a_task_run_again_is_retention_s_to_deal_with_again() {
-    let mut db = db();
-    let (old, _) = two_tasks(&mut db);
+    let db = db();
+    let (old, _) = two_tasks(&db);
     let now = START + 31 * DAY;
     let cutoff = now - 30 * DAY;
     assert_eq!(db.expire_logs(cutoff, now).unwrap(), 1);
@@ -571,7 +571,7 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
 /// deletes those, and when the task is rewound to run again.
 #[test]
 fn a_playwright_trace_goes_with_the_artifacts() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -604,7 +604,7 @@ fn a_playwright_trace_goes_with_the_artifacts() {
 /// all the same, once its days are up.
 #[test]
 fn a_playwright_report_alone_goes_once_its_days_are_up() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -708,7 +708,7 @@ fn a_run_s_tasks_take_consecutive_ids() {
 /// again, a rewound task packs its new lines in with the old.
 #[test]
 fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
-    let mut db = db();
+    let db = db();
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
@@ -778,11 +778,11 @@ fn a_packed_log_unpacks_to_its_lines_and_garbage_is_an_error() {
     assert!(unpack(b"not deflate").is_err());
 }
 
-/// A session is good until the moment it expires, not at it, and ending one sweeps away every
-/// other that has expired by then, but no session still good.
+/// A session is good until the moment it expires, not at it. Ending one ends it alone, and
+/// expiring them takes every one that has expired by then, but no session still good.
 #[test]
-fn a_session_lasts_until_it_expires_and_ending_one_sweeps_the_expired() {
-    let mut db = db();
+fn a_session_lasts_until_it_expires_and_expiring_them_takes_the_expired() {
+    let db = db();
     let ada = db.add_user("ada", Role::Write, "hash").unwrap();
     db.add_session("good", ada, START + DAY).unwrap();
     db.add_session("stale", ada, START).unwrap();
@@ -796,7 +796,15 @@ fn a_session_lasts_until_it_expires_and_ending_one_sweeps_the_expired() {
     let extended = db.session("good", START + DAY).unwrap();
     assert_eq!(extended.map(|(.., expires)| expires), Some(START + 2 * DAY));
 
-    db.end_session("mine", START).unwrap();
+    db.end_session("mine").unwrap();
+    let left: Vec<String> = (db.all(
+        "SELECT token_hash FROM sessions ORDER BY token_hash",
+        [],
+        |row| row.get(0),
+    ))
+    .unwrap();
+    assert_eq!(left, ["good", "stale"]);
+    db.expire_sessions(START).unwrap();
     let left: Vec<String> =
         (db.all("SELECT token_hash FROM sessions", [], |row| row.get(0))).unwrap();
     assert_eq!(left, ["good"]);
@@ -807,7 +815,7 @@ fn a_session_lasts_until_it_expires_and_ending_one_sweeps_the_expired() {
 /// replaced instead.
 #[test]
 fn a_removed_user_takes_every_way_in_along_and_logged_out_stays() {
-    let mut db = db();
+    let db = db();
     let ada = db.add_user("ada", Role::Admin, "hash").unwrap();
     let bob = db.add_user("bob", Role::Read, "hash").unwrap();
     for user in [ada, bob] {
@@ -930,4 +938,37 @@ fn logged_out_s_role_is_the_one_set_last() {
         db.set_role(0, role).unwrap();
         assert_eq!(db.logged_out().unwrap(), role);
     }
+}
+
+/// A task a restart carried over published what the task that ran published, so the newest run
+/// that has an artifact is the restart, as when the run is named by its id.
+#[test]
+fn the_latest_run_with_an_artifact_counts_a_carried_task_s() {
+    let db = db();
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Build".into(),
+            sandbox: None,
+            tasks: vec![task("deb")],
+        }],
+        sandboxes: Default::default(),
+    };
+    let ran = db
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let built = ran.stages[0].tasks[0].id;
+    let artifact = Artifact {
+        name: "app.deb".into(),
+        size: 3,
+    };
+    db.add_artifact(built, &artifact).unwrap();
+    db.set_task_state(built, TaskState::Pass, START).unwrap();
+    let ran = db.run(ran.id).unwrap().unwrap();
+    let carried = BTreeMap::from([(
+        ("Build".into(), "deb".into()),
+        ran.stages[0].tasks[0].clone(),
+    )]);
+    let restart = db.insert_run("app", &pipeline, None, &carried).unwrap();
+    let latest = db.latest_run_with_artifact("app", "Build", "deb", "app.deb");
+    assert_eq!(latest.unwrap(), Some(restart.id));
 }
