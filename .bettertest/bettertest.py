@@ -495,6 +495,27 @@ systemctl is-active bettertest-worker
 ! (sudo ausearch -m avc -ts recent 2>/dev/null | grep -q bettertest)
 """)
 
+    @task(sandbox=FEDORA)
+    def fedora_selinux_startup_warning():
+        # A binary labeled user_tmp_t, as one moved in from /tmp is, warns at startup that systemd
+        # cannot execute it; one labeled bin_t, and --version, say nothing.
+        copy(
+            get_artifact_this_run(Build.packages, name="bettertest"),
+            "/tmp/bettertest.selinux",
+        )
+        run("""set -ex
+test "$(getenforce)" = Enforcing
+chmod +x /tmp/bettertest.selinux
+ls -Z /tmp/bettertest.selinux | grep -q ':user_tmp_t:'
+timeout 3 /tmp/bettertest.selinux worker --worker-port 7399 2>/tmp/warned.log || true
+grep -q 'may not execute files labeled user_tmp_t' /tmp/warned.log
+/tmp/bettertest.selinux --version 2>&1 | (! grep -q SELinux)
+cp /tmp/bettertest.selinux /tmp/bettertest.bin_t
+chcon -t bin_t /tmp/bettertest.bin_t
+timeout 3 /tmp/bettertest.bin_t worker --worker-port 7399 2>/tmp/quiet.log || true
+! grep -q SELinux /tmp/quiet.log
+""")
+
     @task(sandbox=ARM)
     def arm_rebooted():
         run(

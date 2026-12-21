@@ -1,0 +1,143 @@
+// Tests of selinux.rs, a child module of it (see the #[path] at its end), so they
+// reach what it keeps private.
+
+use super::*;
+use std::{path::PathBuf, process::Command};
+
+fn selinux_enabled() -> bool {
+    Path::new(SELINUX).join("enforce").exists()
+}
+
+#[test]
+fn systemd_may_execute_bin_t_but_not_tmp_or_home_labels() {
+    if !selinux_enabled() {
+        return;
+    }
+    let may = |kind| may_execute(SYSTEMD, &format!("system_u:object_r:{kind}:s0"));
+    for kind in ["bin_t", "usr_t", "lib_t", "home_bin_t"] {
+        assert_eq!(may(kind), Some(true), "{kind}");
+    }
+    for kind in [
+        "user_tmp_t",
+        "tmp_t",
+        "user_home_t",
+        "gconf_home_t",
+        "var_t",
+        "unlabeled_t",
+    ] {
+        assert_eq!(may(kind), Some(false), "{kind}");
+    }
+}
+
+#[test]
+fn a_user_session_may_execute_tmp_and_home_labels() {
+    if !selinux_enabled() {
+        return;
+    }
+    let user = "unconfined_u:unconfined_r:unconfined_t:s0";
+    for kind in ["user_tmp_t", "user_home_t", "gconf_home_t"] {
+        let file = format!("system_u:object_r:{kind}:s0");
+        assert_eq!(may_execute(user, &file), Some(true), "{kind}");
+    }
+}
+
+#[test]
+fn the_warning_names_the_path_label_mode_and_fix() {
+    let exe = Path::new("/usr/local/bin/bettertest");
+    let label = "unconfined_u:object_r:user_tmp_t:s0";
+    assert_eq!(
+        message(exe, label, SYSTEMD, true),
+        "warning: /usr/local/bin/bettertest has SELinux label unconfined_u:object_r:user_tmp_t:s0, \
+         and SELinux is enforcing: systemd (init_t) may not execute files labeled user_tmp_t, so \
+         systemd fails to start it as a service (status=203/EXEC). To fix it, give it the label \
+         policy assigns to its location with `sudo restorecon /usr/local/bin/bettertest`, or \
+         install it by writing it there rather than moving it in from /tmp, which keeps /tmp's \
+         label"
+    );
+    let permissive = message(exe, label, SYSTEMD, false);
+    assert!(permissive.contains("SELinux is permissive"), "{permissive}");
+    assert!(
+        permissive.contains("once SELinux is enforcing"),
+        "{permissive}"
+    );
+}
+
+/// The binary cargo built for this test run. The unit test binary itself sits somewhere under the
+/// profile directory (deps/, or build/ with a coverage or sanitizer wrapper), beside `bettertest`.
+fn bettertest() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors()
+        .map(|dir| dir.join("bettertest"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("no bettertest beside {}", exe.display()))
+}
+
+fn stderr_of(binary: &Path, args: &[&str]) -> String {
+    let mut child = Command::new(binary)
+        .args(args)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let _ = child.kill();
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_binary_labeled_user_tmp_t_warns_at_startup_and_a_bin_t_one_does_not() {
+    if !selinux_enabled() {
+        return;
+    }
+    let built = bettertest();
+    assert!(
+        built.exists(),
+        "build bettertest first: {}",
+        built.display()
+    );
+    // Not the temp directory, which may be the home directory or a small tmpfs: /var/tmp is labeled
+    // tmp_t, and a copy made there user_tmp_t, as in /tmp.
+    let dir = Scratch(
+        PathBuf::from("/var/tmp").join(format!("bettertest-selinux-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let copy = dir.0.join("bettertest");
+    std::fs::copy(&built, &copy).unwrap();
+
+    // A fresh file in the temp directory gets its label, user_tmp_t under /tmp.
+    let copied_label = label(&copy).unwrap();
+    assert!(copied_label.contains(":user_tmp_t:"), "{copied_label}");
+    for args in [
+        &["worker", "--worker-port", "7399"][..],
+        &["boss", "--boss-port", "7397", "x.py"],
+    ] {
+        let stderr = stderr_of(&copy, args);
+        assert!(
+            stderr.contains("may not execute files labeled user_tmp_t"),
+            "{stderr}"
+        );
+    }
+    // Other subcommands stay quiet.
+    let version = Command::new(&copy).arg("--version").output().unwrap();
+    assert!(!String::from_utf8_lossy(&version.stderr).contains("SELinux"));
+
+    if Command::new("chcon")
+        .args(["-t", "bin_t"])
+        .arg(&copy)
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        assert!(label(&copy).unwrap().contains(":bin_t:"));
+        let stderr = stderr_of(&copy, &["worker", "--worker-port", "7399"]);
+        assert!(!stderr.contains("SELinux"), "{stderr}");
+    }
+}
+
+/// A directory removed when the test ends, failing or not.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
