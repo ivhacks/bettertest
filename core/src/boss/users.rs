@@ -74,9 +74,12 @@ pub(super) fn who(
         role: role.max(logged_out),
         logged_in: true,
     };
-    let authorization = text_header(headers, header::AUTHORIZATION);
-    if let Some(token) = authorization.strip_prefix("Bearer ").map(str::trim) {
-        let hash = auth::token_hash(token);
+    let authorization = text_header(headers, header::AUTHORIZATION).split_once(' ');
+    // RFC 7235: `bearer` is `Bearer`.
+    if let Some((scheme, token)) = authorization
+        && scheme.eq_ignore_ascii_case("bearer")
+    {
+        let hash = auth::token_hash(token.trim());
         // A running task reads what its run needs; nothing more, whatever logged out may do.
         if lock(&boss.task_tokens).contains(&hash) {
             let task = Me {
@@ -162,10 +165,10 @@ pub(super) fn refusal(me: &Me, needed: Role) -> Option<Failure> {
     Some((status, me.refused(needed)))
 }
 
-/// The session cookie again, for 30 more days, when the request came with one and is a user's.
-pub(super) fn kept_session(headers: &HeaderMap, users: bool) -> Option<SetCookie> {
+/// The session cookie again, for 30 more days, when the request came with one.
+pub(super) fn kept_session(headers: &HeaderMap) -> Option<SetCookie> {
     let token = auth::session_token(text_header(headers, header::COOKIE))?;
-    users.then(|| set_cookie(token, auth::SESSION_MS / 1000))
+    Some(set_cookie(token, auth::SESSION_MS / 1000))
 }
 
 #[derive(Deserialize)]

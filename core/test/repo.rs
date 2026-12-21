@@ -412,6 +412,23 @@ async fn a_token_that_is_the_whole_credential_reaches_the_forge() {
     }
 }
 
+/// A boss killed during a fetch left its credentials file behind, and nothing removed it. The file
+/// is the mirror's own, so the next fetch replaces it, uses it, and removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credentials_file_a_killed_boss_left_goes_with_the_next_fetch() {
+    let files = [(".bettertest/app.py", PIPEDEF)];
+    let (url, root) = forge(&files, 0, Some("Basic Y2k6c2VjcmV0")).await;
+    let repo = Arc::new(Repo::new(&url.replace("http://", "http://ci:secret@")).unwrap());
+    let left = crate::workdir::sibling(&repo.dir, "credentials");
+    fs::write(&left, "http://ci:stale@127.0.0.1\n").unwrap();
+    let fetched = repo.fetch().await;
+    let still_there = left.exists();
+    let _ = fs::remove_dir_all(&repo.dir);
+    fs::remove_dir_all(&root).unwrap();
+    fetched.unwrap();
+    assert!(!still_there, "{} is still there", left.display());
+}
+
 /// A push of several branches sends a webhook each, at once, and each fetches. git fetches
 /// running at the same time in one mirror fail on each other's ref locks, and a push whose fetch
 /// failed found no commit to run.
