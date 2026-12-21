@@ -1416,7 +1416,7 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
 }
 
 /// A file streams with its length. A directory, which opens like a file and fails only once read,
-/// halfway through the response, is not there: 404, as is a file that is not.
+/// halfway through the response, is no file: 404, saying so, as is a file that is not there.
 #[tokio::test]
 async fn a_file_body_is_a_file_and_nothing_else() {
     let dir = workdir::dir(&format!("file-body-{}", Uuid::new_v4())).expect("dir");
@@ -1429,7 +1429,8 @@ async fn a_file_body_is_a_file_and_nothing_else() {
     assert_eq!(length.map(|v| v.to_str().unwrap()), Some("3"));
     let failed = |body: Result<_, Failure>| body.map(|_| ()).unwrap_err();
     let directory = file_body(&inside, "inside").await;
-    assert_eq!(failed(directory), not_found("inside"));
+    let no_file = (StatusCode::NOT_FOUND, "inside is a directory".to_string());
+    assert_eq!(failed(directory), no_file);
     let missing = file_body(&gone, "gone").await;
     assert_eq!(failed(missing), not_found("gone"));
     std::fs::remove_dir_all(dir).expect("clean up");
@@ -2667,4 +2668,51 @@ fn expired_sessions_go_without_anyone_logging_out() {
     // As of 1970 every session is unexpired: whichever is found is still in the db.
     assert_eq!(boss.db().session("stale", 0).unwrap(), None);
     assert!(boss.db().session("good", 0).unwrap().is_some());
+}
+
+/// A task whose artifacts' files will not go holds up no other task's: the sweep stopped at the
+/// first such task, and every sweep after it stopped there too, so retention deleted nothing more
+/// for good.
+#[test]
+fn retention_goes_on_past_files_that_will_not_go() {
+    let boss = boss(BTreeMap::new());
+    let run = boss
+        .db()
+        .insert_run("app", &pipeline(), None, &BTreeMap::new())
+        .unwrap();
+    let artifact = Artifact {
+        name: "app.deb".into(),
+        size: 3,
+    };
+    let tasks: Vec<Uuid> = run.tasks().map(|task| task.id).collect();
+    for &task in &tasks {
+        let db = boss.db();
+        db.start_task(task, "http://worker:7358", 0).unwrap();
+        db.add_artifact(task, &artifact).unwrap();
+        db.set_task_state(task, TaskState::Pass, 1).unwrap();
+        let dir = task_artifacts_dir(task).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("app.deb"), "deb").unwrap();
+    }
+    // A file where the first task's directory would be, which removing a directory never takes.
+    let stuck = task_artifacts_dir(tasks[0]).unwrap();
+    fs::remove_dir_all(&stuck).unwrap();
+    fs::write(&stuck, "stuck").unwrap();
+    let settings = Settings {
+        artifact_days: Some(1),
+        log_days: None,
+    };
+    boss.db().set_settings(&settings).unwrap();
+
+    let swept = boss.sweep().unwrap();
+    assert_eq!((swept.logs, swept.artifacts), (0, tasks.len()));
+    for &task in &tasks {
+        assert_eq!(boss.db().artifacts(task).unwrap(), []);
+        assert!(boss.db().deleted(task).unwrap().artifacts.is_some());
+    }
+    for &task in &tasks[1..] {
+        assert!(!task_artifacts_dir(task).unwrap().exists());
+    }
+    assert_eq!(boss.sweep().unwrap().artifacts, 0);
+    fs::remove_file(stuck).unwrap();
 }

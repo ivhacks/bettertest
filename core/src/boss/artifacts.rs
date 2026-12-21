@@ -143,13 +143,13 @@ pub(super) fn task_artifacts_dir(task: Uuid) -> std::io::Result<PathBuf> {
     Ok(workdir::dir("task-artifacts")?.join(task.to_string()))
 }
 
-/// Deletes the files of `task`'s artifacts, which it may not have.
-pub(super) fn delete_artifact_files(task: Uuid) -> Result<(), String> {
-    match task_artifacts_dir(task).and_then(fs::remove_dir_all) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(format!(
-            "could not delete the artifacts of task {task}: {e}"
-        )),
-        _ => Ok(()),
+/// Deletes the files of `task`'s artifacts, which it may not have. Ones that will not go are
+/// logged and left.
+pub(super) fn delete_artifact_files(task: Uuid) {
+    if let Err(e) = task_artifacts_dir(task).and_then(fs::remove_dir_all)
+        && e.kind() != ErrorKind::NotFound
+    {
+        eprintln!("could not delete the artifacts of task {task}: {e}");
     }
 }
 

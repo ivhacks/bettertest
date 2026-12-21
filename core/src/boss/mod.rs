@@ -651,7 +651,7 @@ pub(crate) async fn file_body(
     let metadata = file.metadata().await.map_err(internal)?;
     // A directory opens too, and would fail only once read, halfway through the response.
     if metadata.is_dir() {
-        return Err(not_found(what));
+        return Err((StatusCode::NOT_FOUND, format!("{what} is a directory")));
     }
     Ok((
         [(header::CONTENT_LENGTH, metadata.len().to_string())],
@@ -938,7 +938,7 @@ impl Boss {
                 // Files first: should forgetting them fail, the next sweep deletes them again
                 // rather than leaving files nothing refers to.
                 for task in &tasks {
-                    delete_artifact_files(*task)?;
+                    delete_artifact_files(*task);
                 }
                 self.db().forget_artifacts(&tasks, now)?;
                 artifacts += tasks.len();
