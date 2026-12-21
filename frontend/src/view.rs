@@ -504,48 +504,48 @@ fn counts<'a>(tasks: impl Iterator<Item = &'a TaskRun> + Clone) -> Vec<String> {
         .collect()
 }
 
-/// How tall a task's name stands in the popup over a packed stage, across the line: names side by
-/// side stand at least this far apart, so none runs into its neighbour.
+/// How tall a task's name stands in the popup over a packed stage, across the line.
 const NAME_LINE: f64 = 24.0;
 /// The most of a task's name the popup shows. Longer, it is cut short there: no test is named
 /// that long but by accident.
 const LONGEST_NAME: usize = 96;
-/// The room between a name and its place's ends, in the popup.
+/// The room between a name and its place's edges, in the popup, where there is room for it.
 const NAME_ROOM: f64 = 6.0;
 
 /// How the popup over a packed stage lays out its tasks: side by side across the window, each a
-/// link its `width` wide, its name tilted `angle` degrees from flat.
+/// link its `width` wide, its name tilted `angle` degrees from flat, starting `inset` px into it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Strip {
     pub width: f64,
     pub angle: f64,
+    pub inset: f64,
 }
 
 /// The popup's layout for `tasks` tasks across a window `wide` px, the longest name `longest` px long
-/// lying flat: each as wide as the window shared among them, less the room the last one's name
-/// needs past it (`overhang`), but never under 24px (then they slide along under the pointer). Names
-/// side by side `width` apart and tilted by an angle stand width·sin(angle) apart across their
-/// lines, so they tilt as little as keeps that a line: 45° where there is room, rising to upright,
-/// 90°, as they close in to 24px.
+/// lying flat: each as wide as the window shared among them, but never under 24px (then they slide
+/// along under the pointer). Each task is its own click box, so its name stays inside it: tilted by
+/// an angle, a name spans its length times the cosine plus its line times the sine across, and it
+/// lies as flat as keeps that inside its place, with room either side: flat where it fits,
+/// upright, 90°, once the places are 24px.
 pub fn strip(wide: f64, tasks: usize, longest: f64) -> Strip {
-    let tasks = tasks.max(1) as f64;
-    let at = |width: f64| {
-        let sine = (NAME_LINE / width).clamp(std::f64::consts::FRAC_1_SQRT_2, 1.0);
-        Strip {
-            width,
-            angle: sine.asin().to_degrees(),
-        }
+    let width = (wide / tasks.max(1) as f64).max(TARGET);
+    let space = width - 2.0 * NAME_ROOM;
+    let angle = if longest <= space {
+        0.0
+    } else {
+        // longest·cos(a) + line·sin(a) is reach·cos(a − lean): it is `space` at the angle below.
+        let reach = longest.hypot(NAME_LINE);
+        let lean = NAME_LINE.atan2(longest);
+        (lean + (space / reach).clamp(-1.0, 1.0).acos()).min(std::f64::consts::FRAC_PI_2)
     };
-    let mut strip = at((wide / tasks).max(TARGET));
-    // Narrower, a name tilts up and reaches less far past its task: a few rounds settle it.
-    for _ in 0..4 {
-        let fits = ((wide - strip.overhang(longest)) / tasks).max(TARGET);
-        if fits >= strip.width {
-            break;
-        }
-        strip = at(fits);
+    let across = longest * angle.cos() + NAME_LINE * angle.sin();
+    // Tilted about its corner by the stage, a name's line stands out the other way by its sine.
+    let inset = NAME_LINE * angle.sin() + ((width - across) / 2.0).clamp(0.0, NAME_ROOM);
+    Strip {
+        width,
+        angle: angle.to_degrees(),
+        inset,
     }
-    strip
 }
 
 impl Strip {
@@ -554,15 +554,7 @@ impl Strip {
     pub fn height(&self, longest: f64) -> f64 {
         let angle = self.angle.to_radians();
         let names = longest * angle.sin() + NAME_LINE * angle.cos();
-        (2.0 * NAME_ROOM + names).round()
-    }
-
-    /// How far a name `longest` px long reaches past the right edge of its own task, tilted: the
-    /// last task's place is that much wider, so its name shows whole.
-    pub fn overhang(&self, longest: f64) -> f64 {
-        let angle = self.angle.to_radians();
-        let across = NAME_LINE * angle.sin() + longest * angle.cos();
-        (across + NAME_ROOM - self.width).max(0.0).round()
+        (2.0 * NAME_ROOM + names).ceil()
     }
 }
 
@@ -644,8 +636,9 @@ pub fn popup_tasks<'a>(
 
 /// The popup over packed stage `stage`, as HTML: its name and how many of its `tasks` (see
 /// `popup_tasks`) are in each state, then the tasks `shown` of them, each a link to its task
-/// `strip.width` wide, placed by where it is among them on a track that slides along under the pointer. Each shows its
-/// name in its state's color, tilted `strip.angle`; the last is wider by `--tail`, room for its name.
+/// `strip.width` wide, placed by where it is among them on a track that slides along under the
+/// pointer. Each shows its name inside it, in its state's color, tilted `strip.angle`; the last is
+/// wider by `--tail`, the rest of the window where they all fit.
 /// A task with no page (skipped, unless it is disabled, or one the run predates) is the same
 /// place, opening nothing.
 pub fn popup(
@@ -662,8 +655,9 @@ pub fn popup(
     }
     let _ = write!(
         html,
-        r#"</p><div class="strip" style="--angle: {}deg"><div class="track">"#,
-        decimal(strip.angle, 2)
+        r#"</p><div class="strip" style="--angle: {}deg; --inset: {}px"><div class="track">"#,
+        decimal(strip.angle, 2),
+        decimal(strip.inset, 2)
     );
     let each = decimal(strip.width, 3);
     for (t, (name, task_run, disabled)) in
