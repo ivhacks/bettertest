@@ -10,8 +10,9 @@ use bettertest_shared::{
     Artifact, ArtifactImage, Image, LogLine, LogStream, PLAYWRIGHT_REPORT, Run, Sandbox, Task,
     Tests, duration, valid_artifact_name,
 };
+use openssl::hash::{Hasher, MessageDigest};
 use reqwest::{Client, Response, header::CONTENT_TYPE, multipart::Form};
-use std::{collections::BTreeMap, fs, io::Read, path::Path, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, time::Duration};
 use tokio::{io::AsyncWriteExt, sync::watch};
 use uuid::Uuid;
 
@@ -223,14 +224,10 @@ fn sha256(path: &Path) -> std::io::Result<String> {
             "it is a directory, not a docker save tarball",
         ));
     }
-    let mut hash = openssl::sha::Sha256::new();
-    let mut buffer = vec![0; 1 << 16];
-    loop {
-        match file.read(&mut buffer)? {
-            0 => return Ok(crate::auth::hex(&hash.finish())),
-            read => hash.update(buffer.get(..read).unwrap_or_default()),
-        }
-    }
+    let mut hash = Hasher::new(MessageDigest::sha256()).map_err(std::io::Error::other)?;
+    std::io::copy(&mut file, &mut hash)?;
+    let digest = hash.finish().map_err(std::io::Error::other)?;
+    Ok(crate::auth::hex(&digest))
 }
 
 pub async fn stop_sandbox(http: &Client, worker: &str, target: &Target) -> Result<(), String> {

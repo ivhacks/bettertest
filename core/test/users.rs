@@ -316,6 +316,16 @@ async fn tokens_act_as_their_user_until_revoked_and_a_task_only_reads() {
     let counted = users.iter().find(|u| u.id == forge_id).unwrap().tokens;
     assert_eq!(counted, 1);
 
+    // Auth schemes are case-insensitive (RFC 7235): a client that writes `bearer` is the same.
+    for scheme in ["bearer", "BEARER"] {
+        let credential = Some((header::AUTHORIZATION, format!("{scheme} {token}")));
+        let lower = Caller {
+            credential,
+            ..anyone.clone()
+        };
+        assert_eq!(lower.me().await.json(), me, "{scheme}");
+    }
+
     // A token that is not one is refused outright, not taken for logged out.
     let wrong = anyone.with_token("not-a-token").get("/api/pipelines").await;
     assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
@@ -1186,18 +1196,18 @@ async fn only_the_boss_s_own_pages_change_anything() {
     assert_eq!(added.status, StatusCode::NO_CONTENT, "{}", added.body);
 }
 
-/// The cookie goes out again only for a session's own user: never for a cookie the boss found no
-/// user for, and never without a cookie, as for an API token or a client certificate.
+/// The cookie goes out again only when the request came with one, never for an API token or a
+/// client certificate. For one the boss found no user for, see
+/// a_session_in_use_keeps_its_cookie_in_the_browser_too.
 #[test]
 fn only_a_session_in_use_is_sent_again() {
     let mut headers = HeaderMap::new();
-    assert_eq!(kept_session(&headers, true), None);
+    assert_eq!(kept_session(&headers), None);
     headers.insert(
         header::COOKIE,
         "a=1; bettertest_session=abc".parse().unwrap(),
     );
-    assert_eq!(kept_session(&headers, false), None);
-    let [(name, cookie)] = kept_session(&headers, true).unwrap();
+    let [(name, cookie)] = kept_session(&headers).unwrap();
     assert_eq!(name, header::SET_COOKIE);
     assert_eq!(
         cookie,

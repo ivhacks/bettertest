@@ -99,13 +99,15 @@ impl Repo {
     }
 
     /// Runs git against the forge. The url git sees has no credentials, so they never show in the
-    /// process list: git finds them through its `store` helper, in a file only this user can read,
-    /// written for this one call and removed after it.
+    /// process list: git finds them through its `store` helper, in the mirror's own file only this
+    /// user can read, written for this one call and removed after it (or by the next fetch's).
     async fn remote(&self, args: &[&str]) -> Result<String, String> {
         if credential(&self.url).is_none() {
             return self.git(args).await;
         }
-        let file = secret(&stored(&self.url))
+        let file = RemoveOnDrop(workdir::sibling(&self.dir, "credentials"));
+        // 0600, not 0666 like everything else in the work directory: it is a secret.
+        workdir::write_with_mode(&file.0, &stored(&self.url), 0o600)
             .map_err(|e| format!("could not hand git the credentials: {e}"))?;
         let helper = format!("credential.helper=store --file={}", file.0.display());
         self.git(&[&["-c", &helper], args].concat()).await
@@ -284,16 +286,6 @@ fn status_call(
         request = request.bearer_auth(token);
     }
     request.build().map_err(text)
-}
-
-/// `text` in a file only this user can read, removed when dropped. Not 0666 like everything else in
-/// the work directory: what is in it is a secret, and it lives only as long as one git command.
-fn secret(text: &str) -> std::io::Result<RemoveOnDrop> {
-    let path =
-        workdir::dir("repos")?.join(format!(".credentials-{}", uuid::Uuid::new_v4().simple()));
-    let secret = RemoveOnDrop(path);
-    workdir::write_with_mode(&secret.0, text, 0o600)?;
-    Ok(secret)
 }
 
 /// Refuses anything but a commit id, or HEAD: anything else could be read by git as an option.
