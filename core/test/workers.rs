@@ -114,7 +114,7 @@ async fn following_a_worker_says_why_it_ended() {
         &[],
         &BTreeSet::new(),
     );
-    assert!(matches!(picked, Ok(Pick::Busy)));
+    assert!(matches!(picked, Ok(None)));
 
     let url = worker_answering(StatusCode::OK, "event: worker\ndata: {\"hostname\":1}\n\n").await;
     known(&boss, &url);
@@ -227,7 +227,7 @@ async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_ta
         &[],
         &BTreeSet::new(),
     );
-    assert!(matches!(named, Ok(Pick::Busy)));
+    assert!(matches!(named, Ok(None)));
     let labels = ["x86".to_string()];
     let any = pick_worker(
         &lock(&boss.workers),
@@ -237,15 +237,15 @@ async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_ta
         &[],
         &BTreeSet::new(),
     );
-    assert!(matches!(any, Ok(Pick::Busy)));
+    assert!(matches!(any, Ok(None)));
     // Waiting to sweep, it takes the tasks of the runs that hold it, and no other run's.
     if let Some(Watched { worker, .. }) = lock(&boss.workers).get_mut(&url) {
         worker.stats.as_mut().unwrap().sweep = SweepState::Waiting;
     }
     let holding = BTreeSet::from([url.clone()]);
     let picked = |held| pick_worker(&lock(&boss.workers), None, &labels, now(), &[], held);
-    assert!(matches!(picked(&holding), Ok(Pick::Worker(w)) if w == url));
-    assert!(matches!(picked(&BTreeSet::new()), Ok(Pick::Busy)));
+    assert!(matches!(picked(&holding), Ok(Some(w)) if w == url));
+    assert!(matches!(picked(&BTreeSet::new()), Ok(None)));
 
     let odd = "event: stats\ndata: {\"memory_total\":\"lots\"}\n\n";
     let url = worker_answering(StatusCode::OK, odd).await;
@@ -607,8 +607,8 @@ async fn an_updating_worker_gets_no_task() {
         )
     };
     let named = pick(Some(&rig));
-    assert!(matches!(named, Ok(Pick::Busy)));
-    assert!(matches!(pick(None), Ok(Pick::Busy)));
+    assert!(matches!(named, Ok(None)));
+    assert!(matches!(pick(None), Ok(None)));
     let again = anyone.post("/api/update-worker", body.clone()).await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
     assert!(again.body.contains("is updating already"), "{}", again.body);
@@ -617,7 +617,7 @@ async fn an_updating_worker_gets_no_task() {
     let updated = updating.await.unwrap();
     assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
     assert!(!worker(&boss, &rig).updating);
-    assert!(matches!(pick(None), Ok(Pick::Worker(w)) if w == rig));
+    assert!(matches!(pick(None), Ok(Some(w)) if w == rig));
 
     // A worker that refuses says why, and is not left updating.
     let (failing, _) = updated_worker(StatusCode::CONFLICT, None).await;
@@ -702,8 +702,8 @@ fn a_worker_waiting_to_sweep_is_kept_only_for_runs_it_takes() {
             &holding,
         )
     };
-    assert!(matches!(picked(&older(&BTreeSet::new())), Ok(Pick::Worker(w)) if w == url));
-    assert!(matches!(picked(&older(&holding)), Ok(Pick::Busy)));
+    assert!(matches!(picked(&older(&BTreeSet::new())), Ok(Some(w)) if w == url));
+    assert!(matches!(picked(&older(&holding)), Ok(None)));
 }
 
 /// A caller who hangs up on an update leaves the worker updating only until the worker answers:

@@ -41,13 +41,13 @@ impl Running {
                 let older: Vec<&Wants> = queue.range(..waiting.key).map(|(_, w)| w).collect();
                 let picked = pick_worker(&workers, named, labels, at, &older, &held);
                 match picked.map_err(Unclaimed::Refused)? {
-                    Pick::Worker(worker) => {
+                    Some(worker) => {
                         boss.start_task_on(&db, &mut workers, run, task, &worker);
                         self.hold(&worker);
                         return Ok(worker);
                     }
                     // A worker waited for that is not back in time no longer is: look again then.
-                    Pick::Busy => {
+                    None => {
                         let wants = Wants {
                             worker: named.map(str::to_string),
                             labels: labels.to_vec(),
@@ -233,15 +233,12 @@ impl Boss {
     /// Task `id` is over, so whichever worker it ran on no longer runs it.
     pub(super) fn task_ended(&self, id: Uuid) {
         let Ok(()) = self.change_workers(|_, workers| {
-            for watched in workers.values_mut() {
-                let before = watched.worker.tasks.len();
+            let ran = (workers.values_mut()).find(|w| w.worker.tasks.iter().any(|t| t.id == id));
+            let event = ran.map(|watched| {
                 watched.worker.tasks.retain(|t| t.id != id);
-                if watched.worker.tasks.len() != before {
-                    let worker = Box::new(watched.worker.clone());
-                    return Ok((Some(Event::Worker(worker)), ()));
-                }
-            }
-            Ok::<_, Infallible>((None, ()))
+                Event::Worker(Box::new(watched.worker.clone()))
+            });
+            Ok::<_, Infallible>((event, ()))
         });
     }
 }
@@ -293,20 +290,14 @@ fn worker_key(url: &str) -> &str {
     url.trim().trim_end_matches('/')
 }
 
-/// What picking a worker for a task came to.
-pub(super) enum Pick {
-    Worker(String),
-    // Every worker that would do is busy (full, connecting, sweeping or updating): the task waits.
-    Busy,
-}
-
 /// The worker a task (or a stage's sandbox) runs on. `named` is a worker url the pipedef gave, or
 /// the worker a sandbox of this run is already on: the task runs there. Otherwise, of the connected
 /// workers whose labels are a superset of `labels` and that have a free slot, any one, uniformly at
-/// random. Err says why no connected worker matches, for the task's log. A worker the task did not
-/// ask for is never returned. `now` is the time, for workers that went away (see back_by). A worker
-/// that the tasks of `older` runs are waiting for is theirs first. `held` are the workers the run
-/// holds (see `sweeping`). A worker that is updating gets no task.
+/// random. None while every one that would do is busy (full, connecting, sweeping or updating):
+/// the task waits. Err says why no connected worker matches, for the task's log. A worker the task
+/// did not ask for is never returned. `now` is the time, for workers that went away (see back_by).
+/// A worker that the tasks of `older` runs are waiting for is theirs first. `held` are the workers
+/// the run holds (see `sweeping`).
 pub(super) fn pick_worker(
     workers: &BTreeMap<String, Watched>,
     named: Option<&str>,
@@ -314,7 +305,7 @@ pub(super) fn pick_worker(
     now: u64,
     older: &[&Wants],
     held: &BTreeSet<String>,
-) -> Result<Pick, String> {
+) -> Result<Option<String>, String> {
     let has = |w: &Worker, labels: &[String]| {
         let info = w.info.as_ref();
         info.is_some_and(|info| labels.iter().all(|l| info.labels.contains(l)))
@@ -343,23 +334,18 @@ pub(super) fn pick_worker(
     if let Some(url) = named.map(worker_key) {
         // The pipedef named this worker, or the sandbox is already there. One the boss cannot
         // reach is tried anyway: the task then says what went wrong.
-        return Ok(match workers.get(url).map(|w| &w.worker) {
-            Some(w) if connecting(w) || sweeping(w, held) || w.updating => Pick::Busy,
-            Some(w) if w.info.is_some() && full(w) => Pick::Busy,
-            _ => Pick::Worker(url.to_string()),
-        });
+        let busy = (workers.get(url).map(|w| &w.worker))
+            .is_some_and(|w| connecting(w) || w.updating || (w.info.is_some() && full(w)));
+        return Ok((!busy).then(|| url.to_string()));
     }
     let mut fitting = all().filter(|w| has(w, labels)).peekable();
     if fitting.peek().is_some() {
         let free: Vec<&Worker> = fitting.filter(|w| !full(w)).collect();
-        return Ok(match fastrand::choice(free) {
-            Some(worker) => Pick::Worker(worker.url.clone()),
-            None => Pick::Busy,
-        });
+        return Ok(fastrand::choice(free).map(|worker| worker.url.clone()));
     }
     // A worker still connecting may be the one: the boss has just started, say.
     if all().any(connecting) {
-        return Ok(Pick::Busy);
+        return Ok(None);
     }
     let described = |w: &Worker| {
         let info = w.info.as_ref()?;

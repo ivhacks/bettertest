@@ -359,8 +359,8 @@ fn picked(up: &BTreeMap<String, Watched>, labels: &[&str]) -> String {
 fn picked_on(up: &BTreeMap<String, Watched>, named: Option<&str>, labels: &[&str]) -> String {
     let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
     match pick_worker(up, named, &labels, now(), &[], &BTreeSet::new()) {
-        Ok(Pick::Worker(url)) => url,
-        Ok(Pick::Busy) => "busy".to_string(),
+        Ok(Some(url)) => url,
+        Ok(None) => "busy".to_string(),
         Err(why) => format!("none: {why}"),
     }
 }
