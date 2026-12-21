@@ -1023,8 +1023,8 @@ fn log_lines_keep_their_stream() {
         },
     ];
     assert_eq!(
-        to_html(&log(&lines, &[])),
-        r#"<pre class="log"><div class="bettertest">starting container debian</div><div class="stderr">oops</div></pre>"#
+        to_html(&log_lines(&lines, &[])),
+        r#"<div class="bettertest">starting container debian</div><div class="stderr">oops</div>"#
     );
 }
 
@@ -1050,46 +1050,46 @@ fn a_failed_test_s_first_line_is_marked() {
     ];
     let failures = ["select1-1.4".to_string(), "select1-1.5".to_string()];
     assert_eq!(
-        to_html(&log(&lines, &failures)),
+        to_html(&log_lines(&lines, &failures)),
         concat!(
-            r#"<pre class="log"><div class="bettertest">$ testfixture select1.test</div>"#,
+            r#"<div class="bettertest">$ testfixture select1.test</div>"#,
             r#"<div class="stdout">select1-1.3... Ok<span class="failure">select1-1.4...</span>"#,
             r#"! select1-1.4 expected: [12]<span class="failure">select1-1.5...</span>"#,
             r#"select1-1.6... Ok</div><div class="stderr">! select1-1.5 got: [22]</div>"#,
-            r#"<div class="stdout">!Failures on these tests: select1-1.4 select1-1.5</div></pre>"#,
+            r#"<div class="stdout">!Failures on these tests: select1-1.4 select1-1.5</div>"#,
         )
     );
-    // A name the log never mentions marks nothing.
+    // A name the log never mentions marks nothing, and is left for the chunks after it.
     let unnamed = ["select1-9.9".to_string()];
-    assert_eq!(to_html(&log(&lines, &unnamed)), to_html(&log(&lines, &[])));
+    assert_eq!(
+        to_html(&log_lines(&lines, &unnamed)),
+        to_html(&log_lines(&lines, &[]))
+    );
+    assert_eq!(unseen_after(&lines, &failures), Vec::<String>::new());
+    assert_eq!(unseen_after(&lines, &unnamed), unnamed);
+    assert_eq!(unseen_after(&lines[..1], &failures), failures);
+    assert_eq!(unseen_after(&lines[..2], &failures), Vec::<String>::new());
 }
 
-/// tests(failures=[""]) names no test: every line contains "", so marking it would open the log at
-/// its first line, which names no failure.
+/// A name split over two lines of a block names neither, so it marks nothing, and is still unseen.
 #[test]
-fn an_empty_failure_name_marks_no_line() {
-    let lines = vec![
-        LogLine {
-            stream: LogStream::Bettertest,
-            line: "$ make test".into(),
-        },
-        LogLine {
-            stream: LogStream::Stdout,
-            line: "FAIL parse".into(),
-        },
-    ];
-    let failures = [String::new(), "parse".to_string()];
+fn a_name_across_a_line_break_marks_nothing() {
+    let lines = vec![LogLine {
+        stream: LogStream::Stdout,
+        line: "FAIL sel\nect1".into(),
+    }];
+    let failures = ["sel\nect1".to_string()];
     assert_eq!(
-        to_html(&log(&lines, &failures)),
-        concat!(
-            r#"<pre class="log"><div class="bettertest">$ make test</div>"#,
-            r#"<div class="stdout"><span class="failure">FAIL parse</span></div></pre>"#,
-        )
+        to_html(&log_lines(&lines, &failures)),
+        r#"<div class="stdout">FAIL sel
+ect1</div>"#
     );
-    assert_eq!(
-        to_html(&log(&lines, &[String::new()])),
-        to_html(&log(&lines, &[]))
-    );
+    assert_eq!(unseen_after(&lines, &failures), failures);
+}
+
+#[test]
+fn an_empty_log_draws_no_line() {
+    assert_eq!(to_html(&log_lines(&[], &["x".to_string()])), "");
 }
 
 /// A run that was cancelled says so at the head of its line, and the run before it, compared

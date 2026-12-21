@@ -8,18 +8,21 @@ use gloo::{
     utils::window,
 };
 use gloo_net::http::Request;
+use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::MessageEvent;
 use yew::prelude::*;
 
 pub struct TaskPage {
+    // Its lines move into `log` as they come.
     snapshot: Option<TaskSnapshot>,
+    log: Log,
     // The boss's clock as of the snapshot: a running task's time counts up from there.
     clock: BossClock,
     notice: Option<String>,
     // Whether the log has opened at the first failure it marks, which happens once.
     opened: bool,
-    // Lines come every 20 ms while the task prints, and each redraw lays out the whole log again.
+    // Lines come every 20 ms while the task prints, and each redraw lays out the log's end again.
     redraw: Throttle<Timeout>,
     _tick: Interval,
     // The trace viewer's frame says how tall it has to be for none of its panes to scroll (see
@@ -49,6 +52,7 @@ impl Component for TaskPage {
         let tick = ctx.link().callback(|()| TaskMsg::Tick);
         Self {
             snapshot: None,
+            log: Log::default(),
             clock: BossClock::default(),
             notice: None,
             opened: false,
@@ -83,15 +87,25 @@ impl Component for TaskPage {
                 return false;
             }
             TaskMsg::Live(live) => match *live {
-                Live::Snapshot(snapshot) => {
+                Live::Snapshot(mut snapshot) => {
                     self.clock = BossClock::new(snapshot.now);
+                    self.log = Log::new(std::mem::take(&mut snapshot.lines), &snapshot.failures);
                     self.snapshot = Some(snapshot);
                     self.notice = None;
+                    // It draws now, lines that waited and all: none is left for the window's end.
+                    return self.redraw.change(true);
                 }
                 Live::Event(event) => {
                     let now = draws_at_once(&event);
                     if let Some(snapshot) = &mut self.snapshot {
+                        let carried = snapshot.carried_from.is_some();
                         snapshot.apply(event);
+                        // Put back to pending, a carried task lets go of the log, another task's.
+                        if carried && snapshot.carried_from.is_none() {
+                            self.log = Log::default();
+                        }
+                        self.log.add(snapshot.lines.drain(..));
+                        self.log.mark(&snapshot.failures);
                     }
                     return self.redraw.change(now);
                 }
@@ -146,7 +160,7 @@ impl Component for TaskPage {
             ),
         };
         let files = crate::artifacts_of(&snapshot.task);
-        let log = view::log(&snapshot.lines, &snapshot.failures);
+        let log = self.log.view();
         let now = self.clock.now();
         let right = html! {
             <>
@@ -173,6 +187,109 @@ impl Component for TaskPage {
                 }
             </>
         }
+    }
+}
+
+/// Blocks of lines a chunk of the log holds. A redraw diffs every chunk's props, then draws the
+/// chunks whose lines or marks changed: the last one, as lines come.
+const CHUNK: usize = 256;
+
+/// A task's log, in chunks of CHUNK blocks of lines, each drawn by a LogChunk of its own: a line
+/// that comes, or a second that passes, draws no chunk before the last again.
+#[derive(Default)]
+struct Log {
+    chunks: Vec<Chunk>,
+    // The tests the task failed, as the marks are for, but empty names: every line contains one,
+    // so it would open the log at its top.
+    failures: Vec<String>,
+}
+
+impl Log {
+    fn new(lines: Vec<LogLine>, failures: &[String]) -> Self {
+        let mut log = Self::default();
+        log.add(lines);
+        log.mark(failures);
+        log
+    }
+
+    /// Adds `lines` at the end: to the last chunk, or a new one once it is full. Only the last
+    /// chunk changes, copied if a LogChunk still draws it.
+    fn add(&mut self, lines: impl IntoIterator<Item = LogLine>) {
+        for line in lines {
+            if self
+                .chunks
+                .last()
+                .is_none_or(|last| last.lines.len() == CHUNK)
+            {
+                let unseen = match self.chunks.last() {
+                    Some(last) => view::unseen_after(&last.lines, &last.unseen),
+                    None => self.failures.clone(),
+                };
+                let lines = Rc::default();
+                let unseen = unseen.into();
+                self.chunks.push(Chunk { lines, unseen });
+            }
+            if let Some(last) = self.chunks.last_mut() {
+                Rc::make_mut(&mut last.lines).push(line);
+            }
+        }
+    }
+
+    /// Marks the first line naming each of `failures`, where they are not marked already.
+    fn mark(&mut self, failures: &[String]) {
+        let failures: Vec<String> = (failures.iter())
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .collect();
+        if failures == self.failures {
+            return;
+        }
+        let mut unseen = failures.clone();
+        for chunk in &mut self.chunks {
+            let after = view::unseen_after(&chunk.lines, &unseen);
+            chunk.unseen = unseen.into();
+            unseen = after;
+        }
+        self.failures = failures;
+    }
+
+    fn view(&self) -> Html {
+        let chunks = self.chunks.iter().enumerate().map(|(i, chunk)| {
+            html! { <LogChunk key={i} lines={chunk.lines.clone()} unseen={chunk.unseen.clone()} /> }
+        });
+        html! { <pre class="log">{ for chunks }</pre> }
+    }
+}
+
+/// CHUNK blocks of a log's lines, or fewer in the last chunk, and the tests the task failed that
+/// no chunk before it names.
+#[derive(Clone, Properties)]
+struct Chunk {
+    lines: Rc<Vec<LogLine>>,
+    unseen: Rc<[String]>,
+}
+
+/// Lines are the same lines by their place in memory, never by every line's text: comparing a
+/// chunk is a pointer, and lines that change are a copy (`Log::add`).
+impl PartialEq for Chunk {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.lines, &other.lines) && self.unseen == other.unseen
+    }
+}
+
+/// A chunk of the log, drawn again only once its props change.
+struct LogChunk;
+
+impl Component for LogChunk {
+    type Message = ();
+    type Properties = Chunk;
+
+    fn create(_ctx: &Context<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, ctx: &Context<Self>) -> Html {
+        view::log_lines(&ctx.props().lines, &ctx.props().unseen)
     }
 }
 
