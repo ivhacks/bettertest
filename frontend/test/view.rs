@@ -2802,3 +2802,59 @@ fn the_wheel_moves_the_popup_along() {
     assert_eq!(wheeled(0.0, -300.0, 0.0), 0.0);
     assert_eq!(wheeled(0.0, 300.0, f64::NAN), 0.0);
 }
+
+#[test]
+fn stages_fit_rejects_runs_that_vanish_into_stage_gaps() {
+    // 363 stages like soundslurp run 998a32: Build(7), Test(17), Soundscrape(4), + 360 1-task stages.
+    let mut counts = vec![7, 17, 4];
+    counts.extend(std::iter::repeat_n(1, 360));
+    // At 1440px (1337px available), 1-task track is ~3.63px < 4px gap + 1px content.
+    assert!(!stages_fit(1337.0, counts.iter().copied()));
+    // At 2500px (2412px available), 1-task track is ~6.54px >= 5px, so stages fit.
+    assert!(stages_fit(2412.0, counts.iter().copied()));
+    // 41 stages at 768px (~680px available) still fit comfortably.
+    assert!(stages_fit(680.0, std::iter::repeat_n(1, 41)));
+}
+
+#[test]
+fn run_row_whole_packs_all_tasks_into_one_bar() {
+    let mk_task = |n: u128, name: &str, state: TaskState| TaskRun {
+        id: id(n),
+        name: name.into(),
+        state,
+        started: Some(1_000),
+        ended: Some(2_000),
+        carried_from: None,
+        tests: None,
+        disabled: false,
+    };
+    let mut stages = vec![
+        StageRun {
+            name: "Build".into(),
+            tasks: vec![mk_task(1, "b", TaskState::Pass)],
+        },
+        StageRun {
+            name: "Test".into(),
+            tasks: vec![mk_task(2, "t", TaskState::Fail)],
+        },
+    ];
+    for i in 0..360u128 {
+        stages.push(StageRun {
+            name: format!("ss_{i}"),
+            tasks: vec![mk_task(10 + i, "t", TaskState::Pass)],
+        });
+    }
+    let run = Run {
+        id: id(1),
+        pipeline: "soundslurp".into(),
+        state: RunState::Fail,
+        commit: None,
+        stages,
+    };
+    let html = run_row_packed(&run, &RowPacking::Whole(Packing::Tiles(2)));
+    assert!(html.contains(r#"<a class="bar first" style="--span: 1""#));
+    assert!(html.contains(&run_href(&run)));
+    assert!(html.contains(r#"<rect class="pass""#));
+    assert!(html.contains(r#"<rect class="fail""#));
+    assert!(!html.contains("data-stage="));
+}

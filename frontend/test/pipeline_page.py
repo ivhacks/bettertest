@@ -3333,6 +3333,136 @@ def a_run_draws_the_pipedef_it_ran(browser, base):
     assert not failures, "\n".join(failures)
 
 
+
+
+def a_run_with_many_stages_does_not_vanish(browser, base):
+    """A run with hundreds of stages (like soundslurp's 363-stage run 998a32: Build(7), Test(17),
+    Soundscrape(4), plus 360 single-task stages) cannot fit 4px stage gaps inside a desktop row.
+    Before, each single-task column was under 4px wide so padding-left: 4px left 0px of content-box
+    and 360 stages vanished into blank space. Instead the row packs all of its tasks into one
+    full-width bar linking to the run's results, with tiles no wider than they are tall."""
+    task_def = {
+        "worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+        "timeout": None, "sandbox": None, "needs": [], "secrets": [], "disabled": False,
+    }
+    header_stages = [
+        {"name": "Build", "sandbox": None, "tasks": [{"name": f"b{i}", **task_def} for i in range(7)]},
+        {"name": "Test", "sandbox": None, "tasks": [{"name": f"t{i}", **task_def} for i in range(17)]},
+        {"name": "Soundscrape", "sandbox": None, "tasks": [{"name": f"s{i}", **task_def} for i in range(10)]},
+    ]
+
+    def make_task(prefix, idx, state):
+        return {
+            "id": f"{prefix}-0000-4000-8000-{idx:012x}",
+            "name": f"task_{idx}",
+            "state": state,
+            "started": 1_000,
+            "ended": 2_000,
+            "carried_from": None,
+            "tests": None,
+            "disabled": False,
+        }
+
+    hundreds_of_stages = [
+        {"name": "Build", "tasks": [make_task("998a32d3", i, "pass") for i in range(7)]},
+        {"name": "Test", "tasks": [make_task("998a32d3", 7 + i, "pass") for i in range(17)]},
+        {"name": "Soundscrape", "tasks": [make_task("998a32d3", 24 + i, "fail" if i else "pass") for i in range(4)]},
+    ]
+    for i in range(360):
+        state = "fail" if i % 15 == 0 else ("skipped" if i % 11 == 0 else "pass")
+        hundreds_of_stages.append({"name": f"ss_{i}", "tasks": [make_task("998a32d3", 28 + i, state)]})
+
+    normal_stages = [
+        {"name": "Build", "tasks": [make_task("11111111", i, "pass") for i in range(7)]},
+        {"name": "Test", "tasks": [make_task("11111111", 7 + i, "pass") for i in range(17)]},
+        {"name": "Soundscrape", "tasks": [make_task("11111111", 24 + i, "pass") for i in range(10)]},
+    ]
+    run_id = "998a32d3-ae61-4519-bec2-3fcc9ce992c7"
+    snapshot = {
+        "name": "hundreds_of_stages",
+        "pipelines": ["hundreds_of_stages"],
+        "pipeline": {"Ok": {"stages": header_stages, "sandboxes": {}}},
+        "runs": [
+            {"id": "11111111-0000-4000-8000-000000000000", "pipeline": "hundreds_of_stages", "state": "pass",
+             "commit": {"sha": "abc1234", "branch": "master"}, "stages": normal_stages},
+            {"id": run_id, "pipeline": "hundreds_of_stages", "state": "fail",
+             "commit": {"sha": "d08b503", "branch": "master"}, "stages": hundreds_of_stages},
+        ],
+    }
+    saved = dict(shell.PIPELINES)
+    shell.PIPELINES = {"hundreds_of_stages": shell.part("Pipeline", snapshot)}
+    failures = []
+    try:
+        for width, height in ((1280, 800), (1440, 900), (390, 844)):
+            page = browser.new_page(viewport={"width": width, "height": height})
+            try:
+                page.goto(f"{base}/pipeline/hundreds_of_stages")
+                page.wait_for_selector(".grid .run a")
+                page.wait_for_timeout(300)
+                seen = page.evaluate("""(runId) => {
+                    const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
+                    const row = [...document.querySelectorAll('.grid [role=row]:not(.head)')]
+                        .find(r => r.querySelector('a[href*="' + runId + '"]'));
+                    if (!row) return { overflow, missing: true };
+                    const rowRect = row.getBoundingClientRect();
+                    const runRect = row.querySelector('.run').getBoundingClientRect();
+                    const available = rowRect.right - runRect.right;
+                    const visible = [...row.querySelectorAll('.cell, .bar')].filter(el => el.checkVisibility());
+                    let painted = 0;
+                    let vanished = 0;
+                    for (const el of visible) {
+                        const r = el.getBoundingClientRect();
+                        const cs = getComputedStyle(el);
+                        const cw = r.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+                        if (cw <= 0.5) vanished++;
+                        else painted += cw;
+                    }
+                    const bars = [...row.querySelectorAll('a.bar')].filter(el => el.checkVisibility());
+                    const bar = bars[0] ? {
+                        href: bars[0].getAttribute('href'),
+                        width: bars[0].getBoundingClientRect().width,
+                        height: bars[0].getBoundingClientRect().height,
+                        rects: bars[0].querySelectorAll('svg rect').length,
+                        hasFail: bars[0].querySelectorAll('svg rect.fail').length > 0,
+                        hasPass: bars[0].querySelectorAll('svg rect.pass').length > 0,
+                        viewBox: bars[0].querySelector('svg') ? bars[0].querySelector('svg').getAttribute('viewBox') : '',
+                    } : null;
+                    const whole = row.querySelector('.whole > .cell');
+                    const wholeBox = whole && whole.checkVisibility() ? whole.getBoundingClientRect() : null;
+                    return { overflow, available, painted, vanished, barCount: bars.length, bar, wholeBox };
+                }""", run_id)
+                if seen.get("overflow"):
+                    failures.append(f"{width}px: page scrolls sideways")
+                if seen.get("missing"):
+                    failures.append(f"{width}px: row missing")
+                    continue
+                if width > 640:
+                    if seen["vanished"] > 0:
+                        failures.append(f"{width}px: {seen['vanished']} visible cells vanished (0px content width)")
+                    if seen["painted"] < seen["available"] - 12:
+                        failures.append(
+                            f"{width}px: painted width {seen['painted']:.1f}px leaves blank space in {seen['available']:.1f}px row"
+                        )
+                    if seen["barCount"] != 1 or not seen["bar"]:
+                        failures.append(f"{width}px: expected 1 whole-run bar, got {seen['barCount']}")
+                    else:
+                        b = seen["bar"]
+                        if f"?run={run_id}" not in (b["href"] or ""):
+                            failures.append(f"{width}px: whole-run bar href {b['href']} does not link to run")
+                        if abs(b["height"] - 24) > 0.5:
+                            failures.append(f"{width}px: whole-run bar height {b['height']}px != 24px")
+                        if not (b["hasPass"] and b["hasFail"]):
+                            failures.append(f"{width}px: whole-run bar missing pass/fail tiles: {b}")
+                else:
+                    if not seen["wholeBox"] or seen["wholeBox"]["height"] < 44:
+                        failures.append(f"{width}px: phone whole cell {seen['wholeBox']}")
+            finally:
+                page.close()
+    finally:
+        shell.PIPELINES = saved
+    assert not failures, "\n".join(failures)
+
+
 def a_pipeline_the_boss_lacks_says_so(browser, base):
     """A pipeline the boss lacks says so, under the tabs, without New Run: opened cold, with ?run=,
     and from another pipeline's grid (which used to stay up, the address naming another pipeline).
@@ -3446,6 +3576,7 @@ def main():
                 switching_pipelines_draws_at_once,
                 a_run_opened_while_another_tab_loads_shows,
                 a_run_draws_the_pipedef_it_ran,
+                a_run_with_many_stages_does_not_vanish,
                 a_pipeline_the_boss_lacks_says_so,
                 a_boss_with_no_pipelines_says_so,
                 live_changes_show_at_once_then_wait_a_second,

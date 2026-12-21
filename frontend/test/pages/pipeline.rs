@@ -122,16 +122,21 @@ fn a_stage_packed_another_way_has_moved() {
 #[test]
 fn a_run_packed_another_way_has_moved() {
     let mut old = layout((0.0, 0.0), (0.0, 0.0), vec![view::Packing::Cells]);
-    old.runs = HashMap::from([(Uuid::from_u128(1), vec![view::Packing::Cells])]);
+    old.runs = HashMap::from([(
+        Uuid::from_u128(1),
+        view::RowPacking::Stages(vec![view::Packing::Cells]),
+    )]);
     let mut layout = old.clone();
-    layout
-        .runs
-        .insert(Uuid::from_u128(1), vec![view::Packing::Tiles(2)]);
+    layout.runs.insert(
+        Uuid::from_u128(1),
+        view::RowPacking::Stages(vec![view::Packing::Tiles(2)]),
+    );
     assert!(moved(Some(&old), &layout));
     // A run new at the top, the rest packed as they were.
     let mut layout = old.clone();
-    layout
-        .runs
-        .insert(Uuid::from_u128(2), vec![view::Packing::Cells]);
+    layout.runs.insert(
+        Uuid::from_u128(2),
+        view::RowPacking::Stages(vec![view::Packing::Cells]),
+    );
     assert!(moved(Some(&old), &layout));
 }
