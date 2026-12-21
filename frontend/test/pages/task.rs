@@ -62,3 +62,27 @@ fn only_a_running_task_in_sight_counts_up() {
     assert!(!counts_up(Some(&task), false), "hidden");
     assert!(!counts_up(None, true), "before the snapshot");
 }
+
+#[test]
+fn only_log_lines_wait_to_be_drawn() {
+    let task = Uuid::from_u128(1);
+    let line = LogLine {
+        stream: LogStream::Stdout,
+        line: "ok 1".into(),
+    };
+    assert!(!draws_at_once(&bettertest_shared::Event::Log {
+        task,
+        line
+    }));
+    // The task's end shows at once, with every line before it, as does its start.
+    for state in [TaskState::Pass, TaskState::Fail, TaskState::Running] {
+        let changed = bettertest_shared::Event::TaskState {
+            pipeline: "app".into(),
+            run: Uuid::from_u128(9),
+            task,
+            state,
+            at: 0,
+        };
+        assert!(draws_at_once(&changed), "{state:?}");
+    }
+}

@@ -618,6 +618,63 @@ impl BossClock {
     }
 }
 
+/// Live changes drawn at most once a window: the first at once (a new run, a click of Cancel Run),
+/// those that come in the window after it together at its end. `T` is the window's timer, which
+/// ends it when dropped, so a page that goes takes its window with it.
+struct Throttle<T> {
+    window: Option<T>,
+    open: Box<dyn Fn() -> T>,
+    // Whether a change came in the window, and waits to be drawn at its end.
+    stale: bool,
+}
+
+impl<T> Throttle<T> {
+    fn new(open: impl Fn() -> T + 'static) -> Self {
+        let open = Box::new(open);
+        Self {
+            window: None,
+            open,
+            stale: false,
+        }
+    }
+
+    /// A change came: whether to draw it now, as the first in a while, or one that cannot wait
+    /// (`now`), which draws what waited with it.
+    fn change(&mut self, now: bool) -> bool {
+        if self.window.is_none() {
+            self.window = Some((self.open)());
+        } else if !now {
+            self.stale = true;
+            return false;
+        }
+        self.stale = false;
+        true
+    }
+
+    /// The window is over: whether changes waited in it, to draw now, in a window of their own.
+    fn over(&mut self) -> bool {
+        self.window = None;
+        std::mem::take(&mut self.stale) && self.change(true)
+    }
+
+    /// Forgets the window and what waited in it, for a page that draws anyway.
+    fn cancel(&mut self) {
+        self.window = None;
+        self.stale = false;
+    }
+}
+
+impl Throttle<gloo::timers::callback::Timeout> {
+    /// Windows of `ms`, at whose end the page gets `over`.
+    fn every<C: Component>(link: &yew::html::Scope<C>, ms: u32, over: fn() -> C::Message) -> Self {
+        let over = link.callback(move |()| over());
+        Self::new(move || {
+            let over = over.clone();
+            gloo::timers::callback::Timeout::new(ms, move || over.emit(()))
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "../test/shell_nav.rs"]
 mod shell_nav;

@@ -258,3 +258,75 @@ mod urls {
         assert_eq!(refusal(404, "", String::new()), "404");
     }
 }
+
+// How live changes wait to be drawn together, with a timer that only counts.
+mod throttle {
+    use crate::Throttle;
+    use std::{cell::Cell, rc::Rc};
+
+    // A window's timer: counts the windows opened, and those still open, which dropping ends.
+    struct Timer(Rc<Cell<usize>>);
+
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() - 1);
+        }
+    }
+
+    // The throttle, how many windows it opened, and how many are open.
+    fn throttle() -> (Throttle<Timer>, Rc<Cell<usize>>, Rc<Cell<usize>>) {
+        let (opened, open) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (o, n) = (opened.clone(), open.clone());
+        let throttle = Throttle::new(move || {
+            o.set(o.get() + 1);
+            n.set(n.get() + 1);
+            Timer(n.clone())
+        });
+        (throttle, opened, open)
+    }
+
+    #[test]
+    fn the_first_change_draws_at_once_and_the_rest_wait_for_the_window_s_end() {
+        let (mut throttle, opened, open) = throttle();
+        assert!(throttle.change(false), "the first in a while");
+        assert_eq!((opened.get(), open.get()), (1, 1));
+        // Fifty lines in the window: none draws.
+        for _ in 0..50 {
+            assert!(!throttle.change(false));
+        }
+        assert_eq!(opened.get(), 1, "one window for them all");
+        // Its end draws them all, once, in a window of its own.
+        assert!(throttle.over());
+        assert_eq!((opened.get(), open.get()), (2, 1));
+        // Nothing came in that one: its end draws nothing, and opens no other.
+        assert!(!throttle.over());
+        assert_eq!(open.get(), 0);
+        assert!(throttle.change(false), "the first in a while again");
+    }
+
+    #[test]
+    fn a_change_that_cannot_wait_draws_at_once_with_what_waited() {
+        let (mut throttle, opened, _) = throttle();
+        assert!(throttle.change(false));
+        assert!(!throttle.change(false), "a line, waiting");
+        // The task ended: drawn now, its last lines with it.
+        assert!(throttle.change(true));
+        // What waited is drawn: the window's end has nothing left to draw.
+        assert!(!throttle.over());
+        assert_eq!(opened.get(), 1);
+    }
+
+    #[test]
+    fn a_page_that_goes_takes_its_window_with_it() {
+        let (mut throttle, _, open) = throttle();
+        throttle.change(false);
+        throttle.change(false);
+        // Hidden or shown again, the page draws anyway: nothing is left to draw at the end.
+        throttle.cancel();
+        assert_eq!(open.get(), 0, "cancelled");
+        assert!(throttle.change(false), "the next change draws at once");
+        // Unmounted, the page drops it, and its window with it.
+        drop(throttle);
+        assert_eq!(open.get(), 0, "dropped");
+    }
+}

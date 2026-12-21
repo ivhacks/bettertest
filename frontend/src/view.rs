@@ -3,7 +3,8 @@
 
 use bettertest_shared::*;
 // Writing to a String cannot fail, so the results of write! are ignored.
-use std::{fmt::Write, sync::Arc};
+use std::{collections::HashMap, fmt::Write, sync::Arc};
+use uuid::Uuid;
 use yew::prelude::*;
 
 /// The top of every page, one row: the mark, what this page is about and can do, then an icon for
@@ -77,9 +78,9 @@ pub struct GridLayout {
     // By stage of the pipedef as it is now: how its tasks show in the header, and in a run whose
     // pipedef still matches it.
     pub packings: Vec<Packing>,
-    // By run, then by that run's stages: packing measured on the row, for a run whose pipedef
-    // differs from the one the header shows.
-    pub runs: Vec<Vec<Packing>>,
+    // By run, then by that run's stages: packing measured on the row, which may have run another
+    // pipedef than the header's. By id: a new run at the top moves every row down one.
+    pub runs: HashMap<Uuid, Vec<Packing>>,
 }
 
 /// The least a pointer may aim at, across and down: a run's row is this tall.

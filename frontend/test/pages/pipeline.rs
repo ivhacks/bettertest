@@ -58,7 +58,7 @@ fn layout(stages: (f64, f64), tasks: (f64, f64), packings: Vec<view::Packing>) -
         stages: tilt(stages),
         tasks: tilt(tasks),
         packings,
-        runs: vec![],
+        runs: HashMap::new(),
     }
 }
 
@@ -122,10 +122,16 @@ fn a_stage_packed_another_way_has_moved() {
 #[test]
 fn a_run_packed_another_way_has_moved() {
     let mut old = layout((0.0, 0.0), (0.0, 0.0), vec![view::Packing::Cells]);
-    old.runs = vec![vec![view::Packing::Cells]];
-    let mut new = old.runs.clone();
-    new[0] = vec![view::Packing::Tiles(2)];
+    old.runs = HashMap::from([(Uuid::from_u128(1), vec![view::Packing::Cells])]);
     let mut layout = old.clone();
-    layout.runs = new;
+    layout
+        .runs
+        .insert(Uuid::from_u128(1), vec![view::Packing::Tiles(2)]);
+    assert!(moved(Some(&old), &layout));
+    // A run new at the top, the rest packed as they were.
+    let mut layout = old.clone();
+    layout
+        .runs
+        .insert(Uuid::from_u128(2), vec![view::Packing::Cells]);
     assert!(moved(Some(&old), &layout));
 }

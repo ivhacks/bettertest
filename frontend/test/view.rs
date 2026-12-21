@@ -219,7 +219,7 @@ fn tilted_names_and_dense_stages() {
             height: 84.0,
         },
         packings: vec![Packing::Cells, Packing::Tiles(2)],
-        runs: vec![],
+        runs: Default::default(),
     };
     assert_eq!(
         to_html(&grid(
