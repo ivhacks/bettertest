@@ -72,17 +72,20 @@ fn bettertest() -> PathBuf {
         .unwrap_or_else(|| panic!("no bettertest beside {}", exe.display()))
 }
 
+/// What `binary` says on stderr started as `args`, which stop it at once: a worker or boss that
+/// started for real would take every container, task and run of a worker or boss on this machine
+/// as its own, left over from one that died.
 fn stderr_of(binary: &Path, args: &[&str]) -> String {
-    let mut child = Command::new(binary)
-        .args(args)
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    let _ = child.kill();
-    let out = child.wait_with_output().unwrap();
+    let out = Command::new(binary).args(args).output().unwrap();
+    assert!(!out.status.success(), "{args:?} started");
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
+
+/// A worker refused its label, and a boss its sources: each warns, then stops.
+const STOPS: [&[&str]; 2] = [
+    &["worker", "--label", "not a label"],
+    &["boss", "--sources", "/nonexistent/sources.txt"],
+];
 
 #[test]
 fn a_binary_labeled_user_tmp_t_warns_at_startup_and_a_bin_t_one_does_not() {
@@ -107,10 +110,7 @@ fn a_binary_labeled_user_tmp_t_warns_at_startup_and_a_bin_t_one_does_not() {
     // A fresh file in the temp directory gets its label, user_tmp_t under /tmp.
     let copied_label = label(&copy).unwrap();
     assert!(copied_label.contains(":user_tmp_t:"), "{copied_label}");
-    for args in [
-        &["worker", "--worker-port", "7399"][..],
-        &["boss", "--boss-port", "7397", "x.py"],
-    ] {
+    for args in STOPS {
         let stderr = stderr_of(&copy, args);
         assert!(
             stderr.contains("may not execute files labeled user_tmp_t"),
@@ -128,8 +128,10 @@ fn a_binary_labeled_user_tmp_t_warns_at_startup_and_a_bin_t_one_does_not() {
         .is_ok_and(|s| s.success())
     {
         assert!(label(&copy).unwrap().contains(":bin_t:"));
-        let stderr = stderr_of(&copy, &["worker", "--worker-port", "7399"]);
-        assert!(!stderr.contains("SELinux"), "{stderr}");
+        for args in STOPS {
+            let stderr = stderr_of(&copy, args);
+            assert!(!stderr.contains("SELinux"), "{stderr}");
+        }
     }
 }
 

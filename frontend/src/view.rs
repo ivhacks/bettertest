@@ -280,19 +280,15 @@ pub fn columns(task_counts: impl IntoIterator<Item = usize>) -> String {
     columns
 }
 
-/// The columns and stage count of one run's row, from the pipedef that run ran.
-pub fn row_style(run: &Run) -> String {
+/// The columns and stage count of one run's row, from the pipedef that run ran: a track a task,
+/// or one for a run packed whole.
+pub fn row_style(run: &Run, packing: &RowPacking) -> String {
+    let columns = match packing {
+        RowPacking::Stages(_) => columns(run.stages.iter().map(|stage| stage.tasks.len())),
+        RowPacking::Whole(_) => columns([1]),
+    };
     format!(
-        "grid-template-columns: {}; --stages: {}",
-        columns(run.stages.iter().map(|stage| stage.tasks.len())),
-        run.stages.len()
-    )
-}
-
-/// The columns and stage count of a run row packed as one whole-run bar.
-pub fn whole_row_style(run: &Run) -> String {
-    format!(
-        "grid-template-columns: max-content minmax(0, 1fr); --stages: {}",
+        "grid-template-columns: {columns}; --stages: {}",
         run.stages.len()
     )
 }
@@ -385,12 +381,13 @@ impl Tilt {
 }
 
 /// One run's row of the grid, as HTML, for `RunRow`: the run's id, then each stage of the pipedef
-/// that run ran, as `packings` (by stage) has it. A stage of cells has a link for each task, which
+/// that run ran, as `packing` has it. A stage of cells has a link for each task, which
 /// lights up alone. A packed one is one link, to the stage in the run's results, its tasks drawn
 /// in it with no gaps: a few rectangles of tasks alike, however many tasks (as an element each,
 /// SQLite's 76,000 cells took 100 ms to paint), which the pointer lights up whole. Built as text
-/// and handed over in one piece, which a browser takes in far quicker than a node at a time.
-pub fn run_row(run: &Run, packings: &[Packing]) -> String {
+/// and handed over in one piece, which a browser takes in far quicker than a node at a time. A run
+/// packed whole is one such link across the row, to its results.
+pub fn run_row(run: &Run, packing: &RowPacking) -> String {
     let mut row = format!(
         r#"<div class="run {}" role="rowheader""#,
         run.state.as_str()
@@ -404,6 +401,9 @@ pub fn run_row(run: &Run, packings: &[Packing]) -> String {
     escape(&mut href, &run_href(run));
     let id = short_id(run.id);
     let _ = write!(row, r#"><a href="{href}">{id}</a></div>"#);
+    if let RowPacking::Whole(packing) = packing {
+        whole_bar(&mut row, run, &href, &id, *packing);
+    }
     let mut failed = vec![];
     for (s, stage) in run.stages.iter().enumerate() {
         for task_run in &stage.tasks {
@@ -411,36 +411,10 @@ pub fn run_row(run: &Run, packings: &[Packing]) -> String {
                 failed.push(format!("{}.{}", stage.name, task_run.name));
             }
         }
-        // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all,
-        // the task most in need of a look (see style.css), then one that has not run.
-        let most = (stage.tasks.iter().enumerate())
-            .min_by_key(|(_, task_run)| task_run.state)
-            .map(|(t, _)| t);
-        let n = stage.tasks.len();
-        let packing = packings.get(s).copied().unwrap_or(Packing::Cells);
-        let task_cell = |row: &mut String, t: usize| {
-            if let Some(task_run) = stage.tasks.get(t) {
-                cell(row, task_run, t == 0, most == Some(t));
-            }
-        };
-        // A link cannot be a table's cell (ARIA), so the stage's sit in one that makes no box.
-        if packing == Packing::Cells {
-            let _ = write!(row, r#"<span role="cell" aria-colspan="{n}">"#);
-            for t in 0..n {
-                task_cell(&mut row, t);
-            }
-        } else {
-            let _ = write!(
-                row,
-                r#"<span role="cell" class="packed" aria-colspan="{n}">"#
-            );
-            bar(&mut row, run, stage, s, packing);
-            // A phone shows the stage as the one cell; elsewhere it stays hidden (see style.css).
-            if let Some(t) = most {
-                task_cell(&mut row, t);
-            }
+        if let RowPacking::Stages(packings) = packing {
+            let packing = packings.get(s).copied().unwrap_or(Packing::Cells);
+            stage_cells(&mut row, run, stage, s, packing);
         }
-        row.push_str("</span>");
     }
     let worst = run.tasks().map(|t| t.state).min();
     let worst = worst.map_or("", TaskState::as_str);
@@ -455,6 +429,39 @@ pub fn run_row(run: &Run, packings: &[Packing]) -> String {
         row.push_str("</div>");
     }
     row
+}
+
+/// Appends stage `stage` (the `s`th) of `run` to `row`, its tasks shown as `packing` says.
+fn stage_cells(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing: Packing) {
+    // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all, the
+    // task most in need of a look (see style.css), then one that has not run.
+    let most = (stage.tasks.iter().enumerate())
+        .min_by_key(|(_, task_run)| task_run.state)
+        .map(|(t, _)| t);
+    let n = stage.tasks.len();
+    let task_cell = |row: &mut String, t: usize| {
+        if let Some(task_run) = stage.tasks.get(t) {
+            cell(row, task_run, t == 0, most == Some(t));
+        }
+    };
+    // A link cannot be a table's cell (ARIA), so the stage's sit in one that makes no box.
+    if packing == Packing::Cells {
+        let _ = write!(row, r#"<span role="cell" aria-colspan="{n}">"#);
+        for t in 0..n {
+            task_cell(row, t);
+        }
+    } else {
+        let _ = write!(
+            row,
+            r#"<span role="cell" class="packed" aria-colspan="{n}">"#
+        );
+        bar(row, run, stage, s, packing);
+        // A phone shows the stage as the one cell; elsewhere it stays hidden (see style.css).
+        if let Some(t) = most {
+            task_cell(row, t);
+        }
+    }
+    row.push_str("</span>");
 }
 
 /// Appends a task's cell to `row`: a link to it, or for a task with no page (skipped) a cell that
@@ -498,79 +505,30 @@ fn carried_class(task_run: &TaskRun) -> &'static str {
 /// failed, then what has not run.
 const SUMMARY: [&str; 5] = ["pass", "running", "fail", "pending", "skipped"];
 
+/// Appends the link a run packed whole is, to its results at `href` and labelled with its short
+/// `id`, all its tasks drawn in it as one packed stage's, then the cell a phone shows for them.
+fn whole_bar(row: &mut String, run: &Run, href: &str, id: &str, packing: Packing) {
+    let tasks: Vec<&TaskRun> = run.tasks().collect();
+    let Some(most) = tasks.iter().copied().min_by_key(|t| t.state) else {
+        return;
+    };
+    let _ = write!(
+        row,
+        r#"<span role="cell" class="packed"><a class="bar first" style="--span: 1" href="{href}" aria-label="{id}"#
+    );
+    for counted in counts(tasks.iter().copied()) {
+        let _ = write!(row, ", {counted}");
+    }
+    row.push_str(r#"" draggable="false">"#);
+    draw_packed(row, &tasks, packing);
+    row.push_str("</a>");
+    cell(row, most, true, true);
+    row.push_str("</span>");
+}
+
 /// Appends the link packed stage `stage` (the `s`th) of `run` is, its tasks drawn in it as
 /// `packing` says: tiles, a rectangle for each stretch of tasks alike, or a summary, a bar each
 /// state as wide as its share of the tasks.
-/// Renders one run's row according to `packing`: stage by stage, or all of its tasks in one
-/// packed bar across the row when its stages would vanish into their 4px gaps.
-pub fn run_row_packed(run: &Run, packing: &RowPacking) -> String {
-    match packing {
-        RowPacking::Stages(packings) => run_row(run, packings),
-        RowPacking::Whole(packing) => run_row_whole(run, *packing),
-    }
-}
-
-/// One run's row packed into a single full-width bar linking to the run's results.
-fn run_row_whole(run: &Run, packing: Packing) -> String {
-    let mut row = String::new();
-    let _ = write!(
-        row,
-        r#"<div class="run {}" role="rowheader""#,
-        run.state.as_str()
-    );
-    if let Some(commit) = &run.commit {
-        row.push_str(r#" title=""#);
-        escape(&mut row, &commit.label());
-        row.push('"');
-    }
-    let mut href = String::new();
-    escape(&mut href, &run_href(run));
-    let id = short_id(run.id);
-    let _ = write!(row, r#"><a href="{href}">{id}</a></div>"#);
-    let tasks: Vec<&TaskRun> = run.tasks().collect();
-    let mut failed = vec![];
-    for stage in &run.stages {
-        for task_run in &stage.tasks {
-            if task_run.state == TaskState::Fail {
-                failed.push(format!("{}.{}", stage.name, task_run.name));
-            }
-        }
-    }
-    if !tasks.is_empty() {
-        row.push_str(r#"<span role="cell" class="packed">"#);
-        let _ = write!(
-            row,
-            r#"<a class="bar first" style="--span: 1" href="{href}" aria-label="{id}"#
-        );
-        for counted in counts(tasks.iter().copied()) {
-            let _ = write!(row, ", {counted}");
-        }
-        row.push_str(r#"" draggable="false">"#);
-        let bar_packing = match packing {
-            Packing::Cells => Packing::Tiles(1),
-            other => other,
-        };
-        draw_packed(&mut row, &tasks, bar_packing);
-        row.push_str("</a>");
-        if let Some(worst_task) = tasks.iter().copied().min_by_key(|t| t.state) {
-            cell(&mut row, worst_task, true, true);
-        }
-        row.push_str("</span>");
-    }
-    let worst = run.tasks().map(|t| t.state).min();
-    let worst = worst.map_or("", TaskState::as_str);
-    let _ = write!(
-        row,
-        r#"<div class="whole" role="cell" hidden><a class="cell {worst}" href="{href}" aria-label="{id} {worst}" draggable="false"></a></div>"#
-    );
-    if !failed.is_empty() {
-        row.push_str(r#"<div class="failed" role="cell">"#);
-        escape(&mut row, &failed.join(", "));
-        row.push_str("</div>");
-    }
-    row
-}
-
 fn bar(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing: Packing) {
     let tasks: Vec<&TaskRun> = stage.tasks.iter().collect();
     let n = tasks.len();
@@ -760,12 +718,10 @@ pub fn wheeled(target: f64, forward: f64, least: f64) -> f64 {
 
 /// The tasks of packed stage `stage` in the order the popup shows them, and the pointer goes
 /// through them (see `scrub`): the run's, or a summary's, by state.
-pub fn popup_tasks(stage: &StageRun, packing: Packing) -> Vec<(&str, &TaskRun, bool)> {
-    let mut tasks: Vec<_> = (stage.tasks.iter())
-        .map(|task| (task.name.as_str(), task, task.disabled))
-        .collect();
+pub fn popup_tasks(stage: &StageRun, packing: Packing) -> Vec<&TaskRun> {
+    let mut tasks: Vec<_> = stage.tasks.iter().collect();
     if packing == Packing::Summary {
-        tasks.sort_by_key(|(_, t, _)| SUMMARY.iter().position(|s| *s == state_class(t)));
+        tasks.sort_by_key(|t| SUMMARY.iter().position(|s| *s == state_class(t)));
     }
     tasks
 }
@@ -778,14 +734,14 @@ pub fn popup_tasks(stage: &StageRun, packing: Packing) -> Vec<(&str, &TaskRun, b
 /// A task with no page (skipped, unless it is disabled) is the same place, opening nothing.
 pub fn popup(
     stage: &str,
-    tasks: &[(&str, &TaskRun, bool)],
+    tasks: &[&TaskRun],
     strip: Strip,
     shown: std::ops::Range<usize>,
 ) -> String {
     let mut html = String::from(r#"<p class="counts"><b>"#);
     escape(&mut html, stage);
     html.push_str("</b>");
-    for counted in counts(tasks.iter().map(|(_, task_run, _)| *task_run)) {
+    for counted in counts(tasks.iter().copied()) {
         let _ = write!(html, "<span>{counted}</span>");
     }
     let _ = write!(
@@ -795,7 +751,8 @@ pub fn popup(
         decimal(strip.inset, 2)
     );
     let each = decimal(strip.width, 3);
-    for (t, (name, task_run, _)) in tasks.iter().enumerate().take(shown.end).skip(shown.start) {
+    for (t, task_run) in tasks.iter().enumerate().take(shown.end).skip(shown.start) {
+        let name = &task_run.name;
         let state = state_name(task_run);
         let carried = carried_class(task_run);
         let left = decimal(t as f64 * strip.width, 3);
@@ -813,7 +770,7 @@ pub fn popup(
             }
             None => {
                 let _ = write!(html, "<span {class}");
-                ("span", name.to_string())
+                ("span", name.clone())
             }
         };
         html.push_str(r#" title=""#);
@@ -824,9 +781,9 @@ pub fn popup(
     }
     html.push_str("</div>");
     // The longest name, unseen, so the popup is as tall as it, wherever along the stage it is.
-    if let Some((name, _, _)) = tasks.iter().max_by_key(|(name, _, _)| name.chars().count()) {
+    if let Some(longest) = tasks.iter().max_by_key(|t| t.name.chars().count()) {
         html.push_str(r#"<span class="measure">"#);
-        escape(&mut html, &short_name(name));
+        escape(&mut html, &short_name(&longest.name));
         html.push_str("</span>");
     }
     html.push_str("</div>");
