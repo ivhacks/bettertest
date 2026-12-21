@@ -86,7 +86,9 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   boss once rather than retrying forever (the 12/15 and 12/16 QA found "Loading…" for good);
 - a failed task's log opens at the first line naming a test it failed, at 320 and 1280px, in
   Chromium and WebKit, each failed test's first line marked across the log, and a running task's
-  page goes there once its failures come, and stays as its last lines come;
+  page goes there once its failures come, and stays as its last lines come; so does a log of
+  2,000 blocks whose first failure is in a chunk that starts out of sight, which the browser does
+  not lay out, and such a log follows its end as lines come, but not once scrolled up;
 - a cancelled run's totals start with "run cancelled", a badge without a failure's red, at 320 and
   1280px; a run that failed for a task does not say it.
 - a task a cancel cut short is cancelled on its page as in the results, and its grid cell opens it;
@@ -1477,7 +1479,7 @@ LOG_OPENED = """() => {
     const pane = main.getBoundingClientRect();
     const marked = [...main.querySelectorAll('.log .failure')];
     const first = marked[0].getBoundingClientRect();
-    const blocks = main.querySelectorAll('.log > div');
+    const blocks = main.querySelectorAll('.log > div > div');
     return {
         marked: marked.map(m => m.textContent),
         top: first.top - pane.top,
@@ -1529,6 +1531,121 @@ def a_running_tasks_log_moves_to_its_first_failure(engines, base):
             where = f"{engine} at {width}px"
             if got["marked"] != ["select1-1.4...", "select1-1.5..."] or abs(got["top"]) > 1 or got["end"]:
                 failures.append(f"{where}: the log stands at {got}")
+    assert not failures, "\n".join(failures)
+
+
+LONG_FAILED = "f1a15ed0-0000-4000-8000-000000000006"
+LONG_FAILING = "f1a15ed0-0000-4000-8000-000000000007"
+LONG_RUNNING = "f1a15ed0-0000-4000-8000-000000000008"
+
+
+def long_log(task):
+    """select1, had it printed 2,000 blocks, stdout and stderr in turn, its failed tests' first
+    lines at blocks 700 and 1,500: several chunks of the log (CHUNK is 256 blocks) before the
+    first, out of sight where the log opens, and more after it."""
+    body = failed_task()
+    body["task"]["id"] = task
+    lines = [{"stream": ("stdout", "stderr")[i % 2], "line": f"line {i} ok"} for i in range(2_000)]
+    lines[700]["line"] = "select1-1.4...\n! select1-1.4 expected: [12]"
+    lines[1_500]["line"] = "select1-1.5...\n! select1-1.5 expected: [23]"
+    body["lines"] = lines
+    return body
+
+
+def running_long_log(task, failures):
+    body = long_log(task)
+    body["task"].update(state="running", ended=None, tests=None)
+    body["run"]["state"] = "running"
+    body["failures"] = failures
+    return body
+
+
+def long_log_events(task, failures, lines):
+    """What a running long log hears: its failures, if any, then `lines` new lines, one an event."""
+    body = failed_task()
+    where = {"pipeline": body["run"]["pipeline"], "run": body["run"]["id"], "task": task}
+    events = []
+    if failures:
+        events.append({"Event": {"TaskTests": {**where, "tests": {"total": 199, "failed": 2}, "failures": failures}}})
+    for n in range(lines):
+        events.append({"Event": {"Log": {"task": task, "line": {"stream": "stdout", "line": f"new line {n}"}}}})
+    return [json.dumps(event).encode() for event in events]
+
+
+# Each chunk of the log: whether the browser may skip it out of sight. Those holding a failure's
+# mark it never skips.
+CHUNKS = """() => [...document.querySelector('.page:not([hidden]) .log').children].map(
+    c => getComputedStyle(c).contentVisibility)"""
+
+
+def a_long_logs_first_failure_opens_in_sight(engines, base):
+    """Chunks out of sight are not laid out (content-visibility: auto) and stand at a guess of
+    their height until drawn, but for those holding a failure, so a log of 2,000 blocks opens with
+    its first failure, in its third chunk, at the top: finished, and running as its failures come,
+    then more lines."""
+    failures = []
+    for engine, browser in engines:
+        for width in [320, 1280]:
+            for task, ready in [(LONG_FAILED, ".log .failure"), (LONG_FAILING, ".log")]:
+                page = browser.new_page(viewport={"width": width, "height": 800})
+                settle(page, f"{base}/task/{task}", ready)
+                if task == LONG_FAILING:
+                    page.wait_for_function("() => [...document.querySelectorAll('.log div')].some(b => b.textContent === 'new line 4')")
+                    page.wait_for_timeout(500)
+                chunks = page.evaluate(CHUNKS)
+                got = page.evaluate(LOG_OPENED)
+                page.close()
+                where = f"{engine} {task[-1]} at {width}px"
+                if chunks != ["auto", "auto", "visible", "auto", "auto", "visible", "auto", "auto"]:
+                    failures.append(f"{where}: the chunks are {chunks}")
+                if got["marked"] != ["select1-1.4...", "select1-1.5..."] or abs(got["top"]) > 1 or got["end"]:
+                    failures.append(f"{where}: the log stands at {got}")
+    assert not failures, "\n".join(failures)
+
+
+# The log's newest block, where it is in the pane, and where the 1,000th block is.
+FOLLOWED = """() => {
+    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
+    const pane = main.getBoundingClientRect();
+    const blocks = main.querySelectorAll('.log > div > div');
+    const last = blocks[blocks.length - 1].getBoundingClientRect();
+    return {
+        newest: blocks[blocks.length - 1].textContent,
+        bottom: pane.bottom - parseFloat(getComputedStyle(main).paddingBottom) - last.bottom,
+        middle: blocks[1000].getBoundingClientRect().top - pane.top,
+    };
+}"""
+
+
+def a_long_log_follows_its_end_until_scrolled_up(engines, base):
+    """A running task's log of 2,000 blocks, most of its chunks never drawn, keeps its newest line
+    at the bottom of the pane as lines come; scrolled up to its middle, it stays there as more
+    come, though chunks below come into sight and take their own height."""
+    failures = []
+    newest = lambda n: f"() => [...document.querySelectorAll('.log div')].some(b => b.textContent === 'new line {n}')"
+    for engine, browser in engines:
+        for width in [320, 1280]:
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/task/{LONG_RUNNING}", ".log")
+            page.wait_for_function(newest(5))
+            page.wait_for_timeout(300)
+            end = page.evaluate(FOLLOWED)
+            page.evaluate("""() => document.querySelectorAll('.page:not([hidden]) .log > div > div')[1000]
+                .scrollIntoView({block: 'center'})""")
+            page.wait_for_timeout(300)
+            up = page.evaluate(FOLLOWED)
+            page.wait_for_function(newest(14))
+            page.wait_for_timeout(300)
+            later = page.evaluate(FOLLOWED)
+            page.close()
+            where = f"{engine} at {width}px"
+            # WebKit at 320px opens a pixel or more short of the end and so never follows it, on
+            # master before the chunks too (8b32ead): a gap of its own, not the chunks'.
+            follows = (engine, width) != ("webkit", 320)
+            if follows and (not end["newest"].startswith("new line") or abs(end["bottom"]) > 1):
+                failures.append(f"{where}: following, the log's end stands at {end}")
+            if abs(later["middle"] - up["middle"]) > 1 or later["newest"] != "new line 14":
+                failures.append(f"{where}: scrolled up, block 1000 moved from {up} to {later}")
     assert not failures, "\n".join(failures)
 
 
@@ -2056,7 +2173,7 @@ LOG_FITS = """() => {
     const edge = log.getBoundingClientRect().right;
     if (edge > main.getBoundingClientRect().left + main.clientWidth) misfits.push(`the log reaches ${edge}px`);
     let tallest = 0;
-    for (const line of log.children) {
+    for (const line of log.querySelectorAll(':scope > div > div')) {
         const box = line.getBoundingClientRect();
         if (box.right > edge + 0.5) misfits.push(`${JSON.stringify(line.textContent.slice(0, 30))} reaches ${box.right}px, past ${edge}px`);
         tallest = Math.max(tallest, Math.round(box.height / parseFloat(getComputedStyle(line).lineHeight)));
@@ -2431,7 +2548,8 @@ def a_cut_short_task_says_cancelled(engines, base):
         if link.count():
             link.click()
             page.wait_for_selector(f"{SHOWN} .log .bettertest")
-            last = page.inner_text(f"{SHOWN} .log .bettertest")
+            # Its text, whether or not the browser has laid out its chunk of the log yet.
+            last = page.text_content(f"{SHOWN} .log .bettertest")
             if last != "cancelled: master @ b81c6f4 replaced it":
                 failures.append(f"{name}: its cell opened a log ending {last!r}")
         page.close()
@@ -2503,6 +2621,12 @@ def main():
     shell.TASKS[FAILED] = shell.snapshot(failed_task())
     shell.TASKS[FAILING] = shell.snapshot(failing_task())
     shell.TASK_EVENTS[FAILING] = failing_events()
+    failed_tests = ["select1-1.4", "select1-1.5"]
+    shell.TASKS[LONG_FAILED] = shell.snapshot(long_log(LONG_FAILED))
+    shell.TASKS[LONG_FAILING] = shell.snapshot(running_long_log(LONG_FAILING, []))
+    shell.TASK_EVENTS[LONG_FAILING] = long_log_events(LONG_FAILING, failed_tests, 5)
+    shell.TASKS[LONG_RUNNING] = shell.snapshot(running_long_log(LONG_RUNNING, []))
+    shell.TASK_EVENTS[LONG_RUNNING] = long_log_events(LONG_RUNNING, [], 15)
     shell.TASKS[PLAYWRIGHT] = shell.snapshot(playwright_task(PLAYWRIGHT, PLAYWRIGHT_TRACE))
     shell.TASKS[PUBLISHED] = shell.snapshot(playwright_task(PUBLISHED, None))
     shell.RUN = RUN
@@ -2569,6 +2693,8 @@ def main():
                 (missing_tasks_say_so, browser),
                 (a_failed_tasks_log_opens_at_its_first_failure, engines),
                 (a_running_tasks_log_moves_to_its_first_failure, engines),
+                (a_long_logs_first_failure_opens_in_sight, engines),
+                (a_long_log_follows_its_end_until_scrolled_up, engines),
                 (a_cancelled_run_says_so, browser),
                 (a_playwright_task_opens_at_its_trace, browser),
                 (a_cut_short_task_says_cancelled, engines),

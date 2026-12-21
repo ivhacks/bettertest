@@ -277,7 +277,8 @@ impl PartialEq for Chunk {
     }
 }
 
-/// A chunk of the log, drawn again only once its props change.
+/// A chunk of the log, drawn again only once its props change. Its own element, so the browser lays
+/// out and paints only the chunks in sight (`.log > div` in the CSS).
 struct LogChunk;
 
 impl Component for LogChunk {
@@ -289,7 +290,7 @@ impl Component for LogChunk {
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
-        view::log_lines(&ctx.props().lines, &ctx.props().unseen)
+        html! { <div>{ view::log_lines(&ctx.props().lines, &ctx.props().unseen) }</div> }
     }
 }
 
