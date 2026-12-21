@@ -302,17 +302,18 @@ impl PipelinePage {
         let rows = layout.into_iter().flat_map(|layout| {
             snapshot.runs.iter().map(|run| {
                 // Until this row is measured, a run whose stages match the header packs as the
-                // header does; one whose pipedef differs draws a cell a task.
-                let packings = (layout.runs.get(&run.id).cloned()).unwrap_or_else(|| {
+                // header does; one whose pipedef differs draws a cell a task (or whole-run if
+                // already measured as not fitting).
+                let packing = (layout.runs.get(&run.id).cloned()).unwrap_or_else(|| {
                     let ran = run.stages.iter().map(|stage| stage.tasks.len());
                     if ran.eq(pipeline.stages.iter().map(|stage| stage.tasks.len())) {
-                        layout.packings.clone()
+                        view::RowPacking::Stages(layout.packings.clone())
                     } else {
-                        vec![view::Packing::Cells; run.stages.len()]
+                        view::RowPacking::Stages(vec![view::Packing::Cells; run.stages.len()])
                     }
                 });
                 html! {
-                    <RunRow key={run.id.to_string()} run={run.clone()} packings={packings} popup={self.popup.clone()} />
+                    <RunRow key={run.id.to_string()} run={run.clone()} packing={packing} popup={self.popup.clone()} />
                 }
             })
         });
@@ -452,22 +453,30 @@ fn measure_grid(root: &Element, pipeline: &Pipeline, runs: &[Arc<Run>]) -> view:
         let packed = *packing != view::Packing::Cells;
         shown.extend(names.map(|label| if packed { 0.0 } else { label }));
     }
-    // Each run's own stages: a branch run's columns are not the header's. Until the rows are in,
-    // their packing waits: a width of 0 would pack every stage as a summary.
+    // Available width for a run's cells past the run id column, used to detect runs whose stages
+    // cannot fit past their 4px stage gaps (e.g. hundreds of stages) and must pack as one bar.
+    let grid_width = root.get_bounding_client_rect().width();
+    let run_col = elements(root, ".head .run")
+        .first()
+        .map_or(56.0, |e| e.get_bounding_client_rect().width());
+    let available = (grid_width - run_col).max(0.0);
+    // Each run's own stages: a branch run's columns are not the header's. Runs whose stages cannot
+    // fit past their 4px gaps pack whole immediately from `available`; others wait for their row.
     let rows = elements(root, "[role=row]:not(.head)");
-    let run_packings = if rows.len() == runs.len() {
-        (runs.iter().zip(&rows))
-            .map(|(run, row)| {
-                let widths: Vec<f64> = (elements(row, "span[aria-colspan]").iter())
-                    .map(stage_width)
-                    .collect();
-                let tasks = run.stages.iter().map(|stage| stage.tasks.len());
-                (run.id, pack(&widths, tasks))
-            })
-            .collect()
-    } else {
-        HashMap::new()
-    };
+    let mut run_packings = HashMap::new();
+    for (i, run) in runs.iter().enumerate() {
+        let counts = || run.stages.iter().map(|stage| stage.tasks.len());
+        if available > 0.0 && !view::stages_fit(available, counts()) {
+            let total: usize = counts().sum();
+            let p = view::packing((available - view::STAGE_GAP).max(0.0), total);
+            run_packings.insert(run.id, view::RowPacking::Whole(p));
+        } else if let Some(row) = rows.get(i).filter(|_| rows.len() == runs.len()) {
+            let widths: Vec<f64> = (elements(row, "span[aria-colspan]").iter())
+                .map(stage_width)
+                .collect();
+            run_packings.insert(run.id, view::RowPacking::Stages(pack(&widths, counts())));
+        }
+    }
     view::GridLayout {
         // A stage's name rises from where the stage starts.
         stages: view::label_layout(
@@ -590,8 +599,8 @@ struct RunRow;
 #[derive(Properties)]
 struct RunRowProps {
     run: Arc<Run>,
-    // By stage: how its tasks show (see view::packing).
-    packings: Vec<view::Packing>,
+    // How this run's row packs (stage by stage, or whole-run bar).
+    packing: view::RowPacking,
     // The page's one popup, which a right click on a packed stage opens.
     popup: Rc<Popup>,
 }
@@ -600,7 +609,7 @@ impl PartialEq for RunRowProps {
     fn eq(&self, other: &Self) -> bool {
         // The snapshot replaces a run that changes, so the pointer says whether it did.
         // A new tilt alone draws no row again; a stage packed another way does.
-        Arc::ptr_eq(&self.run, &other.run) && self.packings == other.packings
+        Arc::ptr_eq(&self.run, &other.run) && self.packing == other.packing
     }
 }
 
@@ -616,9 +625,13 @@ impl Component for RunRow {
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
         let run = props.run.clone();
-        let (packings, popup) = (props.packings.clone(), props.popup.clone());
+        let (packing, popup) = (props.packing.clone(), props.popup.clone());
         let pointed = Rc::new(move |event: &MouseEvent, opens: bool| {
-            point(&popup, event, &run, &packings, opens)
+            let stages = match &packing {
+                view::RowPacking::Stages(p) => p.as_slice(),
+                view::RowPacking::Whole(_) => &[],
+            };
+            point(&popup, event, &run, stages, opens)
         });
         // Over the stage the popup shows, its tasks follow the pointer; it opens nowhere else.
         let at = pointed.clone();
@@ -631,9 +644,13 @@ impl Component for RunRow {
                 event.prevent_default();
             }
         });
+        let style = match &props.packing {
+            view::RowPacking::Stages(_) => view::row_style(&props.run),
+            view::RowPacking::Whole(_) => view::whole_row_style(&props.run),
+        };
         html! {
-            <div role="row" data-stages={props.run.stages.len().to_string()} style={view::row_style(&props.run)} onpointermove={moved} oncontextmenu={menu}>
-                { Html::from_html_unchecked(view::run_row(&props.run, &props.packings).into()) }
+            <div role="row" data-stages={props.run.stages.len().to_string()} style={style} onpointermove={moved} oncontextmenu={menu}>
+                { Html::from_html_unchecked(view::run_row_packed(&props.run, &props.packing).into()) }
             </div>
         }
     }

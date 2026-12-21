@@ -78,9 +78,9 @@ pub struct GridLayout {
     // By stage of the pipedef as it is now: how its tasks show in the header, and in a run whose
     // pipedef still matches it.
     pub packings: Vec<Packing>,
-    // By run, then by that run's stages: packing measured on the row, which may have run another
-    // pipedef than the header's. By id: a new run at the top moves every row down one.
-    pub runs: HashMap<Uuid, Vec<Packing>>,
+    // By run: how that run's row packs (stage by stage, or the whole run as one bar when its
+    // stages would vanish into their 4px gaps). By id: a new run at the top moves every row down.
+    pub runs: HashMap<Uuid, RowPacking>,
 }
 
 /// The least a pointer may aim at, across and down: a run's row is this tall.
@@ -90,6 +90,8 @@ const MOST_ROWS: u32 = 12;
 /// The narrowest a tile is drawn: a pixel's column, which a screen still shows. Narrower, columns
 /// blur into each other, and a summary says more.
 const THINNEST: f64 = 1.0;
+/// The gap before each stage in the grid (`--stage-gap` in style.css).
+pub const STAGE_GAP: f64 = 4.0;
 
 /// How a stage's tasks show in a run's row, by how wide the stage is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +104,27 @@ pub enum Packing {
     /// One link for the whole stage, too narrow for its tasks as tiles a pixel wide: a bar of how
     /// many are in each state.
     Summary,
+}
+
+/// How one run's row shows its stages: stage by stage when every stage fits past its 4px gap, or
+/// one packed bar across the whole row when too many stages would vanish into their gaps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowPacking {
+    Stages(Vec<Packing>),
+    Whole(Packing),
+}
+
+/// Whether every non-empty stage of a run fits in `width` px with at least 1px of painted content
+/// past its 4px stage gap (`STAGE_GAP`).
+pub fn stages_fit(width: f64, task_counts: impl IntoIterator<Item = usize>) -> bool {
+    let counts: Vec<usize> = task_counts.into_iter().filter(|&n| n > 0).collect();
+    if counts.is_empty() || width <= 0.0 {
+        return true;
+    }
+    let total_weight: f64 = counts.iter().map(|&n| (n as f64).sqrt()).sum();
+    counts
+        .iter()
+        .all(|&n| width * (n as f64).sqrt() / total_weight - STAGE_GAP >= THINNEST)
 }
 
 /// How a stage `width` px wide shows `tasks` tasks: a cell each where each is 24px or wider, or else
@@ -262,6 +285,14 @@ pub fn row_style(run: &Run) -> String {
     format!(
         "grid-template-columns: {}; --stages: {}",
         columns(run.stages.iter().map(|stage| stage.tasks.len())),
+        run.stages.len()
+    )
+}
+
+/// The columns and stage count of a run row packed as one whole-run bar.
+pub fn whole_row_style(run: &Run) -> String {
+    format!(
+        "grid-template-columns: max-content minmax(0, 1fr); --stages: {}",
         run.stages.len()
     )
 }
@@ -470,8 +501,78 @@ const SUMMARY: [&str; 5] = ["pass", "running", "fail", "pending", "skipped"];
 /// Appends the link packed stage `stage` (the `s`th) of `run` is, its tasks drawn in it as
 /// `packing` says: tiles, a rectangle for each stretch of tasks alike, or a summary, a bar each
 /// state as wide as its share of the tasks.
+/// Renders one run's row according to `packing`: stage by stage, or all of its tasks in one
+/// packed bar across the row when its stages would vanish into their 4px gaps.
+pub fn run_row_packed(run: &Run, packing: &RowPacking) -> String {
+    match packing {
+        RowPacking::Stages(packings) => run_row(run, packings),
+        RowPacking::Whole(packing) => run_row_whole(run, *packing),
+    }
+}
+
+/// One run's row packed into a single full-width bar linking to the run's results.
+fn run_row_whole(run: &Run, packing: Packing) -> String {
+    let mut row = String::new();
+    let _ = write!(
+        row,
+        r#"<div class="run {}" role="rowheader""#,
+        run.state.as_str()
+    );
+    if let Some(commit) = &run.commit {
+        row.push_str(r#" title=""#);
+        escape(&mut row, &commit.label());
+        row.push('"');
+    }
+    let mut href = String::new();
+    escape(&mut href, &run_href(run));
+    let id = short_id(run.id);
+    let _ = write!(row, r#"><a href="{href}">{id}</a></div>"#);
+    let tasks: Vec<&TaskRun> = run.tasks().collect();
+    let mut failed = vec![];
+    for stage in &run.stages {
+        for task_run in &stage.tasks {
+            if task_run.state == TaskState::Fail {
+                failed.push(format!("{}.{}", stage.name, task_run.name));
+            }
+        }
+    }
+    if !tasks.is_empty() {
+        row.push_str(r#"<span role="cell" class="packed">"#);
+        let _ = write!(
+            row,
+            r#"<a class="bar first" style="--span: 1" href="{href}" aria-label="{id}"#
+        );
+        for counted in counts(tasks.iter().copied()) {
+            let _ = write!(row, ", {counted}");
+        }
+        row.push_str(r#"" draggable="false">"#);
+        let bar_packing = match packing {
+            Packing::Cells => Packing::Tiles(1),
+            other => other,
+        };
+        draw_packed(&mut row, &tasks, bar_packing);
+        row.push_str("</a>");
+        if let Some(worst_task) = tasks.iter().copied().min_by_key(|t| t.state) {
+            cell(&mut row, worst_task, true, true);
+        }
+        row.push_str("</span>");
+    }
+    let worst = run.tasks().map(|t| t.state).min();
+    let worst = worst.map_or("", TaskState::as_str);
+    let _ = write!(
+        row,
+        r#"<div class="whole" role="cell" hidden><a class="cell {worst}" href="{href}" aria-label="{id} {worst}" draggable="false"></a></div>"#
+    );
+    if !failed.is_empty() {
+        row.push_str(r#"<div class="failed" role="cell">"#);
+        escape(&mut row, &failed.join(", "));
+        row.push_str("</div>");
+    }
+    row
+}
+
 fn bar(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing: Packing) {
-    let tasks = &stage.tasks;
+    let tasks: Vec<&TaskRun> = stage.tasks.iter().collect();
     let n = tasks.len();
     let _ = write!(
         row,
@@ -480,11 +581,18 @@ fn bar(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing: Packing
     escape(row, &stage_href(run, &stage.name));
     row.push_str(r#"" aria-label=""#);
     escape(row, &stage.name);
-    for counted in counts(tasks.iter()) {
+    for counted in counts(tasks.iter().copied()) {
         let _ = write!(row, ", {counted}");
     }
     row.push_str(r#"" draggable="false">"#);
-    let look = |task_run: &TaskRun| (state_class(task_run), carried_class(task_run));
+    draw_packed(row, &tasks, packing);
+    row.push_str("</a>");
+}
+
+/// Appends the SVG tiles or summary bar for `tasks` inside a packed `.bar` link.
+fn draw_packed(row: &mut String, tasks: &[&TaskRun], packing: Packing) {
+    let n = tasks.len();
+    let look = |task_run: &&TaskRun| (state_class(task_run), carried_class(task_run));
     match packing {
         Packing::Tiles(rows) => {
             let rows = rows as usize;
@@ -519,7 +627,6 @@ fn bar(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing: Packing
             row.push_str("</span>");
         }
     }
-    row.push_str("</a>");
 }
 
 /// How many of `tasks` are in each state that has any, in words: "3 passed", "1 failed" and so on.
