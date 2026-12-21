@@ -14,6 +14,15 @@ pub(super) struct Going {
 }
 
 impl Going {
+    pub(super) fn new(run: Arc<Run>) -> Going {
+        Going {
+            run,
+            cancel: watch::channel(None).0,
+            interrupted: false,
+            spanning: Spanning::default(),
+        }
+    }
+
     /// Cancels the run for `reason`, and says whether it is `interrupted`.
     pub(super) fn stop(&mut self, reason: String, interrupted: bool) {
         self.interrupted = interrupted;
@@ -222,7 +231,9 @@ pub(super) fn begin_run(
     Ok(run)
 }
 
-/// Runs `run`, which the db has, from its first pending task on. It is `going` until it is over.
+/// Runs `run`, which the db has, from its first pending task on. It is `going` until it is over,
+/// and may be already: a run resumed is from before its pipedef loads, and stops at once if it was
+/// cancelled since.
 fn go(
     boss: &Shared,
     going: &mut HashMap<Uuid, Going>,
@@ -232,22 +243,16 @@ fn go(
     force: Option<(String, String)>,
     link: Option<String>,
 ) {
-    let (cancel, cancelled) = watch::channel(None);
-    let spanning = Spanning::default();
     let run = Arc::new(run);
-    let this = Going {
-        run: run.clone(),
-        cancel,
-        interrupted: false,
-        spanning: spanning.clone(),
-    };
-    going.insert(run.id, this);
+    let this = going
+        .entry(run.id)
+        .or_insert_with(|| Going::new(run.clone()));
     let running = Running {
         boss: boss.clone(),
+        cancelled: this.cancel.subscribe(),
+        spanning: this.spanning.clone(),
         run,
         source: source.into(),
-        cancelled,
-        spanning,
         holds: Holds::default(),
         force,
     };
@@ -260,15 +265,20 @@ fn go(
 /// earlier one that starts a sandbox the rest need, gone with the restart (see resume_from). The
 /// tasks that run again keep their logs, which say why. A run whose pipedef no longer lines up
 /// with it cannot go on, and fails. `link` is where people see the pipeline, for the forge, if known.
+/// It is `going` while its pipedef loads, so a cancel, or a newer commit, ends it then.
 pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<String>) {
     let read = || {
-        let run = boss.db().run(id);
-        run.unwrap_or_else(|e| {
+        let run = boss.db().run(id).unwrap_or_else(|e| {
             eprintln!("could not read run {id} to resume it: {e}");
             None
-        })
+        });
+        if run.is_none() {
+            lock(&boss.going).remove(&id);
+        }
+        run
     };
     let Some(run) = read() else { return };
+    (lock(&boss.going).entry(id)).or_insert_with(|| Going::new(Arc::new(run.clone())));
     let loaded = match load_pipeline(&boss, &run.pipeline, run.commit.as_ref()).await {
         Ok(Ok((source, pipeline))) if lines_up(&run, &pipeline) => {
             let from = resume_from(&run, &pipeline).ok_or("a task failed".into());
@@ -277,6 +287,23 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
         Ok(Ok(_)) => Err("its pipedef no longer has the stages and tasks it had".into()),
         Ok(Err(e)) | Err((_, e)) => Err(e),
     };
+    let cancelled = {
+        let mut going = lock(&boss.going);
+        let cancelled = going.get(&id).and_then(|this| this.cancel.borrow().clone());
+        if cancelled.is_some() || loaded.is_err() {
+            going.remove(&id);
+        }
+        cancelled
+    };
+    if let Some(reason) = cancelled {
+        // What the restart cut short, and what was still to come, the cancel ends.
+        for task in run.tasks() {
+            if matches!(task.state, TaskState::Running | TaskState::Pending) {
+                boss.set_task_state(&run, task.id, TaskState::Skipped);
+            }
+        }
+        return finish(&boss, &run, Some(&reason), false, link.as_deref()).await;
+    }
     let (source, pipeline, from) = match loaded {
         Ok(loaded) => loaded,
         Err(e) => {
@@ -685,9 +712,17 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         r.stop_sandbox(&up, None).await;
     }
     let (boss, run) = (&r.boss, &*r.run);
-    let going = lock(&boss.going).remove(&run.id);
+    let interrupted = {
+        let mut going = lock(&boss.going);
+        let interrupted = going.remove(&run.id).is_some_and(|going| going.interrupted);
+        // Going still while it resumes, so it can be cancelled or replaced meanwhile.
+        if interrupted {
+            going.insert(run.id, Going::new(r.run.clone()));
+        }
+        interrupted
+    };
     let reason = r.cancelled.borrow().clone();
-    if going.is_some_and(|going| going.interrupted) {
+    if interrupted {
         spawn(resume(
             boss.clone(),
             run.id,
@@ -900,13 +935,19 @@ pub(super) struct Up {
     last: Uuid,
 }
 
-/// The pipeline's sandboxes that no stage after stage `index` uses: they stop once it is over.
+/// The pipeline's sandboxes that no stage after stage `index` uses: they stop once it is over. A
+/// disabled task a normal run skips does not keep its sandbox up.
 pub(super) fn last_used_in(
     pipeline: &Pipeline,
     index: usize,
     force: Option<&(String, String)>,
 ) -> BTreeSet<String> {
-    let used = |stage: &Stage| running_sandboxes(stage, force);
+    let used = |stage: &Stage| -> BTreeSet<String> {
+        let runs = |t: &&Task| !t.disabled || forced(force, stage, t);
+        (stage.tasks.iter().filter(runs))
+            .filter_map(|t| t.sandbox.clone())
+            .collect()
+    };
     let mut stages = pipeline.stages.iter().skip(index);
     let here = stages.next().map(used).unwrap_or_default();
     let later: BTreeSet<String> = stages.flat_map(used).collect();
@@ -917,14 +958,6 @@ pub(super) fn last_used_in(
 fn sandboxes(stage: &Stage, only: Option<&str>) -> BTreeSet<String> {
     let wanted = |t: &&Task| only.is_none_or(|only| t.name == only);
     let tasks = stage.tasks.iter().filter(wanted);
-    tasks.filter_map(|t| t.sandbox.clone()).collect()
-}
-
-/// The pipeline's sandboxes the tasks of `stage` that this run will start use. A disabled task
-/// a normal run skips does not keep its sandbox up.
-fn running_sandboxes(stage: &Stage, force: Option<&(String, String)>) -> BTreeSet<String> {
-    let runs = |t: &&Task| !t.disabled || forced(force, stage, t);
-    let tasks = stage.tasks.iter().filter(runs);
     tasks.filter_map(|t| t.sandbox.clone()).collect()
 }
 

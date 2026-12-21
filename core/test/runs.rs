@@ -2628,3 +2628,93 @@ async fn a_task_that_failed_stays_failed_when_its_run_is_cancelled_while_its_san
         ])
     );
 }
+
+/// A boss going on with run app, cut short by its restart at Second.twice, on commit main @ aaa…,
+/// and still loading its pipedef, whose top level takes seconds. With the run, and the pipedef's
+/// source and pipeline as they were before it slowed down.
+async fn resuming_slowly() -> (Shared, Run, (String, Pipeline)) {
+    let url = quick_worker().await;
+    let (boss, pipeline, source) = two_stages_on(&url).await;
+    let Ok(Pipedef::File(file)) = boss.pipedef("app") else {
+        panic!("app is a pipedef file")
+    };
+    fs::write(&file, format!("import time\n\ntime.sleep(4)\n{source}")).unwrap();
+    let commit = Commit {
+        sha: "a".repeat(40),
+        branch: "main".into(),
+    };
+    let run = (boss.db())
+        .insert_run("app", &pipeline, Some(commit), &BTreeMap::new())
+        .unwrap();
+    {
+        let db = boss.db();
+        db.start_task(run.stages[0].tasks[0].id, &url, 1).unwrap();
+        db.set_task_state(run.stages[0].tasks[0].id, Pass, 2)
+            .unwrap();
+        db.start_task(run.stages[1].tasks[0].id, &url, 3).unwrap();
+    }
+    spawn(resume(
+        boss.clone(),
+        run.id,
+        "the boss restarted".into(),
+        None,
+    ));
+    sleep(Duration::from_millis(500)).await;
+    (boss, run, (source, pipeline))
+}
+
+/// A run the boss is going on with can be cancelled while its pipedef loads: it ends, cancelled,
+/// with nothing more started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_resuming_can_be_cancelled_while_its_pipedef_loads() {
+    let (boss, run, _) = resuming_slowly().await;
+    let mut events = boss.events.subscribe();
+    assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[("First.once", Pass), ("Second.twice", Skipped)])
+    );
+    assert!(lock(&boss.going).is_empty());
+    assert!(boss.db().running_runs().unwrap().is_empty());
+}
+
+/// A newer commit of its branch replaces a run the boss is going on with, even while its pipedef
+/// loads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_commit_replaces_a_run_resuming() {
+    let (boss, run, loaded) = resuming_slowly().await;
+    let mut events = boss.events.subscribe();
+    let newer = Commit {
+        sha: "b".repeat(40),
+        branch: "main".into(),
+    };
+    let replacing = begin_run(
+        &boss,
+        "app",
+        loaded,
+        Some(newer),
+        &BTreeMap::new(),
+        None,
+        None,
+    );
+    let replacing = replacing.unwrap();
+    // Either may end first.
+    let mut ended = BTreeMap::new();
+    let both = async {
+        while ended.len() < 2 {
+            if let Ok(Event::RunFinished { run, state, .. }) = events.recv().await {
+                ended.insert(run, state);
+            }
+        }
+    };
+    timeout(Duration::from_secs(20), both).await.unwrap();
+    assert_eq!(ended[&run.id], RunState::Fail);
+    assert_eq!(ended[&replacing.id], RunState::Pass);
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[("First.once", Pass), ("Second.twice", Skipped)])
+    );
+}
