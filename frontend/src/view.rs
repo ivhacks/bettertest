@@ -123,12 +123,6 @@ pub fn packing(width: f64, tasks: usize) -> Packing {
     Packing::Tiles(rows)
 }
 
-/// Where task `index` of a stage tiled in `rows` rows lies: its column and its row. Column by
-/// column, so the tasks run top to bottom, then on to the next column.
-fn tile(index: usize, rows: usize) -> (usize, usize) {
-    (index / rows.max(1), index % rows.max(1))
-}
-
 /// How many units tall a column of a stage of `tasks` tiled in `rows` rows is: a whole one's
 /// tasks are as many units each, and the last column's, fewer than `rows` of them, share it all,
 /// so no tile is ever missing at the bottom of the stage's last column.
@@ -149,7 +143,8 @@ fn tiles(from: usize, to: usize, rows: usize, tasks: usize) -> Vec<[usize; 4]> {
     let mut rects = vec![];
     let mut at = from;
     while at < to.min(whole) {
-        let (column, row) = tile(at, rows);
+        // Column by column: the tasks run top to bottom, then on to the next column.
+        let (column, row) = (at / rows, at % rows);
         let left = to.min(whole) - at;
         // From a column's top, every whole column the tasks fill; else down the column they are in.
         let (width, height) = match (row, left / rows) {
@@ -670,16 +665,17 @@ pub fn popup(
         r#"</p><div class="strip" style="--angle: {}deg"><div class="track">"#,
         decimal(strip.angle, 2)
     );
-    let width = decimal(strip.width, 3);
+    let each = decimal(strip.width, 3);
     for (t, (name, task_run, disabled)) in
         tasks.iter().enumerate().take(shown.end).skip(shown.start)
     {
         let state = task_run.map_or("", state_name);
         let carried = carried_class(*task_run);
         let left = decimal(t as f64 * strip.width, 3);
-        let width = match t + 1 == tasks.len() {
-            true => format!("calc({width}px + var(--tail, 0px))"),
-            false => format!("{width}px"),
+        let width = if t + 1 == tasks.len() {
+            format!("calc({each}px + var(--tail, 0px))")
+        } else {
+            format!("{each}px")
         };
         let class =
             format!(r#"class="chip {state}{carried}" style="left: {left}px; width: {width}""#);
@@ -728,7 +724,7 @@ fn cell_link(task_run: &TaskRun, disabled: bool) -> Option<(String, String)> {
         return None;
     }
     let mut title = format!("{}: {state}", task_run.name);
-    if let (true, Some(ms)) = (task_run.state.is_over(), task_run.runtime(0)) {
+    if let Some(ms) = took(task_run) {
         title += &format!(" in {}", duration(ms));
     }
     if task_run.carried_from.is_some() {
@@ -837,7 +833,6 @@ fn outcome(task: &TaskRun) -> &'static str {
 /// tasks passed and failed, then its tasks, failures first, those that failed a test before those
 /// that errored, then the slowest first.
 fn stage_results(run: &Run, stage: &StageRun) -> Html {
-    let took = |task: &TaskRun| task.state.is_over().then(|| task.runtime(0)).flatten();
     let mut tasks: Vec<&TaskRun> = stage.tasks.iter().collect();
     tasks.sort_by_key(|t| (t.state, outcome(t) == "errored", std::cmp::Reverse(took(t))));
     let passed = tasks.iter().filter(|t| t.state == TaskState::Pass).count();
@@ -905,6 +900,11 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
             }
         </>
     }
+}
+
+/// How long a finished task took.
+fn took(task: &TaskRun) -> Option<u64> {
+    task.state.is_over().then(|| task.runtime(0)).flatten()
 }
 
 /// A task's state in words: one a cancel cut short started, so it was cancelled, not skipped.

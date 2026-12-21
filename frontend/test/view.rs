@@ -2129,13 +2129,15 @@ fn tiles_are_never_wider_than_they_are_tall() {
 /// not full, whose tasks share its whole height, so the stage has no hole at its end.
 #[test]
 fn tiles_run_down_each_column() {
-    assert_eq!(tile(0, 2), (0, 0));
-    assert_eq!(tile(1, 2), (0, 1));
-    assert_eq!(tile(2, 2), (1, 0));
-    assert_eq!(tile(3, 2), (1, 1));
-    assert_eq!(tile(7, 3), (2, 1));
-    assert_eq!(tile(11, 12), (0, 11));
-    assert_eq!(tile(12, 12), (1, 0));
+    // One task's tile, in full columns, where a task is a unit tall: [its column, its row, 1, 1].
+    let one = |task: usize, rows: usize, tasks: usize| tiles(task, task + 1, rows, tasks);
+    assert_eq!(one(0, 2, 4), vec![[0, 0, 1, 1]]);
+    assert_eq!(one(1, 2, 4), vec![[0, 1, 1, 1]]);
+    assert_eq!(one(2, 2, 4), vec![[1, 0, 1, 1]]);
+    assert_eq!(one(3, 2, 4), vec![[1, 1, 1, 1]]);
+    assert_eq!(one(7, 3, 9), vec![[2, 1, 1, 1]]);
+    assert_eq!(one(11, 12, 24), vec![[0, 11, 1, 1]]);
+    assert_eq!(one(12, 12, 24), vec![[1, 0, 1, 1]]);
     // [x, y, width, height], y and height in units of a column's height: 15 tasks in 3 rows fill
     // 5 columns, a task a unit tall.
     assert_eq!(column_height(15, 3), 3);
