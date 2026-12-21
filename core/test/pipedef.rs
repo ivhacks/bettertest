@@ -413,6 +413,54 @@ class Test(Stage):
     assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
 
+/// What the program the pipedef left running held, stderr, held back the complaint of a pipedef
+/// that then failed: the parse waited out its limit and said only that.
+#[test]
+fn a_broken_pipedef_says_why_at_once_though_it_left_a_program_running() {
+    let source = "import subprocess\nsubprocess.Popen(['sleep', '90'])\n1 / 0\n";
+    let started = std::time::Instant::now();
+    let err = run(parse(source)).expect_err("broken");
+    assert!(
+        err.ends_with("ZeroDivisionError: division by zero\n"),
+        "{err:?}"
+    );
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+}
+
+/// The boss parses a pipedef again whenever it changed, and draws views on every look at a run's
+/// results: a program the pipedef's top level started and left running ends with each python,
+/// rather than one more of it staying on the boss each time.
+#[test]
+fn what_a_parse_left_running_does_not_outlive_it() {
+    let mark = Uuid::new_v4().simple().to_string();
+    let source = format!(
+        "import subprocess\n\
+         from bettertest import Labels, Stage, task\n\
+         subprocess.Popen(['sh', '-c', 'sleep 30; :', '{mark}'])\n\
+         class Label(Labels):\n    x86 = 'x86'\n\
+         class Test(Stage):\n    labels = [Label.x86]\n\
+         \n    @task()\n    def unit():\n        pass\n"
+    );
+    run(parse(&source)).expect("parses");
+    let running = || {
+        let processes = std::fs::read_dir("/proc").unwrap().flatten();
+        let cmdline =
+            |p: std::fs::DirEntry| std::fs::read(p.path().join("cmdline")).unwrap_or_default();
+        processes
+            .map(cmdline)
+            .any(|c| String::from_utf8_lossy(&c).contains(&mark))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        !running(),
+        "the program the pipedef started is still running"
+    );
+}
+
 /// A complaint with bytes that are not UTF-8 is still the complaint, not nothing.
 #[test]
 fn a_complaint_that_is_not_utf8_still_says_why() {
