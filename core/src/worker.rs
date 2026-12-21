@@ -49,7 +49,7 @@ use tokio::{
     process::{ChildStdin, Command},
     signal::unix::{SignalKind, signal},
     spawn,
-    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, watch},
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     time::{Duration, sleep, timeout},
 };
 use tokio_stream::{
@@ -379,38 +379,50 @@ async fn start_container(
         None => req.image,
     };
     let id = Uuid::new_v4().to_string();
-    let started = async {
-        let channel = channel(&id).map_err(text)?;
-        workdir::shared_dir(&channel).map_err(text)?;
-        let mount = format!("{}:/.bettertest:z", channel.display());
-        // Every container sees the worker's caches; cache() in python links a task's own in.
-        let caches = workdir::dir("caches").map_err(text)?;
-        let caches = format!("{}:/.bettertest-caches:z", caches.display());
-        // Where a task that declares secrets finds them (see SecretsFile), read-only.
-        let secrets = container_secrets(&id).map_err(text)?;
-        let secrets = format!("{}:/run/secrets:ro,z", secrets.display());
-        let mut mkfifo = Command::new("mkfifo");
-        output(
-            mkfifo.args(["-m", "666"]).arg(channel.join("commands")),
-            None,
-        )
-        .await?;
-        let mut run = Command::new("docker");
-        run.args(["run", "--detach", "--init", "--label", CONTAINER_LABEL])
-            .args(["--name", &id, "--volume", &mount, "--volume", &caches])
-            .args(["--volume", &secrets])
-            .args(["--entrypoint", "/bin/sh", &image, "-c", SERVE_COMMANDS]);
-        output(&mut run, None).await?;
-        // docker run returns before the loop opens `commands`, which run() needs open.
-        docker(&["exec", &id, "sh", "-c", ": >/.bettertest/commands"]).await
-    };
-    if let Err(e) = started.await {
-        // docker run leaves a container that could not start behind, created: nothing would ever
-        // remove it but the worker's next start.
-        let _ = remove_container(&id).await;
-        return Err(internal(e));
-    }
+    // In a task of its own, so a caller that hangs up (a boss restarting) does not stop it midway.
+    // One started for a caller gone is removed, as is one that could not start (docker run leaves
+    // that behind, created): nothing else but the worker's next start would remove either.
+    let (started, outcome) = oneshot::channel();
+    let starting = id.clone();
+    spawn(async move {
+        let up = run_container(&starting, &image).await;
+        if up.is_err() {
+            let _ = remove_container(&starting).await;
+        }
+        if let Err(Ok(())) = started.send(up) {
+            let _ = remove_container(&starting).await;
+        }
+    });
+    outcome.await.map_err(internal)?.map_err(internal)?;
     Ok(Json(Started { id }))
+}
+
+/// Starts container `id` of `image`, serving its commands.
+async fn run_container(id: &str, image: &str) -> Result<(), String> {
+    let channel = channel(id).map_err(text)?;
+    workdir::shared_dir(&channel).map_err(text)?;
+    let mount = format!("{}:/.bettertest:z", channel.display());
+    // Every container sees the worker's caches; cache() in python links a task's own in.
+    let caches = workdir::dir("caches").map_err(text)?;
+    let caches = format!("{}:/.bettertest-caches:z", caches.display());
+    // Where a task that declares secrets finds them (see SecretsFile), read-only.
+    let secrets = container_secrets(id).map_err(text)?;
+    let secrets = format!("{}:/run/secrets:ro,z", secrets.display());
+    let mut mkfifo = Command::new("mkfifo");
+    output(
+        mkfifo.args(["-m", "666"]).arg(channel.join("commands")),
+        None,
+    )
+    .await?;
+    let mut run = Command::new("docker");
+    run.args(["run", "--detach", "--init", "--label", CONTAINER_LABEL])
+        .args(["--name", id, "--volume", &mount, "--volume", &caches])
+        .args(["--volume", &secrets])
+        .args(["--entrypoint", "/bin/sh", image, "-c", SERVE_COMMANDS]);
+    output(&mut run, None).await?;
+    // docker run returns before the loop opens `commands`, which run() needs open.
+    docker(&["exec", id, "sh", "-c", ": >/.bettertest/commands"]).await?;
+    Ok(())
 }
 
 /// The container's main process, from start to delete: it runs each command run() names in

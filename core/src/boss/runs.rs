@@ -726,25 +726,29 @@ impl Running {
         self.cancelled.borrow().is_some()
     }
 
-    /// Records that task `id` is over: passed or failed. One cut short because its run was cancelled
-    /// did not fail: it is skipped, like the tasks that never started.
-    fn end(&self, id: Uuid, passed: bool) {
-        let state = match passed {
+    /// How a task that has just ended, and `passed` or not, ended: one cut short because its run was
+    /// cancelled did not fail, and is skipped, like the tasks that never started. Taken as it ends,
+    /// though it may be recorded later: a cancel then does not make a task that failed skipped.
+    fn outcome(&self, passed: bool) -> TaskState {
+        match passed {
             true => TaskState::Pass,
             false if self.is_cancelled() => TaskState::Skipped,
             false => TaskState::Fail,
-        };
+        }
+    }
+
+    fn end(&self, id: Uuid, state: TaskState) {
         self.boss.set_task_state(&self.run, id, state);
     }
 
     fn skip(&self, id: Uuid) {
-        self.boss.set_task_state(&self.run, id, TaskState::Skipped);
+        self.end(id, TaskState::Skipped);
     }
 
     /// Ends task `id`, which could not run, saying why in its log.
     fn refuse(&self, id: Uuid, why: String) {
         self.boss.log(id, why);
-        self.end(id, false);
+        self.end(id, self.outcome(false));
     }
 
     /// Ends task `id`, which got no worker: skipped without a word if the run was cancelled while it
@@ -782,13 +786,13 @@ impl Running {
         })
     }
 
-    /// Stops sandbox `up`, then ends its last task, which `passed` or not (None: it ended already,
-    /// and stays as it ended), so no other task gets that task's slot while the sandbox still
-    /// stops. Returns whether it stopped: one that will not is leaking worker resources, so the last
-    /// task, whose log says why, fails, and its stage with it. In a cancelled run it is skipped
-    /// instead, like the rest: a worker that is restarting cannot stop anything, and takes its
-    /// sandboxes with it.
-    async fn stop_sandbox(&self, up: &Up, passed: Option<bool>) -> bool {
+    /// Stops sandbox `up`, then ends its last task as it `ended` (None: it is recorded already, and
+    /// stays as it ended), so no other task gets that task's slot while the sandbox still stops.
+    /// Returns whether it stopped: one that will not is leaking worker resources, so the last task,
+    /// whose log says why, fails, and its stage with it, if it passed. In a cancelled run it is
+    /// skipped instead, like the rest: a worker that is restarting cannot stop anything, and takes
+    /// its sandboxes with it.
+    async fn stop_sandbox(&self, up: &Up, ended: Option<TaskState>) -> bool {
         let stopped = match client::stop_sandbox(&self.boss.http, &up.worker, &up.target).await {
             Ok(()) => true,
             Err(e) => {
@@ -796,13 +800,17 @@ impl Running {
                 false
             }
         };
-        if let Some(passed) = passed {
-            self.end(up.last, passed && stopped);
+        if let Some(ended) = ended {
+            let state = match ended {
+                TaskState::Pass if !stopped => self.outcome(false),
+                ended => ended,
+            };
+            self.end(up.last, state);
         }
         stopped
     }
 
-    /// Runs task `id`'s body on `worker` in `target`, and records how it went.
+    /// Runs task `id`'s body on `worker` in `target`. Its outcome, for the caller to record.
     async fn run_task(
         &self,
         id: Uuid,
@@ -810,10 +818,11 @@ impl Running {
         stage: &str,
         task: &Task,
         target: &client::Target,
-    ) -> bool {
+    ) -> TaskState {
         let mut io = BossTask::new(self, id);
         let http = &self.boss.http;
-        client::run_task(http, worker, &self.source, stage, task, target, &mut io).await
+        let passed = client::run_task(http, worker, &self.source, stage, task, target, &mut io);
+        self.outcome(passed.await)
     }
 }
 
@@ -855,7 +864,7 @@ pub(super) async fn run_parallel_stage(
             let passed =
                 client::execute_task(http, &worker, &r.source, &stage, None, &task, &mut io).await;
             drop(io);
-            r.end(id, passed);
+            r.end(id, r.outcome(passed));
             passed
         });
     }
@@ -943,9 +952,9 @@ async fn run_in_sandbox(
     let mut passed = true;
     // Whether the sandbox would not come up: then none of the rest can run either.
     let mut down = false;
-    // The sandbox, once a task here has run in it, and whether that task passed. A failed task
-    // stops none after it: they still run, in what it left.
-    let mut ran: Option<(Up, bool)> = None;
+    // The sandbox, once a task here has run in it, and how that task ended. A failed task stops
+    // none after it: they still run, in what it left.
+    let mut ran: Option<(Up, TaskState)> = None;
     for (task, id) in group {
         let id = *id;
         if down || r.is_cancelled() {
@@ -953,13 +962,13 @@ async fn run_in_sandbox(
             continue;
         }
         let up = match ran.take() {
-            Some((before, before_passed)) => {
+            Some((before, before_ended)) => {
                 // Under the locks start_task_on needs, which ending the task before takes again.
                 {
                     let (db, mut workers) = (r.boss.db(), lock(&r.boss.workers));
                     (r.boss).start_task_on(&db, &mut workers, &r.run, id, &before.worker);
                 }
-                r.end(before.last, before_passed);
+                r.end(before.last, before_ended);
                 Ok(before)
             }
             None => r.bring_up(id, name, sandbox).await,
@@ -973,12 +982,12 @@ async fn run_in_sandbox(
                 continue;
             }
         };
-        let task_passed = r.run_task(id, &up.worker, stage, task, &up.target).await;
-        passed &= task_passed;
+        let ended = r.run_task(id, &up.worker, stage, task, &up.target).await;
+        passed &= ended == TaskState::Pass;
         up.last = id;
-        ran = Some((up, task_passed));
+        ran = Some((up, ended));
     }
-    let Some((up, task_passed)) = ran else {
+    let Some((up, ended)) = ran else {
         // No task here ran in it, but an earlier stage may have started it.
         let up = last.then(|| lock(&r.spanning).remove(name)).flatten();
         let stopped = match up {
@@ -988,12 +997,12 @@ async fn run_in_sandbox(
         return passed && stopped;
     };
     if last {
-        return r.stop_sandbox(&up, Some(task_passed)).await && passed;
+        return r.stop_sandbox(&up, Some(ended)).await && passed;
     }
     // A later stage takes it over.
     let id = up.last;
     lock(&r.spanning).insert(name.to_string(), up);
-    r.end(id, task_passed);
+    r.end(id, ended);
     passed
 }
 
@@ -1062,28 +1071,28 @@ async fn run_together(r: &Running, stage: &str, tasks_here: &[(Task, Uuid)], mut
         let (r, stage, task, left) = (r.clone(), stage.to_string(), task.clone(), left.clone());
         let (worker, target) = (up.worker.clone(), up.target.clone());
         tasks.spawn(async move {
-            let passed = r.run_task(id, &worker, &stage, &task, &target).await;
+            let ended = r.run_task(id, &worker, &stage, &task, &target).await;
             let last = left.fetch_sub(1, Ordering::SeqCst) == 1;
             if !last {
-                r.end(id, passed);
+                r.end(id, ended);
             }
-            (id, passed, last)
+            (id, ended, last)
         });
     }
     // Its stop shows in the log of the last task to end, or to fail to start.
-    let mut last_passed = None;
+    let mut last_ended = None;
     while let Some(joined) = tasks.join_next().await {
-        let Ok((id, task_passed, is_last)) = joined else {
+        let Ok((id, ended, is_last)) = joined else {
             passed = false;
             continue;
         };
-        passed &= task_passed;
+        passed &= ended == TaskState::Pass;
         if is_last {
             up.last = id;
-            last_passed = Some(task_passed);
+            last_ended = Some(ended);
         }
     }
-    r.stop_sandbox(&up, last_passed).await && passed
+    r.stop_sandbox(&up, last_ended).await && passed
 }
 
 /// A task of a run, as the client sees it: its log, its artifacts, and the artifacts of the rest

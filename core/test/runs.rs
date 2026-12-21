@@ -2572,3 +2572,59 @@ async fn a_big_stage_starts_its_tasks_without_copying_the_stage_for_each() {
     assert!(kept.tasks().all(|t| t.state == Fail));
     assert!(took < Duration::from_millis(750), "took {took:?}");
 }
+
+/// A task that failed is a failure, though its run is cancelled before its end is recorded: a
+/// shared sandbox's last task is recorded once the sandbox has stopped. Skipped, it would hide where
+/// the run failed, and a run interrupted by a worker's restart would go on and run it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_failed_stays_failed_when_its_run_is_cancelled_while_its_sandbox_stops() {
+    let calls: Calls = Arc::default();
+    let release = Arc::new(Notify::new());
+    let (heard, heard_stop, released) = (calls.clone(), calls.clone(), release.clone());
+    let exits = Arc::new(Mutex::new([0, 0, 1].into_iter()));
+    let start_task = move |_form: axum::body::Bytes| async move {
+        lock(&heard).push("start-task".to_string());
+        let code = lock(&exits).next().unwrap_or(0);
+        let body = format!("event: exit\ndata: {code}\n\n");
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let stop = move || async move {
+        lock(&heard_stop).push("stopping c1".to_string());
+        released.notified().await;
+        StatusCode::NO_CONTENT
+    };
+    let app = Router::new()
+        .route(
+            "/start-container",
+            post(|| async { Json(json!({ "id": "c1" })) }),
+        )
+        .route("/start-task", post(start_task))
+        .route("/container/{id}", axum::routing::delete(stop));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
+    let file = pipedef_file(&boss, "app", &url, SHARED_STAGE);
+    let mut events = boss.events.subscribe();
+    let run = start(&boss, "app").await;
+    let stopping = async {
+        while !lock(&calls).iter().any(|call| call == "stopping c1") {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(20), stopping).await.unwrap();
+
+    assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
+    release.notify_one();
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    fs::remove_file(&file).unwrap();
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[
+            ("Deploy.push", Pass),
+            ("Deploy.smoke", Pass),
+            ("Deploy.check", Fail)
+        ])
+    );
+}
