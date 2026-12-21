@@ -127,7 +127,7 @@ fn grid_matches_tasks_by_name() {
         )
     );
     assert_eq!(
-        run_row(&runs[0], &[]),
+        run_row(&runs[0], &RowPacking::Stages(vec![])),
         concat!(
             r#"<div class="run running" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             r#"<span role="cell" aria-colspan="1"><a class="cell pass first most" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></span>"#,
@@ -192,7 +192,7 @@ fn a_run_draws_the_pipedef_it_ran() {
     assert!(html.contains(">python_a</span>"));
     assert!(html.contains(">python_b</span>"));
     assert!(!html.contains(">rust_a</span>"));
-    let row = run_row(&branch, &[]);
+    let row = run_row(&branch, &RowPacking::Stages(vec![]));
     assert!(row.contains(r#"title="rust_a: pass""#));
     assert!(row.contains(r#"title="shared: pass""#));
     assert!(row.contains(r#"title="rust_off: skipped""#));
@@ -202,7 +202,7 @@ fn a_run_draws_the_pipedef_it_ran() {
     assert!(!row.contains(r#"<span class="cell "></span>"#));
     assert_eq!(row.matches(r#"href="/task/"#).count(), 3);
     assert_eq!(
-        row_style(&branch),
+        row_style(&branch, &RowPacking::Stages(vec![])),
         "grid-template-columns: max-content minmax(0, 0.5774fr) minmax(0, 0.5774fr) minmax(0, 0.5774fr); --stages: 1"
     );
 }
@@ -266,7 +266,7 @@ fn tilted_names_and_dense_stages() {
         commit: None,
     };
     assert_eq!(
-        run_row(&run, &[Packing::Cells]),
+        run_row(&run, &RowPacking::Stages(vec![Packing::Cells])),
         concat!(
             r#"<div class="run pass" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             // A stage of one task is its cell, however narrow.
@@ -315,7 +315,7 @@ fn one_task_stands_for_each_stage_on_a_phone() {
         commit: None,
     };
     // A phone packs every stage (see measure_grid): its tasks' columns are hidden.
-    let row = run_row(&run, &[Packing::Summary; 6]);
+    let row = run_row(&run, &RowPacking::Stages(vec![Packing::Summary; 6]));
     // By stage, the tooltip of the cell a phone shows (`most`), which names the task it opens, and
     // its classes but that one and `first`.
     let picked: Vec<(String, String)> = (row.split(r#"<span role="cell""#).skip(1))
@@ -383,7 +383,7 @@ fn a_failed_run_names_what_failed() {
         commit: None,
     };
     assert_eq!(
-        run_row(&run, &[]),
+        run_row(&run, &RowPacking::Stages(vec![])),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             r#"<span role="cell" aria-colspan="1"><a class="cell pass first most" href="/task/00000000-0000-0000-0000-000000000002" title="compile: pass" draggable="false"></a></span>"#,
@@ -476,7 +476,7 @@ fn runs_show_their_commit() {
         }),
     };
     assert_eq!(
-        run_row(&run, &[]),
+        run_row(&run, &RowPacking::Stages(vec![])),
         concat!(
             r#"<div class="run pass" role="rowheader" title="main @ 3fe66e3"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             // No tasks yet: the run's cell has no color.
@@ -492,7 +492,7 @@ fn runs_show_their_commit() {
         ..run.clone()
     };
     assert_eq!(
-        run_row(&branch, &[]),
+        run_row(&branch, &RowPacking::Stages(vec![])),
         concat!(
             r#"<div class="run pass" role="rowheader" title="x&quot;&gt;&lt;script&gt;&amp; @ 3fe66e3"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             r#"<div class="whole" role="cell" hidden><a class="cell " href="/pipeline/app?run=00000000-0000-0000-0000-000000000001" aria-label="000000 " draggable="false"></a></div>"#,
@@ -599,7 +599,7 @@ fn finished_tasks_keep_their_runtime() {
         commit: None,
     };
     assert_eq!(
-        run_row(&run, &[]),
+        run_row(&run, &RowPacking::Stages(vec![])),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             r#"<span role="cell" aria-colspan="1"><a class="cell fail first most" href="/task/00000000-0000-0000-0000-000000000002" title="compile: fail in 1m 23s" draggable="false"></a></span>"#,
@@ -635,7 +635,7 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         commit: None,
     };
     assert_eq!(
-        run_row(&run, &[]),
+        run_row(&run, &RowPacking::Stages(vec![])),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             r#"<span role="cell" aria-colspan="1"><a class="cell skipped first most" href="/task/00000000-0000-0000-0000-000000000002" title="packages: cancelled in 5m 36s" draggable="false"></a></span>"#,
@@ -689,7 +689,7 @@ fn skipped_tasks_are_no_link() {
         commit: None,
     };
     assert_eq!(
-        run_row(&run, &[]),
+        run_row(&run, &RowPacking::Stages(vec![])),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             r#"<span role="cell" aria-colspan="1"><span class="cell skipped first most"></span></span>"#,
@@ -721,7 +721,7 @@ fn a_skipped_disabled_task_is_a_link_to_its_page() {
         commit: None,
     };
     assert_eq!(
-        run_row(&run, &[]),
+        run_row(&run, &RowPacking::Stages(vec![])),
         concat!(
             r#"<div class="run pass" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             r#"<span role="cell" aria-colspan="1"><a class="cell skipped first most" href="/task/00000000-0000-0000-0000-000000000002" title="compile: skipped" draggable="false"></a></span>"#,
@@ -893,7 +893,7 @@ fn carried_over_tasks_say_where_from() {
         commit: None,
     };
     assert_eq!(
-        run_row(&run, &[]),
+        run_row(&run, &RowPacking::Stages(vec![])),
         concat!(
             r#"<div class="run pass" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
             r#"<span role="cell" aria-colspan="1"><a class="cell pass carried first most" href="/task/00000000-0000-0000-0000-000000000005" title="unit: pass, carried over" draggable="false"></a></span>"#,
@@ -2370,7 +2370,7 @@ fn a_packed_stage_lists_its_own_tasks() {
         ["pass", "pass", "fail", "running", "pass", "pass", "pass"]
     );
     let order: Vec<_> = (popup_tasks(stage, Packing::Summary).into_iter())
-        .map(|(name, task_run, _)| (name, state_class(task_run)))
+        .map(|task_run| (task_run.name.as_str(), state_class(task_run)))
         .collect();
     assert_eq!(
         order,
@@ -2394,7 +2394,7 @@ fn a_packed_stage_lists_its_own_tasks() {
 fn a_packed_stage_is_one_link() {
     let run = packed_run();
     let stages = |packings: &[Packing]| -> Vec<String> {
-        let row = run_row(&run, packings);
+        let row = run_row(&run, &RowPacking::Stages(packings.to_vec()));
         (row.split(r#"<span role="cell""#).skip(1))
             .map(|stage| {
                 (stage.split(r#"<div class="whole""#).next())
@@ -2553,7 +2553,7 @@ fn classes_after<'a>(html: &'a str, opening: &str) -> Vec<&'a str> {
 #[test]
 fn every_state_carries_its_class_wherever_it_is_drawn() {
     let run = every_state();
-    let row = run_row(&run, &[Packing::Cells]);
+    let row = run_row(&run, &RowPacking::Stages(vec![Packing::Cells]));
     let (cells, whole) = row.split_once(r#"<div class="whole""#).unwrap_or_default();
     assert_eq!(
         classes_after(cells, r#"class="cell "#),
@@ -2576,7 +2576,7 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
     // Where a phone shows a run as one cell, it is its worst task's: the failed one.
     assert_eq!(classes_after(whole, r#"class="cell "#), ["fail"]);
 
-    let tiles = run_row(&run, &[Packing::Tiles(2)]);
+    let tiles = run_row(&run, &RowPacking::Stages(vec![Packing::Tiles(2)]));
     // The two that will not run are one stretch of tasks alike, one rectangle.
     assert_eq!(
         classes_after(&tiles, r#"<rect class=""#),
@@ -2584,7 +2584,7 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
     );
     assert!(tiles.contains(r#"<rect class="skipped" x="2" y="0" width="1" height="2"/>"#));
     // A summary: passed, running, failed, then queued, then what will not run, cancelled included.
-    let summary = run_row(&run, &[Packing::Summary]);
+    let summary = run_row(&run, &RowPacking::Stages(vec![Packing::Summary]));
     assert!(summary.contains(concat!(
         r#"<span class="summary" aria-hidden="true"><i class="pass" style="flex-grow: 1"></i>"#,
         r#"<i class="running" style="flex-grow: 1"></i><i class="fail" style="flex-grow: 1"></i>"#,
@@ -2653,7 +2653,7 @@ fn popup_shows_the_tasks_as_links_side_by_side() {
     let names = |packing| -> Vec<&str> {
         popup_tasks(test, packing)
             .iter()
-            .map(|(name, _, _)| *name)
+            .map(|task_run| task_run.name.as_str())
             .collect()
     };
     assert_eq!(
@@ -2816,9 +2816,12 @@ fn stages_fit_rejects_runs_that_vanish_into_stage_gaps() {
     assert!(stages_fit(680.0, std::iter::repeat_n(1, 41)));
 }
 
+/// A run whose stages would vanish into their gaps is one link across the row, to its results,
+/// its tasks drawn in it as one packed stage, the run's state named in its label. The cell a phone
+/// shows, the run's cell and the failures under the row are a stage-by-stage row's.
 #[test]
-fn run_row_whole_packs_all_tasks_into_one_bar() {
-    let mk_task = |n: u128, name: &str, state: TaskState| TaskRun {
+fn a_whole_run_row_is_one_bar_to_its_results() {
+    let task = |n: u128, name: &str, state: TaskState| TaskRun {
         id: id(n),
         name: name.into(),
         state,
@@ -2828,33 +2831,47 @@ fn run_row_whole_packs_all_tasks_into_one_bar() {
         tests: None,
         disabled: false,
     };
-    let mut stages = vec![
-        StageRun {
-            name: "Build".into(),
-            tasks: vec![mk_task(1, "b", TaskState::Pass)],
-        },
-        StageRun {
-            name: "Test".into(),
-            tasks: vec![mk_task(2, "t", TaskState::Fail)],
-        },
-    ];
-    for i in 0..360u128 {
-        stages.push(StageRun {
-            name: format!("ss_{i}"),
-            tasks: vec![mk_task(10 + i, "t", TaskState::Pass)],
-        });
-    }
+    let stage = |name: &str, tasks| StageRun {
+        name: name.into(),
+        tasks,
+    };
     let run = Run {
         id: id(1),
-        pipeline: "soundslurp".into(),
+        pipeline: "big".into(),
         state: RunState::Fail,
         commit: None,
-        stages,
+        stages: vec![
+            stage("Build", vec![task(2, "b", TaskState::Pass)]),
+            stage(
+                "Test",
+                vec![
+                    task(3, "t1", TaskState::Fail),
+                    task(4, "t2", TaskState::Pass),
+                ],
+            ),
+            stage("Ship", vec![task(5, "s", TaskState::Skipped)]),
+        ],
     };
-    let html = run_row_packed(&run, &RowPacking::Whole(Packing::Tiles(2)));
-    assert!(html.contains(r#"<a class="bar first" style="--span: 1""#));
-    assert!(html.contains(&run_href(&run)));
-    assert!(html.contains(r#"<rect class="pass""#));
-    assert!(html.contains(r#"<rect class="fail""#));
-    assert!(!html.contains("data-stage="));
+    let packed = RowPacking::Whole(Packing::Tiles(2));
+    let results = r#"href="/pipeline/big?run=00000000-0000-0000-0000-000000000001""#;
+    assert_eq!(
+        run_row(&run, &packed),
+        [
+            &format!(r#"<div class="run fail" role="rowheader"><a {results}>000000</a></div>"#),
+            r#"<span role="cell" class="packed">"#,
+            &format!(r#"<a class="bar first" style="--span: 1" {results} aria-label="000000, 2 passed, 1 failed, 1 cancelled" draggable="false">"#),
+            r#"<svg viewBox="0 0 2 2" preserveAspectRatio="none" shape-rendering="crispEdges" aria-hidden="true">"#,
+            r#"<rect class="pass" x="0" y="0" width="1" height="1"/><rect class="fail" x="0" y="1" width="1" height="1"/>"#,
+            r#"<rect class="pass" x="1" y="0" width="1" height="1"/><rect class="skipped" x="1" y="1" width="1" height="1"/>"#,
+            r#"</svg></a>"#,
+            r#"<a class="cell fail first most" href="/task/00000000-0000-0000-0000-000000000003" title="t1: fail in 1.0s" draggable="false"></a></span>"#,
+            &format!(r#"<div class="whole" role="cell" hidden><a class="cell fail" {results} aria-label="000000 fail" draggable="false"></a></div>"#),
+            r#"<div class="failed" role="cell">Test.t1</div>"#,
+        ]
+        .concat()
+    );
+    assert_eq!(
+        row_style(&run, &packed),
+        "grid-template-columns: max-content minmax(0, 1.0000fr); --stages: 3"
+    );
 }

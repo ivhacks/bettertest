@@ -302,8 +302,7 @@ impl PipelinePage {
         let rows = layout.into_iter().flat_map(|layout| {
             snapshot.runs.iter().map(|run| {
                 // Until this row is measured, a run whose stages match the header packs as the
-                // header does; one whose pipedef differs draws a cell a task (or whole-run if
-                // already measured as not fitting).
+                // header does; one whose pipedef differs draws a cell a task.
                 let packing = (layout.runs.get(&run.id).cloned()).unwrap_or_else(|| {
                     let ran = run.stages.iter().map(|stage| stage.tasks.len());
                     if ran.eq(pipeline.stages.iter().map(|stage| stage.tasks.len())) {
@@ -644,13 +643,9 @@ impl Component for RunRow {
                 event.prevent_default();
             }
         });
-        let style = match &props.packing {
-            view::RowPacking::Stages(_) => view::row_style(&props.run),
-            view::RowPacking::Whole(_) => view::whole_row_style(&props.run),
-        };
         html! {
-            <div role="row" data-stages={props.run.stages.len().to_string()} style={style} onpointermove={moved} oncontextmenu={menu}>
-                { Html::from_html_unchecked(view::run_row_packed(&props.run, &props.packing).into()) }
+            <div role="row" data-stages={props.run.stages.len().to_string()} style={view::row_style(&props.run, &props.packing)} onpointermove={moved} oncontextmenu={menu}>
+                { Html::from_html_unchecked(view::run_row(&props.run, &props.packing).into()) }
             </div>
         }
     }

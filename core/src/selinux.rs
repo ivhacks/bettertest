@@ -94,15 +94,15 @@ fn message(exe: &Path, label: &str, manager: &str, enforcing: bool) -> String {
     // The third field of user:role:type:level.
     let kind = label.split(':').nth(2).unwrap_or(label);
     let manager_kind = manager.split(':').nth(2).unwrap_or(manager);
-    let mode = if enforcing { "enforcing" } else { "permissive" };
-    let outcome = if enforcing {
-        "so systemd fails to start it as a service (status=203/EXEC)"
+    let (mode, when) = if enforcing {
+        ("enforcing", "")
     } else {
-        "so systemd fails to start it as a service (status=203/EXEC) once SELinux is enforcing"
+        ("permissive", " once SELinux is enforcing")
     };
     format!(
         "warning: {exe} has SELinux label {label}, and SELinux is {mode}: systemd ({manager_kind}) \
-         may not execute files labeled {kind}, {outcome}. To fix it, give it the label policy \
+         may not execute files labeled {kind}, so systemd fails to start it as a service \
+         (status=203/EXEC){when}. To fix it, give it the label policy \
          assigns to its location with `sudo restorecon {exe}`, or install it by writing it there \
          rather than moving it in from /tmp, which keeps /tmp's label"
     )
