@@ -10,6 +10,8 @@ use yew::prelude::*;
 pub struct SecretsPage {
     // None until they arrive.
     names: Option<Vec<String>>,
+    // Only the newest load's names show.
+    loads: crate::Loads,
     notice: Option<String>,
     new_name: NodeRef,
     new_value: NodeRef,
@@ -17,7 +19,8 @@ pub struct SecretsPage {
 
 pub enum SecretsMsg {
     Load,
-    Loaded(Vec<String>),
+    // The load's number, and what it read.
+    Loaded(u32, Vec<String>),
     Notice(String),
     // A name new or not: setting one that is there gives it the new value.
     Set,
@@ -52,11 +55,18 @@ impl Component for SecretsPage {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             SecretsMsg::Load => {
+                let n = self.loads.ask();
                 let request = Request::get("/api/secrets").build();
-                load(ctx.link(), request, SecretsMsg::Loaded, SecretsMsg::Notice);
+                let loaded = move |names| SecretsMsg::Loaded(n, names);
+                load(ctx.link(), request, loaded, SecretsMsg::Notice);
                 return false;
             }
-            SecretsMsg::Loaded(names) => self.names = Some(names),
+            SecretsMsg::Loaded(n, names) => {
+                if !self.loads.newest(n) {
+                    return false;
+                }
+                self.names = Some(names);
+            }
             SecretsMsg::Notice(text) => self.notice = Some(text),
             SecretsMsg::Set => {
                 let body =

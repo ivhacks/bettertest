@@ -9,10 +9,10 @@ use yew::prelude::*;
 #[derive(Default)]
 pub struct UsersPage {
     users: Vec<User>,
-    // Bumped by every load, to rebuild the role dropdowns: one the boss refused a change for must
-    // show what really is, though the data did not change. Not the buttons: one rebuilt under a
-    // press gets no click.
-    loads: u32,
+    // Only the newest load's users show. Its number also rebuilds the role dropdowns: one the boss
+    // refused a change for must show what really is, though the data did not change. Not the
+    // buttons: one rebuilt under a press gets no click.
+    loads: crate::Loads,
     notice: Option<String>,
     // The user the set-password window is open for.
     password_for: Option<i64>,
@@ -27,7 +27,8 @@ pub struct UsersPage {
 
 pub enum UsersMsg {
     Load,
-    Loaded(Vec<User>),
+    // The load's number, and what it read.
+    Loaded(u32, Vec<User>),
     Notice(String),
     // A change: its url, and the json it sends.
     Post(&'static str, serde_json::Value),
@@ -73,13 +74,17 @@ impl Component for UsersPage {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             UsersMsg::Load => {
+                let n = self.loads.ask();
                 let request = Request::get("/api/users").build();
-                load(ctx.link(), request, UsersMsg::Loaded, UsersMsg::Notice);
+                let loaded = move |users| UsersMsg::Loaded(n, users);
+                load(ctx.link(), request, loaded, UsersMsg::Notice);
                 return false;
             }
-            UsersMsg::Loaded(users) => {
+            UsersMsg::Loaded(n, users) => {
+                if !self.loads.newest(n) {
+                    return false;
+                }
                 self.users = users;
-                self.loads += 1;
             }
             UsersMsg::Notice(text) => self.notice = Some(text),
             UsersMsg::Post(url, body) => self.change(ctx, send(Request::post(url).json(&body))),
@@ -91,20 +96,17 @@ impl Component for UsersPage {
             UsersMsg::NewCertificate(id) => {
                 self.notice = None;
                 let request = Request::post("/api/new-certificate").json(&json!({ "id": id }));
-                let made = |NewCertificate {
-                                label,
-                                p12,
-                                password,
-                            }| {
+                let made = |made: NewCertificate| {
+                    let label = made.label;
                     let about = html! {
                         <>
-                            <a href={format!("data:application/x-pkcs12;base64,{p12}")} download={format!("{label}.p12")}>
+                            <a href={format!("data:application/x-pkcs12;base64,{}", made.p12)} download={format!("{label}.p12")}>
                                 { format!("Download {label}.p12") }
                             </a>
                             { ", then import it into the browser (Settings, Certificates, Import) with this password. Both are shown this once." }
                         </>
                     };
-                    UsersMsg::Secret(format!("Certificate {label}"), about, password)
+                    UsersMsg::Secret(format!("Certificate {label}"), about, made.password)
                 };
                 load(ctx.link(), request, made, UsersMsg::Notice);
                 return false;
@@ -202,7 +204,7 @@ impl Component for UsersPage {
             false => html! {
                 <>
                     { add }
-                    { view::users(&self.users, self.loads, &actions) }
+                    { view::users(&self.users, self.loads.0, &actions) }
                     <p class="hint">{ "To lock the boss down: add an admin with a password, then lower logged out." }</p>
                 </>
             },

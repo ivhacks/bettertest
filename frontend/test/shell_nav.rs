@@ -230,6 +230,19 @@ mod urls {
         );
     }
 
+    /// A page that changes something loads again after each change. Two changes close together make
+    /// two loads, whose replies can come either way round: only the newest one's shows.
+    #[test]
+    fn only_the_newest_load_shows() {
+        let mut loads = Loads::default();
+        let first = loads.ask();
+        let second = loads.ask();
+        assert!(loads.newest(second));
+        assert!(!loads.newest(first), "an older reply coming last");
+        let third = loads.ask();
+        assert!(!loads.newest(second) && loads.newest(third));
+    }
+
     /// A refusal with nothing said, from a proxy in front of the boss say, gives its status rather
     /// than a blank notice ("could not cancel the run: ").
     #[test]

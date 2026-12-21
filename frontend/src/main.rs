@@ -669,6 +669,25 @@ fn load<C: Component, T: DeserializeOwned + 'static>(
     });
 }
 
+/// Counts the loads a page has asked for, so only the newest one's reply shows: a page that changes
+/// something loads again after each change, and replies can come in any order. An older one coming
+/// last would show what is no longer so.
+#[derive(Default)]
+struct Loads(u32);
+
+impl Loads {
+    /// One more load: its number, which its reply comes back with.
+    fn ask(&mut self) -> u32 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+
+    /// Whether `n`'s reply is the newest load's.
+    fn newest(&self, n: u32) -> bool {
+        n == self.0
+    }
+}
+
 /// Waits for `sent`, a change the boss may refuse, then sends `link`'s component `reload`, having
 /// first told it through `refused` why the boss refused, if it did. The page may show
 /// a choice the boss refused: it then shows what really is.
