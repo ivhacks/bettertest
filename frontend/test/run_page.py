@@ -1603,7 +1603,12 @@ def a_long_logs_first_failure_opens_in_sight(engines, base):
     assert not failures, "\n".join(failures)
 
 
-# The log's newest block, where it is in the pane, and where the 1,000th block is.
+def newest(n):
+    """Whether the shown log has its nth new line."""
+    return f"() => [...document.querySelectorAll('.log div')].some(b => b.textContent === 'new line {n}')"
+
+
+# The log's newest block, where it is in the pane, and where the 1,000th block is, if there is one.
 FOLLOWED = """() => {
     const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
     const pane = main.getBoundingClientRect();
@@ -1612,7 +1617,7 @@ FOLLOWED = """() => {
     return {
         newest: blocks[blocks.length - 1].textContent,
         bottom: pane.bottom - parseFloat(getComputedStyle(main).paddingBottom) - last.bottom,
-        middle: blocks[1000].getBoundingClientRect().top - pane.top,
+        middle: blocks[1000] && blocks[1000].getBoundingClientRect().top - pane.top,
     };
 }"""
 
@@ -1622,7 +1627,6 @@ def a_long_log_follows_its_end_until_scrolled_up(engines, base):
     at the bottom of the pane as lines come; scrolled up to its middle, it stays there as more
     come, though chunks below come into sight and take their own height."""
     failures = []
-    newest = lambda n: f"() => [...document.querySelectorAll('.log div')].some(b => b.textContent === 'new line {n}')"
     for engine, browser in engines:
         for width in [320, 1280]:
             page = browser.new_page(viewport={"width": width, "height": 800})
@@ -1639,13 +1643,39 @@ def a_long_log_follows_its_end_until_scrolled_up(engines, base):
             later = page.evaluate(FOLLOWED)
             page.close()
             where = f"{engine} at {width}px"
-            # WebKit at 320px opens a pixel or more short of the end and so never follows it, on
-            # master before the chunks too (8b32ead): a gap of its own, not the chunks'.
-            follows = (engine, width) != ("webkit", 320)
-            if follows and (not end["newest"].startswith("new line") or abs(end["bottom"]) > 1):
+            if not end["newest"].startswith("new line") or abs(end["bottom"]) > 1:
                 failures.append(f"{where}: following, the log's end stands at {end}")
             if abs(later["middle"] - up["middle"]) > 1 or later["newest"] != "new line 14":
                 failures.append(f"{where}: scrolled up, block 1000 moved from {up} to {later}")
+    assert not failures, "\n".join(failures)
+
+
+SHORT_RUNNING = "f1a15ed0-0000-4000-8000-000000000009"
+
+
+def short_running_log():
+    """A running task's log of 20 blocks, which its pane holds with room to spare."""
+    body = running_long_log(SHORT_RUNNING, [])
+    body["lines"] = body["lines"][:20]
+    return body
+
+
+def a_short_log_follows_its_end_as_it_outgrows_its_pane(engines, base):
+    """A running task's log of 20 blocks gets 25 lines more, more than its pane holds, and keeps
+    its newest line at the bottom of the pane. In WebKit, a pane of a fractional height (565.5px
+    under a phone's header) that grew had its end at -1, not 0, and stopped following there: the
+    log fell hundreds of pixels behind its newest line."""
+    failures = []
+    for engine, browser in engines:
+        for width in [320, 1280]:
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            settle(page, f"{base}/task/{SHORT_RUNNING}", ".log")
+            page.wait_for_function(newest(24))
+            page.wait_for_timeout(300)
+            end = page.evaluate(FOLLOWED)
+            page.close()
+            if end["newest"] != "new line 24" or abs(end["bottom"]) > 1:
+                failures.append(f"{engine} at {width}px: the log's end stands at {end}")
     assert not failures, "\n".join(failures)
 
 
@@ -2627,6 +2657,8 @@ def main():
     shell.TASK_EVENTS[LONG_FAILING] = long_log_events(LONG_FAILING, failed_tests, 5)
     shell.TASKS[LONG_RUNNING] = shell.snapshot(running_long_log(LONG_RUNNING, []))
     shell.TASK_EVENTS[LONG_RUNNING] = long_log_events(LONG_RUNNING, [], 15)
+    shell.TASKS[SHORT_RUNNING] = shell.snapshot(short_running_log())
+    shell.TASK_EVENTS[SHORT_RUNNING] = long_log_events(SHORT_RUNNING, [], 25)
     shell.TASKS[PLAYWRIGHT] = shell.snapshot(playwright_task(PLAYWRIGHT, PLAYWRIGHT_TRACE))
     shell.TASKS[PUBLISHED] = shell.snapshot(playwright_task(PUBLISHED, None))
     shell.RUN = RUN
@@ -2695,6 +2727,7 @@ def main():
                 (a_running_tasks_log_moves_to_its_first_failure, engines),
                 (a_long_logs_first_failure_opens_in_sight, engines),
                 (a_long_log_follows_its_end_until_scrolled_up, engines),
+                (a_short_log_follows_its_end_as_it_outgrows_its_pane, engines),
                 (a_cancelled_run_says_so, browser),
                 (a_playwright_task_opens_at_its_trace, browser),
                 (a_cut_short_task_says_cancelled, engines),
