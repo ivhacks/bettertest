@@ -822,14 +822,15 @@ impl Boss {
             ours.map(|(name, _)| name.clone()).collect()
         };
         // What the pages show is the default branch as of this fetch: forgotten, then read again.
+        // Compared as shown, not by source: every pipedef that does not parse has source "".
         let mut changed = false;
         for name in names {
-            let before = lock(&self.shown).remove(&name).map(|shown| shown.source);
-            if let Err((_, e)) = shown_pipeline(self, &name).await {
+            let before = lock(&self.shown).remove(&name).map(|shown| shown.pipeline);
+            let after = shown_pipeline(self, &name).await;
+            if let Err((_, e)) = &after {
                 eprintln!("could not read pipeline {name}: {e}");
             }
-            let shown = lock(&self.shown);
-            changed |= before.as_ref() != shown.get(&name).map(|shown| &shown.source);
+            changed |= before != after.ok();
         }
         // Open tabs show the pipelines as their streams' snapshots had them.
         if changed {
