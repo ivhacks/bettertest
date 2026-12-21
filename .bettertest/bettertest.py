@@ -472,6 +472,29 @@ class Check(Stage):
     debian_services, debian_web_ui, debian_tests_run = checks(DEBIAN)
     fedora_services, fedora_web_ui, fedora_tests_run = checks(FEDORA)
 
+    @task(sandbox=FEDORA)
+    def fedora_worker_upgrade():
+        # Upgrading bettertest-worker via deploy.sh --worker under SELinux enforcing must label
+        # the binary for systemd (bin_t, never user_tmp_t) so the service restarts cleanly.
+        copy(
+            get_artifact_this_run(Build.packages, name="bettertest"),
+            "/tmp/bettertest.upgrade",
+        )
+        copy("deploy.sh", "/tmp/deploy.sh")
+        run("""set -ex
+test "$(getenforce)" = Enforcing
+chmod +x /tmp/deploy.sh
+ssh-keygen -q -t ed25519 -N '' -f /tmp/deploy_key
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+cat /tmp/deploy_key.pub >> ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+DEPLOY_BINARY=/tmp/bettertest.upgrade     SSH_OPTS="-i /tmp/deploy_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"     /tmp/deploy.sh --worker bt@127.0.0.1 /usr/bin/bettertest
+test "$(getenforce)" = Enforcing
+ls -Z /usr/bin/bettertest | grep -q ':bin_t:'
+systemctl is-active bettertest-worker
+! (sudo ausearch -m avc -ts recent 2>/dev/null | grep -q bettertest)
+""")
+
     @task(sandbox=ARM)
     def arm_rebooted():
         run(
