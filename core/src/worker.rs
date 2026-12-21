@@ -229,6 +229,9 @@ pub async fn entry(
     let native = vm::NATIVE.label().to_string();
     labels.retain(|l| *l != native);
     labels.insert(0, native);
+    // Before anything is removed as left over: a worker started again by mistake, while this one
+    // still runs, fails here rather than take this one's containers, vms and tasks with it.
+    let listener = TcpListener::bind(("::", port)).await?;
     // Anything left over is from a worker process that died. Nothing will ever stop it otherwise.
     // Failing to clean up is worth a warning, not worth refusing to start.
     if let Err(e) = remove_leftover_containers().await {
@@ -272,7 +275,6 @@ pub async fn entry(
     let router = router(shared.clone(), labels, stopping.clone());
 
     println!("worker listening on {}", listen_url(port));
-    let listener = TcpListener::bind(("::", port)).await?;
     // start-task learns the boss's address from the connection it arrives on.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     tokio::select! {
@@ -639,16 +641,24 @@ pub async fn output(
             io::ErrorKind::NotFound => format!("{program} is not installed on this worker"),
             _ => format!("could not run {program}: {e}"),
         })?;
-    if let (Some(mut response), Some(mut stdin)) = (response, child.stdin.take()) {
-        let url = response.url().clone();
-        let lost = |e: reqwest::Error| format!("lost connection to {url}: {}", client::why(&e));
-        while let Some(chunk) = response.chunk().await.map_err(lost)? {
-            (stdin.write_all(&chunk).await)
-                .map_err(|e| format!("{program} stopped reading: {e}"))?;
+    let stdin = child.stdin.take();
+    let feed = async {
+        if let (Some(mut response), Some(mut stdin)) = (response, stdin) {
+            let url = response.url().clone();
+            let lost = |e: reqwest::Error| format!("lost connection to {url}: {}", client::why(&e));
+            while let Some(chunk) = response.chunk().await.map_err(lost)? {
+                (stdin.write_all(&chunk).await)
+                    .map_err(|e| format!("{program} stopped reading: {e}"))?;
+            }
         }
-    }
-    // Not killed when dropped: that closes stdin, which ends tar and docker load anyway.
-    let output = child.wait_with_output().await.map_err(text)?;
+        Ok(())
+    };
+    // Its output read while it is fed: a command that says more than a pipe holds before it has
+    // read all it is given (tar warning of each file whose time is in the future) would otherwise
+    // wait for us to read, and we for it to. Not killed when dropped: that closes stdin, which ends
+    // tar and docker load anyway.
+    let waited = async { child.wait_with_output().await.map_err(text) };
+    let ((), output) = tokio::try_join!(feed, waited)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("{program} failed: {stderr}"));

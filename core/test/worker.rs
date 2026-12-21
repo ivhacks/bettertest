@@ -1132,6 +1132,58 @@ async fn a_body_cut_short_names_its_url() {
     assert!(err.starts_with(&said), "{err}");
 }
 
+/// A command that says more than a pipe holds before it has read all it is given still gets all of
+/// it and ends: tar unpacking a checkout whose files' times are in the future (a clock ahead of the
+/// worker's) warns of each one on stderr, and waited, with the worker feeding it, forever.
+#[tokio::test]
+async fn a_command_that_talks_before_reading_all_its_input_is_fed_all_of_it() {
+    let body = vec![b'x'; 4 << 20];
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sent = body.clone();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        let _ = stream.read(&mut request).unwrap();
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", sent.len());
+        stream.write_all(head.as_bytes()).unwrap();
+        let _ = stream.write_all(&sent);
+    });
+    let response = reqwest::get(format!("http://127.0.0.1:{port}/source.tar"))
+        .await
+        .unwrap();
+    // 1 MB on stderr and 1 MB on stdout first, more than their pipes hold, then all of stdin.
+    let mut command = tokio::process::Command::new("sh");
+    let script = "head -c 1048576 /dev/zero >&2; head -c 1048576 /dev/zero; wc -c >&2";
+    command.args(["-c", script]);
+    let fed = timeout(
+        Duration::from_secs(20),
+        output(&mut command, Some(response)),
+    )
+    .await;
+    let out = fed
+        .expect("the command and the worker wait for each other")
+        .unwrap();
+    assert_eq!(out.len(), 1 << 20);
+}
+
+/// A worker started while another listens on its port leaves the running one's files alone: it
+/// cannot start, so it has nothing to clean up after.
+#[tokio::test]
+async fn a_worker_that_cannot_listen_removes_nothing_of_the_one_that_does() {
+    let running = TcpListener::bind(("::", 0)).await.unwrap();
+    let port = running.local_addr().unwrap().port();
+    let task = workdir::dir("tasks")
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    workdir::shared_dir(&task).unwrap();
+    let started = entry(vec![], 1, port).await;
+    let err = started.expect_err("the port is taken").to_string();
+    assert!(err.contains("in use"), "{err}");
+    assert!(task.exists(), "the running worker's task files are gone");
+    fs::remove_dir_all(task).unwrap();
+}
+
 /// Tasks that start a process of their own and print its pid: one waits for it, one leaves it
 /// running, and one waits for it longer than its timeout lets it.
 const STARTS_A_PROCESS: &str = "
