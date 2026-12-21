@@ -1605,6 +1605,126 @@ class Test(Stage):
     assert_eq!(kept.stages[1].tasks[0].state, Pass);
 }
 
+/// Restart Task of Test.a carried over its sibling b, which ran in the earlier run only. The boss
+/// died while a ran, so the run goes on from Test, whole: b runs again too, but it never ran in
+/// this run, so its log does not say "running this again" (the start time it carried is the
+/// earlier run's). a, which the restart cut short, does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_run_says_running_this_again_only_of_what_ran_in_it() {
+    let (url, _) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
+    let source = "from bettertest import Stage, task
+
+
+class Test(Stage):
+    worker = \"WORKER\"
+
+    @task()
+    def a():
+        pass
+
+    @task()
+    def b():
+        pass
+"
+    .replace("WORKER", &url);
+    let file = std::env::temp_dir().join(format!("carried-resume-{}.py", Uuid::new_v4()));
+    fs::write(&file, &source).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let carried = {
+        let db = boss.db();
+        let earlier = db
+            .insert_run("app", &pipeline, None, &BTreeMap::new())
+            .unwrap();
+        for task in &earlier.stages[0].tasks {
+            db.start_task(task.id, &url, 1).unwrap();
+            db.set_task_state(task.id, Pass, 2).unwrap();
+        }
+        let earlier = db.run(earlier.id).unwrap().unwrap();
+        let b = earlier.stages[0].tasks[1].clone();
+        BTreeMap::from([(("Test".to_string(), "b".to_string()), b)])
+    };
+    let run = (boss.db())
+        .insert_run("app", &pipeline, None, &carried)
+        .unwrap();
+    let (a, b) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
+    assert!(run.stages[0].tasks[1].carried_from.is_some());
+    boss.db().start_task(a, &url, 3).unwrap();
+    let mut events = boss.events.subscribe();
+    spawn(resume(
+        boss.clone(),
+        run.id,
+        "the boss restarted".into(),
+        None,
+    ));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
+    fs::remove_file(&file).unwrap();
+    let again = "the boss restarted: running this again";
+    assert_eq!(log_text(&boss, a), [again, "exit code 0"]);
+    assert_eq!(log_text(&boss, b), ["exit code 0"]);
+}
+
+/// The boss died once every task had ended, before it recorded the run as over: compile passed and
+/// lint, disabled, was skipped, as a normal run skips it. Going on finds nothing left to run, and
+/// the run passed, as it would have: a skipped disabled task fails no run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_resumed_once_every_task_had_ended_passes_beside_a_disabled_task() {
+    let (url, calls) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
+    let source = "from bettertest import Stage, task
+
+
+class Build(Stage):
+    worker = \"WORKER\"
+
+    @task()
+    def compile():
+        pass
+
+    @task(disabled=True)
+    def lint():
+        pass
+"
+    .replace("WORKER", &url);
+    let file = std::env::temp_dir().join(format!("all-ended-{}.py", Uuid::new_v4()));
+    fs::write(&file, &source).unwrap();
+    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
+    let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = (boss.db())
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let (compile, lint) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
+    {
+        let db = boss.db();
+        db.start_task(compile, &url, 1).unwrap();
+        db.set_task_state(compile, Pass, 2).unwrap();
+        db.set_task_state(lint, Skipped, 2).unwrap();
+    }
+    let mut events = boss.events.subscribe();
+    spawn(resume(
+        boss.clone(),
+        run.id,
+        "the boss restarted".into(),
+        None,
+    ));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
+    fs::remove_file(&file).unwrap();
+    assert!(lock(&calls).is_empty());
+    let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(
+        states(&kept),
+        named(&[("Build.compile", Pass), ("Build.lint", Skipped)])
+    );
+    assert!(log_text(&boss, compile).is_empty());
+}
+
 /// Restarting the one task of a parallel shared stage that passed, beside a sibling that failed:
 /// only that task runs again, in a new container, and the run still fails for the sibling it
 /// carried over.
