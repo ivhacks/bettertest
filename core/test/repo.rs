@@ -13,6 +13,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
+    time::Duration,
 };
 
 fn url(text: &str) -> Url {
@@ -324,6 +326,16 @@ async fn forge(
     branches: usize,
     authorization: Option<&str>,
 ) -> (String, PathBuf) {
+    slow_forge(files, branches, authorization, Duration::ZERO).await
+}
+
+/// The same, answering each request `delay` late.
+async fn slow_forge(
+    files: &[(&str, &str)],
+    branches: usize,
+    authorization: Option<&str>,
+    delay: Duration,
+) -> (String, PathBuf) {
     let root = crate::workdir::dir(&format!("forge-{}", uuid::Uuid::new_v4().simple())).unwrap();
     let work = root.join("work");
     fs::create_dir_all(&work).unwrap();
@@ -344,6 +356,7 @@ async fn forge(
     git(&bare, &["update-server-info"]);
     let (served, wanted) = (root.clone(), authorization.map(str::to_string));
     let serve = move |AxumPath(path): AxumPath<String>, headers: HeaderMap| async move {
+        tokio::time::sleep(delay).await;
         let given = headers.get(header::AUTHORIZATION);
         if wanted
             .as_ref()
@@ -380,7 +393,7 @@ async fn a_token_that_is_the_whole_credential_reaches_the_forge() {
         let files = [(".bettertest/app.py", PIPEDEF)];
         let (url, root) = forge(&files, 0, Some(authorization)).await;
         let with = url.replace("http://", &format!("http://{credentials}@"));
-        let repo = Repo::new(&with).unwrap();
+        let repo = Arc::new(Repo::new(&with).unwrap());
         let fetched = repo.fetch().await;
         let pipelines = repo.pipelines("HEAD").await;
         let _ = fs::remove_dir_all(&repo.dir);
@@ -390,7 +403,7 @@ async fn a_token_that_is_the_whole_credential_reaches_the_forge() {
 
         // And without them, the forge refuses, saying nothing of them.
         let (url, root) = forge(&files, 0, Some(authorization)).await;
-        let anonymous = Repo::new(&url).unwrap();
+        let anonymous = Arc::new(Repo::new(&url).unwrap());
         let refused = anonymous.fetch().await;
         let _ = fs::remove_dir_all(&anonymous.dir);
         fs::remove_dir_all(&root).unwrap();
@@ -405,7 +418,7 @@ async fn a_token_that_is_the_whole_credential_reaches_the_forge() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fetches_at_the_same_time_all_succeed() {
     let (url, root) = forge(&[(".bettertest/app.py", PIPEDEF)], 40, None).await;
-    let repo = std::sync::Arc::new(Repo::new(&url).unwrap());
+    let repo = Arc::new(Repo::new(&url).unwrap());
     let mut fetches = tokio::task::JoinSet::new();
     for _ in 0..8 {
         let repo = repo.clone();
@@ -433,7 +446,7 @@ async fn the_pipelines_are_the_pipedefs_of_the_commit_by_name() {
         ("top.py", PIPEDEF),
     ];
     let (url, root) = forge(&files, 0, None).await;
-    let repo = Repo::new(&url).unwrap();
+    let repo = Arc::new(Repo::new(&url).unwrap());
     let fetched = repo.fetch().await;
     let head = repo.head().await;
     let pipelines = repo.pipelines("HEAD").await;
@@ -475,7 +488,7 @@ async fn a_forge_that_says_nothing_fails_a_fetch_and_a_report() {
             held.push(connection);
         }
     });
-    let repo = Repo::new(&format!("http://ci:token@{address}/team/app.git")).unwrap();
+    let repo = Arc::new(Repo::new(&format!("http://ci:token@{address}/team/app.git")).unwrap());
     let http = crate::client::http().unwrap();
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let both = async {
@@ -492,4 +505,27 @@ async fn a_forge_that_says_nothing_fails_a_fetch_and_a_report() {
     assert!(fetched.contains("Operation too slow"), "{fetched}");
     let reported = reported.unwrap_err();
     assert!(reported.contains("timed out"), "{reported}");
+}
+
+/// A fetch whose caller stops waiting (a browser that hung up on New Run, which axum answers by
+/// dropping the request) still ends as git does. Dropped half way, its git went on outside the
+/// fetch lock, with its credentials removed, and what was left of the fetch never ran: the mirror
+/// was never brought up to date.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_nobody_waits_for_still_ends() {
+    let files = [(".bettertest/app.py", PIPEDEF)];
+    let delay = Duration::from_millis(300);
+    let (url, root) = slow_forge(&files, 0, Some("Basic Y2k6c2VjcmV0"), delay).await;
+    let repo = Arc::new(Repo::new(&url.replace("http://", "http://ci:secret@")).unwrap());
+    let dropped = tokio::time::timeout(delay / 2, repo.fetch()).await;
+    assert!(dropped.is_err(), "the forge answered too soon: {dropped:?}");
+    let ended = async {
+        while repo.pipelines("HEAD").await.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(20), ended).await;
+    let _ = fs::remove_dir_all(&repo.dir);
+    fs::remove_dir_all(&root).unwrap();
+    ended.expect("the fetch never ended");
 }

@@ -10,7 +10,7 @@ use crate::{
 };
 use bettertest_shared::Commit;
 use reqwest::{Client, Url};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::process::Command;
 
 const PIPEDEFS: &str = ".bettertest/";
@@ -111,8 +111,16 @@ impl Repo {
         self.git(&[&["-c", &helper], args].concat()).await
     }
 
-    /// Brings the mirror up to date with every branch, and its HEAD with the default branch.
-    pub async fn fetch(&self) -> Result<(), String> {
+    /// Brings the mirror up to date with every branch, and its HEAD with the default branch. On a
+    /// task of its own, so it ends as git does whoever stops waiting for it: dropped half way (a
+    /// browser that hung up on New Run), git went on outside the lock, its credentials removed.
+    pub async fn fetch(self: &Arc<Self>) -> Result<(), String> {
+        let repo = self.clone();
+        let fetched = tokio::spawn(async move { repo.fetch_alone().await }).await;
+        fetched.map_err(text)?
+    }
+
+    async fn fetch_alone(&self) -> Result<(), String> {
         let _alone = self.fetching.lock().await;
         if !self.dir.join("HEAD").exists() {
             workdir::shared_dir(&self.dir).map_err(text)?;
