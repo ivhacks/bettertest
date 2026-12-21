@@ -528,8 +528,8 @@ span[role="cell"] {
 
 /* Over a packed stage, its tasks side by side across the whole window, flush against the stage on
    the side with more room (see Popup in pipeline.rs): each a link, edge to edge with the next, its
-   name in its state's color and tilted (view::Strip), from 45 degrees up to upright as they close
-   in. Its stage's name and counts are on the far side. */
+   name in its state's color and inside it, tilted as little as keeps it there (view::Strip): flat
+   with room, upright packed tight. Its stage's name and counts are on the far side. */
 .popup {
     position: fixed;
     left: 0;
@@ -582,9 +582,8 @@ span[role="cell"] {
     inset: 0;
 }
 
-/* No ground of its own: tilted, the names before it cross its place, and show through. Its name is
-   in its state's color, or muted for none, with as much of the text's color (--ink, --lit when lit
-   up) as keeps it 4.5:1 to its ground (see below). */
+/* No ground of its own but when lit up. Its name is in its state's color, or muted for none, with as
+   much of the text's color (--ink, --lit when lit up) as keeps it 4.5:1 to its ground (see below). */
 .chip {
     --fill: var(--muted);
     --ink: 100%;
@@ -596,14 +595,18 @@ span[role="cell"] {
     text-decoration: none;
 }
 
-/* Its name, tilted from its corner by the stage, as far in as its line stands out the other way,
-   so it starts inside its own place. It takes no pointer: the place it stands over does. */
+/* Its name, tilted from its corner by the stage, in from its place's left edge as far as its line
+   stands out the other way and a little more (--inset), so all of it is inside its own place. It
+   takes no pointer: the place it stands in does. */
 .chip span,
 .popup .measure {
     position: absolute;
-    left: calc(24px * sin(var(--angle)));
     white-space: nowrap;
     pointer-events: none;
+}
+
+.chip span {
+    left: var(--inset);
 }
 
 .below .chip span {

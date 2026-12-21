@@ -29,8 +29,8 @@ and a dozen tabs:
 - hovering it opens nothing; a right click opens a popup over it, in place of the browser's menu,
   which spans the window, flush against the stage on the side with more room (below near the top,
   above near the bottom), and shows its tasks side by side, each a link to its task 24px square or
-  more, edge to edge with no gap, its name whole and tilted: 45 degrees with room, upright packed
-  tight. The task under the pointer lies under it; a column's left side is its top task, its right
+  more, edge to edge with no gap, its name whole and inside its own box, every name at one angle:
+  flat with room, upright packed tight. The task under the pointer lies under it; a column's left side is its top task, its right
   side its bottom one; over a summary's red, a failed task. Moving along the stage glides the tasks
   there (at once where motion is reduced); in the popup they hold still, and the wheel moves them
   along, as far as they reach; back on the stage they glide back under the pointer. The pointer
@@ -77,6 +77,7 @@ runs in Playwright's image (see shell_nav.rs, which runs both in cargo test).
 
 import colorsys
 import json
+import math
 import os
 import re
 import sys
@@ -1249,13 +1250,13 @@ def packed_run_id(number):
     return f"{number:08x}-3333-4000-8000-000000000000"
 
 
-def packed(suffix=""):
-    """The packed pipeline, each task's name ending in `suffix`."""
+def packed(suffix="", every=1):
+    """The packed pipeline, the name of every `every`th task, from the first, ending in `suffix`."""
     task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     stages = [
         {"name": name, "sandbox": None,
-         "tasks": [{"name": f"{name.lower()}_{t}{suffix}", **task} for t in range(n)]}
+         "tasks": [{"name": named(name, t, suffix, every), **task} for t in range(n)]}
         for name, n in PACKED_STAGES
     ]
 
@@ -1270,7 +1271,7 @@ def packed(suffix=""):
             "commit": None,
             "stages": [
                 {"name": name, "tasks": [
-                    {"id": f"{number:08x}-0000-4000-8{s:03x}-{t:012x}", "name": f"{name.lower()}_{t}{suffix}",
+                    {"id": f"{number:08x}-0000-4000-8{s:03x}-{t:012x}", "name": named(name, t, suffix, every),
                      "state": state(t), "started": None if state(t) in ("pending", "skipped") else 1_000,
                      "ended": 2_000 if state(t) in ("pass", "fail") else None}
                     for t in range(n - 1 if mixed and n > 1 else n)]}
@@ -1284,6 +1285,11 @@ def packed(suffix=""):
         "pipeline": {"Ok": {"stages": stages, "sandboxes": {}}},
         "runs": [one_run(2, True), one_run(1, False)],
     }
+
+
+def named(stage, t, suffix, every):
+    """Task `t` of packed stage `stage`'s name: `suffix` on every `every`th."""
+    return f"{stage.lower()}_{t}{suffix if t % every == 0 else ''}"
 
 
 def packed_states(name, n):
@@ -1831,11 +1837,12 @@ SLIDES = """(frames) => new Promise(done => {
 })"""
 
 
-def packed_page(browser, base, width, height, suffix="", scheme="dark", **options):
-    """A page of the packed pipeline (its names ending in `suffix`), settled."""
-    shell.PIPELINES = {"packed": shell.part("Pipeline", packed(suffix))}
+def packed_page(browser, base, width, height, suffix="", scheme="dark", every=1, **options):
+    """A page of the packed pipeline (every `every`th name ending in `suffix`), settled."""
+    shell.PIPELINES = {"packed": shell.part("Pipeline", packed(suffix, every))}
     page = browser.new_page(viewport={"width": width, "height": height}, color_scheme=scheme, **options)
-    settle(page, f"{base}/pipeline/packed", ".grid a.bar")
+    # Attached, not visible: a phone packs no stage, one cell standing for its tasks.
+    settle(page, f"{base}/pipeline/packed", ".grid a.bar", "attached")
     return page
 
 
@@ -1996,21 +2003,22 @@ def the_popup_spans_the_window_flush_against_the_stage(browser, base):
 LONG = "_checks_the_scheduler_hands_a_slot_to_the_oldest_run"
 
 
-def names_tilt_from_diagonal_to_upright(browser, base):
+def names_rise_as_tasks_close_in(browser, base):
     """Each task's name in the popup shows whole, with no ellipsis or anything cutting it short,
-    inside the popup, starting inside its own task's place, and no task's ground hides the names
-    that cross it. Tilted 45 degrees where the tasks have
-    room (Forty's 40 across 1920px), more as they close in (40 across 1280px), upright once they are
-    24px (Many's 150, Thousand's 1000), and the same angle for every task of a stage. At a stage's
-    right end the last name shows whole, inside the window."""
+    inside the popup, starting inside its own task's place, and no task's ground hides another's
+    name. They tilt as little as keeps the longest inside its place: steeply where it nearly fits
+    (Forty's 40 across 1920px, 48px each: short names at about 74 degrees, long ones 88), upright
+    once it does not (40 across 1280px, 32px each; Many's 150, Thousand's 1000), and at the same
+    angle for every task of a stage. At a stage's right end the last name shows whole, inside the
+    window. (popup_names_stay_in_their_own_task holds each inside its place.)"""
     global_pipelines = shell.PIPELINES
     failures, angles = [], {}
     try:
         # Long names make the header tall, so the rows are low and the popup goes above them; short
         # ones leave them high, and it goes below.
-        for suffix, wide, name, want in ((LONG, 1920, "Forty", "45"), (LONG, 1280, "Forty", "between"),
+        for suffix, wide, name, want in ((LONG, 1920, "Forty", "steep"), (LONG, 1280, "Forty", "90"),
                                          (LONG, 1280, "Many", "90"), (LONG, 1280, "Thousand", "90"),
-                                         ("", 1920, "Forty", "45"), ("", 1280, "Thousand", "90")):
+                                         ("", 1920, "Forty", "steep"), ("", 1280, "Thousand", "90")):
             page = packed_page(browser, base, wide, 800, suffix, reduced_motion="reduce")
             try:
                 for across in (0.5, 0.99):
@@ -2026,8 +2034,7 @@ def names_tilt_from_diagonal_to_upright(browser, base):
                     angles[f"{name}{suffix and ' (long)'} at {wide}px, {popup['side']}"] = angle
                     if len(tilts) != 1:
                         failures.append(f"{where}: names at {tilts}")
-                    ok = {"45": abs(angle - 45) < 0.5, "90": abs(angle - 90) < 0.5,
-                          "between": 45.5 < angle < 89.5}[want]
+                    ok = {"90": abs(angle - 90) < 0.5, "steep": 60 < angle < 89.5}[want]
                     if not ok:
                         failures.append(f"{where}: names at {angle:.1f} degrees, not {want}")
                     left, top, right, bottom = popup["box"]
@@ -2036,9 +2043,9 @@ def names_tilt_from_diagonal_to_upright(browser, base):
                             failures.append(f"{where}: a task's name is {chip['name']!r}")
                         if "ellipsis" in chip["cut"] or chip["cut"][2] != "visible":
                             failures.append(f"{where}: {chip['name']} could be cut short: {chip['cut']}")
-                        # The names before it cross its place: nothing of it may hide them.
+                        # Only the task the pointer is over lights up: no other ground covers the popup's.
                         if " at" not in chip["state"] and chip["ground"] != "rgba(0, 0, 0, 0)":
-                            failures.append(f"{where}: {chip['name']} hides the names crossing it: {chip['ground']}")
+                            failures.append(f"{where}: {chip['name']} has a ground of its own: {chip['ground']}")
                         nl, nt, nr, nb = chip["nameBox"]
                         cl, _, cr, _ = chip["box"]
                         if nt < top - 0.5 or nb > bottom + 0.5:
@@ -2057,6 +2064,112 @@ def names_tilt_from_diagonal_to_upright(browser, base):
         shell.PIPELINES = global_pipelines
     print("  " + ", ".join(f"{k}: {v:.1f} degrees" for k, v in angles.items()))
     assert not failures, "\n".join(failures[:40])
+
+
+# Each task in the popup: its box, the box of its name's text as drawn (a Range over it, so the
+# glyphs' line and not the span's layout box, transforms included), its name's transform (its
+# tilt), and the popup's own box.
+POPUP_NAMES = """() => {
+    const popup = document.querySelector('.page:not([hidden]) .popup');
+    const box = r => [r.left, r.top, r.right, r.bottom];
+    return {shown: !popup.hidden && popup.checkVisibility(), box: box(popup.getBoundingClientRect()),
+            side: ['above', 'below'].find(side => popup.classList.contains(side)) ?? null,
+            chips: [...popup.querySelectorAll('.track > .chip')].map(chip => {
+                const range = document.createRange();
+                range.selectNodeContents(chip.querySelector('span'));
+                return {name: range.toString(), box: box(chip.getBoundingClientRect()),
+                        text: box(range.getBoundingClientRect()),
+                        tilt: getComputedStyle(chip.querySelector('span')).transform};
+            })};
+}"""
+# The widths, each with its window's height, a phone's to a big monitor's.
+POPUP_WIDTHS = [(320, 640), (390, 844), (640, 800), (768, 1024), (1024, 768), (1280, 800), (1440, 900),
+                (1920, 1080)]
+# Short names, long ones (60 characters), and long ones among short ones (every third), which the
+# longest decides.
+POPUP_NAMES_OF = [("short", "", 1), ("long", LONG, 1), ("mixed", LONG, 3)]
+
+
+def popup_names_stay_in_their_own_task(browser, base):
+    """Each task in the popup is its own click box, and its name is drawn inside it, within a pixel,
+    never across a neighbour's box nor past the popup (the 12/20 report: names tilted 45 degrees ran
+    out of their 49px boxes across the next ones'). At every width from a phone's to 1920px, dark
+    and light, for every packed stage (40 to 6,000 tasks) at its start, middle and end, with short
+    names, long ones and a mix. The boxes are 24px square or more and never overlap. A phone (640px
+    or less) packs no stage, one cell standing for its tasks, so no popup opens there."""
+    global_pipelines = shell.PIPELINES
+    failures, counted, worst = [], 0, {}
+    try:
+        for wide, high in POPUP_WIDTHS:
+            for scheme in ("dark", "light"):
+                for kind, suffix, every in POPUP_NAMES_OF:
+                    page = packed_page(browser, base, wide, high, suffix, scheme, every, reduced_motion="reduce")
+                    try:
+                        bars = page.evaluate(STAGES_OF, packed_run_id(2))
+                        packed_here = [name for (name, _), stage in zip(PACKED_STAGES, bars)
+                                       if any(link["bar"] for link in stage["links"])]
+                        if wide <= 640:
+                            if packed_here:
+                                failures.append(f"{wide}px: a phone packs {packed_here}")
+                            continue
+                        if not {"Thousand", "Huge"} <= set(packed_here):
+                            failures.append(f"{wide}px: only {packed_here} pack")
+                        # A right click on another stage moves the popup there: no closing between.
+                        for name in packed_here:
+                            for across in (0.01, 0.5, 0.99):
+                                where = f"{wide}px {scheme} {kind} {name} {across:.0%} across"
+                                # A right click lands on whole pixels: the stage's own, however narrow.
+                                l, t, r, b = stage_box(page, name)
+                                x = min(max(round(l + (r - l) * across), math.ceil(l)), math.floor(r) - 1)
+                                page.mouse.click(x, (t + b) / 2, button="right")
+                                page.wait_for_timeout(100)
+                                popup = page.evaluate(POPUP_NAMES)
+                                wrong, out = names_outside(where, popup)
+                                failures.extend(wrong)
+                                if not all(chip["name"].startswith(f"{name.lower()}_") for chip in popup["chips"]):
+                                    failures.append(f"{where}: the popup shows {popup['chips'][:1]}")
+                                counted += len(popup["chips"])
+                                worst[wide] = max(worst.get(wide, 0.0), out)
+                    finally:
+                        page.close()
+    finally:
+        shell.PIPELINES = global_pipelines
+    print(f"  {counted} names checked; the furthest one is drawn outside its box, by width: "
+          + ", ".join(f"{wide}px {out:.1f}px" for wide, out in worst.items()))
+    assert not failures, "\n".join(failures[:40]) + f"\n… {len(failures)} in all"
+
+
+def names_outside(where, popup):
+    """What is wrong with `popup`'s tasks (a name past its own box or the popup's, names at more than
+    one angle, a box under 24px, boxes that overlap, or no tasks at all), and how far past its box
+    the furthest name is drawn."""
+    if not popup["shown"] or not popup["chips"]:
+        return [f"{where}: no popup ({popup['shown']}) or no tasks in it"], 0.0
+    failures, furthest = [], 0.0
+    # One angle for every name, short or long (the 12/20 report of short names lying flat among
+    # upright long ones).
+    tilts = {chip["tilt"] for chip in popup["chips"]}
+    if len(tilts) > 1:
+        failures.append(f"{where}: its names are drawn at {len(tilts)} angles: {sorted(tilts)}")
+    pl, pt, pr, pb = popup["box"]
+    chips = sorted(popup["chips"], key=lambda chip: chip["box"][0])
+    for chip in chips:
+        cl, ct, cr, cb = chip["box"]
+        tl, tt, tr, tb = chip["text"]
+        if cr - cl < TARGET - 0.01 or cb - ct < TARGET - 0.01:
+            failures.append(f"{where}: {chip['name']}'s box is {cr - cl:.1f} by {cb - ct:.1f}")
+        out = max(cl - tl, tr - cr, ct - tt, tb - cb)
+        furthest = max(furthest, out)
+        if out > 1:
+            failures.append(f"{where}: {chip['name']!r} is drawn {out:.1f}px outside its box: "
+                            f"text {tl:.1f}..{tr:.1f} x {tt:.1f}..{tb:.1f}, box {cl:.1f}..{cr:.1f} x {ct:.1f}..{cb:.1f}")
+        # Slid partly past the window's edge, a task is cut by it; inside it, its name is in the popup.
+        if cl >= pl and cr <= pr and max(pl - tl, tr - pr, pt - tt, tb - pb) > 1:
+            failures.append(f"{where}: {chip['name']!r} at {chip['text']}, past the popup at {popup['box']}")
+    for a, b in zip(chips, chips[1:]):
+        if a["box"][2] > b["box"][0] + 0.05:
+            failures.append(f"{where}: {a['name']} ends at {a['box'][2]:.2f}, past {b['name']}'s start {b['box'][0]:.2f}")
+    return failures, furthest
 
 
 def the_popup_glides_then_holds_for_the_pointer(browser, base):
@@ -3202,7 +3315,8 @@ def main():
                 packed_stages_light_up_whole,
                 the_popup_scrubs_through_a_stage,
                 the_popup_spans_the_window_flush_against_the_stage,
-                names_tilt_from_diagonal_to_upright,
+                names_rise_as_tasks_close_in,
+                popup_names_stay_in_their_own_task,
                 the_popup_glides_then_holds_for_the_pointer,
                 the_pointer_goes_from_anywhere_on_the_stage_into_the_popup,
                 the_popup_is_links_edge_to_edge,

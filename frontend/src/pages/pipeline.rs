@@ -644,17 +644,15 @@ impl Shows {
         self.stage().map_or(0, |stage| stage.tasks.len())
     }
 
-    /// How much wider the last task is than the others, its name `longest` px long at most: room
-    /// for its tilted name, or where they all fit, the rest of the window.
-    fn tail(&self, longest: f64) -> f64 {
-        let rest = self.wide - self.tasks() as f64 * self.strip.width;
-        self.strip.overhang(longest).max(rest)
+    /// How much wider the last task is than the others: where they all fit, the rest of the window.
+    fn tail(&self) -> f64 {
+        (self.wide - self.tasks() as f64 * self.strip.width).max(0.0)
     }
 
-    /// The furthest left the track of tasks goes, its names `longest` px long at most: its end at
-    /// the window's right edge, or 0 where they all fit.
-    fn least(&self, longest: f64) -> f64 {
-        let length = self.tasks() as f64 * self.strip.width + self.tail(longest);
+    /// The furthest left the track of tasks goes: its end at the window's right edge, or 0 where
+    /// they all fit.
+    fn least(&self) -> f64 {
+        let length = self.tasks() as f64 * self.strip.width + self.tail();
         (self.wide - length).min(0.0)
     }
 }
@@ -742,7 +740,7 @@ fn wheel(popup: &Rc<Popup>, event: &WheelEvent) {
         event.delta_mode(),
         shows.wide,
     );
-    scrub.target = view::wheeled(scrub.target, forward, shows.least(scrub.longest));
+    scrub.target = view::wheeled(scrub.target, forward, shows.least());
     go(popup, &mut scrub, &element, 0.0);
 }
 
@@ -896,14 +894,14 @@ fn aim(scrub: &mut Scrub) {
         return;
     };
     let (width, wide) = (shows.strip.width, shows.wide);
-    scrub.target = (scrub.x - scrub.at * width).clamp(shows.least(scrub.longest), 0.0);
+    scrub.target = (scrub.x - scrub.at * width).clamp(shows.least(), 0.0);
     scrub.shown = scrub.shown.clamp(scrub.target - wide, scrub.target + wide);
 }
 
 /// Draws the popup's tasks where `scrub` has them: makes them anew when the ones between where they
 /// are and where they go are not all there (with half a window more either side, so a glide makes
 /// them anew seldom), then slides the track and marks the task the pointer is over. A name longer
-/// than any before may lay the tasks out anew (view::strip): then they are made again.
+/// than any before may tilt the names anew (view::strip): then they are made again.
 fn draw(scrub: &mut Scrub, element: &HtmlElement) {
     make(scrub, element);
     let Some(shows) = &mut scrub.shows else {
@@ -951,7 +949,7 @@ fn make(scrub: &mut Scrub, element: &HtmlElement) {
         .map(|name| f64::from(name.offset_width()))
         .fold(scrub.longest, f64::max);
     let style = element.style();
-    let _ = style.set_property("--tail", &view::px(shows.tail(longest)));
+    let _ = style.set_property("--tail", &view::px(shows.tail()));
     let _ = style.set_property("--names", &view::px(shows.strip.height(longest)));
     scrub.drawn = shown;
     scrub.longest = longest;

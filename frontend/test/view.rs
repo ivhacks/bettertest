@@ -2587,6 +2587,7 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
     let strip = Strip {
         width: 30.0,
         angle: 45.0,
+        inset: 6.0,
     };
     let html = popup(&stage.name, &tasks, strip, 0..tasks.len());
     let chips: Vec<_> = (classes_after(&html, r#"class="chip "#).into_iter())
@@ -2604,7 +2605,7 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
 
 /// The popup over a packed stage names it and counts its states, then shows the tasks asked for, each
 /// a link to its task as a cell is, the strip's width wide and placed by its place among them, its
-/// name whole. The last one is wider by the room its tilted name needs; a task with no page is the
+/// name whole. The last one is wider by `--tail`, the rest of the window; a task with no page is the
 /// same place, linking nothing. The longest name is there unseen, so the popup is as tall as it.
 #[test]
 fn popup_shows_the_tasks_as_links_side_by_side() {
@@ -2614,6 +2615,7 @@ fn popup_shows_the_tasks_as_links_side_by_side() {
     let strip = Strip {
         width: 30.0,
         angle: 53.13,
+        inset: 19.2,
     };
     let link = |class: &str, left: &str, t: u128, title: &str| {
         format!(
@@ -2625,7 +2627,7 @@ fn popup_shows_the_tasks_as_links_side_by_side() {
         popup(&test.name, &tasks, strip, 2..8),
         [
             r#"<p class="counts"><b>Test</b><span>5 passed</span><span>1 running</span><span>1 failed</span></p>"#,
-            r#"<div class="strip" style="--angle: 53.13deg"><div class="track">"#,
+            r#"<div class="strip" style="--angle: 53.13deg; --inset: 19.20px"><div class="track">"#,
             &link("fail", "60.000", 2, "t2: fail"),
             &link("running", "90.000", 3, "t3: running"),
             &link("pass carried", "120.000", 4, "t4: pass, carried over"),
@@ -2663,54 +2665,59 @@ fn only_a_silly_name_is_cut_short() {
     assert_eq!(short_name(&"é".repeat(96)), "é".repeat(96));
 }
 
-/// Each task of the popup is the window shared, but never under 24px. Its name tilts 45° while it
-/// has room, then, as the tasks close in, more, smoothly, to upright at 24px: just enough that names
-/// side by side stand a line apart across.
+/// Where the name of a task of `strip`, `longest` px long lying flat, is drawn across its place,
+/// tilted about its corner `inset` in: from its line's far corner to its end.
+fn name_across(strip: Strip, longest: f64) -> (f64, f64) {
+    let angle = strip.angle.to_radians();
+    let start = strip.inset - 24.0 * angle.sin();
+    (start, start + longest * angle.cos() + 24.0 * angle.sin())
+}
+
+/// Each task of the popup is the window shared, but never under 24px, and its own click box: its
+/// name stays inside it, whatever the width and however long the name (the 12/20 report: names
+/// tilted 45° ran across their neighbours'). Lying flat where it fits with room either side, it
+/// tilts as little as keeps it inside as the tasks close in, smoothly, to upright at 24px.
 #[test]
-fn names_tilt_from_diagonal_to_upright_as_tasks_close_in() {
-    let roomy = strip(1280.0, 6, 0.0);
+fn names_stay_inside_their_own_task() {
+    for tasks in [1, 2, 6, 13, 37, 40, 150, 1000, 1520, 6000] {
+        for longest in [0.0, 10.0, 30.0, 60.0, 90.0, 180.0, 330.0, 560.0] {
+            let mut before = 0.0;
+            for wide in (300..=2600).rev().step_by(7) {
+                let now = strip(f64::from(wide), tasks, longest);
+                let (start, end) = name_across(now, longest);
+                let at = format!("{tasks} tasks, {longest}px names, {wide}px: {now:?}");
+                assert!(
+                    now.width >= 24.0 && start >= -1e-9 && end <= now.width + 1e-9,
+                    "{at}: {start}..{end}"
+                );
+                assert!((0.0..=90.0).contains(&now.angle), "{at}");
+                // As the window narrows, the names rise, never falling back.
+                assert!(now.angle >= before - 1e-9, "{at}: from {before}");
+                before = now.angle;
+            }
+        }
+    }
+    // Room for a name flat, with 6px either side: flat.
+    let roomy = strip(1280.0, 6, 100.0);
     assert!((roomy.width - 1280.0 / 6.0).abs() < 1e-9);
-    assert!((roomy.angle - 45.0).abs() < 1e-9, "{roomy:?}");
-    assert!((strip(1280.0, 37, 0.0).angle - 45.0).abs() < 1e-9);
-    let packed = strip(1280.0, 1520, 0.0);
+    assert_eq!((roomy.angle, roomy.inset), (0.0, 6.0));
+    assert_eq!(roomy.height(100.0), 36.0);
+    // Packed tight, they are 24px whatever the names, upright, and slide.
+    let packed = strip(1280.0, 1520, 100.0);
     assert_eq!(packed.width, 24.0);
     assert!((packed.angle - 90.0).abs() < 1e-9, "{packed:?}");
-    // In between it rises steadily, never jumping, from 45° to 90°, as the window narrows (here
-    // a pixel at a time, for 40 tasks).
-    let mut before = 45.0;
-    for wide in (900..=1400).rev() {
-        let now = strip(f64::from(wide), 40, 0.0);
-        let across = now.width * now.angle.to_radians().sin();
-        assert!(now.angle >= before - 1e-9, "{wide}: {before} then {now:?}");
-        assert!(now.angle - before < 3.0, "{wide}: {before} then {now:?}");
-        assert!((45.0..=90.0).contains(&now.angle), "{now:?}");
-        assert!(across >= 24.0 - 1e-9, "{wide}: names {across}px apart");
-        before = now.angle;
-    }
-    assert!((before - 90.0).abs() < 1e-9);
-    assert!((strip(1280.0, 40, 0.0).angle - (24.0f64 / 32.0).asin().to_degrees()).abs() < 1e-9);
-    // Upright, a name is as tall as it is long, with room either end; flat across, its line. At
-    // 45° the last task's name reaches past its own place by the rest.
+    assert!((packed.inset - 24.0).abs() < 1e-9, "{packed:?}");
     assert_eq!(packed.height(100.0), 112.0);
-    assert_eq!(packed.overhang(100.0), 6.0);
-    let half = std::f64::consts::FRAC_1_SQRT_2;
-    assert_eq!(roomy.height(100.0), (12.0 + 124.0 * half).round());
-    assert_eq!(
-        strip(1280.0, 37, 0.0).overhang(100.0),
-        (124.0 * half + 6.0 - 1280.0 / 37.0).round()
-    );
-    // A short name reaches nowhere past a wide task.
-    assert_eq!(roomy.overhang(10.0), 0.0);
-    // Where they all fit, the tasks leave the room the last name needs, so all of it shows.
-    let fits = strip(1920.0, 40, 60.0);
-    assert!(fits.width < 48.0 && fits.width > 46.0, "{fits:?}");
+    assert_eq!(strip(1280.0, 1520, 300.0).width, 24.0);
+    // In between, tilted just enough that the name spans its place less 6px either side: 13 tasks
+    // of 1280px (the 12/20 report's) with 90px names.
+    let between = strip(1280.0, 13, 90.0);
+    let (start, end) = name_across(between, 90.0);
+    assert!(between.angle > 0.0 && between.angle < 90.0, "{between:?}");
     assert!(
-        40.0 * fits.width + fits.overhang(60.0) <= 1920.0,
-        "{fits:?}"
+        (start - 6.0).abs() < 1e-9 && (end - (between.width - 6.0)).abs() < 1e-9,
+        "{start}..{end}"
     );
-    assert!((fits.angle - 45.0).abs() < 1e-9, "{fits:?}");
-    // Packed tight, they are 24px whatever the names, and slide.
-    assert_eq!(strip(1280.0, 1520, 300.0), packed);
 }
 
 /// The popup goes on the side of the stage with more of the window: below near the top, above near
