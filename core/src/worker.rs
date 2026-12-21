@@ -1321,6 +1321,10 @@ impl Shared {
         // give it, and this worker may well not be root: it is fine without.
         let mut setcap = Command::new("setcap");
         let _ = output(setcap.arg("cap_net_bind_service=+ep").arg(new), None).await;
+        // On SELinux hosts (Fedora), ensure the staged file carries the policy context (e.g. bin_t)
+        // before the atomic rename so systemd can exec it after reboot. Best-effort like setcap.
+        let mut restorecon = Command::new("restorecon");
+        let _ = output(restorecon.arg(new), None).await;
         // A rename replaces the binary at once, though it runs: the old one runs on until the reboot.
         fs::rename(new, &self.exe)
             .map_err(|e| internal(format!("could not replace {}: {e}", self.exe.display())))?;
