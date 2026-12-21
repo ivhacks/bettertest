@@ -1995,6 +1995,68 @@ class T(Stage):
     fs::remove_dir_all(outputs).unwrap();
 }
 
+/// A report playwright() refuses, its index.html holding no data, has been published by then, but
+/// the boss keeps none of it: no trace says it is there, so retention would never find it.
+#[tokio::test]
+async fn a_report_playwright_refused_is_not_kept() {
+    use bettertest_shared::{LogLine, Task};
+
+    struct Kept {
+        outputs: PathBuf,
+        log: Vec<String>,
+    }
+    impl client::TaskIo for Kept {
+        fn log_line(&mut self, line: LogLine) {
+            self.log.push(line.line);
+        }
+        fn outputs(&self) -> Result<PathBuf, String> {
+            Ok(self.outputs.clone())
+        }
+    }
+
+    let pipedef = r#"
+import os
+from bettertest import Stage, playwright, task
+
+
+class T(Stage):
+    @task()
+    def report():
+        os.makedirs("report")
+        with open("report/index.html", "w") as f:
+            f.write("<html>not a report</html>")
+        playwright("report")
+"#;
+    let outputs = workdir::dir("tests")
+        .unwrap()
+        .join(Uuid::new_v4().to_string());
+    let mut kept = Kept {
+        outputs: outputs.clone(),
+        log: vec![],
+    };
+    let task = Task {
+        name: "report".into(),
+        worker: None,
+        labels: vec![],
+        image: None,
+        vm: None,
+        arch: None,
+        timeout: None,
+        sandbox: None,
+        needs: vec![],
+        secrets: vec![],
+        disabled: false,
+    };
+    let url = worker(1).await;
+    let http = reqwest::Client::new();
+    let passed = client::execute_task(&http, &url, pipedef, "T", None, &task, &mut kept).await;
+    assert!(!passed);
+    let log = kept.log.join("\n");
+    assert!(log.contains("its index.html has no data"), "{log}");
+    assert!(!outputs.join("playwright-report").exists(), "{log}");
+    let _ = fs::remove_dir_all(outputs);
+}
+
 /// What every task with secrets is sent: names and values no YAML or JSON reader would take
 /// as they are.
 fn awkward_secrets() -> serde_json::Value {
