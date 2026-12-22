@@ -148,7 +148,7 @@ class TerminalHandler(shell.Handler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         try:
-            ready = f"event: ready\ndata: {json.dumps({'id': sid})}\n\n".encode("utf-8")
+            ready = f"event: ready\ndata: {sid}\n\n".encode("utf-8")
             self.wfile.write(ready)
             self.wfile.flush()
             while True:
@@ -166,7 +166,7 @@ class TerminalHandler(shell.Handler):
                 elif proc.poll() is not None:
                     break
             code = proc.wait(timeout=1) if proc.poll() is None else proc.returncode
-            self.wfile.write(f"event: exit\ndata: {json.dumps({'code': code})}\n\n".encode("utf-8"))
+            self.wfile.write(f"event: exit\ndata: {code}\n\n".encode("utf-8"))
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
@@ -192,7 +192,10 @@ def main():
 
             modal = page.locator(".terminal-window")
             modal.wait_for(state="visible", timeout=10000)
-            page.locator(".terminal-status", has_text="connected").wait_for(timeout=10000)
+            # Once connected, the status says nothing more.
+            page.wait_for_function(
+                "() => document.querySelector('.terminal-status').textContent === ''", timeout=10000
+            )
 
             # Verify genuine libghostty (GhosttyWeb) + canvas rendered
             has_ghostty = page.evaluate(
