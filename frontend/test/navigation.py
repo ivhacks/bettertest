@@ -482,6 +482,97 @@ def test_a_restart_starts_once_however_often_it_is_pressed(browser, base, device
         context.close()
 
 
+def test_a_change_goes_once_however_often_it_is_pressed(browser, base, device):
+    """A double click on New Token, Add User, a secret's Remove, Save or a worker's Sweep sends one
+    request: until the boss answers, presses send nothing more. Each went once a press, so a second
+    token was made and only it shown, a second user or remove was refused as a duplicate, a second
+    save said it deleted nothing over what the first deleted, and a second sweep was refused as one
+    under way. Once the boss refuses, a press sends again."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    users, workers = shell.USERS, shell.WORKERS
+    iv = {"id": 1, "name": "iv", "role": "admin", "passwords": 1, "tokens": 0, "certs": [], "keys": []}
+    shell.USERS = json.dumps([shell.LOGGED_OUT, iv]).encode()
+    snapshot = json.loads(workers)["Snapshot"]["Workers"]
+    stats = {
+        "memory_total": 16_000_000_000,
+        "memory_available": 9_400_000_000,
+        "disk_total": 500_000_000_000,
+        "disk_available": 210_000_000_000,
+        "sweep": "idle",
+        "swept": None,
+    }
+    snapshot["workers"] = [{**w, "stats": stats} for w in snapshot["workers"]]
+    shell.WORKERS = shell.part("Workers", snapshot)
+    notice = page.locator("pre.notice:visible")
+
+    def once(path, url, press):
+        held = []
+        page.route("**" + url, lambda route: held.append(route))
+        page.goto(base + path)
+        press(lambda locator: locator.dblclick())
+        page.wait_for_timeout(500)
+        assert len(held) == 1, f"{path}: {len(held)} requests for one double click"
+        held[0].fulfill(status=409, content_type="text/plain", body="the boss said no")
+        notice.filter(has_text="the boss said no").wait_for(timeout=10_000)
+        press(lambda locator: locator.click())
+        page.wait_for_timeout(500)
+        assert len(held) == 2, f"{path}: {len(held)} requests once the first was refused"
+        held[1].abort()
+        page.unroute("**" + url)
+
+    def row(name):
+        return page.locator("table.users tr:visible").filter(
+            has=page.locator("td.name", has_text=name)
+        )
+
+    def add_user(click):
+        form = page.locator("main form.add:visible").filter(has=page.locator("select"))
+        form.locator("input[type=text]").fill("bob")
+        form.locator("input[type=password]").fill("12345678")
+        click(form.locator("button", has_text="Add User"))
+
+    try:
+        new_token = row("iv").locator("button", has_text="New Token")
+        once("/users", "/api/new-token", lambda click: click(new_token))
+        once("/users", "/api/add-user", add_user)
+        secret = page.locator("main table.secrets button:visible", has_text="Remove").first
+        once("/secrets", "/api/remove-secret", lambda click: click(secret))
+        save = page.locator("main form.settings button:visible", has_text="Save")
+        once("/settings", "/api/settings", lambda click: click(save))
+        sweep = page.locator("main button[title=Sweep]:visible").first
+        once("/workers", "/api/sweep-worker", lambda click: click(sweep))
+    finally:
+        shell.USERS, shell.WORKERS = users, workers
+        context.close()
+
+
+def test_saving_the_settings_says_what_it_deleted(browser, base, device):
+    """Saving says what the retention it set deleted, and, where it deleted nothing, only that it
+    saved: "Deleted the logs of 0 tasks and the artifacts of 0" said nothing a reader needed."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    try:
+        page.goto(base + "/settings")
+        save = page.locator("main form.settings button:visible", has_text="Save")
+        saved = page.locator("main p.saved:visible")
+
+        def answer(swept):
+            return lambda route: route.fulfill(json=swept)
+
+        for swept, said in [
+            ({"logs": 0, "artifacts": 0}, "Saved."),
+            ({"logs": 3, "artifacts": 1}, "Saved. Deleted the logs of 3 tasks and the artifacts of 1."),
+        ]:
+            page.route("**/api/settings", answer(swept))
+            save.click()
+            saved.filter(has_text=said).wait_for(timeout=10_000)
+            assert saved.inner_text() == said, saved.inner_text()
+            page.unroute("**/api/settings")
+    finally:
+        context.close()
+
+
 def test_an_admin_who_logs_in_sees_the_users(browser, base, device):
     """Logged out may read; an admin logs in from the header's Log In. The users page lists the users
     once they are logged in: kept from before the login, it said "it needs admin access" until a
@@ -1028,6 +1119,8 @@ def main():
                     test_the_login_page_sends_someone_logged_in_on,
                     test_logging_in_comes_back_to_the_run_it_was_sent,
                     test_a_restart_starts_once_however_often_it_is_pressed,
+                    test_a_change_goes_once_however_often_it_is_pressed,
+                    test_saving_the_settings_says_what_it_deleted,
                     test_a_run_s_results_then_its_grid,
                     test_the_grid_is_drawn_before_it_first_shows,
                     test_a_refusal_shows_until_a_change_goes_through,

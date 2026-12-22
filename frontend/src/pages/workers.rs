@@ -1,13 +1,14 @@
 // The workers page: every worker the boss knows, up or down, and what runs on it.
 
 use crate::{
-    BossClock, act,
+    BossClock, send,
     view::{self, Ask},
 };
 use bettertest_shared::*;
 use gloo::timers::callback::Interval;
 use gloo_net::http::Request;
 use serde_json::json;
+use std::collections::HashSet;
 use yew::prelude::*;
 
 pub struct WorkersPage {
@@ -17,12 +18,17 @@ pub struct WorkersPage {
     notice: Option<String>,
     // What a window asks before doing to a worker, while it is open.
     asking: Option<(Ask, String)>,
+    // The workers a sweep was asked of and the boss has not answered for: until the worker says it
+    // sweeps, its Sweep stays, and another press would be refused as one already under way.
+    sweeps: HashSet<String>,
     _tick: Interval,
 }
 
 pub enum WorkersMsg {
     Live(Live<WorkersSnapshot>),
     Notice(String),
+    // The boss answered what was posted for this worker.
+    Answered(String),
     Tick,
     Add,
     Sweep(String),
@@ -45,6 +51,7 @@ impl Component for WorkersPage {
             clock: BossClock::default(),
             notice: None,
             asking: None,
+            sweeps: HashSet::new(),
             _tick: Interval::new(1_000, move || tick.emit(())),
         }
     }
@@ -63,6 +70,10 @@ impl Component for WorkersPage {
                 }
             }
             WorkersMsg::Notice(text) => self.notice = Some(text),
+            WorkersMsg::Answered(url) => {
+                self.sweeps.remove(&url);
+                return false;
+            }
             // Hidden, or before the workers came, the clock moves nothing anyone sees; showing the
             // page again renders it.
             WorkersMsg::Tick => return ctx.props().shown && self.snapshot.is_some(),
@@ -74,8 +85,10 @@ impl Component for WorkersPage {
                 };
                 self.post(ctx, "/api/add-worker", url, "could not add it");
             }
+            WorkersMsg::Sweep(url) if self.sweeps.contains(&url) => return false,
             WorkersMsg::Sweep(url) => {
-                self.post(ctx, "/api/sweep-worker", url, "could not sweep it")
+                self.sweeps.insert(url.clone());
+                self.post(ctx, "/api/sweep-worker", url, "could not sweep it");
             }
             // The window closes now.
             WorkersMsg::Confirm => match self.asking.take() {
@@ -133,6 +146,12 @@ impl WorkersPage {
     fn post(&mut self, ctx: &Context<Self>, path: &str, url: String, failed: &'static str) {
         self.notice = None;
         let request = Request::post(path).json(&json!({ "url": url }));
-        act(request, failed, ctx.link().callback(WorkersMsg::Notice));
+        let sent = async move { send(request).await.map_err(|e| format!("{failed}: {e}")) };
+        crate::change(
+            ctx.link(),
+            sent,
+            WorkersMsg::Notice,
+            WorkersMsg::Answered(url),
+        );
     }
 }
