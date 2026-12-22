@@ -173,8 +173,11 @@ impl Component for TaskPage {
             };
             return crate::plain(self.notice.as_deref(), body);
         };
-        // Only a run that is over can be restarted.
+        // A disabled task a normal run skipped has not run: Play kicks it, and Cancel Run is
+        // for a run this page is watching, not one this task never joined.
+        let waiting = view::waiting_to_run(snapshot);
         let button = match snapshot.run.state {
+            RunState::Running if waiting => html! {},
             RunState::Running => view::cancel_button(
                 &snapshot.run,
                 &cancel_run(ctx.link().callback(TaskMsg::Notice)),
@@ -202,9 +205,19 @@ impl Component for TaskPage {
                 { top(view::task_crumbs(snapshot), right, self.notice.as_deref()) }
                 { view::carried(snapshot) }
                 { view::retention_note(snapshot) }
-                // A Playwright trace is all a task shows but its log, under it. Without one, the
-                // log follows its newest line.
-                if let Some(trace) = &snapshot.playwright_trace {
+                if waiting {
+                    <main class="kick">
+                        { view::play_button(
+                            format!(
+                                "/api/restart/{}/{}/{}",
+                                snapshot.run.id, snapshot.stage, snapshot.task.name
+                            ),
+                            &ctx.link().callback(TaskMsg::Restart),
+                        ) }
+                    </main>
+                } else if let Some(trace) = &snapshot.playwright_trace {
+                    // A Playwright trace is all a task shows but its log, under it. Without one, the
+                    // log follows its newest line.
                     <main>
                         { view::playwright_trace(&files, trace) }
                         { log }

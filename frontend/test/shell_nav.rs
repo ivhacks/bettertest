@@ -39,6 +39,11 @@ fn run_page_and_grid_fit_a_phone() {
 }
 
 #[test]
+fn a_skipped_disabled_task_offers_play() {
+    playwright("test/disabled_task.py");
+}
+
+#[test]
 fn try_now_panel_follows_the_architecture() {
     playwright_at(&repo(), "/repo", "site/try_now.py");
 }

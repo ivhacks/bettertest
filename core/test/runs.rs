@@ -2409,6 +2409,94 @@ async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
     fs::remove_file(&file).unwrap();
 }
 
+/// Play on a skipped disabled task's page is Restart Task, even while a later stage is still
+/// running: waiting for the run to end would leave that page with nothing to press. Restarting
+/// the run itself still waits until it is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skipped_disabled_task_can_be_kicked_while_its_run_is_still_going() {
+    let start_task = |mut form: Multipart| async move {
+        let mut task = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            if field.name() == Some("task") {
+                task = field.text().await.unwrap();
+            }
+        }
+        if task == "hold" {
+            let forever =
+                tokio_stream::pending::<Result<axum::body::Bytes, std::convert::Infallible>>();
+            let body = axum::body::Body::from_stream(forever);
+            return ([(header::CONTENT_TYPE, "text/event-stream")], body);
+        }
+        let body =
+            axum::body::Body::from("event: stdout\ndata: ran off\n\nevent: exit\ndata: 0\n\n");
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let app = Router::new().route("/start-task", post(start_task));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let source = r#"
+from bettertest import Labels, Stage, task
+
+class Label(Labels):
+    x86 = "x86"
+
+
+class Build(Stage):
+    @task(labels=[Label.x86], disabled=True)
+    def off():
+        pass
+
+
+class Check(Stage):
+    @task(labels=[Label.x86])
+    def hold():
+        pass
+"#;
+    let boss = boss(workers(&[(&url, &["x86"], 0, 2)]));
+    let file = pipedef_file(&boss, "app", &url, source);
+    let mut events = boss.events.subscribe();
+    let first = start(&boss, "app").await;
+    let off = first.stages[0].tasks[0].id;
+    assert_eq!(until_ended(&mut events, off).await, Skipped);
+    assert_eq!(
+        boss.db().run(first.id).unwrap().unwrap().state,
+        RunState::Running
+    );
+
+    let restart_at = |path: String| {
+        let boss = boss.clone();
+        async move { restart(State(boss), AxumPath(path), HeaderMap::new()).await }
+    };
+    let short = short_id(first.id);
+    let running = format!("run {short} is still running. Restart it once it is over.");
+    assert_eq!(
+        restart_at(first.id.to_string()).await.unwrap_err(),
+        (StatusCode::CONFLICT, running.clone())
+    );
+    assert_eq!(
+        restart_at(format!("{}/Build", first.id)).await.unwrap_err(),
+        (StatusCode::CONFLICT, running)
+    );
+
+    let Json(second) = restart_at(format!("{}/Build/off", first.id)).await.unwrap();
+    let kicked = second.stages[0].tasks[0].id;
+    assert_eq!(until_ended(&mut events, kicked).await, Pass);
+    assert!(
+        log_text(&boss, kicked)
+            .iter()
+            .any(|line| line.contains("ran off")),
+        "{:?}",
+        log_text(&boss, kicked)
+    );
+    assert_eq!(
+        boss.db().run(first.id).unwrap().unwrap().state,
+        RunState::Running
+    );
+    fs::remove_file(&file).unwrap();
+}
+
 /// A stage of only disabled tasks ends cleanly, and the stages after it run.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stage_of_only_disabled_tasks_does_not_fail_the_run() {

@@ -5,7 +5,9 @@ use super::*;
 use std::{path::PathBuf, process::Command};
 
 fn selinux_enabled() -> bool {
-    Path::new(SELINUX).join("enforce").exists()
+    // enforce can exist on a stub selinuxfs whose policy cannot be asked: skip unless an
+    // execute check actually answers.
+    may_execute(SYSTEMD, "system_u:object_r:bin_t:s0").is_some()
 }
 
 #[test]

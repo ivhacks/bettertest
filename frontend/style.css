@@ -829,6 +829,26 @@ main.follow > * {
     margin-bottom: auto;
 }
 
+/* A disabled task a normal run skipped: Play, where the log would be. */
+main.kick {
+    display: grid;
+    place-items: center;
+}
+
+button.play {
+    width: 64px;
+    height: 64px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+}
+
+button.play svg {
+    width: 32px;
+    height: 32px;
+    fill: currentColor;
+}
+
 .log {
     margin: 0;
     font: 13px/1.6 var(--mono);

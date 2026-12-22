@@ -870,6 +870,99 @@ fn restart_task_runs_a_skipped_disabled_task() {
     );
 }
 
+/// Play is Restart Task of a skipped disabled task, drawn where its log would be.
+#[test]
+fn play_kicks_a_skipped_disabled_task() {
+    let html = to_html(&play_button(
+        "/api/restart/run/Build/x86".into(),
+        &Callback::noop(),
+    ));
+    assert_eq!(
+        html,
+        concat!(
+            r#"<button title="Play" aria-label="Play" class="play primary">"#,
+            r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 19.5V4.5L20 12L8 19.5Z"></path></svg>"#,
+            r#"</button>"#,
+        )
+    );
+}
+
+#[test]
+fn a_skipped_disabled_task_is_waiting_to_run() {
+    let snapshot = |disabled, state, pipeline: Option<Pipeline>| TaskSnapshot {
+        now: 0,
+        run: Run {
+            id: id(1),
+            pipeline: "app".into(),
+            state: RunState::Running,
+            stages: vec![],
+            commit: None,
+        },
+        carried_from: None,
+        log_deleted: None,
+        artifacts_deleted: None,
+        stage: "Build".into(),
+        task: TaskRun {
+            id: id(2),
+            name: "x86".into(),
+            state,
+            started: None,
+            ended: None,
+            carried_from: None,
+            tests: None,
+            disabled,
+        },
+        worker: None,
+        lines: vec![],
+        artifacts: vec![],
+        failures: vec![],
+        playwright_trace: None,
+        pipeline,
+    };
+    assert!(waiting_to_run(&snapshot(true, TaskState::Skipped, None)));
+    assert!(!waiting_to_run(&snapshot(true, TaskState::Pass, None)));
+    assert!(!waiting_to_run(&snapshot(false, TaskState::Skipped, None)));
+    // A db that predates the flag: the pipedef still says the task is disabled.
+    let mut x86 = task("x86");
+    x86.disabled = true;
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Build".into(),
+            sandbox: None,
+            tasks: vec![x86],
+        }],
+        sandboxes: Default::default(),
+    };
+    assert!(waiting_to_run(&snapshot(
+        false,
+        TaskState::Skipped,
+        Some(pipeline)
+    )));
+    // An earlier stage that failed: Restart Task 409s, so this is no Play.
+    let mut after = snapshot(true, TaskState::Skipped, None);
+    after.stage = "Check".into();
+    after.run.stages = vec![
+        StageRun {
+            name: "Build".into(),
+            tasks: vec![TaskRun {
+                id: id(3),
+                name: "compile".into(),
+                state: TaskState::Fail,
+                started: None,
+                ended: None,
+                carried_from: None,
+                tests: None,
+                disabled: false,
+            }],
+        },
+        StageRun {
+            name: "Check".into(),
+            tasks: vec![after.task.clone()],
+        },
+    ];
+    assert!(!waiting_to_run(&after));
+}
+
 #[test]
 fn carried_over_tasks_say_where_from() {
     let task = TaskRun {

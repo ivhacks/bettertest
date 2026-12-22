@@ -841,6 +841,45 @@ pub fn cancel_button(run: &Run, cancel: &Callback<String>) -> Html {
     html! { <button onclick={cancel.reform(move |_| id.clone())}>{ "Cancel Run" }</button> }
 }
 
+/// A disabled task a normal run skipped, waiting to be kicked. Disabled is the run's own;
+/// `pipeline` fills that in for a db that predates the flag. Earlier stages must have settled:
+/// Restart Task of a later one 409s, and Play is that restart.
+pub fn waiting_to_run(snapshot: &TaskSnapshot) -> bool {
+    if snapshot.task.state != TaskState::Skipped {
+        return false;
+    }
+    let disabled = |stage: &str, ran: &TaskRun| {
+        ran.disabled
+            || snapshot
+                .pipeline
+                .as_ref()
+                .and_then(|pipeline| pipeline.task(stage, &ran.name))
+                .is_some_and(|defined| defined.disabled)
+    };
+    disabled(&snapshot.stage, &snapshot.task)
+        && snapshot
+            .run
+            .stages
+            .iter()
+            .take_while(|stage| stage.name != snapshot.stage)
+            .all(|stage| {
+                stage.tasks.iter().all(|ran| {
+                    ran.state == TaskState::Pass
+                        || (disabled(&stage.name, ran) && ran.state == TaskState::Skipped)
+                })
+            })
+}
+
+/// Play, where a skipped disabled task's log would be: Restart Task of that task, `url`.
+pub fn play_button(url: String, restart: &Callback<String>) -> Html {
+    let onclick = restart.reform(move |_| url.clone());
+    html! {
+        <button class="play primary" title="Play" aria-label="Play" {onclick}>
+            { glyph(PLAY) }
+        </button>
+    }
+}
+
 /// The path to a task. Its state shows unless it passed, the usual end.
 pub fn task_crumbs(snapshot: &TaskSnapshot) -> Html {
     let state = state_name(&snapshot.task);
