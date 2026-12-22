@@ -137,7 +137,6 @@ fn test_counts_land_on_their_task() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
-        pipeline: None,
     };
     snapshot.apply(event);
     assert_eq!(snapshot.failures, ["select1-1.4"]);
@@ -161,7 +160,6 @@ fn a_task_s_playwright_trace_comes_to_its_page() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
-        pipeline: None,
     };
     let trace = "data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip".to_string();
     let other = Uuid::from_u128(999);
@@ -196,7 +194,6 @@ fn a_task_s_page_follows_one_try_of_it() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
-        pipeline: None,
     };
     let task = snapshot.task.id;
     let waiting = LogLine {
@@ -347,7 +344,6 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         }],
         failures: vec!["select1-1.4".into()],
         playwright_trace: Some("data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip".into()),
-        pipeline: None,
     };
     task.apply(rewound);
     let again = LogLine {
@@ -371,7 +367,6 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
-        pipeline: None,
     };
     assert_eq!(task, fresh);
 }
@@ -426,7 +421,6 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
-        pipeline: None,
     };
     let line = |text: &str| LogLine {
         stream: LogStream::Stderr,
@@ -795,35 +789,23 @@ fn a_task_without_disabled_is_enabled() {
     assert!(!task.disabled);
 }
 
-/// A stage counts as done when each task passed, or was disabled and skipped. A task that failed or
-/// was skipped for a failure, or one disabled that ran and failed, holds it back.
+/// A stage counts as done when each task passed, or the run left it out and skipped it. A task that
+/// failed or was skipped for a failure, or one left out that ran and failed, holds it back.
 #[test]
-fn a_task_is_settled_when_it_passed_or_was_disabled_and_skipped() {
-    let task = |disabled| Task {
-        name: "unit".into(),
-        worker: None,
-        labels: vec![],
-        image: None,
-        vm: None,
-        arch: None,
-        timeout: None,
-        sandbox: None,
-        needs: vec![],
-        secrets: vec![],
-        disabled,
-    };
-    let ran = |state| TaskRun {
+fn a_task_is_settled_when_it_passed_or_was_left_out_and_skipped() {
+    let ran = |disabled, state| TaskRun {
         state,
+        disabled,
         ..TaskRun::pending(Uuid::nil(), "unit".into())
     };
     for disabled in [false, true] {
-        assert!(task(disabled).settled(&ran(TaskState::Pass)));
-        assert!(!task(disabled).settled(&ran(TaskState::Fail)));
-        assert!(!task(disabled).settled(&ran(TaskState::Pending)));
-        assert!(!task(disabled).settled(&ran(TaskState::Running)));
+        assert!(ran(disabled, TaskState::Pass).settled());
+        assert!(!ran(disabled, TaskState::Fail).settled());
+        assert!(!ran(disabled, TaskState::Pending).settled());
+        assert!(!ran(disabled, TaskState::Running).settled());
     }
-    assert!(!task(false).settled(&ran(TaskState::Skipped)));
-    assert!(task(true).settled(&ran(TaskState::Skipped)));
+    assert!(!ran(false, TaskState::Skipped).settled());
+    assert!(ran(true, TaskState::Skipped).settled());
 }
 
 /// A task's runtime counts up from its start while it runs, stops at its end, and is none before it

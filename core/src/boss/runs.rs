@@ -180,7 +180,7 @@ pub(super) async fn start_run(
         .await?
         .map_err(unprocessable)?;
     let link = link(&boss, &headers, &name);
-    begin_run(&boss, &name, loaded, commit, &BTreeMap::new(), None, link).map(Json)
+    begin_run(&boss, &name, loaded, commit, &BTreeMap::new(), link).map(Json)
 }
 
 /// Where people see pipeline `name`, as the one who called us reached us.
@@ -189,15 +189,13 @@ fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// Starts a run of pipeline `name`, parsed from `source`, at `commit`, carrying over the `carried`
-/// tasks of an earlier run. `force` is a disabled task this run is to run, from Restart Task.
-/// The forge links to the pipeline at `link`, when known.
+/// tasks of an earlier run. The forge links to the pipeline at `link`, when known.
 pub(super) fn begin_run(
     boss: &Shared,
     name: &str,
     (source, pipeline): (String, Pipeline),
     commit: Option<Commit>,
     carried: &BTreeMap<(String, String), TaskRun>,
-    force: Option<(String, String)>,
     link: Option<String>,
 ) -> Result<Run, Failure> {
     for url in pipeline.workers() {
@@ -211,13 +209,6 @@ pub(super) fn begin_run(
             Ok((Event::RunStarted(run.clone()), run))
         })
         .map_err(internal)?;
-    // A log on the forced task, so a resume after a restart still knows to run it: a normal run
-    // would skip it, and one that never started has no other line.
-    if let Some((stage, task)) = &force
-        && let Some(ran) = run.task(stage, task)
-    {
-        boss.log(ran.id, "Restart Task: running this disabled task".into());
-    }
     let mut going = lock(&boss.going);
     // Only the newest commit of a branch is worth finishing: cancel runs of older ones.
     if let Some(new) = &run.commit {
@@ -228,7 +219,7 @@ pub(super) fn begin_run(
         let reason = format!("cancelled: {} replaced it", new.label());
         cancel_where(&mut going, replaced, &reason);
     }
-    go(boss, &mut going, run.clone(), pipeline, source, force, link);
+    go(boss, &mut going, run.clone(), pipeline, source, link);
     Ok(run)
 }
 
@@ -248,7 +239,6 @@ fn go(
     run: Run,
     pipeline: Pipeline,
     source: String,
-    force: Option<(String, String)>,
     link: Option<String>,
 ) {
     let run = Arc::new(run);
@@ -262,7 +252,6 @@ fn go(
         run,
         source: source.into(),
         holds: Holds::default(),
-        force,
     };
     running.hold_where_it_ran();
     spawn(execute_run(running, pipeline, link));
@@ -319,35 +308,17 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
             return end_run(&boss, &run, &why, link.as_deref()).await;
         }
     };
-    for (stage, defined) in run.stages.iter().zip(&pipeline.stages).skip(from) {
-        for (task, ran) in defined.tasks.iter().zip(&stage.tasks) {
-            // The stage runs again whole, but a disabled task a normal run skipped never ran.
-            let skipped_disabled = task.disabled && ran.state == TaskState::Skipped;
-            if ran.state != TaskState::Pending && !skipped_disabled {
+    for stage in run.stages.iter().skip(from) {
+        for ran in &stage.tasks {
+            // The stage runs again whole, but a task the run leaves out never ran.
+            let left_out = ran.disabled && ran.state == TaskState::Skipped;
+            if ran.state != TaskState::Pending && !left_out {
                 rewind(&boss, &run, ran, &why);
             }
         }
     }
     let Some(run) = read() else { return };
-    // A disabled task Restart Task asked for, cut short: run it again. Its log says so, even if
-    // it never started. One a normal run left pending has no such line, and stays skipped.
-    let force = pipeline.stages.iter().find_map(|stage| {
-        stage.tasks.iter().find_map(|task| {
-            let ran = run.task(&stage.name, &task.name)?;
-            let again = task.disabled && ran.state == TaskState::Pending;
-            let logged = again && boss.db().log(ran.id).is_ok_and(|lines| !lines.is_empty());
-            logged.then(|| (stage.name.clone(), task.name.clone()))
-        })
-    });
-    go(
-        &boss,
-        &mut lock(&boss.going),
-        run,
-        pipeline,
-        source,
-        force,
-        link,
-    );
+    go(&boss, &mut lock(&boss.going), run, pipeline, source, link);
 }
 
 /// Whether `run` has the stages and tasks `pipeline` has, in the same order.
@@ -366,14 +337,8 @@ pub(super) fn resume_from(run: &Run, pipeline: &Pipeline) -> Option<usize> {
     if run.tasks().any(|t| t.state == TaskState::Fail) {
         return None;
     }
-    let not_passed = |(stage, defined): (&StageRun, &Stage)| {
-        (defined.tasks.iter().zip(&stage.tasks)).any(|(task, ran)| !task.settled(ran))
-    };
-    let at = run
-        .stages
-        .iter()
-        .zip(&pipeline.stages)
-        .position(not_passed)?;
+    let not_passed = |stage: &StageRun| stage.tasks.iter().any(|ran| !ran.settled());
+    let at = run.stages.iter().position(not_passed)?;
     Some(restart_start(pipeline, at, None).0)
 }
 
@@ -401,7 +366,7 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
 
 /// Ends `run`, which will not go on. A task the restart cut short fails, its log saying `why`, so
 /// a failed run shows where it failed; the tasks still to come are skipped. The run passed if every
-/// task did, or was disabled and skipped.
+/// task did, or the run left it out.
 async fn end_run(boss: &Boss, run: &Run, why: &str, link: Option<&str>) {
     for task in run.tasks() {
         // Started here, and neither passed nor failed: running, or skipped once a worker restarted.
@@ -415,9 +380,7 @@ async fn end_run(boss: &Boss, run: &Run, why: &str, link: Option<&str>) {
             boss.set_task_state(run, task.id, TaskState::Skipped);
         }
     }
-    let settled =
-        |t: &TaskRun| t.state == TaskState::Pass || (t.disabled && t.state == TaskState::Skipped);
-    let passed = run.tasks().all(settled);
+    let passed = run.tasks().all(TaskRun::settled);
     finish(boss, run, None, passed, link).await;
 }
 
@@ -536,7 +499,7 @@ async fn push(
             }
         };
         let at = Some(commit.clone());
-        let run = begin_run(&boss, &name, loaded, at, &BTreeMap::new(), None, link)?;
+        let run = begin_run(&boss, &name, loaded, at, &BTreeMap::new(), link)?;
         runs.push(run);
     }
     Ok(runs)
@@ -602,28 +565,29 @@ pub(super) async fn restart(
     let earlier = find_run(&boss.db(), parts.next().unwrap_or_default())?;
     let (stage, task) = (parts.next(), parts.next());
     let name = &earlier.pipeline;
-    let (source, pipeline) = load_pipeline(&boss, name, earlier.commit.as_ref())
+    let (source, mut pipeline) = load_pipeline(&boss, name, earlier.commit.as_ref())
         .await?
         .map_err(unprocessable)?;
-    // Restart Task of a disabled task is how it is run: a normal run skips it.
-    let force = stage.zip(task).and_then(|(stage, task)| {
-        pipeline
-            .task(stage, task)
-            .filter(|t| t.disabled)
-            .map(|_| (stage.to_string(), task.to_string()))
-    });
-    // That is so even while the rest of the run is still going, once a normal run skipped it: its
-    // page offers Play then, and waiting for the run to end would leave it with nothing to press.
-    // Any other restart still waits until the run is over.
-    let kicking = force.as_ref().is_some_and(|(stage, task)| {
-        (earlier.task(stage, task)).is_some_and(|ran| ran.state == TaskState::Skipped)
-    });
+    // Restart Task of a task the run left out is how it is run, even while the rest of the run is
+    // still going: its page offers Play then, and waiting for the run to end would leave it with
+    // nothing to press. Any other restart still waits until the run is over.
+    let left_out = stage
+        .zip(task)
+        .and_then(|(stage, task)| earlier.task(stage, task));
+    let kicking = left_out.is_some_and(|ran| ran.disabled && ran.state == TaskState::Skipped);
     if earlier.state == RunState::Running && !kicking {
         let short = short_id(earlier.id);
         let why = format!("run {short} is still running. Restart it once it is over.");
         return Err(conflict(why));
     }
     let carried = carry_over(&earlier, &pipeline, stage, task)?;
+    // The task Restart Task asks for, disabled or not, the new run does not leave out.
+    if let Some(asked) = stage
+        .zip(task)
+        .and_then(|(stage, task)| pipeline.task_mut(stage, task))
+    {
+        asked.disabled = false;
+    }
     let link = link(&boss, &headers, name);
     begin_run(
         &boss,
@@ -631,7 +595,6 @@ pub(super) async fn restart(
         (source, pipeline),
         earlier.commit,
         &carried,
-        force,
         link,
     )
     .map(Json)
@@ -709,7 +672,7 @@ pub(super) fn carry_over(
                 }
                 continue;
             }
-            if !t.settled(was) {
+            if !was.settled() {
                 let what = match was.state {
                     TaskState::Fail => "failed",
                     _ => "did not run",
@@ -749,7 +712,8 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         let tasks = || stage.tasks.iter().zip(&stage_run.tasks);
         // Tasks a restart carried over, or that ran before the run was resumed, keep their result,
         // and it counts.
-        let held = tasks().all(|(task, ran)| ran.state == TaskState::Pending || task.settled(ran));
+        let held =
+            (stage_run.tasks.iter()).all(|ran| ran.state == TaskState::Pending || ran.settled());
         if r.is_cancelled() {
             for (_, task_run) in tasks().filter(|(_, t)| t.state == TaskState::Pending) {
                 r.skip(task_run.id);
@@ -766,9 +730,8 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         for (task, task_run) in stage.tasks.iter().zip(&mut stage_run.tasks) {
             // Once a stage has failed, only the tasks whose needs all passed still run.
             let blocked = failed && !so_far.as_ref().is_some_and(|run| needs_passed(task, run));
-            // Disabled tasks stay out of a normal run: skipped at once, no worker, no failure.
-            let disabled = task.disabled && !forced(r.force.as_ref(), stage, task);
-            if task_run.state == TaskState::Pending && (blocked || disabled) {
+            // Tasks the run leaves out are skipped at once, no worker, no failure.
+            if task_run.state == TaskState::Pending && (blocked || task_run.disabled) {
                 r.skip(task_run.id);
                 task_run.state = TaskState::Skipped;
             }
@@ -825,8 +788,6 @@ pub(super) struct Running {
     pub(super) cancelled: watch::Receiver<Option<String>>,
     pub(super) spanning: Spanning,
     pub(super) holds: Holds,
-    // A disabled task this run is to run, from Restart Task.
-    pub(super) force: Option<(String, String)>,
 }
 
 impl Running {
@@ -976,7 +937,7 @@ pub(super) async fn run_parallel_stage(
             passed
         });
     }
-    let ends_here = last_used_in(pipeline, index, r.force.as_ref());
+    let ends_here = last_used_in(pipeline, &r.run, index);
     let mut passed = true;
     for (name, group) in groups {
         // Not returning: dropping `tasks` would abort the tasks started already.
@@ -1008,20 +969,14 @@ pub(super) struct Up {
     last: Uuid,
 }
 
-/// The pipeline's sandboxes that no stage after stage `index` uses: they stop once it is over. A
-/// disabled task a normal run skips does not keep its sandbox up.
-pub(super) fn last_used_in(
-    pipeline: &Pipeline,
-    index: usize,
-    force: Option<&(String, String)>,
-) -> BTreeSet<String> {
-    let used = |stage: &Stage| -> BTreeSet<String> {
-        let runs = |t: &&Task| !t.disabled || forced(force, stage, t);
-        (stage.tasks.iter().filter(runs))
-            .filter_map(|t| t.sandbox.clone())
-            .collect()
+/// The pipeline's sandboxes that no stage of `run` after stage `index` uses: they stop once it is
+/// over. A task the run leaves out does not keep its sandbox up.
+pub(super) fn last_used_in(pipeline: &Pipeline, run: &Run, index: usize) -> BTreeSet<String> {
+    let used = |(stage, ran): (&Stage, &StageRun)| -> BTreeSet<String> {
+        let runs = (stage.tasks.iter().zip(&ran.tasks)).filter(|(_, ran)| !ran.disabled);
+        runs.filter_map(|(t, _)| t.sandbox.clone()).collect()
     };
-    let mut stages = pipeline.stages.iter().skip(index);
+    let mut stages = pipeline.stages.iter().zip(&run.stages).skip(index);
     let here = stages.next().map(used).unwrap_or_default();
     let later: BTreeSet<String> = stages.flat_map(used).collect();
     here.difference(&later).cloned().collect()
@@ -1032,11 +987,6 @@ fn sandboxes(stage: &Stage, only: Option<&str>) -> BTreeSet<String> {
     let wanted = |t: &&Task| only.is_none_or(|only| t.name == only);
     let tasks = stage.tasks.iter().filter(wanted);
     tasks.filter_map(|t| t.sandbox.clone()).collect()
-}
-
-/// Whether `force`, a disabled task Restart Task asked for, is `task` of `stage`.
-fn forced(force: Option<&(String, String)>, stage: &Stage, task: &Task) -> bool {
-    force.is_some_and(|(s, t)| s == &stage.name && t == &task.name)
 }
 
 /// The tasks of one stage that run in sandbox `name` of the pipeline, one at a time, in order:
@@ -1422,22 +1372,6 @@ pub(super) async fn task_events(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, Failure> {
     let id = parse_id(&id)?;
-    // The db lock ends here: load_pipeline awaits.
-    let of = {
-        let db = boss.db();
-        db.task(id)
-            .ok()
-            .flatten()
-            .and_then(|(run, ..)| db.run_source(run).ok().flatten())
-    };
-    let pipeline = match of {
-        Some((pipeline, commit)) => load_pipeline(&boss, &pipeline, commit.as_ref())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .map(|(_, pipeline)| pipeline),
-        None => None,
-    };
     let snapshot = move |db: &Db| {
         let Some((run, stage, worker)) = db.task(id)? else {
             return Ok(vec![]);
@@ -1466,7 +1400,6 @@ pub(super) async fn task_events(
             artifacts: db.artifacts(ran)?,
             failures: db.failures(ran)?,
             playwright_trace: db.playwright_trace(ran)?,
-            pipeline: pipeline.clone(),
         }])
     };
     let wanted = |snapshot: &TaskSnapshot, event: &Event| match event {

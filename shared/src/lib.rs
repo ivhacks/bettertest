@@ -29,14 +29,6 @@ pub struct Task {
     pub disabled: bool,
 }
 
-impl Task {
-    /// Whether this task's result lets the stage, and the stages after it, count as done: it
-    /// passed, or it was disabled and skipped.
-    pub fn settled(&self, run: &TaskRun) -> bool {
-        run.state == TaskState::Pass || (self.disabled && run.state == TaskState::Skipped)
-    }
-}
-
 /// What a container starts from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -148,8 +140,8 @@ pub struct TaskRun {
     pub carried_from: Option<Uuid>,
     // What the task said of its tests with tests(). None if it said nothing.
     pub tests: Option<Tests>,
-    // Out of a normal run, as the pipedef that started this run had it: skipped without a worker,
-    // unless Restart Task asks for it. Kept on the run so a later pipedef cannot rewrite history.
+    // This run leaves it out, skipped without a worker: disabled in the pipedef that started the
+    // run, unless Restart Task started it. Kept on the run so a later pipedef cannot rewrite history.
     #[serde(default)]
     pub disabled: bool,
 }
@@ -169,6 +161,12 @@ impl TaskRun {
             name,
             ..TaskRun::default()
         }
+    }
+
+    /// Whether its result lets the stage, and the stages after it, count as done: it passed, or
+    /// the run left it out.
+    pub fn settled(&self) -> bool {
+        self.state == TaskState::Pass || (self.disabled && self.state == TaskState::Skipped)
     }
 
     /// How long it ran, or has been running by `now`. None if it never started.
@@ -501,10 +499,6 @@ pub struct TaskSnapshot {
     // The trace the page opens in the Playwright report the task kept, by its path in the report,
     // or '' for the report itself (the test had no trace).
     pub playwright_trace: Option<String>,
-    // The pipedef of this run's commit, so Restart can tell which skipped tasks were disabled
-    // on an older db that predates TaskRun::disabled. None if it does not parse.
-    #[serde(default)]
-    pub pipeline: Option<Pipeline>,
 }
 
 /// What people can change on the settings page.
@@ -873,6 +867,11 @@ impl Pipeline {
     pub fn task(&self, stage: &str, task: &str) -> Option<&Task> {
         let stage = self.stages.iter().find(|s| s.name == stage)?;
         stage.tasks.iter().find(|t| t.name == task)
+    }
+
+    pub fn task_mut(&mut self, stage: &str, task: &str) -> Option<&mut Task> {
+        let stage = self.stages.iter_mut().find(|s| s.name == stage)?;
+        stage.tasks.iter_mut().find(|t| t.name == task)
     }
 }
 

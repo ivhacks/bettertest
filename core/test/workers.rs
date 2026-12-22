@@ -496,7 +496,6 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
-        force: None,
     };
     assert!(run_parallel_stage(&r, &pipeline, 0, &pipeline.stages[0], &run.stages[0]).await);
     until_holds(&holds, 1).await;
@@ -515,7 +514,6 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
-        force: None,
     };
     r.hold_where_it_ran();
     until_holds(&holds, 1).await;
@@ -845,7 +843,6 @@ async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
-        force: None,
     };
     let labels = ["x86".to_string()];
     let held_meanwhile = async {
