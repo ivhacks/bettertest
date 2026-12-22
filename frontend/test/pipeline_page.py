@@ -80,6 +80,7 @@ import json
 import math
 import os
 import re
+import statistics
 import sys
 import threading
 
@@ -777,40 +778,54 @@ SHOW = """(name) => new Promise(done => {
 })"""
 # Showing SQLite's grid again may take at most this many times as long as showing big_ish's. Each
 # cell an element, 76,000 of them took 3.6 times as long (110 ms against 30 at 1280px, nearly all of
-# it painting them); a cell a stretch of tasks alike, 1.0 (both a frame and a bit).
+# it painting them); a cell a stretch of tasks alike, 1.0 (both two frames and a bit).
 SQLITE_SHOW_RATIO = 2.0
 
 
 def sqlite_s_grid_shows_as_quickly_as_a_small_one(browser, base):
     """SQLite's grid, 50 runs of 1,521 tasks (76,050 cells), shows again from its tab about as quickly
-    as big_ish's 2,500 cells: the quickest of 7 shows of each, taking turns on one page, so a busy
-    or slow machine slows both alike. Its rows hold a rectangle a stretch of tasks alike, not an
-    element a task (155,000 elements, painted on every show)."""
+    as big_ish's 2,500 cells: the median of 15 shows of each, taking turns on one page, so a busy or
+    slow machine slows both alike. Its rows hold a rectangle a stretch of tasks alike, not an
+    element a task (155,000 elements, painted on every show).
+
+    Each is shown from the same grid, one with nothing running: what leaving a grid costs comes
+    with the show after it, and leaving big_ish, whose packed stage has a running tile, takes
+    Chromium a frame more; taken in turns, SQLite's show paid that, 1.5 times big_ish's. And the
+    median, not the quickest: a show lasts whole frames from wherever in one its click lands, and
+    the quickest of big_ish's 7 came out anywhere from 19 to 31 ms."""
     global_pipelines = shell.PIPELINES
-    names = ["big_ish", "sqlite_like"]
+    timed = ["big_ish", "sqlite_like"]
+    names = timed + ["elsewhere"]
+    big = big_ish()
+    still = [run for run in big["runs"]
+             if all(task["state"] != "running" for stage in run["stages"] for task in stage["tasks"])]
     shell.PIPELINES = {
-        "big_ish": shell.part("Pipeline", {**big_ish(), "pipelines": names}),
+        "big_ish": shell.part("Pipeline", {**big, "pipelines": names}),
         "sqlite_like": shell.part("Pipeline", {**sqlite_like(RECENT_RUNS), "pipelines": names}),
+        "elsewhere": shell.part("Pipeline", {**big, "name": "elsewhere", "pipelines": names,
+                                             "runs": still[:1]}),
     }
     context = browser.new_context(viewport={"width": 1280, "height": 800})
     context.add_init_script(LOADED)
     page = context.new_page()
     try:
-        page.goto(f"{base}/pipeline/big_ish")
+        page.goto(f"{base}/pipeline/elsewhere")
         page.wait_for_function("() => window.__btLoaded === true", timeout=60_000)
         page.evaluate("document.fonts.ready")
         # The first show lays the grid out; the ones timed only show it.
-        page.evaluate(SHOW, "sqlite_like")
+        for name in timed:
+            page.evaluate(SHOW, name)
         elements = page.evaluate("document.querySelectorAll('main:not([hidden]) > .grid > :not(.head, style) *').length")
-        times = {name: [] for name in names}
-        for _ in range(7):
-            for name in names:
+        times = {name: [] for name in timed}
+        for _ in range(15):
+            for name in timed:
+                page.evaluate(SHOW, "elsewhere")
                 page.wait_for_timeout(100)
                 times[name].append(page.evaluate(SHOW, name))
     finally:
         context.close()
         shell.PIPELINES = global_pipelines
-    sqlite, small = min(times["sqlite_like"]), min(times["big_ish"])
+    sqlite, small = statistics.median(times["sqlite_like"]), statistics.median(times["big_ish"])
     print(f"  SQLite's grid shows in {sqlite:.1f} ms, big_ish's in {small:.1f}: {sqlite / small:.2f} times; "
           f"its rows hold {elements} elements")
     failures = []
