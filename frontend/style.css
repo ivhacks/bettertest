@@ -1067,9 +1067,9 @@ code {
     width: 9%;
 }
 
-/* Three buttons: Sweep, Update and Reboot, Forget. */
+/* Four buttons: Terminal, Sweep, Update and Reboot, Forget. */
 .workers col.buttons {
-    width: 134px;
+    width: 182px;
 }
 
 .workers :is(th, td) {
@@ -1478,9 +1478,9 @@ select {
         vertical-align: middle;
     }
 
-    /* Three buttons side by side, each its own 44px. */
+    /* Four buttons side by side, each its own 44px. */
     .workers col.buttons {
-        width: 132px;
+        width: 176px;
     }
 
     .workers :is(.glyph, .updating) + .glyph {
@@ -1535,5 +1535,52 @@ select {
         content: "";
         position: absolute;
         inset: 0 min(0px, 50% - 22px);
+    }
+}
+
+
+.window.terminal-window {
+    width: min(94vw, 960px);
+    height: min(84vh, 640px);
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.terminal-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.terminal-bar h2 {
+    margin: 0;
+    font: 700 16px/1 var(--mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.terminal-status {
+    margin-left: auto;
+    font: 12px/1 var(--mono);
+    color: var(--muted);
+}
+
+.terminal-host {
+    flex: 1;
+    min-height: 0;
+    padding: 8px;
+    background: var(--background);
+    overflow: hidden;
+}
+
+@media (pointer: coarse) {
+    .terminal-close {
+        min-width: 44px;
+        min-height: 44px;
     }
 }

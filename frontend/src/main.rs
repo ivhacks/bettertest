@@ -58,6 +58,10 @@ extern "C" {
     async fn passkey(options: String, create: bool) -> Result<JsValue, JsValue>;
     fn plot(element: &Element, figure: &str);
     fn purge(element: &Element);
+    #[wasm_bindgen(js_name = openTerminal)]
+    fn open_terminal(element: &Element, url: &str);
+    #[wasm_bindgen(js_name = closeTerminal)]
+    fn close_terminal(element: &Element);
     async fn pressed();
 }
 

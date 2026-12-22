@@ -627,3 +627,107 @@ pub(super) fn update_binary(dl: &Path, arch: Arch) -> Result<PathBuf, String> {
         dl.display()
     ))
 }
+
+#[derive(Deserialize)]
+pub(super) struct TerminalOpenParams {
+    url: String,
+    cols: Option<u16>,
+    rows: Option<u16>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct TerminalSessionParams {
+    url: String,
+    id: Uuid,
+}
+
+fn known_worker(boss: &Boss, url: &str) -> Result<String, Failure> {
+    let key = worker_key(url);
+    if !lock(&boss.workers).contains_key(key) {
+        return Err(not_found(format!("worker {key}")));
+    }
+    Ok(key.to_string())
+}
+
+pub(super) async fn worker_terminal_stream(
+    State(boss): State<Shared>,
+    axum::extract::Query(params): axum::extract::Query<TerminalOpenParams>,
+) -> Result<Response, Failure> {
+    let base = known_worker(&boss, &params.url)?;
+    let cols = params.cols.unwrap_or(80);
+    let rows = params.rows.unwrap_or(24);
+    let target = format!("{base}/terminal/stream?cols={cols}&rows={rows}");
+    let resp = boss
+        .http
+        .get(&target)
+        .send()
+        .await
+        .map_err(|e| internal(format!("{target}: {e}")))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            format!("{target}: {status} {body}"),
+        ));
+    }
+    let body = Body::from_stream(resp.bytes_stream());
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(body)
+        .map_err(internal)
+}
+
+pub(super) async fn worker_terminal_input(
+    State(boss): State<Shared>,
+    axum::extract::Query(params): axum::extract::Query<TerminalSessionParams>,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, Failure> {
+    let base = known_worker(&boss, &params.url)?;
+    let target = format!("{base}/terminal/{}/input", params.id);
+    let sent = boss.http.post(&target).body(body).send().await;
+    proxy_status(&target, sent).await
+}
+
+pub(super) async fn worker_terminal_resize(
+    State(boss): State<Shared>,
+    axum::extract::Query(params): axum::extract::Query<TerminalSessionParams>,
+    Json(size): Json<crate::terminal::Resize>,
+) -> Result<StatusCode, Failure> {
+    let base = known_worker(&boss, &params.url)?;
+    let target = format!("{base}/terminal/{}/resize", params.id);
+    let sent = boss.http.post(&target).json(&size).send().await;
+    proxy_status(&target, sent).await
+}
+
+pub(super) async fn worker_terminal_close(
+    State(boss): State<Shared>,
+    axum::extract::Query(params): axum::extract::Query<TerminalSessionParams>,
+) -> Result<StatusCode, Failure> {
+    let base = known_worker(&boss, &params.url)?;
+    let target = format!("{base}/terminal/{}/close", params.id);
+    let sent = boss.http.post(&target).send().await;
+    proxy_status(&target, sent).await
+}
+
+async fn proxy_status(
+    target: &str,
+    sent: reqwest::Result<reqwest::Response>,
+) -> Result<StatusCode, Failure> {
+    let resp = sent.map_err(|e| (StatusCode::BAD_GATEWAY, format!("{target}: {e}")))?;
+    let status = resp.status();
+    if status.is_success() {
+        Ok(StatusCode::NO_CONTENT)
+    } else if status == StatusCode::NOT_FOUND {
+        Err(not_found("terminal session"))
+    } else {
+        let text = resp.text().await.unwrap_or_default();
+        Err((
+            StatusCode::BAD_GATEWAY,
+            format!("{target}: {status} {text}"),
+        ))
+    }
+}

@@ -1416,6 +1416,7 @@ pub fn workers(
     forget: &Callback<String>,
     sweep: Option<&Callback<String>>,
     update: Option<&Callback<String>>,
+    terminal: Option<&Callback<String>>,
 ) -> Html {
     if workers.is_empty() {
         return html! {
@@ -1446,7 +1447,7 @@ pub fn workers(
                 </tr>
             </thead>
             <tbody>
-                { for workers.iter().map(|w| worker_row(w, now, forget, sweep, update)) }
+                { for workers.iter().map(|w| worker_row(w, now, forget, sweep, update, terminal)) }
             </tbody>
         </table>
     }
@@ -1460,6 +1461,7 @@ const CODE: &str = "M8 18L2 12L8 6L9.425 7.425L4.825 12.025L9.4 16.6L8 18ZM16 18
 const GAUGE: &str = "M12 6C7.58172 6 4 9.58172 4 14C4 15.4597 4.38939 16.8247 5.0704 18.001H18.9296C19.6106 16.8247 20 15.4597 20 14C20 12.5344 19.6059 11.1608 18.9179 9.97954C19.3078 9.36537 19.7118 8.72919 20.0944 8.1267C21.293 9.77579 22 11.8053 22 14C22 14.0041 22 14.0081 22 14.0122C22 14.0163 22 14.0203 22 14.0244C22 16.2647 21.2633 18.3329 20.019 20H20.0007L20 20.001H4L3.99927 20H3.98099C2.73667 18.3329 2 16.2647 2 14.0244C2 14.0198 2 14.0153 2.00001 14.0107C2 14.0071 2 14.0036 2 14C2 8.47715 6.47715 4 12 4C14.196 4 16.2266 4.70783 17.8762 5.90778C17.2669 6.29419 16.6384 6.69276 16.0225 7.08332C14.8407 6.39456 13.4664 6 12 6ZM13.4136 15.4141C12.6326 16.1952 11.3662 16.1952 10.5852 15.4141C9.80413 14.6331 9.80413 13.3668 10.5852 12.5857C11.1969 11.974 16.0551 8.85071 18.133 7.52507C18.3579 7.38163 18.6177 7.64147 18.4743 7.86632C17.1486 9.94426 14.0253 14.8024 13.4136 15.4141Z";
 const PLAY: &str = "M8 19.5V4.5L20 12L8 19.5Z";
 const BIN: &str = "M7 21C6.45 21 5.97917 20.8042 5.5875 20.4125C5.19583 20.0208 5 19.55 5 19V6H4C3.44772 6 3 5.55228 3 5C3 4.44772 3.44772 4 4 4H9V3.5C9 2.94772 9.44772 2.5 10 2.5H14C14.5523 2.5 15 2.94772 15 3.5V4H20C20.5523 4 21 4.44772 21 5C21 5.55228 20.5523 6 20 6H19V19C19 19.55 18.8042 20.0208 18.4125 20.4125C18.0208 20.8042 17.55 21 17 21H7ZM17 6H7V19H17V6ZM9 10C9 9.44772 9.44772 9 10 9C10.5523 9 11 9.44772 11 10V16C11 16.5523 10.5523 17 10 17C9.44772 17 9 16.5523 9 16V10ZM13 10C13 9.44772 13.4477 9 14 9C14.5523 9 15 9.44772 15 10V16C15 16.5523 14.5523 17 14 17C13.4477 17 13 16.5523 13 16V10Z";
+const TERMINAL: &str = "M4 4H20C20.55 4 21 4.45 21 5V19C21 19.55 20.55 20 20 20H4C3.45 20 3 19.55 3 19V5C3 4.45 3.45 4 4 4ZM5 6V18H19V6H5ZM7.7 8.3L11.4 12L7.7 15.7L6.3 14.3L8.6 12L6.3 9.7L7.7 8.3ZM12 14H17V16H12V14Z";
 // OpenBridge has no chip, tag, memory stick or broom: these are drawn in its manner,
 // filled shapes with 2px edges, so they sit beside its own. DRIVE, a hard drive with its platter
 // and head showing, is drawn that way too: OpenBridge has none like it.
@@ -1489,6 +1491,7 @@ fn worker_row(
     forget: &Callback<String>,
     sweep: Option<&Callback<String>>,
     update: Option<&Callback<String>>,
+    terminal: Option<&Callback<String>>,
 ) -> Html {
     let stats = worker.stats.as_ref().filter(|_| worker.info.is_some());
     // An icon, named, that gives `act` the worker's url.
@@ -1508,6 +1511,9 @@ fn worker_row(
     let update = update
         .filter(|_| idle && worker.info.is_some())
         .map(|update| button("Update and reboot", UPDATE, update));
+    let terminal = terminal
+        .filter(|_| idle && worker.info.is_some())
+        .map(|terminal| button("Terminal", TERMINAL, terminal));
     // Its own name for itself, once it has said it; until then, where the boss reaches it.
     let name = match &worker.info {
         Some(info) if !info.hostname.is_empty() => &info.hostname,
@@ -1548,6 +1554,7 @@ fn worker_row(
             </td>
             <td class="buttons">
                 if worker.updating { <span class="updating">{ "updating" }</span> }
+                { for terminal }
                 { for sweep }
                 { for update }
                 { button("Forget", BIN, forget) }

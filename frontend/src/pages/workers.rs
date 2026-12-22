@@ -21,6 +21,7 @@ pub struct WorkersPage {
     // The workers a sweep was asked of and the boss has not answered for: until the worker says it
     // sweeps, its Sweep stays, and another press would be refused as one already under way.
     sweeps: HashSet<String>,
+    terminal: Option<String>,
     _tick: Interval,
 }
 
@@ -33,6 +34,7 @@ pub enum WorkersMsg {
     Add,
     Sweep(String),
     Ask(Option<(Ask, String)>),
+    Terminal(Option<String>),
     // Does what the window asked about.
     Confirm,
 }
@@ -52,6 +54,7 @@ impl Component for WorkersPage {
             notice: None,
             asking: None,
             sweeps: HashSet::new(),
+            terminal: None,
             _tick: Interval::new(1_000, move || tick.emit(())),
         }
     }
@@ -59,6 +62,7 @@ impl Component for WorkersPage {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             WorkersMsg::Ask(asking) => self.asking = asking,
+            WorkersMsg::Terminal(url) => self.terminal = url,
             WorkersMsg::Live(Live::Snapshot(snapshot)) => {
                 self.clock = BossClock::new(snapshot.now);
                 self.snapshot = Some(snapshot);
@@ -118,8 +122,27 @@ impl Component for WorkersPage {
         let admin = crate::me().is_some_and(|me| me.role == Role::Admin);
         let sweep = admin.then(|| link.callback(WorkersMsg::Sweep));
         let update = admin.then(|| link.callback(|url| WorkersMsg::Ask(Some((Ask::Update, url)))));
+        let terminal = admin.then(|| link.callback(|url| WorkersMsg::Terminal(Some(url))));
         let body = (self.snapshot.as_ref()).map_or_else(view::loading, |s| {
-            view::workers(&s.workers, now, &forget, sweep.as_ref(), update.as_ref())
+            view::workers(
+                &s.workers,
+                now,
+                &forget,
+                sweep.as_ref(),
+                update.as_ref(),
+                terminal.as_ref(),
+            )
+        });
+        let terminal_window = self.terminal.as_ref().map(|url| {
+            let title = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.workers.iter().find(|w| &w.url == url))
+                .and_then(|w| w.info.as_ref())
+                .filter(|i| !i.hostname.is_empty())
+                .map_or_else(|| url.clone(), |i| i.hostname.clone());
+            let close = link.callback(|_| WorkersMsg::Terminal(None));
+            html! { <TerminalWindow url={url.clone()} {title} {close} /> }
         });
         // Above the list, as on the users page: in the header, a phone had no room for it.
         let main = html! {
@@ -134,6 +157,7 @@ impl Component for WorkersPage {
             <>
                 { crate::plain(self.notice.as_deref(), main) }
                 { for window }
+                { for terminal_window }
             </>
         }
     }
@@ -153,5 +177,60 @@ impl WorkersPage {
             WorkersMsg::Notice,
             WorkersMsg::Answered(url),
         );
+    }
+}
+
+#[derive(Properties, PartialEq)]
+struct TerminalProps {
+    url: String,
+    title: String,
+    close: Callback<MouseEvent>,
+}
+
+struct TerminalWindow {
+    host: NodeRef,
+    // The host as it was opened: a node ref is empty by the time the window is dropped.
+    opened: Option<web_sys::Element>,
+}
+
+impl Component for TerminalWindow {
+    type Message = ();
+    type Properties = TerminalProps;
+
+    fn create(_ctx: &Context<Self>) -> Self {
+        Self {
+            host: NodeRef::default(),
+            opened: None,
+        }
+    }
+
+    fn rendered(&mut self, ctx: &Context<Self>, first_render: bool) {
+        if first_render && let Some(el) = self.host.cast::<web_sys::Element>() {
+            crate::open_terminal(&el, &ctx.props().url);
+            self.opened = Some(el);
+        }
+    }
+
+    fn view(&self, ctx: &Context<Self>) -> Html {
+        html! {
+            <div class="cover">
+                <div class="window terminal-window" role="dialog" aria-modal="true" aria-label={format!("Terminal {}", ctx.props().title)}>
+                    <div class="terminal-bar">
+                        <h2>{ format!("Terminal — {}", ctx.props().title) }</h2>
+                        <span class="terminal-status">{ "connecting" }</span>
+                        <button class="small terminal-close" onclick={ctx.props().close.clone()}>{ "Close" }</button>
+                    </div>
+                    <div class="terminal-host" ref={self.host.clone()}></div>
+                </div>
+            </div>
+        }
+    }
+}
+
+impl Drop for TerminalWindow {
+    fn drop(&mut self) {
+        if let Some(el) = &self.opened {
+            crate::close_terminal(el);
+        }
     }
 }

@@ -92,6 +92,117 @@
     function purge(element) {
       window.Plotly?.purge(element);
     }
+    let ghostty;
+    function openTerminal(element, url) {
+      closeTerminal(element);
+      const state = { closed: false, es: null, id: null, term: null, ro: null, queue: [], sending: Promise.resolve() };
+      element._terminal = state;
+      const bar = element.closest(".terminal-window")?.querySelector(".terminal-status");
+      const setStatus = (t) => { if (bar) bar.textContent = t; };
+      setStatus("loading");
+      ghostty ??= new Promise((ok, fail) => {
+        const sc = document.createElement("script");
+        sc.src = "/assets/ghostty-web.v1.umd.js";
+        sc.onload = () => window.GhosttyWeb.init().then(ok, fail);
+        sc.onerror = () => fail("could not load /assets/ghostty-web.v1.umd.js");
+        document.head.append(sc);
+      });
+      Promise.all([ghostty, document.fonts.ready]).then(() => {
+        if (state.closed) return;
+        const css = getComputedStyle(document.documentElement);
+        const c = (n) => css.getPropertyValue(n).trim();
+        const dark = !matchMedia("(prefers-color-scheme: light)").matches;
+        const term = new window.GhosttyWeb.Terminal({
+          fontFamily: '"Martian Mono", ui-monospace, monospace',
+          fontSize: 13,
+          cursorBlink: true,
+          theme: {
+            background: dark ? "#000000" : "#ffffff",
+            foreground: c("--text") || (dark ? "#ffffff" : "#000000"),
+            cursor: c("--text") || (dark ? "#ffffff" : "#000000"),
+            selectionBackground: dark ? "#264f78" : "#add6ff",
+          },
+        });
+        const fit = new window.GhosttyWeb.FitAddon();
+        term.loadAddon(fit);
+        term.open(element);
+        fit.fit();
+        term.focus();
+        state.term = term;
+        element._ghosttyTerm = term;
+        setStatus("connecting");
+        const post = (kind, body, headers) => {
+          if (!state.id) return Promise.resolve();
+          const u = "/api/worker-terminal/" + kind + "?url=" + encodeURIComponent(url) + "&id=" + encodeURIComponent(state.id);
+          return fetch(u, { method: "POST", body, headers }).catch(() => {});
+        };
+        const sendInput = (data) => {
+          if (!state.id) { state.queue.push(data); return; }
+          state.sending = state.sending.then(() => post("input", data));
+        };
+        term.onData(sendInput);
+        term.onResize(({ cols, rows }) => {
+          post("resize", JSON.stringify({ cols, rows }), { "content-type": "application/json" });
+        });
+        let raf = 0;
+        const ro = new ResizeObserver(() => {
+          cancelAnimationFrame(raf);
+          raf = requestAnimationFrame(() => { if (!state.closed) fit.fit(); });
+        });
+        ro.observe(element);
+        state.ro = ro;
+        const esUrl = "/api/worker-terminal/stream?url=" + encodeURIComponent(url) + "&cols=" + term.cols + "&rows=" + term.rows;
+        const es = new EventSource(esUrl);
+        state.es = es;
+        es.addEventListener("ready", (ev) => {
+          if (state.closed) return;
+          try { state.id = JSON.parse(ev.data).id; } catch { state.id = ev.data; }
+          setStatus("connected");
+          for (const q of state.queue.splice(0)) sendInput(q);
+          term.focus();
+        });
+        es.addEventListener("data", (ev) => {
+          if (state.closed) return;
+          const bin = atob(ev.data);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          term.write(bytes);
+        });
+        es.addEventListener("exit", (ev) => {
+          let code = "";
+          try { code = JSON.parse(ev.data).code; } catch {}
+          term.write("\r\n[process exited: " + code + "]\r\n");
+          setStatus("exited");
+          es.close();
+        });
+        es.onerror = () => {
+          if (!state.closed && es.readyState !== EventSource.CLOSED) {
+            setStatus("disconnected");
+            es.close();
+          }
+        };
+        state.url = url;
+      }, (err) => {
+        if (!state.closed) {
+          setStatus("error");
+          element.textContent = String(err);
+        }
+      });
+    }
+    function closeTerminal(element) {
+      const state = element?._terminal;
+      if (!state) return;
+      state.closed = true;
+      element._terminal = null;
+      element._ghosttyTerm = null;
+      state.ro?.disconnect();
+      state.es?.close();
+      if (state.id && state.url) {
+        const u = "/api/worker-terminal/close?url=" + encodeURIComponent(state.url) + "&id=" + encodeURIComponent(state.id);
+        fetch(u, { method: "POST", keepalive: true }).catch(() => {});
+      }
+      state.term?.dispose();
+    }
     // A press begun on the frame and ended on the app that replaced it gets no click (the 12/14
     // verification lost taps so): the app starts once a press is over (main.rs).
     let press;
