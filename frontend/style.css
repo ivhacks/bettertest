@@ -1598,10 +1598,3 @@ select {
     background: var(--background);
     overflow: hidden;
 }
-
-@media (pointer: coarse) {
-    .terminal-close {
-        min-width: 44px;
-        min-height: 44px;
-    }
-}
