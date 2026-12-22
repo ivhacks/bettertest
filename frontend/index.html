@@ -109,17 +109,17 @@
       });
       Promise.all([ghostty, document.fonts.ready]).then(() => {
         if (state.closed) return;
-        const css = getComputedStyle(document.documentElement);
-        const c = (n) => css.getPropertyValue(n).trim();
         const dark = !matchMedia("(prefers-color-scheme: light)").matches;
+        // Not #000000: ghostty-web takes a color of 0 for none, and draws its own light gray.
+        const text = dark ? "#ffffff" : "#111111";
         const term = new window.GhosttyWeb.Terminal({
           fontFamily: '"Martian Mono", ui-monospace, monospace',
           fontSize: 13,
           cursorBlink: true,
           theme: {
             background: dark ? "#000000" : "#ffffff",
-            foreground: c("--text") || (dark ? "#ffffff" : "#000000"),
-            cursor: c("--text") || (dark ? "#ffffff" : "#000000"),
+            foreground: text,
+            cursor: text,
             selectionBackground: dark ? "#264f78" : "#add6ff",
           },
         });
@@ -156,8 +156,8 @@
         state.es = es;
         es.addEventListener("ready", (ev) => {
           if (state.closed) return;
-          try { state.id = JSON.parse(ev.data).id; } catch { state.id = ev.data; }
-          setStatus("connected");
+          state.id = ev.data;
+          setStatus("");
           for (const q of state.queue.splice(0)) sendInput(q);
           term.focus();
         });
@@ -169,9 +169,7 @@
           term.write(bytes);
         });
         es.addEventListener("exit", (ev) => {
-          let code = "";
-          try { code = JSON.parse(ev.data).code; } catch {}
-          term.write("\r\n[process exited: " + code + "]\r\n");
+          term.write("\r\n[process exited: " + ev.data + "]\r\n");
           setStatus("exited");
           es.close();
         });

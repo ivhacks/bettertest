@@ -1520,6 +1520,8 @@ ASSETS = {
     "MartianMono-OFL.txt": "ddafd2c3f37ef1d83ef284ca63e159befd3820850c5e9eded14ca52eee92c256",
     "archivo.v3.woff2": "b281106641bf3bc9bb5a3d22b72fba2cbdcb30370d94394b5ca48b793bced60b",
     "favicon-32.v1.png": "bffe4a5f84c86b4f2e2f41e16135725a2d9b6f893e39f392cbc374caa15b37a0",
+    "ghostty-web-LICENSE.txt": "5eccd0eeca906db6d661b64dd05e1d4a4b2e49d37d43bbcfd2c8cce4d7832920",
+    "ghostty-web.v1.umd.js": "5464be03cef979ca685ed8beb7a2afc3db42956ecc3c3e9528c63c728dc0a640",
     "martian-mono.v3.woff2": "220dd8474c5c93127e7a3f94f4953daae83347b53d05d76527d59d8e9c02a12c",
     "plotly-LICENSE.txt": "8c45d9eaf50c2f72dd9c7ab9ef440788ba58a3538484b5c51c1f17d5128752e7",
     "plotly.v1.min.js": "ef721d3ac14d278279c9fbccf09ae00e764d79a6ddffe56a7d59ad0eac1bbca8",

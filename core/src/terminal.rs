@@ -1,576 +1,256 @@
-// Interactive PTY terminal sessions on a worker, driven over HTTP POST + SSE (no WebSockets).
+// A shell on the worker, in a terminal of its own (a pty), for an admin on the workers page: what
+// it writes goes out over SSE, and keys, resizes and the close come in as POSTs.
 
-use crate::lock;
-use axum::response::sse::{Event, KeepAlive, Sse};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+use crate::{
+    boss::{Failure, internal, not_found},
+    lock,
+};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::sse::{Event, KeepAlive, Sse},
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rustix::{
+    fs::{Mode, OFlags},
+    process::{Pid, Signal, kill_process_group},
+    pty::OpenptFlags,
+    termios::Winsize,
+};
+use serde::Deserialize;
 use std::{
     collections::HashMap,
     convert::Infallible,
-    ffi::CStr,
-    fs::File,
-    io::{self, Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-        unix::process::CommandExt,
-    },
-    path::Path,
-    pin::Pin,
-    process::{Child, Command},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    task::{Context, Poll},
-    thread,
+    io,
+    os::fd::OwnedFd,
+    process::{ExitStatus, Stdio},
+    sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::mpsc;
-use tokio_stream::{Stream, wrappers::ReceiverStream};
+use tokio::{
+    io::{Interest, unix::AsyncFd},
+    process::{Child, Command},
+    spawn,
+    sync::{Notify, mpsc},
+    time::timeout,
+};
+use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-pub struct OpenQuery {
-    pub cols: Option<u16>,
-    pub rows: Option<u16>,
+struct Size {
+    cols: u16,
+    rows: u16,
 }
 
-#[derive(Deserialize, Serialize)]
-pub struct Resize {
-    pub cols: u16,
-    pub rows: u16,
-}
-
-#[derive(Serialize)]
-struct Ready {
-    id: Uuid,
-}
-
-#[derive(Serialize)]
-struct Exited {
-    code: i32,
-}
-
-enum Output {
-    Data(Vec<u8>),
-    Exit(i32),
-}
-
-/// Active interactive PTY sessions on this worker.
+/// The terminals open on this worker, by id.
 #[derive(Default)]
-pub struct Terminals {
-    sessions: Mutex<HashMap<Uuid, Arc<Session>>>,
-}
+pub struct Terminals(Mutex<HashMap<Uuid, Arc<Session>>>);
 
 struct Session {
-    master: Mutex<File>,
-    master_fd: RawFd,
-    pid: libc::pid_t,
-    child: Mutex<Option<Child>>,
-    closed: AtomicBool,
+    // The master end, non-blocking: a write the shell has no room for waits without a thread.
+    master: AsyncFd<OwnedFd>,
+    close: Notify,
 }
 
-impl Terminals {
-    /// Spawns a new interactive shell attached to a PTY of `cols`×`rows` and returns an SSE stream
-    /// that begins with `ready` (carrying the session id), streams base64-encoded `data` chunks,
-    /// and ends with `exit`. Dropping the stream terminates and reaps the shell.
-    pub fn open(
-        self: &Arc<Self>,
-        cols: u16,
-        rows: u16,
-    ) -> io::Result<Sse<impl Stream<Item = Result<Event, Infallible>> + Send + 'static + use<>>>
-    {
-        let cols = clamp_dim(cols, 80);
-        let rows = clamp_dim(rows, 24);
-        let (master_fd, slave_fd) = open_pty(cols, rows)?;
+type Shared = Arc<Terminals>;
 
-        let shell = pick_shell();
-        let slave_raw = slave_fd.as_raw_fd();
-        let mut cmd = Command::new(&shell);
-        cmd.env("TERM", "xterm-256color")
-            .env("COLORTERM", "truecolor");
-        if let Ok(home) = std::env::var("HOME")
-            && Path::new(&home).is_dir()
-        {
-            cmd.current_dir(home);
+/// The worker's `/terminal` routes.
+pub fn router(terminals: Shared) -> Router {
+    Router::new()
+        .route("/stream", get(stream))
+        .route("/{id}/input", post(input))
+        .route("/{id}/resize", post(resize))
+        .route("/{id}/close", post(close))
+        .with_state(terminals)
+}
+
+/// The user's shell in a new terminal of `size`: a `ready` event with its id, then what it writes,
+/// base64 `data` events, then `exit` with its code once it is gone. Hanging up ends it.
+async fn stream(
+    State(terminals): State<Shared>,
+    Query(size): Query<Size>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Failure> {
+    let (master, shell) = start_shell(size).map_err(internal)?;
+    // SAFETY: an OwnedFd is open, and the same fd, until it is dropped.
+    let master = unsafe { AsyncFd::register(master) }.map_err(internal)?;
+    let close = Notify::new();
+    let session = Arc::new(Session { master, close });
+    let id = Uuid::new_v4();
+    lock(&terminals.0).insert(id, session.clone());
+    let (tx, rx) = mpsc::channel(16);
+    spawn(async move {
+        let ended = relay(&session, shell, &tx).await;
+        lock(&terminals.0).remove(&id);
+        if let Some(status) = ended {
+            // -1 for a signal, as for a task.
+            let code = status.code().unwrap_or(-1);
+            let _ = tx
+                .send(Event::default().event("exit").data(code.to_string()))
+                .await;
         }
-        // SAFETY: runs between fork and exec with only async-signal-safe libc calls.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
+    });
+    let ready = Event::default().event("ready").data(id.to_string());
+    let events = tokio_stream::once(ready).chain(ReceiverStream::new(rx));
+    Ok(Sse::new(events.map(Ok)).keep_alive(KeepAlive::default()))
+}
+
+/// Sends what the shell writes to `tx` until it exits, which is Some, or until whoever watches
+/// hangs up or closes the window, which ends it.
+async fn relay(
+    session: &Session,
+    mut shell: Child,
+    tx: &mpsc::Sender<Event>,
+) -> Option<ExitStatus> {
+    let mut buf = vec![0; 4096];
+    let send = |bytes: &[u8]| tx.send(Event::default().event("data").data(STANDARD.encode(bytes)));
+    // Until EIO: nothing has the terminal open any more. The shell may still run, its own output
+    // sent elsewhere.
+    let mut open = true;
+    let gone = loop {
+        tokio::select! {
+            read = session.read(&mut buf), if open => match read {
+                Ok(n) if n > 0 => {
+                    let _ = send(buf.get(..n).unwrap_or_default()).await;
                 }
-                if libc::ioctl(slave_raw, libc::TIOCSCTTY as _, 0) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                for target in 0..=2 {
-                    if libc::dup2(slave_raw, target) == -1 {
-                        return Err(io::Error::last_os_error());
+                _ => open = false,
+            },
+            // A job it left running in the background may still have the terminal open: what
+            // the shell wrote last is all there is of it, and a pty holds less than this.
+            status = shell.wait() => {
+                for _ in 0..16 {
+                    let Ok(n @ 1..) = session.try_read(&mut buf) else { break };
+                    if send(buf.get(..n).unwrap_or_default()).await.is_err() {
+                        break;
                     }
                 }
-                if slave_raw > 2 {
-                    libc::close(slave_raw);
-                }
-                Ok(())
-            });
+                break status.ok();
+            }
+            () = tx.closed() => break None,
+            () = session.close.notified() => break None,
         }
-
-        let child = cmd.spawn()?;
-        // Parent must close the slave end so EOF/EIO arrives when the shell exits.
-        drop(slave_fd);
-
-        let pid = child.id() as libc::pid_t;
-        let master_file = File::from(master_fd);
-        let reader_file = master_file.try_clone()?;
-        let master_raw = master_file.as_raw_fd();
-
-        let id = Uuid::new_v4();
-        let session = Arc::new(Session {
-            master: Mutex::new(master_file),
-            master_fd: master_raw,
-            pid,
-            child: Mutex::new(Some(child)),
-            closed: AtomicBool::new(false),
-        });
-        lock(&self.sessions).insert(id, session.clone());
-
-        let (tx, rx) = mpsc::channel(256);
-        let reader_session = session.clone();
-        let terminals_for_reader = Arc::clone(self);
-        thread::spawn(move || {
-            read_pty_loop(reader_file, reader_session, tx);
-            terminals_for_reader.remove(id);
-        });
-
-        let stream = TerminalStream {
-            ready: Some(id),
-            rx: ReceiverStream::new(rx),
-            _guard: SessionGuard {
-                id,
-                terminals: Arc::clone(self),
-            },
-        };
-        Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    };
+    if gone.is_some() {
+        return gone;
     }
-
-    pub fn write(&self, id: Uuid, bytes: &[u8]) -> Result<(), Option<io::Error>> {
-        let session = lock(&self.sessions).get(&id).cloned().ok_or(None)?;
-        session.write(bytes).map_err(Some)
-    }
-
-    pub fn resize(&self, id: Uuid, cols: u16, rows: u16) -> Result<(), Option<io::Error>> {
-        let session = lock(&self.sessions).get(&id).cloned().ok_or(None)?;
-        let cols = clamp_dim(cols, 80);
-        let rows = clamp_dim(rows, 24);
-        session.resize(cols, rows).map_err(Some)
-    }
-
-    pub fn close(&self, id: Uuid) -> bool {
-        let session = lock(&self.sessions).remove(&id);
-        if let Some(session) = session {
-            session.terminate();
-            true
-        } else {
-            false
+    // As a terminal closing does: a hangup, which the shell passes on to its jobs, then a kill for
+    // what ignores it.
+    let pid = shell
+        .id()
+        .and_then(|pid| Pid::from_raw(pid.try_into().ok()?));
+    if let Some(pid) = pid {
+        let _ = kill_process_group(pid, Signal::HUP);
+        let grace = Duration::from_millis(200);
+        if timeout(grace, shell.wait()).await.is_err() {
+            let _ = kill_process_group(pid, Signal::KILL);
+            let _ = shell.wait().await;
         }
     }
-
-    fn remove(&self, id: Uuid) {
-        lock(&self.sessions).remove(&id);
-    }
-
-    #[cfg(test)]
-    pub fn count(&self) -> usize {
-        lock(&self.sessions).len()
-    }
+    None
 }
 
 impl Session {
-    fn write(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut master = lock(&self.master);
-        master.write_all(bytes)?;
-        master.flush()
+    async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = |fd: &OwnedFd| Ok(rustix::io::read(fd, &mut *buf)?);
+        self.master.async_io(Interest::READABLE, read).await
     }
 
-    fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
-        // Hold master mutex so the fd cannot be dropped concurrently.
-        let _guard = lock(&self.master);
-        set_winsize(self.master_fd, cols, rows)
+    /// What can be read without waiting.
+    fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        Ok(rustix::io::read(self.master.get_ref(), buf)?)
     }
 
-    fn terminate(&self) {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return;
+    async fn write(&self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let write = |fd: &OwnedFd| Ok(rustix::io::write(fd, bytes)?);
+            let n = self.master.async_io(Interest::WRITABLE, write).await?;
+            bytes = bytes.get(n..).unwrap_or_default();
         }
-        // Hang up the shell's process group first, then escalate to SIGKILL if it ignores SIGHUP.
-        unsafe {
-            libc::kill(-self.pid, libc::SIGHUP);
-            libc::kill(self.pid, libc::SIGHUP);
-        }
-        let child = lock(&self.child).take();
-        let pid = self.pid;
-        if let Some(mut child) = child {
-            thread::spawn(move || {
-                for _ in 0..20 {
-                    if let Ok(Some(_)) = child.try_wait() {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                }
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
-                }
-                let _ = child.wait();
-            });
-        }
-    }
-
-    fn wait_exit_code(&self) -> i32 {
-        let mut child = lock(&self.child).take();
-        if let Some(ref mut c) = child
-            && let Ok(status) = c.wait()
-        {
-            return status.code().unwrap_or(-1);
-        }
-        0
+        Ok(())
     }
 }
 
-fn read_pty_loop(mut reader: File, session: Arc<Session>, tx: mpsc::Sender<Output>) {
-    let mut buf = [0u8; 4096];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if tx.blocking_send(Output::Data(buf[..n].to_vec())).is_err() {
-                    session.terminate();
-                    return;
-                }
-            }
-            // Linux returns EIO on the master fd once all slave fds close.
-            Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
-    let code = session.wait_exit_code();
-    let _ = tx.blocking_send(Output::Exit(code));
-}
-
-struct SessionGuard {
-    id: Uuid,
-    terminals: Arc<Terminals>,
-}
-
-impl Drop for SessionGuard {
-    fn drop(&mut self) {
-        self.terminals.close(self.id);
-    }
-}
-
-struct TerminalStream {
-    ready: Option<Uuid>,
-    rx: ReceiverStream<Output>,
-    _guard: SessionGuard,
-}
-
-impl Stream for TerminalStream {
-    type Item = Result<Event, Infallible>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if let Some(id) = self.ready.take() {
-            let ev = Event::default()
-                .event("ready")
-                .json_data(Ready { id })
-                .unwrap_or_else(|_| Event::default().event("ready").data(id.to_string()));
-            return Poll::Ready(Some(Ok(ev)));
-        }
-        match Pin::new(&mut self.rx).poll_next(cx) {
-            Poll::Ready(Some(Output::Data(bytes))) => {
-                let encoded = STANDARD.encode(bytes);
-                Poll::Ready(Some(Ok(Event::default().event("data").data(encoded))))
-            }
-            Poll::Ready(Some(Output::Exit(code))) => {
-                let ev = Event::default()
-                    .event("exit")
-                    .json_data(Exited { code })
-                    .unwrap_or_else(|_| Event::default().event("exit").data(code.to_string()));
-                Poll::Ready(Some(Ok(ev)))
-            }
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
-fn clamp_dim(val: u16, default: u16) -> u16 {
-    if val == 0 { default } else { val.clamp(2, 500) }
-}
-
-fn pick_shell() -> String {
-    if let Ok(sh) = std::env::var("SHELL")
-        && !sh.is_empty()
-        && Path::new(&sh).exists()
-    {
-        return sh;
-    }
-    if Path::new("/bin/bash").exists() {
-        return "/bin/bash".into();
-    }
-    "/bin/sh".into()
-}
-
-fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
-    // SAFETY: standard POSIX PTY creation sequence supported by both glibc and musl.
+/// The user's own shell (`$SHELL`, or bash, or sh) in their home directory, as a login would
+/// start it, in a new terminal: its session's, and its standard input and output. Ok is the
+/// terminal's master end, non-blocking.
+fn start_shell(size: Size) -> io::Result<(OwnedFd, Child)> {
+    let master =
+        rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
+    rustix::pty::grantpt(&master)?;
+    rustix::pty::unlockpt(&master)?;
+    let name = rustix::pty::ptsname(&master, Vec::new())?;
+    let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let slave = rustix::fs::open(name, flags, Mode::empty())?;
+    resize_terminal(&master, size)?;
+    rustix::io::ioctl_fionbio(&master, true)?;
+    let login =
+        r#"cd 2>/dev/null; [ -x "$SHELL" ] || SHELL=$(command -v bash || echo sh); exec "$SHELL""#;
+    let mut shell = Command::new("sh");
+    shell.args(["-c", login]);
+    shell
+        .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor");
+    shell.stdin(Stdio::from(slave.try_clone()?));
+    shell.stdout(Stdio::from(slave.try_clone()?));
+    shell.stderr(Stdio::from(slave));
+    // SAFETY: between fork and exec, only system calls.
     unsafe {
-        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
-        if master == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        let master = OwnedFd::from_raw_fd(master);
-        if libc::grantpt(master.as_raw_fd()) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if libc::unlockpt(master.as_raw_fd()) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut buf = [0 as libc::c_char; 256];
-        if libc::ptsname_r(master.as_raw_fd(), buf.as_mut_ptr(), buf.len()) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let slave_path = CStr::from_ptr(buf.as_ptr());
-        let slave = libc::open(
-            slave_path.as_ptr(),
-            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
-        );
-        if slave == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        let slave = OwnedFd::from_raw_fd(slave);
-        set_winsize(master.as_raw_fd(), cols, rows)?;
-        Ok((master, slave))
+        shell.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(rustix::process::ioctl_tiocsctty(rustix::stdio::stdin())?)
+        });
     }
+    Ok((master, shell.spawn()?))
 }
 
-fn set_winsize(fd: RawFd, cols: u16, rows: u16) -> io::Result<()> {
-    let ws = libc::winsize {
+fn resize_terminal(master: &OwnedFd, Size { cols, rows }: Size) -> io::Result<()> {
+    let size = Winsize {
         ws_row: rows,
         ws_col: cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    // SAFETY: TIOCSWINSZ takes a pointer to winsize.
-    let rc = unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &ws) };
-    if rc == -1 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    Ok(rustix::termios::tcsetwinsize(master, size)?)
+}
+
+fn session(terminals: &Terminals, id: Uuid) -> Result<Arc<Session>, Failure> {
+    let session = lock(&terminals.0).get(&id).cloned();
+    session.ok_or_else(|| not_found(format!("terminal {id}")))
+}
+
+async fn input(
+    State(terminals): State<Shared>,
+    Path(id): Path<Uuid>,
+    keys: Bytes,
+) -> Result<StatusCode, Failure> {
+    let session = session(&terminals, id)?;
+    session.write(&keys).await.map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn resize(
+    State(terminals): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(size): Json<Size>,
+) -> Result<StatusCode, Failure> {
+    let session = session(&terminals, id)?;
+    resize_terminal(session.master.get_ref(), size).map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn close(
+    State(terminals): State<Shared>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Failure> {
+    let session = lock(&terminals.0).remove(&id);
+    let session = session.ok_or_else(|| not_found(format!("terminal {id}")))?;
+    session.close.notify_one();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{
-        Router,
-        extract::{Path as AxPath, Query, State},
-        http::StatusCode,
-        routing::{get, post},
-    };
-    use tokio::net::TcpListener;
-    use tokio_stream::StreamExt;
-
-    async fn spawn_terminal_server() -> (String, Arc<Terminals>) {
-        let terminals = Arc::new(Terminals::default());
-        let app = Router::new()
-            .route(
-                "/terminal/stream",
-                get(
-                    |State(t): State<Arc<Terminals>>, Query(q): Query<OpenQuery>| async move {
-                        t.open(q.cols.unwrap_or(80), q.rows.unwrap_or(24))
-                            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
-                    },
-                ),
-            )
-            .route(
-                "/terminal/{id}/input",
-                post(
-                    |State(t): State<Arc<Terminals>>,
-                     AxPath(id): AxPath<Uuid>,
-                     body: axum::body::Bytes| async move {
-                        match t.write(id, &body) {
-                            Ok(()) => StatusCode::NO_CONTENT,
-                            Err(None) => StatusCode::NOT_FOUND,
-                            Err(Some(_)) => StatusCode::INTERNAL_SERVER_ERROR,
-                        }
-                    },
-                ),
-            )
-            .route(
-                "/terminal/{id}/resize",
-                post(
-                    |State(t): State<Arc<Terminals>>,
-                     AxPath(id): AxPath<Uuid>,
-                     axum::Json(sz): axum::Json<Resize>| async move {
-                        match t.resize(id, sz.cols, sz.rows) {
-                            Ok(()) => StatusCode::NO_CONTENT,
-                            Err(None) => StatusCode::NOT_FOUND,
-                            Err(Some(_)) => StatusCode::INTERNAL_SERVER_ERROR,
-                        }
-                    },
-                ),
-            )
-            .route(
-                "/terminal/{id}/close",
-                post(
-                    |State(t): State<Arc<Terminals>>, AxPath(id): AxPath<Uuid>| async move {
-                        if t.close(id) {
-                            StatusCode::NO_CONTENT
-                        } else {
-                            StatusCode::NOT_FOUND
-                        }
-                    },
-                ),
-            )
-            .with_state(terminals.clone());
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        (format!("http://{addr}"), terminals)
-    }
-
-    #[tokio::test]
-    async fn pty_roundtrip_resize_and_teardown_over_http_sse() {
-        let (base, terminals) = spawn_terminal_server().await;
-        let client = reqwest::Client::new();
-        let resp = client
-            .get(format!("{base}/terminal/stream?cols=90&rows=30"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let mut stream = resp.bytes_stream();
-
-        let mut buf = String::new();
-        let mut session_id: Option<String> = None;
-        let mut output = String::new();
-
-        // Read SSE ready event
-        while session_id.is_none() {
-            let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            buf.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(idx) = buf.find(
-                "
-
-",
-            ) {
-                let block = buf[..idx].to_string();
-                buf.drain(..idx + 2);
-                let mut event = "";
-                let mut data = "";
-                for line in block.lines() {
-                    if let Some(v) = line.strip_prefix("event:") {
-                        event = v.trim();
-                    } else if let Some(v) = line.strip_prefix("data:") {
-                        data = v.trim();
-                    }
-                }
-                if event == "ready" {
-                    let parsed: serde_json::Value = serde_json::from_str(data).unwrap();
-                    session_id = Some(parsed["id"].as_str().unwrap().to_string());
-                }
-            }
-        }
-        let id = session_id.unwrap();
-        assert_eq!(terminals.count(), 1);
-
-        // Resize to 120x40
-        let r = client
-            .post(format!("{base}/terminal/{id}/resize"))
-            .json(&Resize {
-                cols: 120,
-                rows: 40,
-            })
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
-
-        // Send command via HTTP POST
-        let r = client
-            .post(format!("{base}/terminal/{id}/input"))
-            .body(
-                "echo hello-ghostty-pty && stty size
-",
-            )
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
-
-        // Read output until we see both our echo and the resized dimensions "40 120"
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !output.contains("hello-ghostty-pty") || !output.contains("40 120") {
-            let chunk = tokio::time::timeout_at(deadline, stream.next())
-                .await
-                .expect("timed out waiting for PTY output")
-                .unwrap()
-                .unwrap();
-            buf.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(idx) = buf.find(
-                "
-
-",
-            ) {
-                let block = buf[..idx].to_string();
-                buf.drain(..idx + 2);
-                let mut event = "";
-                let mut data = "";
-                for line in block.lines() {
-                    if let Some(v) = line.strip_prefix("event:") {
-                        event = v.trim();
-                    } else if let Some(v) = line.strip_prefix("data:") {
-                        data = v.trim();
-                    }
-                }
-                if event == "data"
-                    && let Ok(bytes) = STANDARD.decode(data)
-                {
-                    output.push_str(&String::from_utf8_lossy(&bytes));
-                }
-            }
-        }
-        assert!(output.contains("hello-ghostty-pty"));
-        assert!(output.contains("40 120"));
-
-        // Dropping the SSE stream must cleanly close and reap the session
-        drop(stream);
-        for _ in 0..50 {
-            if terminals.count() == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(terminals.count(), 0);
-    }
-
-    #[test]
-    fn worker_terminal_routes_require_admin() {
-        use bettertest_shared::Role;
-        for (method, path) in [
-            ("GET", "/api/worker-terminal/stream"),
-            ("POST", "/api/worker-terminal/input"),
-            ("POST", "/api/worker-terminal/resize"),
-            ("POST", "/api/worker-terminal/close"),
-        ] {
-            assert_eq!(crate::auth::needed(method, path), Some(Role::Admin));
-        }
-    }
-}
+#[path = "../test/terminal.rs"]
+mod tests;

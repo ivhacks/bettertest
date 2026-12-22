@@ -213,7 +213,7 @@ impl Component for TerminalWindow {
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         html! {
-            <div class="cover">
+            <div class="backdrop">
                 <div class="window terminal-window" role="dialog" aria-modal="true" aria-label={format!("Terminal {}", ctx.props().title)}>
                     <div class="terminal-bar">
                         <h2>{ format!("Terminal — {}", ctx.props().title) }</h2>

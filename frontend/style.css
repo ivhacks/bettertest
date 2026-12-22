@@ -1079,8 +1079,9 @@ code {
     width: 9%;
 }
 
+/* Its sweep ends in an ellipsis on a line, so it gives Running the room the Terminal took. */
 .workers col.disk {
-    width: 12%;
+    width: 8%;
 }
 
 .workers col.since {

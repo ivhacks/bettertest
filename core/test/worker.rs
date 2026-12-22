@@ -75,7 +75,6 @@ fn shared(capacity: usize, docker: &str) -> Shared {
         holds: Arc::new(watch::channel(Holds::new()).0),
         forks: Arc::default(),
         quit: watch::channel(false).1,
-        terminals: Arc::default(),
     }
 }
 
