@@ -2658,6 +2658,40 @@ async fn a_boss_whose_port_is_taken_stops_before_it_does_anything() {
     assert_eq!(io.kind(), ErrorKind::AddrInUse, "{error}");
 }
 
+/// A boss on other ports than the one running here, like a scratch `unified --boss-port 17357`,
+/// stops before it opens the db: it would go on with the running boss's runs, and enroll its own
+/// worker, which the running boss then lists as unreachable once the scratch one stopped.
+#[tokio::test]
+async fn a_second_boss_on_other_ports_stops_before_it_opens_the_db() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = workdir::dir("").unwrap().join("boss.lock");
+    let first = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o666)
+        .open(&path)
+        .unwrap();
+    first.try_lock().unwrap();
+    let mut ports = vec![];
+    for _ in 0..2 {
+        let free = TcpListener::bind(("::", 0)).await.unwrap();
+        ports.push(free.local_addr().unwrap().port());
+    }
+    let started = entry(vec![], None, ports[0], ports[1], Some("http://[::1]:17358"));
+    let stopped = timeout(Duration::from_secs(10), started).await;
+    let error = stopped
+        .expect("the second boss started beside the first")
+        .unwrap_err();
+    assert!(error.to_string().contains("another boss"), "{error}");
+    let enrolled = db::open().unwrap().workers().unwrap();
+    assert!(
+        !enrolled.iter().any(|url| url == "http://[::1]:17358"),
+        "{enrolled:?}"
+    );
+}
+
 /// Retention keeps a day at least and a hundred years at most, or forever, and says so when asked
 /// for anything else.
 #[tokio::test]

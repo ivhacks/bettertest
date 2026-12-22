@@ -136,6 +136,31 @@ impl Pipedef {
 
 type Shared = Arc<Boss>;
 
+/// Held, as an exclusive lock on `boss.lock` in the workdir, while a boss runs, so a second boss on
+/// this machine stops here, whatever ports it uses. The lock goes when its process does.
+fn only_boss() -> Result<fs::File, Box<dyn Error>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = workdir::dir("")?.join("boss.lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o666)
+        .open(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => {
+            let why = format!(
+                "another boss is already running on this machine and using {}",
+                path.with_file_name("bettertest.db").display()
+            );
+            Err(why.into())
+        }
+        Err(fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
 /// Each source is a pipedef file, a directory whose `*.py` files are pipedefs (read once, at
 /// startup), or the url of a git repo whose `.bettertest/*.py` files are pipedefs. A repo url may
 /// carry credentials, `http://user:token@host/owner/name.git`, for fetching and for reporting
@@ -189,6 +214,10 @@ pub async fn entry(
     // Before resuming: a second boss here must not go on with the first one's runs.
     let listener = TcpListener::bind(("::", port)).await?;
     let artifacts = TcpListener::bind(("::", artifact_port)).await?;
+    // Binding stops a second boss on the same port only. One on other ports, like a scratch
+    // `unified --boss-port 17357`, shares this db: it would go on with this boss's runs, and its own
+    // worker would stay enrolled here once it stopped.
+    let _alone = only_boss()?;
     let db = db::open()?;
     // Runs the previous boss process left going, cut short when it stopped. They go on.
     let interrupted = db.running_runs()?;
