@@ -1240,3 +1240,34 @@ async fn certificates_made_at_once_never_share_a_label_or_pass_the_limit() {
     assert_eq!(made.len(), user.certs.len());
     assert!((1..=MOST_CERTIFICATES).contains(&made.len()), "{made:?}");
 }
+
+/// A role or a revoke aimed at nothing says so, as a password set for nobody does, rather than
+/// answer as if it had been done: a password is no certificate or passkey to revoke.
+#[tokio::test]
+async fn a_change_to_nobody_is_not_found() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    let nobody = anyone
+        .post("/api/set-role", json!({"id": 42, "role": "read"}))
+        .await;
+    assert_eq!(
+        (nobody.status, nobody.body.as_str()),
+        (StatusCode::NOT_FOUND, "no user 42")
+    );
+    add_user(&anyone, "iv", "admin").await;
+    // The db is new: iv's password is its first credential.
+    let password = 1;
+    let revoked = anyone
+        .post("/api/revoke-credential", json!({"id": password}))
+        .await;
+    assert_eq!(
+        (revoked.status, revoked.body),
+        (
+            StatusCode::NOT_FOUND,
+            format!("no certificate or passkey {password}")
+        )
+    );
+    let iv = user_id(&boss, "iv");
+    let users = boss.db().users().unwrap();
+    assert_eq!(users.iter().find(|u| u.id == iv).unwrap().passwords, 1);
+}

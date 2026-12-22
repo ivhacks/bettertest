@@ -274,6 +274,17 @@ pub(super) fn no_content(written: rusqlite::Result<()>) -> Result<StatusCode, Fa
     written.map(|_| StatusCode::NO_CONTENT).map_err(internal)
 }
 
+/// 204 for a write that changed something, 404 saying there is no `what` for one that did not.
+fn found(
+    changed: rusqlite::Result<bool>,
+    what: std::fmt::Arguments,
+) -> Result<StatusCode, Failure> {
+    match changed.map_err(internal)? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(not_found(what)),
+    }
+}
+
 /// Refuses a change to users that would leave nobody able to administer the boss.
 fn check_lockout(db: &Db, change: impl FnOnce(&mut Vec<User>)) -> Result<(), Failure> {
     let mut users = db.users().map_err(internal)?;
@@ -303,7 +314,10 @@ pub(super) async fn set_role(
             u.role = set.role;
         }
     })?;
-    no_content(db.set_role(set.id, set.role))
+    found(
+        db.set_role(set.id, set.role),
+        format_args!("user {}", set.id),
+    )
 }
 
 #[derive(Deserialize)]
@@ -411,7 +425,10 @@ pub(super) async fn revoke_credential(
             u.keys.retain(|k| k.id != id);
         }
     })?;
-    no_content(db.revoke_credential(id))
+    found(
+        db.revoke_credential(id),
+        format_args!("certificate or passkey {id}"),
+    )
 }
 
 #[derive(Deserialize)]

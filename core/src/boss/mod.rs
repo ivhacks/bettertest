@@ -431,6 +431,12 @@ fn live<S: Serialize + Send + Sync + 'static>(
                     return;
                 }
             }
+            // A fresh snapshot shows what the db had that the stream missed, but not a change of
+            // the pipelines, which a snapshot holds as they were when the stream opened: a stream
+            // holding them ends instead, and the browser opens it again.
+            let holds_pipelines = current
+                .iter()
+                .any(|part| wanted(part, &Event::PipelinesChanged));
             loop {
                 let received = tokio::select! {
                     _ = tx.closed() => return,
@@ -449,6 +455,7 @@ fn live<S: Serialize + Send + Sync + 'static>(
                     Some(Ok(_)) => continue,
                     // Fell behind, the one error: the sender is the boss's, held here, so it never
                     // closes.
+                    Some(Err(_)) if holds_pipelines => return,
                     Some(Err(_)) => break,
                     // A named event rather than the usual comment, which browsers keep from the
                     // page: hearing nothing, not even this, is how the page tells a lost boss from
@@ -918,7 +925,7 @@ impl Boss {
     /// Deletes the logs and artifacts the settings keep no longer, a batch at a time so that
     /// running tasks can log in between, and the sessions that expired. Says how many tasks lost
     /// their log, and how many their artifacts.
-    fn sweep(&self) -> Result<Swept, Box<dyn Error>> {
+    fn sweep(&self) -> rusqlite::Result<Swept> {
         let now = now();
         const DAY: u64 = 24 * 60 * 60 * 1000;
         self.db().expire_sessions(now)?;
