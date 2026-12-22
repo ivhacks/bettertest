@@ -1309,7 +1309,7 @@ async fn a_worker_that_cannot_listen_removes_nothing_of_the_one_that_does() {
         .unwrap()
         .join(Uuid::new_v4().to_string());
     workdir::shared_dir(&task).unwrap();
-    let started = entry(vec![], 1, port).await;
+    let started = entry(vec![], 1, port, false).await;
     let err = started.expect_err("the port is taken").to_string();
     assert!(err.contains("in use"), "{err}");
     assert!(task.exists(), "the running worker's task files are gone");
@@ -3339,4 +3339,63 @@ async fn an_image_url_is_a_tarball_the_worker_fetches_and_loads() {
     let _ = std::process::Command::new("docker")
         .args(["rmi", "--force", &name])
         .output();
+}
+
+/// The addresses of this machine that are not loopback, IPv4 and IPv6.
+fn non_loopback() -> Vec<IpAddr> {
+    let mut ips = vec![];
+    for (remote, local) in [("192.0.2.1:9", "0.0.0.0:0"), ("[2001:db8::1]:9", "[::]:0")] {
+        // A connected UDP socket sends nothing; it only picks the address this machine uses.
+        if let Ok(socket) = std::net::UdpSocket::bind(local)
+            && socket.connect(remote).is_ok()
+            && let Ok(addr) = socket.local_addr()
+            && !addr.ip().is_unspecified()
+        {
+            ips.push(addr.ip());
+        }
+    }
+    ips
+}
+
+async fn reaches(ip: IpAddr, port: u16) -> bool {
+    tokio::net::TcpStream::connect((ip, port)).await.is_ok()
+}
+
+/// Unified's own worker, and a worker --localhost beside its boss, listen on loopback only:
+/// 127.0.0.1 and ::1 reach them, no other address of this machine does.
+#[tokio::test]
+async fn a_localhost_worker_is_reached_on_loopback_only() {
+    let listeners = listen(0, true).await.unwrap();
+    let port = listeners[0].local_addr().unwrap().port();
+    let bound = listeners
+        .iter()
+        .map(|l| l.local_addr().unwrap().ip())
+        .collect::<Vec<_>>();
+    assert!(bound.iter().all(IpAddr::is_loopback), "{bound:?}");
+    for ip in [
+        IpAddr::from([127, 0, 0, 1]),
+        IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]),
+    ] {
+        assert!(reaches(ip, port).await, "loopback {ip} does not reach it");
+    }
+    let outside = non_loopback();
+    assert!(!outside.is_empty(), "no address besides loopback to try");
+    for ip in outside {
+        assert!(!reaches(ip, port).await, "{ip} reached a localhost worker");
+    }
+}
+
+/// A dedicated worker, bettertest worker, still listens on every interface.
+#[tokio::test]
+async fn a_dedicated_worker_listens_on_every_interface() {
+    let listeners = listen(0, false).await.unwrap();
+    let port = listeners[0].local_addr().unwrap().port();
+    let outside = non_loopback();
+    assert!(!outside.is_empty(), "no address besides loopback to try");
+    for ip in outside {
+        assert!(
+            reaches(ip, port).await,
+            "{ip} does not reach a dedicated worker"
+        );
+    }
 }
