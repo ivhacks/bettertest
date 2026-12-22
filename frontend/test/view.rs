@@ -1208,6 +1208,17 @@ fn a_playwright_trace_shows_in_the_trace_viewer() {
 }
 
 #[test]
+fn update_and_reboot_is_two_arrows_round_a_circle() {
+    // OpenBridge's sync, as it draws it: two arrowheads, one at the bottom left and one at the top
+    // right, each ending an arc of the circle.
+    assert!(UPDATE.starts_with("M4 20V18H6.75L"));
+    assert!(UPDATE.contains("ZM14 19.75V17.65C"));
+    assert!(UPDATE.ends_with("15.7833 19.2833 14 19.75Z"));
+    // Not the arrow up into a tray it was.
+    assert!(!UPDATE.contains("M12 3 18 9"));
+}
+
+#[test]
 fn workers_show_what_runs_where() {
     let workers = vec![
         Worker {
