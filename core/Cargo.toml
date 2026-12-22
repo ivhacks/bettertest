@@ -9,12 +9,14 @@ description = "CI that doesn't suck: one binary, pipelines written in Python, no
 [dependencies]
 argon2 = "0.6"
 axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
 bettertest-shared = { path = "../shared" }
 clap = { version = "4", features = ["derive"] }
 fastrand = "2"
 mime_guess = "2"
 flate2 = "1"
-reqwest = { version = "0.12", features = ["json", "multipart", "native-tls-vendored"] }
+libc = "0.2"
+reqwest = { version = "0.12", features = ["json", "multipart", "native-tls-vendored", "stream"] }
 openssl = "0.10"
 rusqlite = { version = "0.40", features = ["bundled"] }
 ruzstd = "0.9"

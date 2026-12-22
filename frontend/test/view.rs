@@ -1293,6 +1293,7 @@ fn workers_show_what_runs_where() {
     let forget = button("Forget", super::BIN);
     let sweep_button = button("Sweep", super::BROOM);
     let update_button = button("Update and reboot", super::UPDATE);
+    let terminal_button = button("Terminal", super::TERMINAL);
     // Down, a worker is its url; up, the name it gives itself. Its IP is where the boss reaches it.
     let rows = concat!(
         r#"<tr class="down"><td title="http://worker-b:7358" class="worker">http://worker-b:7358</td><td class="address">worker-b</td>"#,
@@ -1318,12 +1319,13 @@ fn workers_show_what_runs_where() {
             1_083_000,
             &Callback::noop(),
             None,
+            None,
             None
         )),
         [&head, rows, &forget, up, swept, tail, &forget, end].concat()
     );
     // An admin sweeps a worker that is up and not sweeping already, and updates one that is up.
-    let (sweep, update) = (Callback::noop(), Callback::noop());
+    let (sweep, update, terminal) = (Callback::noop(), Callback::noop(), Callback::noop());
     let admin = |workers: &[Worker]| {
         to_html(&super::workers(
             workers,
@@ -1331,6 +1333,7 @@ fn workers_show_what_runs_where() {
             &Callback::noop(),
             Some(&sweep),
             Some(&update),
+            Some(&terminal),
         ))
     };
     assert_eq!(
@@ -1342,6 +1345,7 @@ fn workers_show_what_runs_where() {
             up,
             swept,
             tail,
+            &terminal_button,
             &sweep_button,
             &update_button,
             &forget,
@@ -1376,6 +1380,7 @@ fn workers_show_what_runs_where() {
             up,
             r#"<td title="9.0 GB of 250.0 GB free, sweeping" data-label="disk"><span class="state low">low</span> 9.0/250.0 GB <span class="swept">sweeping</span></td>"#,
             tail,
+            &terminal_button,
             &update_button,
             &forget,
             end,
@@ -1393,6 +1398,7 @@ fn workers_show_what_runs_where() {
             up,
             r#"<td title="9.0 GB of 250.0 GB free, sweeping once its runs end" data-label="disk"><span class="state low">low</span> 9.0/250.0 GB <span class="swept">waiting to sweep</span></td>"#,
             tail,
+            &terminal_button,
             &update_button,
             &forget,
             end,
@@ -1409,12 +1415,13 @@ fn workers_show_what_runs_where() {
             1_083_000,
             &Callback::noop(),
             None,
+            None,
             None
         )),
         [&head, rows, &forget, &up, swept, tail, &forget, end].concat()
     );
     assert_eq!(
-        to_html(&super::workers(&[], 0, &Callback::noop(), None, None)),
+        to_html(&super::workers(&[], 0, &Callback::noop(), None, None, None)),
         r#"<p class="empty">No workers yet. A pipedef that names one adds it.</p>"#
     );
 }

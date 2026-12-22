@@ -17,6 +17,7 @@ mod passkey;
 mod pipedef;
 mod repo;
 mod selinux;
+mod terminal;
 mod tls;
 mod tools;
 mod vm;

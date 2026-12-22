@@ -50,7 +50,7 @@ pub fn needed(method: &str, path: &str) -> Option<Role> {
         "/api/set-secret",
         "/api/remove-secret",
     ];
-    if admin.contains(&path) {
+    if admin.contains(&path) || path.starts_with("/api/worker-terminal/") {
         return Some(Role::Admin);
     }
     Some(if matches!(method, "GET" | "HEAD") {

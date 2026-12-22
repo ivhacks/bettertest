@@ -6,12 +6,12 @@ use crate::{
     boss::{self, Failure, bad_request, conflict, internal, not_found, now},
     client, lock,
     pipedef::{self, line},
-    text, tools, vm, workdir,
+    terminal, text, tools, vm, workdir,
 };
 use axum::{
     Json, Router,
     body::Body,
-    extract::{ConnectInfo, Multipart, Path, State, multipart::MultipartError},
+    extract::{ConnectInfo, Multipart, Path, Query, State, multipart::MultipartError},
     http::{HeaderMap, StatusCode},
     response::{
         IntoResponse, Response,
@@ -212,6 +212,7 @@ struct Shared {
     forks: Arc<Mutex<HashMap<Option<String>, Fork>>>,
     /// True once the worker is stopping and its tasks have to end.
     quit: watch::Receiver<bool>,
+    terminals: Arc<terminal::Terminals>,
 }
 
 /// `labels` are what tasks can pick this worker by, besides its architecture's. `capacity` is how
@@ -270,6 +271,7 @@ pub async fn entry(
         holds: Arc::new(watch::channel(Holds::new()).0),
         forks: Arc::default(),
         quit: quitting,
+        terminals: Arc::default(),
     };
     spawn(keep_measuring(shared.clone()));
     let router = router(shared.clone(), labels, stopping.clone());
@@ -327,6 +329,10 @@ fn router(shared: Shared, labels: Vec<String>, stopping: watch::Sender<bool>) ->
         .route("/vm/{id}/{file}", get(vm_cloud_init))
         .route("/start-task", post(start_task))
         .route("/output/{id}/{name}", get(get_output))
+        .route("/terminal/stream", get(terminal_stream))
+        .route("/terminal/{id}/input", post(terminal_input))
+        .route("/terminal/{id}/resize", post(terminal_resize))
+        .route("/terminal/{id}/close", post(terminal_close))
         .with_state(shared)
 }
 
@@ -1590,6 +1596,50 @@ fn remove_ended_tasks(dir: &FsPath) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+async fn terminal_stream(
+    State(Shared { terminals, .. }): State<Shared>,
+    Query(q): Query<terminal::OpenQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>> + Send + 'static + use<>>, Failure> {
+    terminals
+        .open(q.cols.unwrap_or(80), q.rows.unwrap_or(24))
+        .map_err(internal)
+}
+
+async fn terminal_input(
+    State(Shared { terminals, .. }): State<Shared>,
+    Path(id): Path<Uuid>,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, Failure> {
+    match terminals.write(id, &body) {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(None) => Err((StatusCode::NOT_FOUND, format!("no terminal {id}"))),
+        Err(Some(e)) => Err(internal(e)),
+    }
+}
+
+async fn terminal_resize(
+    State(Shared { terminals, .. }): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(size): Json<terminal::Resize>,
+) -> Result<StatusCode, Failure> {
+    match terminals.resize(id, size.cols, size.rows) {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(None) => Err((StatusCode::NOT_FOUND, format!("no terminal {id}"))),
+        Err(Some(e)) => Err(internal(e)),
+    }
+}
+
+async fn terminal_close(
+    State(Shared { terminals, .. }): State<Shared>,
+    Path(id): Path<Uuid>,
+) -> StatusCode {
+    if terminals.close(id) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    }
 }
 
 #[cfg(test)]
