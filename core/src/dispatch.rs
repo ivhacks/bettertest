@@ -9,12 +9,13 @@ use std::{
 /// Runs one task straight on its worker, no boss involved, and prints its log to the terminal.
 /// The worker cannot tell the difference: it is the same code path the boss uses.
 /// `worker` is for a task that picks its worker by labels: dispatch has no workers to pick from.
-/// It also overrides a worker url the pipedef names.
+/// It also overrides a worker url the pipedef names. `key` is the file holding the worker's key.
 pub async fn entry(
     path: &Path,
     stage_name: &str,
     task_name: &str,
     worker: Option<String>,
+    key: &Path,
 ) -> Result<ExitCode, Box<dyn Error>> {
     let source = read(path)?;
     let pipeline = pipedef::parse(&source).await?;
@@ -32,9 +33,16 @@ pub async fn entry(
     let worker = worker.or_else(|| named.clone());
     let worker = worker.ok_or("this task picks its worker by labels: name one with --worker")?;
 
-    let http = client::http()?;
+    let key = std::fs::read_to_string(key).map_err(|e| {
+        format!(
+            "could not read the worker's key from {}: {e}. It is /var/tmp/bettertest/worker-key \
+             on the worker's machine: copy it here and name the copy with --worker-key",
+            key.display()
+        )
+    })?;
+    let worker = client::WorkerClient::new(&worker, Some(key.trim()))?;
     let io = &mut Terminal;
-    let passed = client::execute_task(&http, &worker, &source, stage_name, sandbox, task, io).await;
+    let passed = client::execute_task(&worker, &source, stage_name, sandbox, task, io).await;
     Ok(ExitCode::from(u8::from(!passed)))
 }
 

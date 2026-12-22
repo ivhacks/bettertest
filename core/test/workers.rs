@@ -4,6 +4,7 @@
 
 use super::user_tests::{Caller, add_user, served};
 use super::*;
+use crate::boss::tests::watched;
 use serde_json::json;
 
 /// A stand-in worker whose /events answers `status` with `body`, then hangs up.
@@ -40,10 +41,7 @@ fn known(boss: &Boss, url: &str) {
         stats: None,
         updating: false,
     };
-    let watched = Watched {
-        worker,
-        _watcher: None,
-    };
+    let watched = watched(worker);
     lock(&boss.workers).insert(url.into(), watched);
 }
 
@@ -58,7 +56,7 @@ async fn following_a_worker_says_why_it_ended() {
 
     let url = worker_answering(StatusCode::OK, SAYS_WHO).await;
     known(&boss, &url);
-    assert_eq!(follow_worker(&boss, &url).await, format!("{url} hung up"));
+    assert_eq!(follow(&boss, &url).await, format!("{url} hung up"));
     let up = worker(&boss, &url);
     assert_eq!((up.info, up.problem), (Some(info()), None));
     assert!(up.since >= start);
@@ -95,10 +93,7 @@ async fn following_a_worker_says_why_it_ended() {
         .worker
         .tasks
         .push(running.clone());
-    assert_eq!(
-        follow_worker(&boss, &url).await,
-        format!("{url} is restarting")
-    );
+    assert_eq!(follow(&boss, &url).await, format!("{url} is restarting"));
     assert_eq!(*cancelled.borrow(), Some(format!("{url} is restarting")));
     assert!(lock(&boss.going)[&running.run].interrupted);
     // Down already, before watch_worker hears follow_worker end: the run going on waits for it to
@@ -118,7 +113,7 @@ async fn following_a_worker_says_why_it_ended() {
 
     let url = worker_answering(StatusCode::OK, "event: worker\ndata: {\"hostname\":1}\n\n").await;
     known(&boss, &url);
-    let odd = follow_worker(&boss, &url).await;
+    let odd = follow(&boss, &url).await;
     let prefix = format!("{url} said something odd about itself: ");
     assert!(odd.starts_with(&prefix), "{odd}");
     assert_eq!(worker(&boss, &url).info, None);
@@ -126,7 +121,7 @@ async fn following_a_worker_says_why_it_ended() {
     let url = worker_answering(StatusCode::INTERNAL_SERVER_ERROR, "disk full").await;
     known(&boss, &url);
     assert_eq!(
-        follow_worker(&boss, &url).await,
+        follow(&boss, &url).await,
         format!("{url}/events said 500 Internal Server Error: disk full")
     );
 
@@ -134,7 +129,8 @@ async fn following_a_worker_says_why_it_ended() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
-    let unreachable = follow_worker(&boss, &url).await;
+    known(&boss, &url);
+    let unreachable = follow(&boss, &url).await;
     let prefix = format!("could not reach {url}/events: ");
     assert!(unreachable.starts_with(&prefix), "{unreachable}");
 }
@@ -146,7 +142,16 @@ async fn an_enrolled_worker_is_watched_until_forgotten() {
     let boss = boss(BTreeMap::new());
     let url = worker_answering(StatusCode::OK, SAYS_WHO).await;
     let mut events = boss.events.subscribe();
-    let add = |url: &str| add_worker(State(boss.clone()), Json(WorkerUrl { url: url.into() }));
+    let add = |url: &str| {
+        let key = "key".into();
+        add_worker(
+            State(boss.clone()),
+            Json(NewWorker {
+                url: url.into(),
+                key,
+            }),
+        )
+    };
     assert_eq!(add(&url).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(add(&format!(" {url}/ ")).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(boss.db().workers().unwrap(), std::slice::from_ref(&url));
@@ -198,6 +203,78 @@ async fn an_enrolled_worker_is_watched_until_forgotten() {
     assert!(quiet.await.is_err(), "a forgotten worker is still watched");
 }
 
+/// A stand-in worker whose /events answers only a boss that shows it `key`, the way a worker does.
+async fn worker_with_key(key: &'static str) -> String {
+    let events = move |headers: axum::http::HeaderMap| async move {
+        let shown = headers.get("authorization").and_then(|v| v.to_str().ok());
+        match shown == Some(&format!("Bearer {key}")) {
+            true => (StatusCode::OK, SAYS_WHO),
+            false => (StatusCode::UNAUTHORIZED, "this worker needs its key"),
+        }
+    };
+    let app = Router::new().route("/events", get(events));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// A worker the boss has no key for, such as one a db from before keys holds, or a pipedef names,
+/// refuses it, and its row says what to do: give its key with New Worker. A wrong key says the
+/// same. Given the right one, it is up at once, and the key shows nowhere.
+#[tokio::test]
+async fn a_worker_that_refuses_the_boss_says_what_to_do_until_given_its_key() {
+    let boss = boss(BTreeMap::new());
+    let url = worker_with_key("right").await;
+    let mut events = boss.events.subscribe();
+    let mut until = async |what: &str, ok: &dyn Fn(&Worker) -> bool| {
+        let next = async {
+            loop {
+                if let Ok(Event::Worker(worker)) = events.recv().await
+                    && ok(&worker)
+                {
+                    return *worker;
+                }
+            }
+        };
+        timeout(Duration::from_secs(10), next).await.expect(what)
+    };
+    let refuses = format!(
+        "{url} refuses this boss: it needs the worker's key, the one in \
+         /var/tmp/bettertest/worker-key on its machine. Give it with New Worker and this url"
+    );
+    let refused = |w: &Worker| w.info.is_none() && w.problem.as_ref() == Some(&refuses);
+    boss.enroll(&url, None).unwrap();
+    until("refused without a key", &refused).await;
+
+    let add = |key: &str| {
+        let new = NewWorker {
+            url: url.clone(),
+            key: key.into(),
+        };
+        add_worker(State(boss.clone()), Json(new))
+    };
+    for bad in ["", "  ", "two words", "k\u{e9}y"] {
+        let why = "the key is the letters and digits in /var/tmp/bettertest/worker-key on the \
+                   worker's machine";
+        assert_eq!(add(bad).await, Err(bad_request(why)), "{bad:?}");
+    }
+    assert_eq!(boss.db().worker_key(&url).unwrap(), None);
+    assert_eq!(add("wrong").await, Ok(StatusCode::NO_CONTENT));
+    until("refused with the wrong key", &refused).await;
+    assert_eq!(add(" right ").await, Ok(StatusCode::NO_CONTENT));
+    let up = until("up with its key", &|w| w.info.is_some()).await;
+    assert_eq!((up.info, up.problem), (Some(info()), None));
+    assert_eq!(boss.db().workers().unwrap(), std::slice::from_ref(&url));
+    assert_eq!(
+        boss.db().worker_key(&url).unwrap().as_deref(),
+        Some("right")
+    );
+    // What the workers page and the API get of it.
+    let listed = serde_json::to_string(&boss.worker_list()).unwrap();
+    assert!(!listed.contains("right"), "{listed}");
+}
+
 /// What a worker says of its machine shows on the workers page, and a sweeping worker gets no
 /// task until it is done.
 #[tokio::test]
@@ -209,7 +286,7 @@ async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_ta
     let says = Box::leak(format!("{SAYS_WHO}{stats}").into_boxed_str());
     let url = worker_answering(StatusCode::OK, says).await;
     known(&boss, &url);
-    follow_worker(&boss, &url).await;
+    follow(&boss, &url).await;
     let expected = WorkerStats {
         memory_total: 8000,
         memory_available: 3000,
@@ -250,7 +327,7 @@ async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_ta
     let odd = "event: stats\ndata: {\"memory_total\":\"lots\"}\n\n";
     let url = worker_answering(StatusCode::OK, odd).await;
     known(&boss, &url);
-    let why = follow_worker(&boss, &url).await;
+    let why = follow(&boss, &url).await;
     let prefix = format!("{url} said something odd about its machine: ");
     assert!(why.starts_with(&prefix), "{why}");
 }
@@ -395,6 +472,7 @@ async fn until_holds(holds: &Mutex<u32>, n: u32) {
 async fn a_run_holds_the_workers_it_used_until_it_is_over() {
     let (url, holds, seen) = holding_worker().await;
     let boss = boss(BTreeMap::new());
+    connected(&boss, &url);
     let stage = |name: &str| Stage {
         name: name.into(),
         sandbox: None,
@@ -774,12 +852,12 @@ async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
         while lock(&boss.waiting).is_empty() {
             sleep(Duration::from_millis(10)).await;
         }
-        r.hold(url);
+        r.hold(&boss.worker_client(url).unwrap());
         boss.freed.notify_waiters();
     };
     let both = async { tokio::join!(r.claim(id, None, &labels), held_meanwhile) };
     let (claimed, ()) = timeout(Duration::from_secs(5), both).await.unwrap();
-    assert_eq!(claimed, Ok(url.to_string()));
+    assert_eq!(claimed.map(|worker| worker.url), Ok(url.to_string()));
 }
 
 /// A worker is forgotten however its url is written, as it is added: with spaces around it, or a
@@ -793,10 +871,19 @@ async fn a_worker_is_forgotten_however_its_url_is_written() {
             url: format!(" {url}/ "),
         })
     };
-    let added = add_worker(State(boss.clone()), written()).await;
+    let new = Json(NewWorker {
+        url: format!(" {url}/ "),
+        key: "key".into(),
+    });
+    let added = add_worker(State(boss.clone()), new).await;
     assert_eq!(added, Ok(StatusCode::NO_CONTENT));
     assert_eq!(boss.db().workers().unwrap(), [url]);
     let forgot = forget_worker(State(boss.clone()), written()).await;
     assert_eq!(forgot, Ok(StatusCode::NO_CONTENT));
     assert!(boss.worker_list().is_empty());
+}
+
+/// Follows worker `url`, which the boss knows, as watch_worker does.
+async fn follow(boss: &Boss, url: &str) -> String {
+    follow_worker(boss, &boss.worker_client(url).unwrap()).await
 }

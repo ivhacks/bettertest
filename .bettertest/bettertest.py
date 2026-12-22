@@ -436,9 +436,16 @@ for _ in range(300):
         break
     except OSError:
         time.sleep(0.1)
+# The worker makes its key when it starts.
+for _ in range(300):
+    try:
+        key = open("/var/tmp/bettertest/worker-key").read().strip()
+        break
+    except OSError:
+        time.sleep(0.1)
 enroll = urllib.request.Request(
     f"{boss}/api/add-worker",
-    data=json.dumps({"url": "http://localhost:7358"}).encode(),
+    data=json.dumps({"url": "http://localhost:7358", "key": key}).encode(),
     headers={"content-type": "application/json"},
     method="POST",
 )

@@ -336,6 +336,7 @@ fn dispatch_needs_a_stage_and_a_task() {
         stage,
         task,
         worker,
+        worker_key,
     } = parse(&flags)
     else {
         panic!("expected dispatch");
@@ -343,6 +344,8 @@ fn dispatch_needs_a_stage_and_a_task() {
     assert_eq!(pipedef, PathBuf::from("app.py"));
     assert_eq!((stage.as_str(), task.as_str()), ("Test", "unit"));
     assert_eq!(worker.as_deref(), Some("http://w:7358"));
+    // The key of a worker on this machine, unless told otherwise.
+    assert_eq!(worker_key, PathBuf::from("/var/tmp/bettertest/worker-key"));
     assert!(Command::try_parse_from(["bettertest", "dispatch", "app.py", "-s", "Test"]).is_err());
     assert!(Command::try_parse_from(["bettertest", "parse"]).is_err());
 }

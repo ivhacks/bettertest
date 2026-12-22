@@ -292,10 +292,32 @@ async fn task_worker(container: &Container, id: uuid::Uuid) -> Option<String> {
     }
 }
 
-async fn add_worker(container: &Container, url: &str) {
+/// The key the worker in `container` made when it started, waiting up to 30 s for it to start.
+async fn key_of(container: &Container) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let cat = Command::new("docker")
+            .args([
+                "exec",
+                &container.0,
+                "cat",
+                "/var/tmp/bettertest/worker-key",
+            ])
+            .output()
+            .unwrap();
+        if cat.status.success() {
+            return String::from_utf8_lossy(&cat.stdout).trim().to_string();
+        }
+        assert!(Instant::now() < deadline, "no key\n{}", container.logs());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Adds the worker at `url` to the boss in `container`, with `key`, as New Worker does.
+async fn add_worker(container: &Container, url: &str, key: &str) {
     let reply = reqwest::Client::new()
         .post(format!("{}/api/add-worker", container.boss()))
-        .json(&serde_json::json!({ "url": url }))
+        .json(&serde_json::json!({ "url": url, "key": key }))
         .send()
         .await
         .unwrap();
@@ -348,7 +370,7 @@ async fn unified_alone_enrolls_its_worker_and_runs() {
     assert!(log.contains("hello, world"), "{log}");
 
     // Adding the url it already enrolled leaves one row.
-    add_worker(&unified, LOCAL_WORKER).await;
+    add_worker(&unified, LOCAL_WORKER, &key_of(&unified).await).await;
     let workers = workers_once(&unified, |_| true).await;
     assert_eq!(workers.len(), 1, "{workers:?}");
 
@@ -366,10 +388,19 @@ async fn unified_plus_one_worker_lists_both() {
     let pipedefs = pipedef_dir();
     let network = Network::new();
     let unified = Container::start(&network, "unified", &pipedefs, &["unified", "/pipedefs"]);
-    let _extra = Container::start(&network, "extra", &pipedefs, &["worker"]);
+    let extra = Container::start(&network, "extra", &pipedefs, &["worker"]);
     workers_once(&unified, |w| w.len() == 1).await;
 
-    add_worker(&unified, "http://extra:7358").await;
+    // A worker refuses a boss that does not show it its key, and its row says what to do.
+    add_worker(&unified, "http://extra:7358", "notitskey").await;
+    let refused = |w: &Worker| {
+        let says = "http://extra:7358 refuses this boss: it needs the worker's key, the one in \
+                    /var/tmp/bettertest/worker-key on its machine. Give it with New Worker and \
+                    this url";
+        w.url == "http://extra:7358" && w.info.is_none() && w.problem.as_deref() == Some(says)
+    };
+    workers_once(&unified, |w| w.iter().any(refused)).await;
+    add_worker(&unified, "http://extra:7358", &key_of(&extra).await).await;
     let workers = workers_once(&unified, |w| w.len() == 2 && w.iter().all(up_with_label)).await;
     let mut urls: Vec<&str> = workers.iter().map(|w| w.url.as_str()).collect();
     urls.sort();
@@ -499,7 +530,7 @@ async fn runs_go_on_through_restarts_of_the_boss_and_the_worker() {
     let network = Network::new();
     let boss = Container::start(&network, "boss", &pipedefs, &["boss", "/pipedefs"]);
     let worker = Container::start(&network, "worker", &pipedefs, &["worker"]);
-    add_worker(&boss, "http://worker:7358").await;
+    add_worker(&boss, "http://worker:7358", &key_of(&worker).await).await;
     workers_once(&boss, |w| w.iter().any(up_with_label)).await;
     let first = start_run(&boss, "slow").await;
     let second = start_run(&boss, "slow").await;
@@ -608,11 +639,18 @@ async fn http(url: &str) -> reqwest::Response {
 }
 
 async fn curl_in(container: &Container, url: &str) -> String {
+    curl_with(container, &[], url).await
+}
+
+/// curl `url` in `container`, with `args` before it.
+async fn curl_with(container: &Container, args: &[&str], url: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut last = String::new();
     while Instant::now() < deadline {
         let out = Command::new("docker")
-            .args(["exec", &container.0, "curl", "-fsS", url])
+            .args(["exec", &container.0, "curl", "-fsS"])
+            .args(args)
+            .arg(url)
             .output()
             .unwrap();
         last = format!(
@@ -719,8 +757,18 @@ async fn the_install_command_runs_unified_and_both_links_answer() {
     // directory, which this container does not have). The worker answers its health check.
     let pipelines = curl_in(&guest, "http://[::1]:7357/api/pipelines").await;
     assert!(pipelines.contains("hello"), "{pipelines}\n{logs}");
-    let health = curl_in(&guest, "http://[::1]:7358/health").await;
+    // To a caller that shows the worker its key, and to nobody else.
+    let key = key_of(&guest).await;
+    let shown = format!("authorization: Bearer {key}");
+    let health = curl_with(&guest, &["-H", &shown], "http://[::1]:7358/health").await;
     assert!(health.contains("ok"), "{health}\n{logs}");
+    let keyless = Command::new("docker")
+        .args(["exec", &guest.0, "curl", "-sS", "-w", " %{http_code}"])
+        .arg("http://[::1]:7358/health")
+        .output()
+        .unwrap();
+    let keyless = String::from_utf8_lossy(&keyless.stdout).into_owned();
+    assert!(keyless.ends_with(" 401"), "{keyless}");
 
     let workers = workers_once(&guest, |w| w.iter().any(up_with_label)).await;
     assert_eq!(workers.len(), 1, "{workers:?}\n{}", guest.logs());

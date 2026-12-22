@@ -11,15 +11,48 @@ use bettertest_shared::{
     Tests, duration, valid_artifact_name,
 };
 use openssl::hash::{Hasher, MessageDigest};
-use reqwest::{Client, Response, header::CONTENT_TYPE, multipart::Form};
+use reqwest::{
+    Client, Response,
+    header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue},
+    multipart::Form,
+};
 use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, time::Duration};
 use tokio::{io::AsyncWriteExt, sync::watch};
 use uuid::Uuid;
 
 pub fn http() -> reqwest::Result<Client> {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .build()
+    Client::builder().connect_timeout(CONNECT).build()
+}
+
+/// How long a connection may take to open: a worker or forge that has gone says nothing at all.
+const CONNECT: Duration = Duration::from_secs(10);
+
+/// A worker, as the boss and dispatch call it: its url, and a client that shows it its key on
+/// every call (see worker.rs), and nobody else.
+#[derive(Clone)]
+pub struct WorkerClient {
+    pub url: String,
+    pub http: Client,
+}
+
+impl WorkerClient {
+    /// The worker at `url`, shown `key`. None shows none, and the worker refuses every call.
+    pub fn new(url: &str, key: Option<&str>) -> Result<Self, String> {
+        let mut headers = HeaderMap::new();
+        if let Some(key) = key {
+            let bad = |_| "a worker's key is letters and digits".to_string();
+            let mut value = HeaderValue::from_str(&format!("Bearer {key}")).map_err(bad)?;
+            value.set_sensitive(true);
+            headers.insert(AUTHORIZATION, value);
+        }
+        let http = Client::builder()
+            .connect_timeout(CONNECT)
+            .default_headers(headers)
+            .build()
+            .map_err(text)?;
+        let url = url.to_string();
+        Ok(Self { url, http })
+    }
 }
 
 /// The sandbox a task's commands go to, if any.
@@ -101,8 +134,7 @@ const BUSY_AGAIN: Duration = Duration::from_millis(200);
 /// Runs one task on `worker` in a sandbox of its own: start it, run the task body, stop it. The
 /// sandbox is `sandbox` (the stage's, say), else the task's. Returns whether the task passed.
 pub async fn execute_task(
-    http: &Client,
-    worker: &str,
+    worker: &WorkerClient,
     pipedef: &str,
     stage: &str,
     sandbox: Option<&Sandbox>,
@@ -116,10 +148,10 @@ pub async fn execute_task(
         ..Default::default()
     });
     let ran = async {
-        let target = start_sandbox(http, worker, &sandbox, io).await?;
-        let passed = run_task(http, worker, pipedef, stage, task, &target, io).await;
+        let target = start_sandbox(worker, &sandbox, io).await?;
+        let passed = run_task(worker, pipedef, stage, task, &target, io).await;
         // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
-        stop_sandbox(http, worker, &target).await.map(|()| passed)
+        stop_sandbox(worker, &target).await.map(|()| passed)
     };
     ran.await.unwrap_or_else(|e| {
         io.log(e);
@@ -131,8 +163,7 @@ pub async fn execute_task(
 /// minutes to boot, and a cancelled run should not. The worker still finishes starting it, so it is
 /// stopped as soon as it is up rather than left running.
 pub async fn start_sandbox(
-    http: &Client,
-    worker: &str,
+    worker: &WorkerClient,
     sandbox: &Sandbox,
     io: &mut impl TaskIo,
 ) -> Result<Target, String> {
@@ -148,9 +179,9 @@ pub async fn start_sandbox(
         (None, None) => return Ok(None),
     };
     let target = |id| Some(Sandboxed { kind, id });
-    let url = format!("{worker}/start-{kind}");
+    let url = format!("{}/start-{kind}", worker.url);
     let arch = sandbox.arch;
-    let request = (http.post(&url)).json(&StartSandbox {
+    let request = (worker.http.post(&url)).json(&StartSandbox {
         image,
         arch,
         from_boss,
@@ -166,10 +197,10 @@ pub async fn start_sandbox(
     let id = tokio::select! {
         started = &mut starting => started.map_err(text)??,
         reason = cancellation(&mut cancelled) => {
-            let (http, worker) = (http.clone(), worker.to_string());
+            let worker = worker.clone();
             tokio::spawn(async move {
                 if let Ok(Ok(id)) = starting.await {
-                    let _ = stop_sandbox(&http, &worker, &target(id)).await;
+                    let _ = stop_sandbox(&worker, &target(id)).await;
                 }
             });
             return Err(reason);
@@ -230,20 +261,21 @@ fn sha256(path: &Path) -> std::io::Result<String> {
     Ok(crate::auth::hex(&digest))
 }
 
-pub async fn stop_sandbox(http: &Client, worker: &str, target: &Target) -> Result<(), String> {
+pub async fn stop_sandbox(worker: &WorkerClient, target: &Target) -> Result<(), String> {
     let Some(Sandboxed { kind, id }) = target else {
         return Ok(());
     };
-    let url = format!("{worker}/{kind}/{id}");
-    check(&url, http.delete(&url).send().await).await.map(drop)
+    let url = format!("{}/{kind}/{id}", worker.url);
+    check(&url, worker.http.delete(&url).send().await)
+        .await
+        .map(drop)
 }
 
 /// Runs the task body on `worker`, in an already started sandbox. Returns whether it passed. The
 /// task's timeout counts from when the worker has started it: a worker that says it is full (409)
 /// is asked again, quietly, as often as it takes, and none of that time counts.
 pub async fn run_task(
-    http: &Client,
-    worker: &str,
+    worker: &WorkerClient,
     pipedef: &str,
     stage: &str,
     task: &Task,
@@ -254,7 +286,7 @@ pub async fn run_task(
     let limit = (task.timeout)
         .and_then(|t| Duration::try_from_secs_f64(t).ok())
         .unwrap_or(Duration::MAX);
-    let url = format!("{worker}/start-task");
+    let url = format!("{}/start-task", worker.url);
     let secrets = match io.secrets(&task.secrets) {
         Ok(secrets) => secrets,
         Err(e) => {
@@ -292,7 +324,7 @@ pub async fn run_task(
         // The worker answers once the task runs: after fetching its checkout, which a cancel need
         // not wait for.
         let sent = tokio::select! {
-            sent = http.post(&url).multipart(form).send() => sent,
+            sent = worker.http.post(&url).multipart(form).send() => sent,
             reason = cancellation(&mut cancelled) => break Err(reason),
         };
         let busy = matches!(&sent, Ok(r) if r.status() == reqwest::StatusCode::CONFLICT);
@@ -311,7 +343,7 @@ pub async fn run_task(
     };
     let ended = match started {
         // Giving up drops the connection to the worker, which kills the task and all it started.
-        Ok(response) => tokio::time::timeout(limit, follow_task(http, worker, response, io))
+        Ok(response) => tokio::time::timeout(limit, follow_task(worker, response, io))
             .await
             .unwrap_or_else(|_| {
                 let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
@@ -338,8 +370,7 @@ struct Said {
 /// Streams the task body's output into the log, saves the artifacts it published, and returns its
 /// exit code.
 async fn follow_task(
-    http: &Client,
-    worker: &str,
+    worker: &WorkerClient,
     mut response: Response,
     io: &mut impl TaskIo,
 ) -> Result<i32, String> {
@@ -360,7 +391,8 @@ async fn follow_task(
             // Frozen, unplugged or gone off the network: a dead machine never says goodbye.
             Err(_) => {
                 return Err(format!(
-                    "lost {worker}: it has said nothing for {}s, not even a keep-alive",
+                    "lost {}: it has said nothing for {}s, not even a keep-alive",
+                    worker.url,
                     QUIET.as_secs()
                 ));
             }
@@ -377,7 +409,7 @@ async fn follow_task(
                 }
                 "artifact" => {
                     let outputs = io.outputs()?;
-                    let artifact = save_artifact(http, worker, &data, &outputs).await?;
+                    let artifact = save_artifact(worker, &data, &outputs).await?;
                     let kept = format!("kept artifact {} ({} bytes)", artifact.name, artifact.size);
                     io.log(kept);
                     io.saved(artifact);
@@ -392,7 +424,7 @@ async fn follow_task(
                 // A path in the report, which goes in a url: nothing that leads out of it.
                 "playwright" if data.is_empty() || data.split('/').all(valid_artifact_name) => {
                     if let Some(report) = report.take() {
-                        save_artifact(http, worker, &report, &io.outputs()?).await?;
+                        save_artifact(worker, &report, &io.outputs()?).await?;
                     }
                     io.playwright_trace(data)
                 }
@@ -423,8 +455,7 @@ pub async fn cancellation(cancelled: &mut Option<watch::Receiver<Option<String>>
 /// Downloads `published` (`<id>/<name>`, from an `artifact` event) from the worker into `dir`.
 /// The file appears under its name only once it is complete.
 async fn save_artifact(
-    http: &Client,
-    worker: &str,
+    worker: &WorkerClient,
     published: &str,
     dir: &Path,
 ) -> Result<Artifact, String> {
@@ -432,8 +463,8 @@ async fn save_artifact(
         Some((id, name)) if Uuid::parse_str(id).is_ok() && valid_artifact_name(name) => name,
         _ => return Err(format!("the worker published a bad artifact {published:?}")),
     };
-    let url = format!("{worker}/output/{published}");
-    let response = check(&url, http.get(&url).send().await).await?;
+    let url = format!("{}/output/{published}", worker.url);
+    let response = check(&url, worker.http.get(&url).send().await).await?;
     let failed = |e| format!("could not save artifact {name}: {e}");
     workdir::shared_dir(dir).map_err(|e| failed(e.to_string()))?;
     let tar = response

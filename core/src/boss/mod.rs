@@ -3,7 +3,8 @@
 // users and artifacts each have a module of their own.
 
 use crate::{
-    auth, client,
+    auth,
+    client::{self, WorkerClient},
     db::{self, Db},
     lock, passkey, pipedef,
     repo::Repo,
@@ -168,13 +169,13 @@ fn only_boss() -> Result<fs::File, Box<dyn Error>> {
 /// With `tls`, the boss speaks HTTPS only. `port` is where it listens (`--boss-port`, 7357 unless
 /// told otherwise), and `artifact_port` where it serves the files tasks published (see
 /// artifact_router). `local_worker`, when `unified` started a worker in this process, is that
-/// worker's url; it is enrolled with the others.
+/// worker's url and key; it is enrolled with the others.
 pub async fn entry(
     sources: Vec<String>,
     tls: Option<tls::Tls>,
     port: u16,
     artifact_port: u16,
-    local_worker: Option<&str>,
+    local_worker: Option<(&str, &str)>,
 ) -> Result<(), Box<dyn Error>> {
     let mut pipedefs = vec![];
     let mut repos = vec![];
@@ -243,10 +244,14 @@ pub async fn entry(
         artifact_port,
         dl: PathBuf::from(DL_DIR),
     });
-    // Unified's own worker. enroll does nothing when this url is already known, so a restart, or
-    // adding the same url on the workers page, leaves one row.
-    for url in enrolled.iter().map(String::as_str).chain(local_worker) {
-        boss.enroll(url);
+    // The workers the db has, with the keys it has for them, then unified's own, with the key its
+    // worker made. A url is one row, so a restart, or adding the same url on the workers page,
+    // leaves one.
+    for url in &enrolled {
+        boss.enroll(url, None)?;
+    }
+    if let Some((url, key)) = local_worker {
+        boss.enroll(url, Some(key))?;
     }
     // Retention keeps up with the clock once an hour, which is plenty for settings counted in days.
     let swept = boss.clone();

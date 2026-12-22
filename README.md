@@ -41,10 +41,11 @@ nohup ./bettertest worker > worker.log 2>&1 &
 nohup ./bettertest boss pipelines/ > boss.log 2>&1 &
 
 # once: tell the boss where the worker is. The pipelines here ask for labels (x86, arm, …).
-# A pipedef can instead name this url, and the boss enrolls that worker itself.
-curl -X POST http://boss-host:7357/api/add-worker \
-  -H 'content-type: application/json' \
-  -d '{"url":"http://worker-host:7358"}'
+# The worker answers only a boss that shows it its key, /var/tmp/bettertest/worker-key on the
+# worker's machine: copy that file here as worker-key (or use New Worker on the workers page). A
+# pipedef that names this url enrolls the worker by itself, but it still needs its key.
+printf '{"url":"http://worker-host:7358","key":"%s"}' "$(cat worker-key)" |
+  curl -X POST http://boss-host:7357/api/add-worker -H 'content-type: application/json' --data @-
 ```
 
 Open `http://boss-host:7357`. Starting them again after a reboot is the machine's job: the packages
@@ -205,11 +206,15 @@ secrets = json.loads("{" + ",".join(lines) + "}")  # or yaml.safe_load(open(...)
 
 The values show as `***` in the task's log. A secret the boss does not have fails the task, naming it.
 
-Enroll a worker once (`POST /api/add-worker`, or the form on the workers page) before the first
-run. On one machine that url is `http://[::1]:7358`. The worker advertises `x86` or `arm` itself.
+Enroll a worker once (`POST /api/add-worker` with its url and key, or New Worker on the workers
+page) before the first run. On one machine that url is `http://[::1]:7358`. The key is in
+`/var/tmp/bettertest/worker-key` on the worker's machine: the worker answers nobody who does not
+show it. `unified` gives its own worker's key to its boss by itself. The worker advertises `x86` or
+`arm` itself.
 
 `bettertest dispatch app.py --stage Build --task package --worker http://[::1]:7358` runs one task
-from your laptop, with no boss. Dispatch has no pool. `--worker` picks for a task that only has
+from your laptop, with no boss. It reads the worker's key from `--worker-key FILE`, a copy of the
+worker's `worker-key` (that file itself unless told otherwise). Dispatch has no pool. `--worker` picks for a task that only has
 labels, and overrides a worker url the pipedef names.
 
 ## The web UI

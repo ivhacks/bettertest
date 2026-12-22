@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS playwright_traces (
 -- The workers the boss keeps a connection to: ones pipedefs named, and ones added on the workers
 -- page.
 CREATE TABLE IF NOT EXISTS workers (
-    url              TEXT PRIMARY KEY
+    url              TEXT PRIMARY KEY,
+    key              TEXT                -- what the boss shows it: its worker-key; NULL until given
 );
 
 -- When each worker was last known to be alive. The boss writes it whenever the worker's /events

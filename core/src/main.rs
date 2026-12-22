@@ -74,6 +74,11 @@ enum Command {
         /// pipedef names.
         #[arg(short, long)]
         worker: Option<String>,
+
+        /// A file holding the worker's key, a copy of /var/tmp/bettertest/worker-key on its
+        /// machine. That file itself, unless told otherwise: a worker on this machine.
+        #[arg(long, default_value = "/var/tmp/bettertest/worker-key")]
+        worker_key: PathBuf,
     },
     /// Print a pipedef's stages and tasks, as JSON. Touches no worker.
     Parse {
@@ -124,7 +129,8 @@ struct BossArgs {
 }
 
 impl BossArgs {
-    async fn serve(mut self, worker: Option<&str>) -> Result<(), Box<dyn Error>> {
+    /// `worker` is the url and key of a worker the boss enrolls, unified's own.
+    async fn serve(mut self, worker: Option<(&str, &str)>) -> Result<(), Box<dyn Error>> {
         if let Some(file) = self.sources_file {
             let text = std::fs::read_to_string(&file)
                 .map_err(|e| format!("could not read sources from {}: {e}", file.display()))?;
@@ -189,17 +195,20 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
             stage,
             task,
             worker,
-        } => return dispatch::entry(&pipedef, &stage, &task, worker).await,
+            worker_key,
+        } => return dispatch::entry(&pipedef, &stage, &task, worker, &worker_key).await,
         Command::Parse { pipedef } => dispatch::parse(&pipedef).await?,
         Command::Unified { boss, worker_port } => {
             // Plain HTTP even when the boss speaks HTTPS. The worker has no certificate; the boss
             // connects here, and the task calls the boss back at the address that connection came
             // from, on --boss-port, over HTTPS when the boss presented one.
             let local = worker::listen_url(worker_port);
+            // The boss is given the key the worker makes, so unified needs no setup.
+            let key = worker::key()?;
             // The worker returns once a SIGTERM has stopped it, and the whole process stops with it.
             tokio::select! {
                 stopped = worker::entry(vec![], 1, worker_port) => stopped?,
-                stopped = boss.serve(Some(&local)) => stopped?,
+                stopped = boss.serve(Some((&local, &key))) => stopped?,
             }
         }
     }
