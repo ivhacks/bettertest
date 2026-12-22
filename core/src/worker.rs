@@ -496,7 +496,8 @@ async fn events(
             .unwrap_or_default()
     });
     let stream = tokio_stream::once(hello.unwrap_or_default()).chain(stats.merge(stopping));
-    Sse::new(stream.map(Ok::<_, Infallible>)).keep_alive(KeepAlive::default())
+    Sse::new(stream.map(Ok::<_, Infallible>))
+        .keep_alive(KeepAlive::new().interval(client::KEEP_ALIVE))
 }
 
 async fn start_container(
@@ -1139,7 +1140,7 @@ async fn start_task(
 
     let stream = ReceiverStream::new(rx)
         .map(|(event, data)| Ok::<_, Infallible>(Event::default().event(event).data(data)));
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(client::KEEP_ALIVE)))
 }
 
 /// The url of the boss that called from `address`: `name` over HTTPS, the name its certificate is
@@ -1584,7 +1585,7 @@ async fn unheld(mut holds: watch::Receiver<Holds>) {
 /// stream, no sweep starts (see `unheld`).
 async fn hold(State(shared): State<Shared>) -> impl IntoResponse {
     shared.holds.send_modify(|h| h.count += 1);
-    Sse::new(Held(shared.holds)).keep_alive(KeepAlive::default())
+    Sse::new(Held(shared.holds)).keep_alive(KeepAlive::new().interval(client::KEEP_ALIVE))
 }
 
 /// One hold, until the boss hangs up. It says nothing but keep-alives.

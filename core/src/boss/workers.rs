@@ -482,7 +482,10 @@ pub(super) async fn follow_worker(boss: &Boss, worker: &WorkerClient) -> String 
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => return format!("{url} hung up"),
             Ok(Err(e)) => return format!("lost the connection to {url}: {}", client::why(&e)),
-            Err(_) => return format!("{url} went quiet"),
+            Err(_) => {
+                worker.quiet.notify_waiters();
+                return format!("{url} went quiet");
+            }
         };
         // Its keep-alives come every 15 seconds: each is a heartbeat.
         if let Err(e) = boss.db().heartbeat(url, now()) {

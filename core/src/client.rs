@@ -16,8 +16,11 @@ use reqwest::{
     header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue},
     multipart::Form,
 };
-use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, time::Duration};
-use tokio::{io::AsyncWriteExt, sync::watch};
+use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, sync::Arc, time::Duration};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{Notify, watch},
+};
 use uuid::Uuid;
 
 pub fn http() -> reqwest::Result<Client> {
@@ -33,6 +36,9 @@ const CONNECT: Duration = Duration::from_secs(10);
 pub struct WorkerClient {
     pub url: String,
     pub http: Client,
+    /// Told when the worker's /events stream has said nothing for QUIET (see follow_worker in the
+    /// boss), so a call waiting on it gives up. Dispatch follows no such stream: never told.
+    pub quiet: Arc<Notify>,
 }
 
 impl WorkerClient {
@@ -51,7 +57,16 @@ impl WorkerClient {
             .build()
             .map_err(text)?;
         let url = url.to_string();
-        Ok(Self { url, http })
+        let quiet = Arc::default();
+        Ok(Self { url, http, quiet })
+    }
+
+    /// Why the worker is lost, once it has gone quiet. A call can take as long as it likes (a big
+    /// image pull or checkout, a vm booting) while the worker says something on its stream, which
+    /// an old worker does too; a frozen or unplugged one says nothing anywhere.
+    pub async fn lost(&self) -> String {
+        self.quiet.notified().await;
+        lost(&self.url)
     }
 }
 
@@ -194,20 +209,23 @@ pub async fn start_sandbox(
             (response.json().await).map_err(|e| format!("bad response from {url}: {e}"))?;
         Ok::<_, String>(started.id)
     });
-    let id = tokio::select! {
-        started = &mut starting => started.map_err(text)??,
-        reason = cancellation(&mut cancelled) => {
-            let worker = worker.clone();
-            tokio::spawn(async move {
-                if let Ok(Ok(id)) = starting.await {
-                    let _ = stop_sandbox(&worker, &target(id)).await;
-                }
-            });
-            return Err(reason);
+    let reason = tokio::select! {
+        started = &mut starting => {
+            let id = started.map_err(text)??;
+            io.log(format!("started {kind} {id}"));
+            return Ok(target(id));
         }
+        reason = cancellation(&mut cancelled) => reason,
+        // A worker that froze may come back, and finish starting it.
+        reason = worker.lost() => reason,
     };
-    io.log(format!("started {kind} {id}"));
-    Ok(target(id))
+    let worker = worker.clone();
+    tokio::spawn(async move {
+        if let Ok(Ok(id)) = starting.await {
+            let _ = stop_sandbox(&worker, &target(id)).await;
+        }
+    });
+    Err(reason)
 }
 
 /// What the worker starts a container of `image` from: its `image`, and its `from_boss` for an
@@ -326,6 +344,7 @@ pub async fn run_task(
         let sent = tokio::select! {
             sent = worker.http.post(&url).multipart(form).send() => sent,
             reason = cancellation(&mut cancelled) => break Err(reason),
+            reason = worker.lost() => break Err(reason),
         };
         let busy = matches!(&sent, Ok(r) if r.status() == reqwest::StatusCode::CONFLICT);
         match check(&url, sent).await {
@@ -389,13 +408,7 @@ async fn follow_task(
             Ok(Ok(None)) => return Err(format!("{url} ended without an exit code")),
             Ok(Err(e)) => return Err(format!("lost connection to {url}: {}", why(&e))),
             // Frozen, unplugged or gone off the network: a dead machine never says goodbye.
-            Err(_) => {
-                return Err(format!(
-                    "lost {}: it has said nothing for {}s, not even a keep-alive",
-                    worker.url,
-                    QUIET.as_secs()
-                ));
-            }
+            Err(_) => return Err(lost(&worker.url)),
         };
         for SseEvent { event, data } in events.feed(&chunk) {
             match event.as_str() {
@@ -438,9 +451,17 @@ async fn follow_task(
     }
 }
 
-/// A running task's stream from its worker carries a keep-alive every 15 seconds. Silence for
-/// longer means the worker is gone, even when the connection never said so.
-pub const QUIET: Duration = Duration::from_secs(45);
+/// A worker's streams say something at least this often: a keep-alive, when nothing else.
+pub const KEEP_ALIVE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+
+/// Silence for longer means the worker is gone, even when the connection never said so.
+pub const QUIET: Duration = KEEP_ALIVE.saturating_mul(3);
+
+/// What a task's log says of worker `url` gone quiet.
+fn lost(url: &str) -> String {
+    let quiet = QUIET.as_secs();
+    format!("lost {url}: it has said nothing for {quiet}s, not even a keep-alive")
+}
 
 /// The reason, once `cancelled` says the run is cancelled. Never, without a `cancelled`.
 pub async fn cancellation(cancelled: &mut Option<watch::Receiver<Option<String>>>) -> String {
