@@ -15,7 +15,7 @@ impl Running {
         task: Uuid,
         named: Option<&str>,
         labels: &[String],
-    ) -> Result<String, Unclaimed> {
+    ) -> Result<WorkerClient, Unclaimed> {
         let (boss, run) = (&*self.boss, &self.run);
         let order = (boss.db().run_order(run.id)).map_err(|e| Unclaimed::Refused(e.to_string()))?;
         let waiting = Waiting {
@@ -41,8 +41,14 @@ impl Running {
                 let older: Vec<&Wants> = queue.range(..waiting.key).map(|(_, w)| w).collect();
                 let picked = pick_worker(&workers, named, labels, at, &older, &held);
                 match picked.map_err(Unclaimed::Refused)? {
-                    Some(worker) => {
-                        boss.start_task_on(&db, &mut workers, run, task, &worker);
+                    Some(url) => {
+                        // Gone only if forgotten meanwhile: a run enrolls the workers it names.
+                        let Some(worker) = workers.get(&url).map(|w| w.client.clone()) else {
+                            let why =
+                                format!("{url} is no worker of this boss's: it was forgotten");
+                            return Err(Unclaimed::Refused(why));
+                        };
+                        boss.start_task_on(&db, &mut workers, run, task, &url);
                         self.hold(&worker);
                         return Ok(worker);
                     }
@@ -71,12 +77,11 @@ impl Running {
 
     /// Holds `worker` until the run is over, unless the run does already: what the run leaves
     /// there, an image an earlier stage built say, a sweep must not remove meanwhile.
-    pub(super) fn hold(&self, worker: &str) {
-        let worker = worker_key(worker);
+    pub(super) fn hold(&self, worker: &WorkerClient) {
         let mut holds = lock(&self.holds);
-        if !holds.contains_key(worker) {
-            let holding = spawn(hold(self.boss.http.clone(), worker.to_string()));
-            holds.insert(worker.to_string(), AbortOnDropHandle::new(holding));
+        if !holds.contains_key(&worker.url) {
+            let holding = spawn(hold(worker.clone()));
+            holds.insert(worker.url.clone(), AbortOnDropHandle::new(holding));
         }
     }
 
@@ -84,7 +89,12 @@ impl Running {
     /// resumed. It may have left there what its later stages need.
     pub(super) fn hold_where_it_ran(&self) {
         match self.boss.db().run_workers(self.run.id) {
-            Ok(workers) => workers.iter().for_each(|worker| self.hold(worker)),
+            Ok(workers) => {
+                let known = workers
+                    .iter()
+                    .filter_map(|url| self.boss.worker_client(url));
+                known.for_each(|worker| self.hold(&worker));
+            }
             Err(e) => eprintln!("could not read where run {} ran: {e}", self.run.id),
         }
     }
@@ -94,13 +104,13 @@ impl Running {
 /// run's last `Running`, once it is over, which ends every hold.
 pub(super) type Holds = Arc<Mutex<BTreeMap<String, AbortOnDropHandle<()>>>>;
 
-/// Keeps a hold on the worker at `url` (its /hold stream) until aborted, connecting again when it
-/// drops: the worker sweeps only once every hold on it has ended (see worker.rs).
-async fn hold(http: reqwest::Client, url: String) {
-    let hold = format!("{url}/hold");
+/// Keeps a hold on `worker` (its /hold stream) until aborted, connecting again when it drops: the
+/// worker sweeps only once every hold on it has ended (see worker.rs).
+async fn hold(worker: WorkerClient) {
+    let hold = format!("{}/hold", worker.url);
     let mut pause = Duration::from_secs(1);
     loop {
-        if let Ok(Ok(mut response)) = timeout(client::QUIET, http.get(&hold).send()).await
+        if let Ok(Ok(mut response)) = timeout(client::QUIET, worker.http.get(&hold).send()).await
             && response.status().is_success()
         {
             pause = Duration::from_secs(1);
@@ -181,32 +191,44 @@ impl Boss {
         workers.values().map(|w| w.worker.clone()).collect()
     }
 
-    /// From now on, keeps a connection to the worker at `url`, unless it does already.
-    pub(super) fn enroll(self: &Arc<Self>, url: &str) {
+    /// From now on, keeps a connection to the worker at `url`, unless it does already, showing it
+    /// `key` (see worker.rs), or the key the db has for it when None. A new key connects again.
+    pub(super) fn enroll(self: &Arc<Self>, url: &str, key: Option<&str>) -> Result<(), String> {
         let url = worker_key(url);
-        let added = self.change_workers(|db, workers| {
-            if workers.contains_key(url) {
+        self.change_workers(|db, workers| {
+            db.add_worker(url).map_err(text)?;
+            let rekeyed = match key {
+                Some(key) => db.set_worker_key(url, key).map_err(text)?,
+                None => false,
+            };
+            if workers.contains_key(url) && !rekeyed {
                 return Ok((None, ()));
             }
-            db.add_worker(url)?;
+            let client = WorkerClient::new(url, db.worker_key(url).map_err(text)?.as_deref())?;
             // Down since it was last heard from, as far as the boss knows yet.
-            let since = db.last_heartbeat(url)?.unwrap_or_else(now);
-            let worker = Worker {
-                url: url.to_string(),
-                since,
-                ..Worker::default()
-            };
-            let watcher = spawn(watch_worker(self.clone(), url.to_string()));
-            let watched = Watched {
-                worker: worker.clone(),
-                _watcher: Some(AbortOnDropHandle::new(watcher)),
-            };
-            workers.insert(url.to_string(), watched);
-            Ok::<_, rusqlite::Error>((Some(Event::Worker(Box::new(worker))), ()))
-        });
-        if let Err(e) = added {
-            eprintln!("could not add worker {url}: {e}");
-        }
+            let since = db.last_heartbeat(url).map_err(text)?.unwrap_or_else(now);
+            let watcher = spawn(watch_worker(self.clone(), client.clone()));
+            let watcher = Some(AbortOnDropHandle::new(watcher));
+            // A worker given a new key keeps what the boss knows of it: the tasks it runs.
+            let watched = workers.entry(url.to_string()).or_insert_with(|| Watched {
+                worker: Worker {
+                    url: url.to_string(),
+                    since,
+                    ..Worker::default()
+                },
+                client: client.clone(),
+                _watcher: None,
+            });
+            (watched.client, watched._watcher) = (client, watcher);
+            Ok((Some(Event::Worker(Box::new(watched.worker.clone()))), ()))
+        })
+    }
+
+    /// How the boss calls worker `url`, if it knows it.
+    pub(super) fn worker_client(&self, url: &str) -> Option<WorkerClient> {
+        lock(&self.workers)
+            .get(worker_key(url))
+            .map(|w| w.client.clone())
     }
 
     /// Worker `url` is restarting, and takes its tasks and sandboxes with it. Every run with either
@@ -223,7 +245,7 @@ impl Boss {
         for (id, going) in lock(&self.going).iter_mut() {
             let sandbox_there = lock(&going.spanning)
                 .values()
-                .any(|up| worker_key(&up.worker) == url);
+                .any(|up| up.worker.url == url);
             if (runs.contains(id) || sandbox_there) && going.cancel.borrow().is_none() {
                 going.stop(reason.clone(), true);
             }
@@ -275,9 +297,11 @@ impl Drop for Waiting<'_> {
     }
 }
 
-/// A worker the boss knows, and the task that keeps a connection to it, which ends with it.
+/// A worker the boss knows, how the boss calls it, and the task that keeps a connection to it,
+/// which ends with it.
 pub(super) struct Watched {
     pub(super) worker: Worker,
+    pub(super) client: WorkerClient,
     pub(super) _watcher: Option<AbortOnDropHandle<()>>,
 }
 
@@ -409,14 +433,15 @@ pub(super) fn similar_label(a: &str, b: &str) -> bool {
 /// Keeps a connection to the worker at `url` (its /events stream) until forgetting the worker
 /// aborts it, and records whether it is connected. A lost connection is tried again, soon at
 /// first, then less and less often.
-async fn watch_worker(boss: Shared, url: String) {
+async fn watch_worker(boss: Shared, worker: WorkerClient) {
+    let url = &worker.url;
     let mut pause = Duration::from_secs(1);
     loop {
         let started = now();
-        let problem = follow_worker(&boss, &url).await;
+        let problem = follow_worker(&boss, &worker).await;
         // A worker that went quiet was gone from its last word, not from when the boss gave up.
-        let last_heard = boss.db().last_heartbeat(&url).ok().flatten();
-        boss.change_worker(&url, |w| {
+        let last_heard = boss.db().last_heartbeat(url).ok().flatten();
+        boss.change_worker(url, |w| {
             if w.info.take().is_some() {
                 w.since = last_heard.unwrap_or_else(now);
             }
@@ -433,12 +458,19 @@ async fn watch_worker(boss: Shared, url: String) {
 }
 
 /// Follows the worker's /events stream for as long as it lasts, and says why it ended.
-pub(super) async fn follow_worker(boss: &Boss, url: &str) -> String {
+pub(super) async fn follow_worker(boss: &Boss, worker: &WorkerClient) -> String {
+    let url = worker.url.as_str();
     let events = format!("{url}/events");
     // A frozen worker can accept the connection and then never answer.
-    let Ok(sent) = timeout(client::QUIET, boss.http.get(&events).send()).await else {
+    let Ok(sent) = timeout(client::QUIET, worker.http.get(&events).send()).await else {
         return format!("{url} did not answer");
     };
+    if matches!(&sent, Ok(r) if r.status() == StatusCode::UNAUTHORIZED) {
+        return format!(
+            "{url} refuses this boss: it needs the worker's key, the one in \
+             /var/tmp/bettertest/worker-key on its machine. Give it with New Worker and this url"
+        );
+    }
     let mut response = match client::check(&events, sent).await {
         Ok(response) => response,
         Err(problem) => return problem,
@@ -493,16 +525,30 @@ pub(super) struct WorkerUrl {
     pub(super) url: String,
 }
 
+/// A worker to add, and its key. Adding one the boss knows gives it that key.
+#[derive(Deserialize)]
+pub(super) struct NewWorker {
+    pub(super) url: String,
+    pub(super) key: String,
+}
+
 pub(super) async fn add_worker(
     State(boss): State<Shared>,
-    Json(WorkerUrl { url }): Json<WorkerUrl>,
+    Json(NewWorker { url, key }): Json<NewWorker>,
 ) -> Result<StatusCode, Failure> {
     let valid = reqwest::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
     if !valid {
         let why = format!("{url:?} is not a worker url like http://worker-host:7358");
         return Err(bad_request(why));
     }
-    boss.enroll(&url);
+    let key = key.trim();
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(bad_request(
+            "the key is the letters and digits in /var/tmp/bettertest/worker-key on the worker's \
+             machine",
+        ));
+    }
+    boss.enroll(&url, Some(key)).map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -532,12 +578,10 @@ pub(super) async fn sweep_worker(
     State(boss): State<Shared>,
     Json(WorkerUrl { url }): Json<WorkerUrl>,
 ) -> Result<StatusCode, Failure> {
-    let url = worker_key(&url);
-    if !lock(&boss.workers).contains_key(url) {
-        return Err(not_found(format!("worker {url}")));
-    }
-    let sweep = format!("{url}/sweep");
-    let sent = boss.http.post(&sweep).send().await;
+    let worker = boss.worker_client(&url);
+    let worker = worker.ok_or_else(|| not_found(format!("worker {}", worker_key(&url))))?;
+    let sweep = format!("{}/sweep", worker.url);
+    let sent = worker.http.post(&sweep).send().await;
     answered(&sweep, sent).await?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -560,7 +604,7 @@ pub(super) async fn update_worker(
     Json(WorkerUrl { url }): Json<WorkerUrl>,
 ) -> Result<StatusCode, Failure> {
     let url = worker_key(&url);
-    let arch = boss.change_workers(|_, workers| {
+    let (arch, client) = boss.change_workers(|_, workers| {
         let watched = workers
             .get_mut(url)
             .ok_or_else(|| not_found(format!("worker {url}")))?;
@@ -573,12 +617,13 @@ pub(super) async fn update_worker(
         }
         let arch = info.arch;
         worker.updating = true;
-        Ok((Some(Event::Worker(Box::new(worker.clone()))), arch))
+        let event = Event::Worker(Box::new(worker.clone()));
+        Ok((Some(event), (arch, watched.client.clone())))
     })?;
     // On a task of its own, so that a caller who hangs up meanwhile leaves no worker updating.
     let url = url.to_string();
     let updated = spawn(async move {
-        let updated = send_update(&boss.http, &boss.dl, &url, arch).await;
+        let updated = send_update(&client, &boss.dl, arch).await;
         // Tasks may go there again: a worker that installed it refuses them until it reboots. One
         // that went meanwhile, its reboot under way, is updating until it is back (see
         // follow_worker).
@@ -592,20 +637,18 @@ pub(super) async fn update_worker(
     updated.await.map_err(internal)?.map(|()| StatusCode::OK)
 }
 
-/// Sends worker `url`, of architecture `arch`, the binary it updates to (see update_binary).
-async fn send_update(
-    http: &reqwest::Client,
-    dl: &Path,
-    url: &str,
-    arch: Arch,
-) -> Result<(), Failure> {
+/// Sends `worker`, of architecture `arch`, the binary it updates to (see update_binary).
+async fn send_update(worker: &WorkerClient, dl: &Path, arch: Arch) -> Result<(), Failure> {
     let path = update_binary(dl, arch).map_err(conflict)?;
     let binary = tokio::fs::read(&path)
         .await
         .map_err(|e| internal(format!("could not read {}: {e}", path.display())))?;
     let sha256 = auth::hex(&openssl::sha::sha256(&binary));
-    let update = format!("{url}/update");
-    let request = http.post(&update).header(client::SHA256_HEADER, sha256);
+    let update = format!("{}/update", worker.url);
+    let request = worker
+        .http
+        .post(&update)
+        .header(client::SHA256_HEADER, sha256);
     let sent = request.body(binary).send().await;
     answered(&update, sent).await
 }
@@ -641,14 +684,13 @@ pub(super) struct TerminalAt {
     id: Uuid,
 }
 
-/// Where worker `url` takes terminal requests, if the boss knows it: an admin's request goes on
-/// to no other host.
-fn terminal_on(boss: &Boss, url: &str) -> Result<String, Failure> {
-    let key = worker_key(url);
-    if !lock(&boss.workers).contains_key(key) {
-        return Err(not_found(format!("worker {key}")));
-    }
-    Ok(format!("{key}/terminal"))
+/// Worker `url`, if the boss knows it, and where it takes terminal requests: an admin's request
+/// goes on to no other host.
+fn terminal_on(boss: &Boss, url: &str) -> Result<(WorkerClient, String), Failure> {
+    let worker = boss.worker_client(url);
+    let worker = worker.ok_or_else(|| not_found(format!("worker {}", worker_key(url))))?;
+    let terminal = format!("{}/terminal", worker.url);
+    Ok((worker, terminal))
 }
 
 /// A new terminal on the worker: its stream, passed on as it comes.
@@ -656,11 +698,9 @@ pub(super) async fn worker_terminal_stream(
     State(boss): State<Shared>,
     Query(TerminalOpen { url, cols, rows }): Query<TerminalOpen>,
 ) -> Result<Response, Failure> {
-    let target = format!(
-        "{}/stream?cols={cols}&rows={rows}",
-        terminal_on(&boss, &url)?
-    );
-    passed_on(&target, boss.http.get(&target)).await
+    let (worker, terminal) = terminal_on(&boss, &url)?;
+    let target = format!("{terminal}/stream?cols={cols}&rows={rows}");
+    passed_on(&target, worker.http.get(&target)).await
 }
 
 /// Keys (`input`), a `resize` or the `close` of terminal `id` on the worker.
@@ -674,8 +714,9 @@ pub(super) async fn worker_terminal_post(
     if !["input", "resize", "close"].contains(&action.as_str()) {
         return Err(not_found(format!("terminal action {action}")));
     }
-    let target = format!("{}/{id}/{action}", terminal_on(&boss, &url)?);
-    let mut post = boss.http.post(&target).body(body);
+    let (worker, terminal) = terminal_on(&boss, &url)?;
+    let target = format!("{terminal}/{id}/{action}");
+    let mut post = worker.http.post(&target).body(body);
     if let Some(kind) = headers.get(header::CONTENT_TYPE) {
         post = post.header(header::CONTENT_TYPE, kind);
     }

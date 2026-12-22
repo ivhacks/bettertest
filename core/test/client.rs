@@ -174,16 +174,7 @@ async fn the_boss_retries_when_the_worker_is_briefly_busy() {
         http_reply("200 OK", "event: exit\ndata: 0\n\n"),
     ]);
     let mut io = memo(true);
-    let passed = run_task(
-        &http().unwrap(),
-        &url,
-        "",
-        "T",
-        &task(),
-        &Target::None,
-        &mut io,
-    )
-    .await;
+    let passed = run_task(&worker_at(&url), "", "T", &task(), &Target::None, &mut io).await;
     // Waiting for the worker's slot says nothing: the task had not started.
     assert!(passed, "{:?}", io.lines);
     assert_eq!(io.lines, ["exit code 0"]);
@@ -240,8 +231,7 @@ async fn waiting_for_the_worker_s_slot_does_not_count_toward_the_timeout() {
     let mut io = memo(true);
     let begun = std::time::Instant::now();
     let passed = run_task(
-        &http().unwrap(),
-        &url,
+        &worker_at(&url),
         "",
         "T",
         &timed(0.3),
@@ -264,8 +254,7 @@ async fn the_timeout_counts_from_when_the_worker_starts_the_task() {
     let mut io = memo(true);
     let begun = std::time::Instant::now();
     let passed = run_task(
-        &http().unwrap(),
-        &url,
+        &worker_at(&url),
         "",
         "T",
         &timed(0.5),
@@ -295,8 +284,7 @@ async fn a_cancel_ends_the_wait_for_a_full_worker() {
     });
     let begun = std::time::Instant::now();
     let passed = run_task(
-        &http().unwrap(),
-        &url,
+        &worker_at(&url),
         "",
         "T",
         &timed(60.0),
@@ -320,16 +308,7 @@ async fn dispatch_does_not_retry_a_busy_worker() {
         "this worker is busy: it runs as many tasks at once as it was started to (worker --tasks)";
     let (url, seen) = serve(vec![http_reply("409 Conflict", busy)]);
     let mut io = memo(false);
-    let passed = run_task(
-        &http().unwrap(),
-        &url,
-        "",
-        "T",
-        &task(),
-        &Target::None,
-        &mut io,
-    )
-    .await;
+    let passed = run_task(&worker_at(&url), "", "T", &task(), &Target::None, &mut io).await;
     assert!(!passed);
     assert!(
         io.lines.iter().any(|line| line.contains(busy)),
@@ -365,16 +344,7 @@ async fn an_event_s_lines_are_one_entry_of_the_log() {
         "event: stdout\ndata: test 1... Ok\ndata: test 2... Ok\n\nevent: stderr\ndata: warning\n\nevent: exit\ndata: 0\n\n",
     )]);
     let mut io = memo(false);
-    let passed = run_task(
-        &http().unwrap(),
-        &url,
-        "",
-        "T",
-        &task(),
-        &Target::None,
-        &mut io,
-    )
-    .await;
+    let passed = run_task(&worker_at(&url), "", "T", &task(), &Target::None, &mut io).await;
     assert!(passed, "{:?}", io.lines);
     assert_eq!(
         io.lines,
@@ -389,16 +359,7 @@ async fn test_counts_are_logged_and_kept() {
         "event: stdout\ndata: 2 errors out of 1234 tests\n\nevent: tests\ndata: {\"total\":1234,\"failed\":2,\"failures\":[\"a-1\",\"b-2\"]}\n\nevent: exit\ndata: 1\n\n",
     )]);
     let mut io = memo(false);
-    let passed = run_task(
-        &http().unwrap(),
-        &url,
-        "",
-        "T",
-        &task(),
-        &Target::None,
-        &mut io,
-    )
-    .await;
+    let passed = run_task(&worker_at(&url), "", "T", &task(), &Target::None, &mut io).await;
     assert!(!passed);
     assert_eq!(
         io.tests,
@@ -439,23 +400,11 @@ async fn a_task_of_a_run_tells_the_worker_about_its_boss_and_dispatch_does_not()
         kind: "container",
         id: "c1".to_string(),
     });
-    assert!(
-        run_task(
-            &http().unwrap(),
-            &url,
-            "P",
-            "T",
-            &task(),
-            &target,
-            &mut of_run
-        )
-        .await
-    );
+    assert!(run_task(&worker_at(&url), "P", "T", &task(), &target, &mut of_run).await);
     let mut dispatched = memo(false);
     assert!(
         run_task(
-            &http().unwrap(),
-            &url,
+            &worker_at(&url),
             "P",
             "T",
             &task(),
@@ -538,7 +487,7 @@ class Install(Stage):
     .replace("WORKER", &url);
     let file = std::env::temp_dir().join(format!("dispatch-{}.py", uuid::Uuid::new_v4()));
     fs::write(&file, source).unwrap();
-    let ended = crate::dispatch::entry(&file, "Install", "package", None).await;
+    let ended = crate::dispatch::entry(&file, "Install", "package", None, &key_file()).await;
     fs::remove_file(&file).unwrap();
     assert_eq!(ended.unwrap(), std::process::ExitCode::SUCCESS);
     let seen = seen.lock().unwrap();
@@ -558,6 +507,10 @@ class Install(Stage):
     );
     let target = ("target".to_string(), "container:c1".to_string());
     assert!(form_fields(&seen[1]).contains(&target));
+    // Every call shows the worker the key read from the file.
+    let key = fs::read_to_string(key_file()).unwrap();
+    let shown = format!("authorization: Bearer {}\r\n", key.trim());
+    assert!(seen.iter().all(|call| call.contains(&shown)), "{seen:?}");
 }
 
 /// What a task printed just before its timeout ran out is in its log: it says where the task was
@@ -581,16 +534,7 @@ async fn the_last_lines_before_a_timeout_stay_in_the_log() {
             std::thread::sleep(Duration::from_secs(5));
         });
         let mut io = memo(false);
-        let passed = run_task(
-            &http().unwrap(),
-            &url,
-            "",
-            "T",
-            &task,
-            &Target::None,
-            &mut io,
-        )
-        .await;
+        let passed = run_task(&worker_at(&url), "", "T", &task, &Target::None, &mut io).await;
         assert!(!passed);
         assert_eq!(
             io.lines.last().map(String::as_str),
@@ -624,16 +568,7 @@ async fn dispatch_cannot_start_a_container_from_an_artifact() {
     let mut dispatched = memo(false);
     // Nothing listens there: asking would fail otherwise.
     let worker = "http://127.0.0.1:9";
-    let passed = execute_task(
-        &http().unwrap(),
-        worker,
-        "P",
-        "Use",
-        None,
-        &task,
-        &mut dispatched,
-    )
-    .await;
+    let passed = execute_task(&worker_at(worker), "P", "Use", None, &task, &mut dispatched).await;
     assert!(!passed);
     assert_eq!(
         dispatched.lines,
@@ -715,7 +650,7 @@ async fn followed(stream: &str) -> (bool, Vec<String>) {
     let (url, _) = serve(vec![http_reply("200 OK", stream)]);
     let mut io = memo(false);
     let target = Target::None;
-    let passed = run_task(&http().unwrap(), &url, "", "T", &task(), &target, &mut io).await;
+    let passed = run_task(&worker_at(&url), "", "T", &task(), &target, &mut io).await;
     (passed, io.lines)
 }
 
@@ -769,4 +704,15 @@ async fn what_the_boss_does_not_know_goes_by() {
     let (passed, lines) = followed("event: exit\ndata: 0\n\nevent: stdout\ndata: late\n\n").await;
     assert!(passed);
     assert_eq!(lines, ["exit code 0"]);
+}
+
+/// How these tests call the stand-in workers, which take any key.
+fn worker_at(url: &str) -> WorkerClient {
+    WorkerClient::new(url, Some("key")).unwrap()
+}
+
+/// A file holding the key of the workers of the tests in this process (see worker::key).
+pub(crate) fn key_file() -> PathBuf {
+    crate::worker::key().unwrap();
+    crate::worker::key_file().unwrap()
 }

@@ -344,10 +344,7 @@ fn workers(up: &[(&str, &[&str], usize, u32)]) -> BTreeMap<String, Watched> {
                 stats: None,
                 updating: false,
             };
-            let watched = Watched {
-                worker,
-                _watcher: None,
-            };
+            let watched = watched(worker);
             (url.to_string(), watched)
         })
         .collect()
@@ -442,10 +439,7 @@ fn a_full_worker_gets_no_more_tasks() {
         stats: None,
         updating: false,
     };
-    let watched = Watched {
-        worker: connecting,
-        _watcher: None,
-    };
+    let watched = watched(connecting);
     up.insert("http://d".into(), watched);
     assert_eq!(picked(&up, &["gpu"]), "busy");
     // Once that attempt has failed, a label nobody has is an error at once.
@@ -473,10 +467,7 @@ fn a_worker_that_just_went_away_is_waited_for() {
         stats: None,
         updating: false,
     };
-    let watched = Watched {
-        worker: gone,
-        _watcher: None,
-    };
+    let watched = watched(gone);
     up.insert("http://d".into(), watched);
     assert_eq!(picked(&up, &["x86"]), "busy");
     assert_eq!(picked_on(&up, Some("http://d"), &[]), "busy");
@@ -504,18 +495,15 @@ fn a_sandbox_stays_on_the_worker_that_already_has_it() {
     let mut up = workers(&[]);
     up.insert(
         "http://d".into(),
-        Watched {
-            worker: Worker {
-                url: "http://d".into(),
-                info: None,
-                since: 0,
-                problem: None,
-                tasks: vec![],
-                stats: None,
-                updating: false,
-            },
-            _watcher: None,
-        },
+        watched(Worker {
+            url: "http://d".into(),
+            info: None,
+            since: 0,
+            problem: None,
+            tasks: vec![],
+            stats: None,
+            updating: false,
+        }),
     );
     assert_eq!(picked_on(&up, Some("http://d"), &[]), "busy");
 }
@@ -1407,12 +1395,10 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
         got = asking => Some(got),
         () = std::future::ready(()) => None,
     };
-    assert_eq!(got, None, "the newer run waits");
+    assert!(got.is_none(), "the newer run waits");
     let got = timeout(Duration::from_secs(5), waiting).await;
-    assert_eq!(
-        got.expect("in time").expect("joined"),
-        Ok("http://w".into())
-    );
+    let got = got.expect("in time").expect("joined");
+    assert_eq!(got.map(|worker| worker.url), Ok("http://w".into()));
 }
 
 /// A file streams with its length. A directory, which opens like a file and fails only once read,
@@ -1959,7 +1945,7 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
         }
         other => panic!("expected the second pipeline's new run, got {other:?}"),
     }
-    boss.enroll("http://gpu-rig:7358");
+    boss.enroll("http://gpu-rig:7358", None).unwrap();
     match next().await {
         Live::Event(Event::Worker(worker)) => assert_eq!(worker.url, "http://gpu-rig:7358"),
         other => panic!("expected the worker added, got {other:?}"),
@@ -2679,7 +2665,13 @@ async fn a_second_boss_on_other_ports_stops_before_it_opens_the_db() {
         let free = TcpListener::bind(("::", 0)).await.unwrap();
         ports.push(free.local_addr().unwrap().port());
     }
-    let started = entry(vec![], None, ports[0], ports[1], Some("http://[::1]:17358"));
+    let started = entry(
+        vec![],
+        None,
+        ports[0],
+        ports[1],
+        Some(("http://[::1]:17358", "key")),
+    );
     let stopped = timeout(Duration::from_secs(10), started).await;
     let error = stopped
         .expect("the second boss started beside the first")
@@ -2781,4 +2773,14 @@ fn retention_goes_on_past_files_that_will_not_go() {
     }
     assert_eq!(boss.sweep().unwrap().artifacts, 0);
     fs::remove_file(stuck).unwrap();
+}
+
+/// What the boss keeps of `worker`, which it shows a key the tests' stand-ins take.
+pub(super) fn watched(worker: Worker) -> Watched {
+    let client = WorkerClient::new(&worker.url, Some("key")).unwrap();
+    Watched {
+        worker,
+        client,
+        _watcher: None,
+    }
 }

@@ -1173,7 +1173,7 @@ async fn only_the_boss_s_own_pages_change_anything() {
         )),
         ..Caller::anyone(&url)
     };
-    let worker = json!({"url": "http://worker-host:7358"});
+    let worker = json!({"url": "http://worker-host:7358", "key": "k3y"});
     for site in ["same-site", "cross-site"] {
         let refused = fetched_from(site)
             .post("/api/add-worker", worker.clone())

@@ -3,6 +3,7 @@
 // shared by several tasks or started early to have them warm.
 
 use crate::{
+    auth,
     boss::{self, Failure, bad_request, conflict, internal, not_found, now},
     client, lock,
     pipedef::{self, line},
@@ -11,8 +12,11 @@ use crate::{
 use axum::{
     Json, Router,
     body::Body,
-    extract::{ConnectInfo, Multipart, Path, State, multipart::MultipartError},
-    http::{HeaderMap, StatusCode},
+    extract::{
+        ConnectInfo, MatchedPath, Multipart, Path, Request, State, multipart::MultipartError,
+    },
+    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    middleware::{self, Next},
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
@@ -31,7 +35,7 @@ use std::{
     error::Error,
     ffi::OsString,
     fs, io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path as FsPath, PathBuf},
     pin::Pin,
@@ -65,6 +69,95 @@ pub const LISTEN_PORT: u16 = 7358;
 /// would otherwise be a second row.
 pub(crate) fn listen_url(port: u16) -> String {
     format!("http://[::1]:{port}")
+}
+
+/// Where the worker keeps its key, which a boss shows on every call (see `need_key`). In the
+/// workdir, so intern 2's worker has intern 1's key, and the bosses given it keep working.
+pub fn key_file() -> io::Result<PathBuf> {
+    Ok(workdir::dir("")?.join("worker-key"))
+}
+
+/// This worker's key, made on its first start: 32 random bytes, in hex. A worker started again, by
+/// any user, has the same one.
+pub fn key() -> Result<String, String> {
+    let path = key_file().map_err(text)?;
+    let failed = |e: io::Error| format!("could not make the worker's key {}: {e}", path.display());
+    if !fs::exists(&path).map_err(failed)? {
+        let new = auth::new_token()?.token;
+        let partial = workdir::sibling(&path, &Uuid::new_v4().simple().to_string());
+        workdir::write_with_mode(&partial, &format!("{new}\n"), 0o666).map_err(failed)?;
+        let partial = workdir::RemoveOnDrop(partial);
+        // Fails if a worker starting at the same time got there first: both then take its key.
+        match fs::hard_link(&partial.0, &path) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(failed(e)),
+            _ => {}
+        }
+    }
+    let read = fs::read_to_string(&path);
+    let key = read.map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    let key = key.trim();
+    if key.is_empty() {
+        let why = "is empty: remove it, and start the worker again for a new key";
+        return Err(format!("{} {why}", path.display()));
+    }
+    Ok(key.to_string())
+}
+
+/// The routes a vm calls (cloud-init's files, `ready`) and a task's reboot(), which show no key:
+/// they answer only a caller on this machine (a vm's calls come through its qemu, a task is a
+/// process here), and only for the id of a vm this worker started, 128 random bits.
+const FROM_THIS_MACHINE: [&str; 3] = ["/vm/{id}/ready", "/vm/{id}/reboot", "/vm/{id}/{file}"];
+
+/// Whether a call to `route` (None: no route) from `caller`, showing `shown` as its key, may go
+/// through. Err says why not.
+fn allowed(
+    route: Option<&str>,
+    caller: IpAddr,
+    shown: Option<&str>,
+    key: &str,
+) -> Result<(), &'static str> {
+    if route.is_some_and(|route| FROM_THIS_MACHINE.contains(&route)) {
+        return match caller.to_canonical().is_loopback() {
+            true => Ok(()),
+            false => Err("only a vm or a task on this worker's machine calls this"),
+        };
+    }
+    // Hashes are as long as each other, which a comparison in constant time needs.
+    let same = |shown: &str| {
+        let (shown, key) = (
+            openssl::sha::sha256(shown.as_bytes()),
+            openssl::sha::sha256(key.as_bytes()),
+        );
+        openssl::memcmp::eq(&shown, &key)
+    };
+    match shown {
+        Some(shown) if same(shown) => Ok(()),
+        Some(_) => Err(WRONG_KEY),
+        None => Err(NO_KEY),
+    }
+}
+
+/// What the worker answers a caller that shows no key, or another one: what to give the boss.
+const NO_KEY: &str = "this worker needs its key: give the boss the one in \
+                      /var/tmp/bettertest/worker-key on the worker's machine, on its Workers page";
+const WRONG_KEY: &str = "that is not this worker's key: give the boss the one in \
+                         /var/tmp/bettertest/worker-key on the worker's machine, on its Workers page";
+
+/// Lets a call through only if `allowed`, else answers 401 and does nothing.
+async fn need_key(
+    State(key): State<Arc<str>>,
+    ConnectInfo(caller): ConnectInfo<SocketAddr>,
+    route: Option<MatchedPath>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let header = request.headers().get(AUTHORIZATION);
+    let shown = header.and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
+    let route = route.as_ref().map(MatchedPath::as_str);
+    match allowed(route, caller.ip(), shown, &key) {
+        Ok(()) => next.run(request).await,
+        Err(why) => (StatusCode::UNAUTHORIZED, why).into_response(),
+    }
 }
 
 // Every container we start carries this label, so ones a crashed worker left behind can be found.
@@ -232,6 +325,7 @@ pub async fn entry(
     // Before anything is removed as left over: a worker started again by mistake, while this one
     // still runs, fails here rather than take this one's containers, vms and tasks with it.
     let listener = TcpListener::bind(("::", port)).await?;
+    let key = key()?;
     // Anything left over is from a worker process that died. Nothing will ever stop it otherwise.
     // Failing to clean up is worth a warning, not worth refusing to start.
     if let Err(e) = remove_leftover_containers().await {
@@ -272,9 +366,13 @@ pub async fn entry(
         quit: quitting,
     };
     spawn(keep_measuring(shared.clone()));
-    let router = router(shared.clone(), labels, stopping.clone());
+    let router = router(shared.clone(), labels, stopping.clone(), &key);
 
     println!("worker listening on {}", listen_url(port));
+    println!(
+        "this worker's key, for the bosses that use it: {}",
+        key_file()?.display()
+    );
     // start-task learns the boss's address from the connection it arrives on.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     tokio::select! {
@@ -300,7 +398,8 @@ pub async fn entry(
 /// kills what is still running 10 s after asking it to stop.
 const GOODBYE: Duration = Duration::from_secs(3);
 
-fn router(shared: Shared, labels: Vec<String>, stopping: watch::Sender<bool>) -> Router {
+/// Every route but those FROM_THIS_MACHINE answers only a caller that shows `key`.
+fn router(shared: Shared, labels: Vec<String>, stopping: watch::Sender<bool>, key: &str) -> Router {
     let (capacity, stats) = (shared.capacity, shared.stats.clone());
     Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -328,6 +427,8 @@ fn router(shared: Shared, labels: Vec<String>, stopping: watch::Sender<bool>) ->
         .route("/start-task", post(start_task))
         .route("/output/{id}/{name}", get(get_output))
         .nest_service("/terminal", terminal::router(Arc::default()))
+        // Last, so it covers every route above, and calls that match none.
+        .layer(middleware::from_fn_with_state(Arc::from(key), need_key))
         .with_state(shared)
 }
 
@@ -1479,6 +1580,10 @@ impl Drop for Held {
 async fn keep_measuring(shared: Shared) {
     loop {
         shared.measure();
+        // systemd-tmpfiles ages out of /var/tmp what nothing touched for 30 days, and the worker
+        // reads its key only when it starts: after that, it would start with a new one.
+        let key = key_file().and_then(|path| fs::File::options().write(true).open(path));
+        let _ = key.and_then(|file| file.set_modified(SystemTime::now()));
         // A copy: start_sweep changes the stats, which waits for every borrow of them to end.
         let stats = shared.stats.borrow().clone();
         if needs_sweep(&stats, now()) && shared.start_sweep() {

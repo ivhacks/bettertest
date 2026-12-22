@@ -37,7 +37,35 @@ fn pipedef() -> PathBuf {
 
 async fn dispatch(stage: &str, task: &str, worker: Option<&str>) -> Result<ExitCode, String> {
     let worker = worker.map(String::from);
-    (entry(&pipedef(), stage, task, worker).await).map_err(|e| e.to_string())
+    (entry(&pipedef(), stage, task, worker, &key_file()).await).map_err(|e| e.to_string())
+}
+
+/// A file holding the key of the workers of the tests in this process (see worker::key).
+fn key_file() -> PathBuf {
+    crate::worker::key().unwrap();
+    crate::worker::key_file().unwrap()
+}
+
+/// Dispatch shows the worker its key, which it reads from a file: without one, it calls no worker.
+#[tokio::test]
+async fn dispatch_needs_the_worker_s_key() {
+    let missing = workdir::dir("").unwrap().join("no-such-key");
+    let ended = entry(&pipedef(), "Install", "in_shared", None, &missing).await;
+    let why = ended.map_err(|e| e.to_string()).unwrap_err();
+    assert!(
+        why.starts_with(&format!(
+            "could not read the worker's key from {}: ",
+            missing.display()
+        )),
+        "{why}"
+    );
+    assert!(
+        why.ends_with(
+            "It is /var/tmp/bettertest/worker-key on the worker's machine: copy it here and name \
+             the copy with --worker-key"
+        ),
+        "{why}"
+    );
 }
 
 /// A stage or task the pipedef lacks, and a task that picks its worker by labels with no
@@ -78,7 +106,7 @@ async fn a_pipedef_that_cannot_be_read_is_named() {
         "could not read {}: No such file or directory (os error 2)",
         missing.display()
     );
-    let dispatched = entry(&missing, "Build", "by_labels", None).await;
+    let dispatched = entry(&missing, "Build", "by_labels", None, &key_file()).await;
     assert_eq!(dispatched.map_err(|e| e.to_string()), Err(said.clone()));
     let parsed = parse(&missing).await;
     assert_eq!(parsed.map_err(|e| e.to_string()), Err(said));

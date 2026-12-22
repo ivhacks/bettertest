@@ -547,10 +547,20 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
          INSERT INTO task_runs (id, stage_run_id, name, state, started_at, ended_at) VALUES
              ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000002',
               'select1', 'pass', 1000, 2000);
-         INSERT INTO heartbeats (who, at) VALUES ('boss', 2000);",
+         INSERT INTO heartbeats (who, at) VALUES ('boss', 2000);
+         INSERT INTO workers (url) VALUES ('http://rig:7358');",
     )
     .unwrap();
     let db = prepare(conn).unwrap();
+    // Its workers were never given a key: the boss shows them none until they are.
+    assert_eq!(db.workers().unwrap(), ["http://rig:7358"]);
+    assert_eq!(db.worker_key("http://rig:7358").unwrap(), None);
+    assert!(db.set_worker_key("http://rig:7358", "k3y").unwrap());
+    assert!(!db.set_worker_key("http://rig:7358", "k3y").unwrap());
+    assert_eq!(
+        db.worker_key("http://rig:7358").unwrap().as_deref(),
+        Some("k3y")
+    );
 
     let old = db.runs("sqlite", 50).unwrap();
     assert_eq!(old.len(), 1);

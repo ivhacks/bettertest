@@ -2,6 +2,7 @@
 // reach what it keeps private.
 
 use super::*;
+use reqwest::Method;
 use std::{
     io::{Read, Write},
     net::{IpAddr, Ipv4Addr},
@@ -27,6 +28,124 @@ fn the_boss_url_has_the_port_the_boss_listens_on() {
 fn the_printed_listen_url_is_ipv6_loopback() {
     assert_eq!(listen_url(7358), "http://[::1]:7358");
     assert_eq!(listen_url(8001), "http://[::1]:8001");
+}
+
+/// Every route of the worker's, as its source has them, the terminal's under /terminal: a route
+/// added later is among them, and so refuses a caller without the key, or the test fails.
+fn routes() -> Vec<String> {
+    let of = |source: &str, prefix: &str| {
+        let calls = source.split(".route(").skip(1);
+        let paths = calls.filter_map(|call| call.trim_start().strip_prefix('"')?.split('"').next());
+        paths
+            .map(|path| format!("{prefix}{path}"))
+            .collect::<Vec<_>>()
+    };
+    let mut routes = of(include_str!("../src/worker.rs"), "");
+    routes.extend(of(include_str!("../src/terminal.rs"), "/terminal"));
+    routes
+}
+
+/// `route` with each `{param}` an id nobody has.
+fn called(route: &str) -> String {
+    let parts = route.split('/').map(|part| match part.starts_with('{') {
+        true => Uuid::new_v4().simple().to_string(),
+        false => part.to_string(),
+    });
+    parts.collect::<Vec<_>>().join("/")
+}
+
+/// A caller without the worker's key, or with another, gets 401 from every route, whatever the
+/// method, and nothing happens: no sweep, no update, no task. The routes a vm calls take no key,
+/// from this machine only (see `the_routes_a_vm_calls_answer_only_this_machine`).
+#[tokio::test]
+async fn every_route_refuses_a_caller_without_the_key() {
+    let shared = shared(1, "/nonexistent/docker");
+    let url = serve(shared.clone(), watch::channel(false).0).await;
+    let routes = routes();
+    assert!(routes.len() >= 18, "{routes:?}");
+    assert!(
+        routes.contains(&"/terminal/stream".to_string()),
+        "{routes:?}"
+    );
+    let http = reqwest::Client::new();
+    let tasks_before = lock(&TASKS).len();
+    for route in routes.iter().map(String::as_str).chain(["/no-such-route"]) {
+        let path = called(route);
+        for method in [Method::GET, Method::POST, Method::PUT, Method::DELETE] {
+            let request = || http.request(method.clone(), format!("{url}{path}"));
+            let keyless = request().send().await.unwrap();
+            let wrong = request().bearer_auth("not-the-key").send().await.unwrap();
+            let unkeyed = request().header("authorization", KEY).send().await.unwrap();
+            if FROM_THIS_MACHINE.contains(&route) {
+                // From here, as a vm's calls are: no such vm.
+                assert_ne!(
+                    keyless.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{method} {route}"
+                );
+                continue;
+            }
+            for (refused, why) in [(keyless, NO_KEY), (wrong, WRONG_KEY), (unkeyed, NO_KEY)] {
+                assert_eq!(
+                    refused.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{method} {route}"
+                );
+                assert_eq!(refused.text().await.unwrap(), why, "{method} {route}");
+            }
+        }
+    }
+    assert_eq!(shared.stats.borrow().sweep, SweepState::Idle);
+    assert!(!shared.updating.load(Ordering::SeqCst));
+    assert_eq!(shared.holds.borrow().count, 0);
+    assert_eq!(lock(&TASKS).len(), tasks_before);
+    // The key goes through.
+    let health = keyed().get(format!("{url}/health")).send().await.unwrap();
+    assert_eq!(health.text().await.unwrap(), "ok");
+}
+
+/// The routes a vm and a task's reboot() call show no key: they answer only a caller on this
+/// machine, and only for a vm the worker started. Every other route takes the key from anywhere.
+#[test]
+fn the_routes_a_vm_calls_answer_only_this_machine() {
+    let here = ["127.0.0.1", "::1", "::ffff:127.0.0.1"];
+    let elsewhere = ["192.0.2.1", "2001:db8::1", "::ffff:192.0.2.1", "10.0.2.15"];
+    for route in FROM_THIS_MACHINE {
+        for ip in here {
+            assert_eq!(allowed(Some(route), ip.parse().unwrap(), None, KEY), Ok(()));
+        }
+        for ip in elsewhere {
+            let refused = allowed(Some(route), ip.parse().unwrap(), Some(KEY), KEY);
+            let why = "only a vm or a task on this worker's machine calls this";
+            assert_eq!(refused, Err(why), "{route} from {ip}");
+        }
+    }
+    for ip in here.iter().chain(&elsewhere) {
+        let ip = ip.parse().unwrap();
+        assert_eq!(allowed(Some("/start-task"), ip, Some(KEY), KEY), Ok(()));
+        assert_eq!(allowed(Some("/start-task"), ip, None, KEY), Err(NO_KEY));
+        let longer = format!("{KEY}0");
+        assert_eq!(
+            allowed(Some("/start-task"), ip, Some(&longer), KEY),
+            Err(WRONG_KEY)
+        );
+        assert_eq!(allowed(None, ip, Some(""), KEY), Err(WRONG_KEY));
+    }
+}
+
+/// A worker makes its key once, 32 random bytes in hex, open to intern 2's worker, which then
+/// has the same one.
+#[test]
+fn a_worker_s_key_is_made_once() {
+    let key = key().unwrap();
+    assert_eq!(key.len(), 64);
+    assert!(key.chars().all(|c| c.is_ascii_hexdigit()), "{key}");
+    assert_eq!(super::key().unwrap(), key);
+    let mode = fs::metadata(key_file().unwrap())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o666);
 }
 
 const PIPEDEF: &str = "
@@ -78,8 +197,21 @@ fn shared(capacity: usize, docker: &str) -> Shared {
     }
 }
 
+/// The key of the workers these tests start.
+const KEY: &str = "0123456789abcdef";
+
+/// A client that shows the workers these tests start their key.
+fn keyed() -> reqwest::Client {
+    client::WorkerClient::new("", Some(KEY)).unwrap().http
+}
+
+/// How these tests call the worker at `url`, as a boss would.
+fn worker_at(url: &str) -> client::WorkerClient {
+    client::WorkerClient::new(url, Some(KEY)).unwrap()
+}
+
 async fn serve(shared: Shared, stopping: watch::Sender<bool>) -> String {
-    let app = router(shared, vec!["x86".into()], stopping);
+    let app = router(shared, vec!["x86".into()], stopping, KEY);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -112,7 +244,7 @@ async fn until_exit(response: &mut reqwest::Response) -> String {
 async fn a_stopping_worker_says_so_and_waits_for_the_boss_to_hang_up() {
     let stopping = watch::channel(false).0;
     let url = worker_stopping(1, stopping.clone()).await;
-    let mut events = reqwest::get(format!("{url}/events")).await.unwrap();
+    let mut events = keyed().get(format!("{url}/events")).send().await.unwrap();
     let mut decoder = client::SseDecoder::default();
     let mut next = async || loop {
         let chunk = timeout(Duration::from_secs(5), events.chunk()).await;
@@ -136,7 +268,7 @@ async fn a_stopping_worker_says_so_and_waits_for_the_boss_to_hang_up() {
 #[tokio::test]
 async fn a_bad_start_task_form_is_refused_saying_why() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let refused = async |form: reqwest::multipart::Form| {
         let sent = client.post(format!("{url}/start-task")).multipart(form);
         let response = sent.send().await.unwrap();
@@ -170,7 +302,7 @@ async fn a_bad_start_task_form_is_refused_saying_why() {
 #[tokio::test]
 async fn a_running_task_still_fills_the_worker() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let first = client
         .post(format!("{url}/start-task"))
         .multipart(task_form("sleep"))
@@ -192,7 +324,7 @@ async fn a_running_task_still_fills_the_worker() {
 #[tokio::test]
 async fn a_finished_task_frees_its_slot_before_the_caller_hangs_up() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let mut first = client
         .post(format!("{url}/start-task"))
         .multipart(task_form("noop"))
@@ -358,7 +490,7 @@ class T(Stage):
         time.sleep(0.5)
         print('after a pause')
 ";
-    let request = reqwest::Client::new().post(format!("{url}/start-task"));
+    let request = keyed().post(format!("{url}/start-task"));
     let mut response = request
         .multipart(form(pipedef, "talk"))
         .send()
@@ -410,7 +542,7 @@ class T(Stage):
             say(f'out {i}', sys.stdout)
             say(f'err {i}', sys.stderr)
 ";
-    let request = reqwest::Client::new().post(format!("{url}/start-task"));
+    let request = keyed().post(format!("{url}/start-task"));
     let mut response = request
         .multipart(form(pipedef, "talk"))
         .send()
@@ -500,7 +632,7 @@ async fn pump_sends_a_long_last_line_whole() {
 #[tokio::test]
 async fn run_sends_commands_into_the_container_and_back() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
 from bettertest import Stage, run, task
@@ -547,7 +679,7 @@ class C(Stage):
 #[tokio::test]
 async fn a_command_s_stdout_and_stderr_keep_their_order() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let channel = channel(&id).unwrap();
     let pipedef = "\
@@ -611,7 +743,7 @@ async fn the_container_never_reads_its_commands_as_ended() {
     // And start-container returns only once the loop holds it: docker run alone returns before
     // that, and this read then found no writer about once in 500 runs under load.
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let commands = channel(&id).unwrap().join("commands");
     let mut fifo = std::fs::OpenOptions::new()
@@ -635,7 +767,7 @@ async fn the_container_never_reads_its_commands_as_ended() {
 #[tokio::test]
 async fn a_command_for_a_stopped_container_fails_instead_of_waiting() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let stop = std::process::Command::new("docker")
         .args(["kill", &id])
@@ -673,7 +805,7 @@ class C(Stage):
 #[tokio::test]
 async fn a_hung_task_in_a_container_dies_with_its_children_and_the_others_go_on() {
     let url = worker(2).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let target = format!("container:{id}");
     let pipedef = |command: &str| {
@@ -720,7 +852,7 @@ async fn deleting_a_container_deletes_the_volumes_its_image_declares() {
     build.stdin.take().unwrap().write_all(dockerfile).unwrap();
     assert!(build.wait().unwrap().success());
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, image).await;
     let format = "{{range .Mounts}}{{.Name}}{{end}}";
     let inspect = std::process::Command::new("docker")
@@ -750,7 +882,7 @@ async fn deleting_a_container_deletes_the_volumes_its_image_declares() {
 async fn each_task_runs_in_a_directory_of_its_own() {
     // The second runs on the python the first one left ready, started before either directory was.
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let pipedef = "\
 import os
 
@@ -782,7 +914,7 @@ class C(Stage):
 #[tokio::test]
 async fn run_returns_what_the_command_printed_and_tests_reach_the_caller() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
 from bettertest import Stage, run, task, tests
@@ -814,7 +946,7 @@ class C(Stage):
 #[tokio::test]
 async fn a_cache_outlives_its_container_under_its_key() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     // Each run of the test makes a cache of its own.
     let name = format!("test-{}", Uuid::new_v4());
     let pipedef = |lock: &str, command: &str| {
@@ -891,7 +1023,7 @@ class C(Stage):
 #[tokio::test]
 async fn cache_again_in_the_same_container_keeps_its_link() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let name = format!("test-{}", Uuid::new_v4());
     let pipedef = format!(
         "\
@@ -934,7 +1066,7 @@ class C(Stage):
 #[tokio::test]
 async fn a_container_gone_mid_command_fails_its_task() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
 from bettertest import Stage, run, task
@@ -975,7 +1107,7 @@ class C(Stage):
 #[tokio::test]
 async fn a_command_that_kills_its_shell_fails_its_task() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = |command: &str| {
         let task = format!("    @task()\n    def commands():\n        run({command:?})\n");
@@ -1125,7 +1257,7 @@ async fn a_body_cut_short_names_its_url() {
         stream.write_all(head.as_bytes()).unwrap();
     });
     let url = format!("http://127.0.0.1:{port}/image.tar");
-    let response = reqwest::get(&url).await.unwrap();
+    let response = keyed().get(&url).send().await.unwrap();
     let mut cat = tokio::process::Command::new("cat");
     let err = output(&mut cat, Some(response)).await.unwrap_err();
     let said = format!("lost connection to {url}: ");
@@ -1218,7 +1350,7 @@ fn form(pipedef: &str, task: &str) -> reqwest::multipart::Form {
 
 /// Starts task `task` of `pipedef` on the worker at `url`, and returns what it said, to its exit.
 async fn said(url: &str, pipedef: &str, task: &str) -> String {
-    let client = reqwest::Client::new();
+    let client = keyed();
     let request = client.post(format!("{url}/start-task"));
     let mut response = request.multipart(form(pipedef, task)).send().await.unwrap();
     until_event(&mut response, "exit").await
@@ -1298,7 +1430,7 @@ async fn tasks_of_two_pipedefs_started_at_once_both_run() {
     let start = |pipedef: String, task: &'static str| {
         let url = url.clone();
         async move {
-            let client = reqwest::Client::new();
+            let client = keyed();
             let request = client.post(format!("{url}/start-task"));
             let response = request.multipart(form(&pipedef, task)).send();
             let mut response = timeout(Duration::from_secs(20), response).await;
@@ -1335,7 +1467,7 @@ async fn pipelines_taking_turns_on_a_worker_each_run_their_pipedef_once() {
         let form = form(&pipedef(name), "go")
             .text("pipeline", name)
             .text("run", run.clone());
-        let request = reqwest::Client::new().post(format!("{url}/start-task"));
+        let request = keyed().post(format!("{url}/start-task"));
         let mut response = request.multipart(form).send().await.unwrap();
         let log = until_event(&mut response, "exit").await;
         assert_eq!(events(&log, "stdout"), [name], "{log}");
@@ -1366,7 +1498,7 @@ class T(Stage):
         print(PYTHON)
         time.sleep(60)
 ";
-    let request = reqwest::Client::new().post(format!("{url}/start-task"));
+    let request = keyed().post(format!("{url}/start-task"));
     let mut waiting = request
         .multipart(form(pipedef, "wait"))
         .send()
@@ -1507,7 +1639,7 @@ class T(Stage):
                 sockets.append(int(fd))
         print(sockets)
 ";
-    let client = reqwest::Client::new();
+    let client = keyed();
     let request = client.post(format!("{url}/start-task"));
     let mut waiting = request
         .multipart(form(pipedef, "wait"))
@@ -1529,7 +1661,7 @@ async fn a_task_of_a_pipedef_that_changed_meanwhile_still_ends_with_its_code() {
             "import sys, time\nfrom bettertest import Stage, task\n\nVERSION = {version}\n\nclass T(Stage):\n    @task()\n    def slow():\n        print('started', flush=True)\n        time.sleep(1)\n        sys.exit(4)\n\n    @task()\n    def quick():\n        pass\n"
         )
     };
-    let client = reqwest::Client::new();
+    let client = keyed();
     let request = client.post(format!("{url}/start-task"));
     let mut slow = request
         .multipart(form(&pipedef(1), "slow"))
@@ -1649,7 +1781,7 @@ async fn until_gone(pid: &str) {
 #[tokio::test]
 async fn hanging_up_kills_the_task_and_what_it_started() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let mut response = client
         .post(format!("{url}/start-task"))
         .multipart(form(STARTS_A_PROCESS, "waits"))
@@ -1676,7 +1808,7 @@ async fn hanging_up_kills_the_task_and_what_it_started() {
 #[tokio::test]
 async fn a_task_that_leaves_a_process_running_still_ends() {
     let url = worker(1).await;
-    let mut response = reqwest::Client::new()
+    let mut response = keyed()
         .post(format!("{url}/start-task"))
         .multipart(form(STARTS_A_PROCESS, "leaves"))
         .send()
@@ -1709,7 +1841,6 @@ impl client::TaskIo for Lines {
 #[tokio::test]
 async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
     let url = worker(1).await;
-    let http = reqwest::Client::new();
     let slow = bettertest_shared::Task {
         name: "slow".into(),
         worker: Some(url.clone()),
@@ -1727,8 +1858,7 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
     let target = client::Target::None;
     let started = std::time::Instant::now();
     let passed = client::run_task(
-        &http,
-        &url,
+        &worker_at(&url),
         STARTS_A_PROCESS,
         "T",
         &slow,
@@ -1784,9 +1914,8 @@ class T(Stage):
     };
     let mut lines = Lines(vec![]);
     let started = std::time::Instant::now();
-    let http = reqwest::Client::new();
     let target = client::Target::None;
-    let passed = client::run_task(&http, &url, PRINTS, "T", &task, &target, &mut lines).await;
+    let passed = client::run_task(&worker_at(&url), PRINTS, "T", &task, &target, &mut lines).await;
     let took = started.elapsed();
     assert!(passed, "{:?}", lines.0.last());
     // Lines that came together are one entry of the log, shown as the lines they are.
@@ -1809,7 +1938,7 @@ class T(Stage):
 #[tokio::test]
 async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let outcomes = [
         // Passed.
@@ -1889,7 +2018,7 @@ async fn a_pipedef_whose_top_level_hangs_holds_up_no_other_pipeline() {
     for _ in 0..3 {
         let form = form(hangs, &name).text("pipeline", "hangs");
         let form = form.text("run", Uuid::new_v4().to_string());
-        let request = reqwest::Client::new().post(format!("{url}/start-task"));
+        let request = keyed().post(format!("{url}/start-task"));
         tokio::spawn(request.multipart(form).send());
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2020,8 +2149,7 @@ class T(Stage):
         disabled: false,
     };
     let url = worker(1).await;
-    let http = reqwest::Client::new();
-    let passed = client::execute_task(&http, &url, pipedef, "T", None, &task, &mut kept).await;
+    let passed = client::execute_task(&worker_at(&url), pipedef, "T", None, &task, &mut kept).await;
     assert!(passed, "{:?}", kept.log);
 
     let report = outputs.join("playwright-report");
@@ -2100,8 +2228,7 @@ class T(Stage):
         disabled: false,
     };
     let url = worker(1).await;
-    let http = reqwest::Client::new();
-    let passed = client::execute_task(&http, &url, pipedef, "T", None, &task, &mut kept).await;
+    let passed = client::execute_task(&worker_at(&url), pipedef, "T", None, &task, &mut kept).await;
     assert!(!passed);
     let log = kept.log.join("\n");
     assert!(log.contains("its index.html has no data"), "{log}");
@@ -2174,7 +2301,7 @@ fn the_secrets_file_reads_back_as_it_was_sent() {
 #[tokio::test]
 async fn a_container_task_reads_its_secrets_from_a_read_only_file_gone_once_it_ends() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
 from bettertest import Stage, run, task
@@ -2246,7 +2373,7 @@ class C(Stage):
 #[tokio::test]
 async fn tasks_at_once_in_one_container_each_read_their_own_secrets() {
     let url = worker(2).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     // Each waits until both files are there, prints its own, then marks that it saw both and waits
     // for the other's mark: a task that ended at once would take its file with it while the other
@@ -2296,7 +2423,7 @@ class C(Stage):
 #[tokio::test]
 async fn a_task_without_a_sandbox_reads_its_secrets_on_the_worker() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let pipedef = "\
 import json
 import os
@@ -2439,12 +2566,12 @@ async fn a_sweep_waits_for_running_tasks_then_prunes_and_says_so() {
         .join(format!("sweep-{}", Uuid::new_v4()));
     fs::create_dir_all(&cache).unwrap();
 
-    let mut events = reqwest::get(format!("{url}/events")).await.unwrap();
+    let mut events = keyed().get(format!("{url}/events")).send().await.unwrap();
     let mut decoder = client::SseDecoder::default();
     let idle = next_stats(&mut events, &mut decoder).await;
     assert_eq!(idle.sweep, SweepState::Idle);
 
-    let client = reqwest::Client::new();
+    let client = keyed();
     let running = client
         .post(format!("{url}/start-task"))
         .multipart(task_form("sleep"))
@@ -2510,14 +2637,10 @@ async fn a_sweep_without_docker_still_removes_leftovers() {
         .unwrap()
         .join(Uuid::new_v4().to_string());
     fs::create_dir_all(&leftover).unwrap();
-    let mut events = reqwest::get(format!("{url}/events")).await.unwrap();
+    let mut events = keyed().get(format!("{url}/events")).send().await.unwrap();
     let mut decoder = client::SseDecoder::default();
     next_stats(&mut events, &mut decoder).await;
-    let sweep = reqwest::Client::new()
-        .post(format!("{url}/sweep"))
-        .send()
-        .await
-        .unwrap();
+    let sweep = keyed().post(format!("{url}/sweep")).send().await.unwrap();
     assert_eq!(sweep.status(), StatusCode::ACCEPTED);
     let mut stats = next_stats(&mut events, &mut decoder).await;
     while stats.swept.is_none() {
@@ -2548,7 +2671,7 @@ async fn a_sweep_waits_until_no_run_holds_the_worker() {
     let (scratch, docker, asked) = stand_in_docker();
     let shared = shared(1, &docker);
     let url = serve(shared.clone(), watch::channel(false).0).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let hold = client.get(format!("{url}/hold")).send().await.unwrap();
     assert!(hold.status().is_success(), "{}", hold.status());
     let sweep = client.post(format!("{url}/sweep")).send().await.unwrap();
@@ -2658,7 +2781,7 @@ async fn an_artifact_image_is_fetched_from_the_boss_once_for_each_content() {
     let (tarball, fetched) = (Arc::new(Mutex::new(one)), Arc::new(Mutex::new(0)));
     let port = artifact_boss(tarball.clone(), fetched.clone()).await;
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let run = Uuid::new_v4();
     let start = async |sha: &str, token: &str| {
         let image = format!("/api/run/{run}/artifact/Build/image/app.tar");
@@ -2777,7 +2900,7 @@ async fn an_update_waits_for_running_tasks_then_replaces_the_binary_and_reboots(
         scratch.join("bettertest.new"),
         scratch.join("rebooted"),
     );
-    let client = reqwest::Client::new();
+    let client = keyed();
     let binary = new_binary();
     let post = |body: Vec<u8>, sha256: &str| {
         let request = client.post(format!("{url}/update"));
@@ -2874,7 +2997,7 @@ async fn an_update_waits_for_running_tasks_then_replaces_the_binary_and_reboots(
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_that_cannot_reboot_goes_on_running_tasks() {
     let (url, scratch) = updating_worker(false).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let binary = new_binary();
     let updated = client
         .post(format!("{url}/update"))
@@ -2944,7 +3067,7 @@ fn containers_of(image: &str) -> String {
 async fn a_container_that_cannot_start_leaves_nothing_behind() {
     let image = image_without_a_shell();
     let url = worker(1).await;
-    let response = reqwest::Client::new()
+    let response = keyed()
         .post(format!("{url}/start-container"))
         .json(&serde_json::json!({"image": image}))
         .send()
@@ -2980,7 +3103,7 @@ async fn a_container_whose_caller_hangs_up_while_it_starts_leaves_nothing() {
     let body = serde_json::json!({"image": image}).to_string();
     let request = format!(
         "POST /start-container HTTP/1.1\r\nhost: worker\r\ncontent-type: application/json\r\n\
-         content-length: {}\r\n\r\n{body}",
+         authorization: Bearer {KEY}\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
     connection.write_all(request.as_bytes()).await.unwrap();
@@ -3009,7 +3132,7 @@ async fn a_container_whose_caller_hangs_up_while_it_starts_leaves_nothing() {
 #[tokio::test]
 async fn deleting_a_container_removes_its_channel_and_secrets() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let kept = [channel(&id).unwrap(), PathBuf::from(SECRETS_DIR).join(&id)];
     for dir in &kept {
@@ -3028,7 +3151,7 @@ async fn deleting_a_container_removes_its_channel_and_secrets() {
 #[tokio::test]
 async fn a_task_in_a_container_the_worker_does_not_have_is_refused() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let start = async |target: &str| {
         let form = task_form("noop").text("target", target.to_string());
         let sent = client.post(format!("{url}/start-task")).multipart(form);
@@ -3121,7 +3244,7 @@ fn the_secrets_file_escapes_exactly_what_yaml_would_misread() {
 #[tokio::test]
 async fn an_output_is_fetched_by_a_valid_name_of_a_running_task_only() {
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let get = async |path: &str| {
         let response = client.get(format!("{url}/output/{path}")).send();
         response.await.unwrap().status()
@@ -3140,7 +3263,7 @@ async fn an_output_is_fetched_by_a_valid_name_of_a_running_task_only() {
 #[tokio::test]
 async fn a_refused_update_leaves_the_worker_running_tasks() {
     let (url, scratch) = updating_worker(false).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let empty = client.post(format!("{url}/update"));
     let empty = empty.header(client::SHA256_HEADER, sha256_hex(b"")).send();
     let empty = empty.await.unwrap();
@@ -3207,7 +3330,7 @@ async fn an_image_url_is_a_tarball_the_worker_fetches_and_loads() {
     let image = format!("http://{}/app.tar", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
     let url = worker(1).await;
-    let client = reqwest::Client::new();
+    let client = keyed();
     let id = start_container(&client, &url, &image).await;
     assert_eq!(which(&id), "url");
     let deleted = client.delete(format!("{url}/container/{id}")).send();

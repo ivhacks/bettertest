@@ -87,7 +87,14 @@ impl Component for WorkersPage {
                 else {
                     return false;
                 };
-                self.post(ctx, "/api/add-worker", url, "could not add it");
+                let Some(key) = gloo::dialogs::prompt(
+                    "Worker key: the one in /var/tmp/bettertest/worker-key on its machine",
+                    None,
+                ) else {
+                    return false;
+                };
+                let added = json!({ "url": url, "key": key });
+                self.post_body(ctx, "/api/add-worker", added, url, "could not add it");
             }
             WorkersMsg::Sweep(url) if self.sweeps.contains(&url) => return false,
             WorkersMsg::Sweep(url) => {
@@ -168,8 +175,20 @@ impl WorkersPage {
     /// changes, the worker added, swept, updated or forgotten, arrives through the live stream. A
     /// refusal before it goes: left up, it would read as this failing too.
     fn post(&mut self, ctx: &Context<Self>, path: &str, url: String, failed: &'static str) {
+        self.post_body(ctx, path, json!({ "url": url }), url, failed);
+    }
+
+    /// Posts `body`, for worker `url`, to `path`, as `post` does.
+    fn post_body(
+        &mut self,
+        ctx: &Context<Self>,
+        path: &str,
+        body: serde_json::Value,
+        url: String,
+        failed: &'static str,
+    ) {
         self.notice = None;
-        let request = Request::post(path).json(&json!({ "url": url }));
+        let request = Request::post(path).json(&body);
         let sent = async move { send(request).await.map_err(|e| format!("{failed}: {e}")) };
         crate::change(
             ctx.link(),

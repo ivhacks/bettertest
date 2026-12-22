@@ -68,6 +68,11 @@ pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
             conn.execute(&format!("ALTER TABLE task_runs ADD {column} {kind}"), [])?;
         }
     }
+    // A db from before workers had keys: its workers have none, and refuse the boss once they
+    // are upgraded, until they are given theirs.
+    if !has("SELECT key FROM workers") {
+        conn.execute("ALTER TABLE workers ADD key TEXT", [])?;
+    }
     // Before traces, the report was an artifact and its page opened at a test. Those tasks show
     // their report, no longer among their artifacts.
     if has("SELECT 1 FROM playwright_tests") {
@@ -833,6 +838,22 @@ impl Db {
     /// Adds a worker the boss keeps a connection to. Adding one twice is fine.
     pub fn add_worker(&self, url: &str) -> rusqlite::Result<()> {
         self.write("INSERT OR IGNORE INTO workers (url) VALUES (?1)", [url])
+    }
+
+    /// Gives worker `url` the key the boss shows it. Returns whether that changed it.
+    pub fn set_worker_key(&self, url: &str, key: &str) -> rusqlite::Result<bool> {
+        let sql = "UPDATE workers SET key = ?2 WHERE url = ?1 AND key IS NOT ?2";
+        Ok(self.conn.execute(sql, [url, key])? > 0)
+    }
+
+    /// The key the boss shows worker `url`, if it was given one.
+    pub fn worker_key(&self, url: &str) -> rusqlite::Result<Option<String>> {
+        let sql = "SELECT key FROM workers WHERE url = ?1";
+        let key = self
+            .conn
+            .query_row(sql, [url], |row| row.get(0))
+            .optional()?;
+        Ok(key.flatten())
     }
 
     pub fn forget_worker(&self, url: &str) -> rusqlite::Result<()> {

@@ -124,7 +124,9 @@ pub(super) async fn events(
         // Showing it enrolls the workers it names.
         if let Ok(pipeline) = &pipeline {
             for url in pipeline.workers() {
-                boss.enroll(url);
+                if let Err(e) = boss.enroll(url, None) {
+                    eprintln!("could not add worker {url}: {e}");
+                }
             }
         }
         parsed.push((name.clone(), pipeline.map(Arc::new)));
@@ -199,7 +201,9 @@ pub(super) fn begin_run(
     link: Option<String>,
 ) -> Result<Run, Failure> {
     for url in pipeline.workers() {
-        boss.enroll(url);
+        if let Err(e) = boss.enroll(url, None) {
+            eprintln!("could not add worker {url}: {e}");
+        }
     }
     let run = boss
         .record(|db| {
@@ -812,7 +816,9 @@ impl Running {
     /// Sandbox `name` for task `id`, on a slot of the worker it is up on, or of one `sandbox` names
     /// where it is started (that shows in the task's log).
     async fn bring_up(&self, id: Uuid, name: &str, sandbox: &Sandbox) -> Result<Up, Unclaimed> {
-        let up_on = lock(&self.spanning).get(name).map(|up| up.worker.clone());
+        let up_on = lock(&self.spanning)
+            .get(name)
+            .map(|up| up.worker.url.clone());
         let (named, labels) = match &up_on {
             Some(worker) => (Some(worker.as_str()), &[][..]),
             None => (sandbox.worker.as_deref(), &sandbox.labels[..]),
@@ -824,7 +830,7 @@ impl Running {
             None => {
                 // The token lets the worker fetch an image that is an artifact of the run.
                 let io = &mut BossTask::new(self, id);
-                let started = client::start_sandbox(&self.boss.http, &worker, sandbox, io).await;
+                let started = client::start_sandbox(&worker, sandbox, io).await;
                 started.map_err(Unclaimed::Refused)?
             }
         };
@@ -842,7 +848,7 @@ impl Running {
     /// skipped instead, like the rest: a worker that is restarting cannot stop anything, and takes
     /// its sandboxes with it.
     async fn stop_sandbox(&self, up: &Up, ended: Option<TaskState>) -> bool {
-        let stopped = match client::stop_sandbox(&self.boss.http, &up.worker, &up.target).await {
+        let stopped = match client::stop_sandbox(&up.worker, &up.target).await {
             Ok(()) => true,
             Err(e) => {
                 self.boss.log(up.last, e);
@@ -863,14 +869,13 @@ impl Running {
     async fn run_task(
         &self,
         id: Uuid,
-        worker: &str,
+        worker: &WorkerClient,
         stage: &str,
         task: &Task,
         target: &client::Target,
     ) -> TaskState {
         let mut io = BossTask::new(self, id);
-        let http = &self.boss.http;
-        let passed = client::run_task(http, worker, &self.source, stage, task, target, &mut io);
+        let passed = client::run_task(worker, &self.source, stage, task, target, &mut io);
         self.outcome(passed.await)
     }
 }
@@ -909,9 +914,8 @@ pub(super) async fn run_parallel_stage(
                 }
             };
             let mut io = BossTask::new(&r, id);
-            let http = &r.boss.http;
             let passed =
-                client::execute_task(http, &worker, &r.source, &stage, None, &task, &mut io).await;
+                client::execute_task(&worker, &r.source, &stage, None, &task, &mut io).await;
             drop(io);
             r.end(id, r.outcome(passed));
             passed
@@ -944,7 +948,7 @@ pub(super) type Spanning = Arc<Mutex<BTreeMap<String, Up>>>;
 /// A sandbox of the pipeline's that is up: where, and the last task that used it, whose log shows
 /// it stopping when a failed run has to.
 pub(super) struct Up {
-    pub(super) worker: String,
+    pub(super) worker: WorkerClient,
     target: client::Target,
     last: Uuid,
 }
@@ -1029,7 +1033,7 @@ async fn run_in_sandbox(
                 // Under the locks start_task_on needs, which ending the task before takes again.
                 {
                     let (db, mut workers) = (r.boss.db(), lock(&r.boss.workers));
-                    (r.boss).start_task_on(&db, &mut workers, &r.run, id, &before.worker);
+                    (r.boss).start_task_on(&db, &mut workers, &r.run, id, &before.worker.url);
                 }
                 r.end(before.last, before_ended);
                 Ok(before)
@@ -1121,7 +1125,7 @@ async fn run_together(r: &Running, stage: &str, tasks_here: &[(Task, Uuid)], mut
         // One claim at a time, so slots go to the tasks in order, and a freed slot wakes one
         // waiting task rather than all of them.
         if id != first
-            && let Err(e) = r.claim(id, Some(&up.worker), &[]).await
+            && let Err(e) = r.claim(id, Some(&up.worker.url), &[]).await
         {
             r.unclaimed(id, e);
             // The rest have ended: the stop shows in this one's log.
