@@ -148,38 +148,52 @@
           raf = requestAnimationFrame(() => { if (!state.closed) fit.fit(); });
         });
         ro.observe(element);
-        // A closed EventSource dispatches nothing more, so its listeners need not ask whether the
-        // window closed.
-        const es = new EventSource("/api/worker-terminal/stream" + worker + "&cols=" + term.cols + "&rows=" + term.rows);
-        es.addEventListener("ready", (ev) => {
-          id = ev.data;
-          setStatus("");
-          ready();
-          term.focus();
-        });
-        es.addEventListener("data", (ev) => {
-          term.write(Uint8Array.from(atob(ev.data), (c) => c.charCodeAt(0)));
-        });
-        es.addEventListener("exit", (ev) => {
-          term.write("\r\n[process exited: " + ev.data + "]\r\n");
-          setStatus("exited");
-          es.close();
-        });
-        es.onerror = () => {
-          if (es.readyState !== EventSource.CLOSED) {
-            setStatus("disconnected");
-            es.close();
-          }
+        const ended = (status, why) => {
+          if (state.closed) return;
+          if (why) term.write("\r\n[" + why + "]\r\n");
+          setStatus(status);
         };
+        const lost = () => ended(id ? "disconnected" : "could not open");
+        // A fetch rather than an EventSource, which hides why the boss refused the stream.
+        const hangUp = new AbortController();
+        const stream = "/api/worker-terminal/stream" + worker + "&cols=" + term.cols + "&rows=" + term.rows;
+        fetch(stream, { signal: hangUp.signal }).then(async (answer) => {
+          if (!answer.ok) return ended("could not open", await answer.text());
+          const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader();
+          let text = "";
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return lost();
+            const messages = (text += value).split("\n\n");
+            text = messages.pop();
+            for (const message of messages) {
+              // As terminal.rs writes them; a keep-alive is ":".
+              const [, event, data] = /^event: (\w+)\ndata: (.*)/.exec(message) ?? [];
+              if (event === "ready") {
+                id = data;
+                setStatus("");
+                ready();
+                term.focus();
+              } else if (event === "data") {
+                term.write(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+              } else if (event === "exit") {
+                return ended("exited", "process exited: " + data);
+              }
+            }
+          }
+        }).catch(lost);
         state.close = () => {
           ro.disconnect();
-          es.close();
+          hangUp.abort();
           if (id) post("close", { keepalive: true });
+          // ghostty-web hands the next terminal this one's memory as it is: what it showed, unless
+          // erased first.
+          term.write("\x1b[2J\x1b[3J\x1b[H");
           term.dispose();
         };
       }, (err) => {
         if (!state.closed) {
-          setStatus("error");
+          setStatus("could not open");
           element.textContent = String(err);
         }
       });
