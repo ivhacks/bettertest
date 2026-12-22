@@ -141,13 +141,9 @@ impl Component for WorkersPage {
             )
         });
         let terminal_window = self.terminal.as_ref().map(|url| {
-            let title = self
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.workers.iter().find(|w| &w.url == url))
-                .and_then(|w| w.info.as_ref())
-                .filter(|i| !i.hostname.is_empty())
-                .map_or_else(|| url.clone(), |i| i.hostname.clone());
+            let worker =
+                (self.snapshot.as_ref()).and_then(|s| s.workers.iter().find(|w| &w.url == url));
+            let title = worker.map_or(url.as_str(), view::worker_name).to_string();
             let close = link.callback(|_| WorkersMsg::Terminal(None));
             html! { <TerminalWindow url={url.clone()} {title} {close} /> }
         });

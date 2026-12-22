@@ -605,15 +605,6 @@ pub(super) async fn restart(
     let (source, pipeline) = load_pipeline(&boss, name, earlier.commit.as_ref())
         .await?
         .map_err(unprocessable)?;
-    // Restart Task of a skipped disabled task is how it is run, even while the rest of the run
-    // is still going: its page offers Play then, and waiting for the run to end would leave it
-    // with nothing to press. Any other restart still waits until the run is over.
-    if earlier.state == RunState::Running && !kicking_disabled(&earlier, &pipeline, stage, task) {
-        let short = short_id(earlier.id);
-        let why = format!("run {short} is still running. Restart it once it is over.");
-        return Err(conflict(why));
-    }
-    let carried = carry_over(&earlier, &pipeline, stage, task)?;
     // Restart Task of a disabled task is how it is run: a normal run skips it.
     let force = stage.zip(task).and_then(|(stage, task)| {
         pipeline
@@ -621,6 +612,18 @@ pub(super) async fn restart(
             .filter(|t| t.disabled)
             .map(|_| (stage.to_string(), task.to_string()))
     });
+    // That is so even while the rest of the run is still going, once a normal run skipped it: its
+    // page offers Play then, and waiting for the run to end would leave it with nothing to press.
+    // Any other restart still waits until the run is over.
+    let kicking = force.as_ref().is_some_and(|(stage, task)| {
+        (earlier.task(stage, task)).is_some_and(|ran| ran.state == TaskState::Skipped)
+    });
+    if earlier.state == RunState::Running && !kicking {
+        let short = short_id(earlier.id);
+        let why = format!("run {short} is still running. Restart it once it is over.");
+        return Err(conflict(why));
+    }
+    let carried = carry_over(&earlier, &pipeline, stage, task)?;
     let link = link(&boss, &headers, name);
     begin_run(
         &boss,
@@ -1034,22 +1037,6 @@ fn sandboxes(stage: &Stage, only: Option<&str>) -> BTreeSet<String> {
 /// Whether `force`, a disabled task Restart Task asked for, is `task` of `stage`.
 fn forced(force: Option<&(String, String)>, stage: &Stage, task: &Task) -> bool {
     force.is_some_and(|(s, t)| s == &stage.name && t == &task.name)
-}
-
-/// Restart Task of a disabled task a normal run skipped: allowed while the run is still going.
-fn kicking_disabled(
-    earlier: &Run,
-    pipeline: &Pipeline,
-    stage: Option<&str>,
-    task: Option<&str>,
-) -> bool {
-    let (Some(stage), Some(task)) = (stage, task) else {
-        return false;
-    };
-    pipeline.task(stage, task).is_some_and(|t| t.disabled)
-        && earlier
-            .task(stage, task)
-            .is_some_and(|ran| ran.state == TaskState::Skipped)
 }
 
 /// The tasks of one stage that run in sandbox `name` of the pipeline, one at a time, in order:

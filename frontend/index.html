@@ -94,8 +94,7 @@
     }
     let ghostty;
     function openTerminal(element, url) {
-      closeTerminal(element);
-      const state = { closed: false, es: null, id: null, term: null, ro: null, queue: [], sending: Promise.resolve() };
+      const state = { closed: false };
       element._terminal = state;
       const bar = element.closest(".terminal-window")?.querySelector(".terminal-status");
       const setStatus = (t) => { if (bar) bar.textContent = t; };
@@ -128,21 +127,20 @@
         term.open(element);
         fit.fit();
         term.focus();
-        state.term = term;
         element._ghosttyTerm = term;
         setStatus("connecting");
-        const post = (kind, body, headers) => {
-          if (!state.id) return Promise.resolve();
-          const u = "/api/worker-terminal/" + kind + "?url=" + encodeURIComponent(url) + "&id=" + encodeURIComponent(state.id);
-          return fetch(u, { method: "POST", body, headers }).catch(() => {});
+        const worker = "?url=" + encodeURIComponent(url);
+        let id = null;
+        const post = (kind, init) => {
+          const u = "/api/worker-terminal/" + kind + worker + "&id=" + encodeURIComponent(id);
+          return fetch(u, { method: "POST", ...init }).catch(() => {});
         };
-        const sendInput = (data) => {
-          if (!state.id) { state.queue.push(data); return; }
-          state.sending = state.sending.then(() => post("input", data));
-        };
-        term.onData(sendInput);
+        // Keys wait for the terminal's id, then go one at a time, in order.
+        let ready;
+        let sending = new Promise((resolve) => { ready = resolve; });
+        term.onData((data) => { sending = sending.then(() => post("input", { body: data })); });
         term.onResize(({ cols, rows }) => {
-          post("resize", JSON.stringify({ cols, rows }), { "content-type": "application/json" });
+          if (id) post("resize", { body: JSON.stringify({ cols, rows }), headers: { "content-type": "application/json" } });
         });
         let raf = 0;
         const ro = new ResizeObserver(() => {
@@ -150,23 +148,17 @@
           raf = requestAnimationFrame(() => { if (!state.closed) fit.fit(); });
         });
         ro.observe(element);
-        state.ro = ro;
-        const esUrl = "/api/worker-terminal/stream?url=" + encodeURIComponent(url) + "&cols=" + term.cols + "&rows=" + term.rows;
-        const es = new EventSource(esUrl);
-        state.es = es;
+        // A closed EventSource dispatches nothing more, so its listeners need not ask whether the
+        // window closed.
+        const es = new EventSource("/api/worker-terminal/stream" + worker + "&cols=" + term.cols + "&rows=" + term.rows);
         es.addEventListener("ready", (ev) => {
-          if (state.closed) return;
-          state.id = ev.data;
+          id = ev.data;
           setStatus("");
-          for (const q of state.queue.splice(0)) sendInput(q);
+          ready();
           term.focus();
         });
         es.addEventListener("data", (ev) => {
-          if (state.closed) return;
-          const bin = atob(ev.data);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          term.write(bytes);
+          term.write(Uint8Array.from(atob(ev.data), (c) => c.charCodeAt(0)));
         });
         es.addEventListener("exit", (ev) => {
           term.write("\r\n[process exited: " + ev.data + "]\r\n");
@@ -174,12 +166,17 @@
           es.close();
         });
         es.onerror = () => {
-          if (!state.closed && es.readyState !== EventSource.CLOSED) {
+          if (es.readyState !== EventSource.CLOSED) {
             setStatus("disconnected");
             es.close();
           }
         };
-        state.url = url;
+        state.close = () => {
+          ro.disconnect();
+          es.close();
+          if (id) post("close", { keepalive: true });
+          term.dispose();
+        };
       }, (err) => {
         if (!state.closed) {
           setStatus("error");
@@ -188,18 +185,9 @@
       });
     }
     function closeTerminal(element) {
-      const state = element?._terminal;
-      if (!state) return;
+      const state = element._terminal;
       state.closed = true;
-      element._terminal = null;
-      element._ghosttyTerm = null;
-      state.ro?.disconnect();
-      state.es?.close();
-      if (state.id && state.url) {
-        const u = "/api/worker-terminal/close?url=" + encodeURIComponent(state.url) + "&id=" + encodeURIComponent(state.id);
-        fetch(u, { method: "POST", keepalive: true }).catch(() => {});
-      }
-      state.term?.dispose();
+      state.close?.();
     }
     // A press begun on the frame and ended on the app that replaced it gets no click (the 12/14
     // verification lost taps so): the app starts once a press is over (main.rs).

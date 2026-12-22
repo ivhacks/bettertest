@@ -841,33 +841,33 @@ pub fn cancel_button(run: &Run, cancel: &Callback<String>) -> Html {
     html! { <button onclick={cancel.reform(move |_| id.clone())}>{ "Cancel Run" }</button> }
 }
 
-/// A disabled task a normal run skipped, waiting to be kicked. Disabled is the run's own;
-/// `pipeline` fills that in for a db that predates the flag. Earlier stages must have settled:
+/// A disabled task a normal run skipped, waiting to be kicked. Earlier stages must have settled:
 /// Restart Task of a later one 409s, and Play is that restart.
 pub fn waiting_to_run(snapshot: &TaskSnapshot) -> bool {
-    if snapshot.task.state != TaskState::Skipped {
-        return false;
-    }
-    let disabled = |stage: &str, ran: &TaskRun| {
-        ran.disabled
-            || snapshot
-                .pipeline
-                .as_ref()
-                .and_then(|pipeline| pipeline.task(stage, &ran.name))
-                .is_some_and(|defined| defined.disabled)
+    let pipeline = snapshot.pipeline.as_ref();
+    snapshot.task.state == TaskState::Skipped
+        && disabled(pipeline, &snapshot.stage, &snapshot.task)
+        && settled_before(&snapshot.run, pipeline, &snapshot.stage)
+}
+
+/// Whether task `ran` of `stage` is disabled. Disabled is the run's own; `pipeline` fills that in
+/// for a db that predates the flag.
+fn disabled(pipeline: Option<&Pipeline>, stage: &str, ran: &TaskRun) -> bool {
+    ran.disabled
+        || pipeline
+            .and_then(|pipeline| pipeline.task(stage, &ran.name))
+            .is_some_and(|defined| defined.disabled)
+}
+
+/// Whether every task of `run` before `stage` passed, or was disabled and skipped: what Restart
+/// Task and Restart Stage need of the stages before theirs.
+fn settled_before(run: &Run, pipeline: Option<&Pipeline>, stage: &str) -> bool {
+    let settled = |stage: &StageRun, ran: &TaskRun| {
+        ran.state == TaskState::Pass
+            || (disabled(pipeline, &stage.name, ran) && ran.state == TaskState::Skipped)
     };
-    disabled(&snapshot.stage, &snapshot.task)
-        && snapshot
-            .run
-            .stages
-            .iter()
-            .take_while(|stage| stage.name != snapshot.stage)
-            .all(|stage| {
-                stage.tasks.iter().all(|ran| {
-                    ran.state == TaskState::Pass
-                        || (disabled(&stage.name, ran) && ran.state == TaskState::Skipped)
-                })
-            })
+    let mut before = run.stages.iter().take_while(|s| s.name != stage);
+    before.all(|s| s.tasks.iter().all(|t| settled(s, t)))
 }
 
 /// Play, where a skipped disabled task's log would be: Restart Task of that task, `url`.
@@ -1122,20 +1122,9 @@ pub fn restart_buttons(
         let onclick = restart.reform(move |_| url.clone());
         html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
     };
-    let disabled = |stage: &str, ran: &TaskRun| {
-        ran.disabled
-            || pipeline
-                .and_then(|pipeline| pipeline.task(stage, &ran.name))
-                .is_some_and(|defined| defined.disabled)
-    };
-    let settled = |stage: &StageRun, ran: &TaskRun| {
-        ran.state == TaskState::Pass
-            || (disabled(&stage.name, ran) && ran.state == TaskState::Skipped)
-    };
-    let mut before = run.stages.iter().take_while(|s| s.name != stage);
-    let ran = before.all(|s| s.tasks.iter().all(|t| settled(s, t)));
-    let disabled = disabled(stage, task);
-    let primary = task.state == TaskState::Fail || (disabled && task.state == TaskState::Skipped);
+    let ran = settled_before(run, pipeline, stage);
+    let primary = task.state == TaskState::Fail
+        || (disabled(pipeline, stage, task) && task.state == TaskState::Skipped);
     html! {
         <span class="restart" role="group" aria-label="Restart">
             { "Restart" }
@@ -1553,11 +1542,6 @@ fn worker_row(
     let terminal = terminal
         .filter(|_| idle && worker.info.is_some())
         .map(|terminal| button("Terminal", TERMINAL, terminal));
-    // Its own name for itself, once it has said it; until then, where the boss reaches it.
-    let name = match &worker.info {
-        Some(info) if !info.hostname.is_empty() => &info.hostname,
-        _ => &worker.url,
-    };
     let about = match &worker.info {
         Some(info) => {
             let labels = info.labels.join(", ");
@@ -1582,7 +1566,7 @@ fn worker_row(
         .collect::<Vec<_>>();
     html! {
         <tr class={state}>
-            <td class="worker" title={worker.url.clone()}>{ name }</td>
+            <td class="worker" title={worker.url.clone()}>{ worker_name(worker) }</td>
             <td class="address">{ address(&worker.url) }</td>
             { about }
             <td class="since">{ format!("{state} {}", duration(now.saturating_sub(worker.since))) }</td>
@@ -1599,6 +1583,14 @@ fn worker_row(
                 { button("Forget", BIN, forget) }
             </td>
         </tr>
+    }
+}
+
+/// A worker's own name for itself, once it has said it; until then, where the boss reaches it.
+pub fn worker_name(worker: &Worker) -> &str {
+    match &worker.info {
+        Some(info) if !info.hostname.is_empty() => &info.hostname,
+        _ => &worker.url,
     }
 }
 

@@ -92,7 +92,7 @@ impl Running {
             Ok(workers) => {
                 let known = workers
                     .iter()
-                    .filter_map(|url| self.boss.worker_client(url));
+                    .filter_map(|url| self.boss.worker_client(url).ok());
                 known.for_each(|worker| self.hold(&worker));
             }
             Err(e) => eprintln!("could not read where run {} ran: {e}", self.run.id),
@@ -224,11 +224,12 @@ impl Boss {
         })
     }
 
-    /// How the boss calls worker `url`, if it knows it.
-    pub(super) fn worker_client(&self, url: &str) -> Option<WorkerClient> {
-        lock(&self.workers)
-            .get(worker_key(url))
-            .map(|w| w.client.clone())
+    /// How the boss calls worker `url`, if it knows it: a request for one it does not goes on to no
+    /// other host.
+    pub(super) fn worker_client(&self, url: &str) -> Result<WorkerClient, Failure> {
+        let url = worker_key(url);
+        let worker = lock(&self.workers).get(url).map(|w| w.client.clone());
+        worker.ok_or_else(|| not_found(format!("worker {url}")))
     }
 
     /// Worker `url` is restarting, and takes its tasks and sandboxes with it. Every run with either
@@ -578,8 +579,7 @@ pub(super) async fn sweep_worker(
     State(boss): State<Shared>,
     Json(WorkerUrl { url }): Json<WorkerUrl>,
 ) -> Result<StatusCode, Failure> {
-    let worker = boss.worker_client(&url);
-    let worker = worker.ok_or_else(|| not_found(format!("worker {}", worker_key(&url))))?;
+    let worker = boss.worker_client(&url)?;
     let sweep = format!("{}/sweep", worker.url);
     let sent = worker.http.post(&sweep).send().await;
     answered(&sweep, sent).await?;
@@ -684,22 +684,13 @@ pub(super) struct TerminalAt {
     id: Uuid,
 }
 
-/// Worker `url`, if the boss knows it, and where it takes terminal requests: an admin's request
-/// goes on to no other host.
-fn terminal_on(boss: &Boss, url: &str) -> Result<(WorkerClient, String), Failure> {
-    let worker = boss.worker_client(url);
-    let worker = worker.ok_or_else(|| not_found(format!("worker {}", worker_key(url))))?;
-    let terminal = format!("{}/terminal", worker.url);
-    Ok((worker, terminal))
-}
-
 /// A new terminal on the worker: its stream, passed on as it comes.
 pub(super) async fn worker_terminal_stream(
     State(boss): State<Shared>,
     Query(TerminalOpen { url, cols, rows }): Query<TerminalOpen>,
 ) -> Result<Response, Failure> {
-    let (worker, terminal) = terminal_on(&boss, &url)?;
-    let target = format!("{terminal}/stream?cols={cols}&rows={rows}");
+    let worker = boss.worker_client(&url)?;
+    let target = format!("{}/terminal/stream?cols={cols}&rows={rows}", worker.url);
     passed_on(&target, worker.http.get(&target)).await
 }
 
@@ -714,8 +705,8 @@ pub(super) async fn worker_terminal_post(
     if !["input", "resize", "close"].contains(&action.as_str()) {
         return Err(not_found(format!("terminal action {action}")));
     }
-    let (worker, terminal) = terminal_on(&boss, &url)?;
-    let target = format!("{terminal}/{id}/{action}");
+    let worker = boss.worker_client(&url)?;
+    let target = format!("{}/terminal/{id}/{action}", worker.url);
     let mut post = worker.http.post(&target).body(body);
     if let Some(kind) = headers.get(header::CONTENT_TYPE) {
         post = post.header(header::CONTENT_TYPE, kind);
