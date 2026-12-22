@@ -158,8 +158,12 @@ impl Db {
 
     /// Runs one statement that returns no rows.
     fn write(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<()> {
-        self.conn.prepare_cached(sql)?.execute(params)?;
-        Ok(())
+        self.changed(sql, params).map(drop)
+    }
+
+    /// `write`, saying whether the statement changed any row.
+    fn changed(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<bool> {
+        Ok(self.conn.prepare_cached(sql)?.execute(params)? > 0)
     }
 
     fn all<T>(
@@ -650,10 +654,11 @@ impl Db {
         self.write(sql, (user, kind, data.to_string()))
     }
 
-    /// Revokes a client certificate or a passkey: from now on it logs nobody in.
-    pub fn revoke_credential(&self, credential: i64) -> rusqlite::Result<()> {
+    /// Revokes a client certificate or a passkey: from now on it logs nobody in. False when there
+    /// is no such certificate or passkey.
+    pub fn revoke_credential(&self, credential: i64) -> rusqlite::Result<bool> {
         let sql = "DELETE FROM credentials WHERE id = ?1 AND kind IN ('certificate', 'passkey')";
-        self.write(sql, [credential])
+        self.changed(sql, [credential])
     }
 
     /// The passkey with this credential id.
@@ -714,9 +719,10 @@ impl Db {
         Ok(user)
     }
 
-    pub fn set_role(&self, user: i64, role: Role) -> rusqlite::Result<()> {
+    /// False when there is no such user.
+    pub fn set_role(&self, user: i64, role: Role) -> rusqlite::Result<bool> {
         let sql = "UPDATE users SET role = ?1 WHERE id = ?2";
-        self.write(sql, (role.as_str(), user))
+        self.changed(sql, (role.as_str(), user))
     }
 
     /// Removes a user, with their credentials and sessions. The logged-out user stays.

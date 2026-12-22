@@ -2087,7 +2087,9 @@ async fn a_binary_downloads_from_the_dl_directory() {
 async fn a_client_that_falls_behind_gets_a_fresh_snapshot() {
     let boss = boss(BTreeMap::new());
     let snapshot = |db: &Db| db.settings().map(|settings| vec![settings]);
-    let response = live(boss.clone(), &HeaderMap::new(), snapshot, |_, _| true).unwrap();
+    // A stream that holds no pipelines, which it would miss a change of (see the next test).
+    let wanted = |_: &Settings, event: &Event| *event != Event::PipelinesChanged;
+    let response = live(boss.clone(), &HeaderMap::new(), snapshot, wanted).unwrap();
     let mut body = response.into_body().into_data_stream();
     // Nobody reads the stream meanwhile: more events than the broadcast keeps.
     let forgotten = |n: usize| Event::WorkerForgotten {
@@ -2133,6 +2135,36 @@ async fn a_client_that_falls_behind_gets_a_fresh_snapshot() {
         .position(|m| matches!(m, Live::Snapshot(_)));
     assert!(gap.unwrap() < 5000, "{gap:?}");
     assert_eq!(messages.last(), Some(&Live::Event(forgotten(9999))));
+}
+
+/// The pipelines a stream holds are its own, not the db's, so a fresh snapshot would not show a
+/// change of them it fell behind past: a stream that wants that change ends instead, and the
+/// browser opens it again to the pipelines as they are now.
+#[tokio::test]
+async fn a_stream_holding_the_pipelines_that_falls_behind_ends() {
+    let boss = boss(BTreeMap::new());
+    let snapshot = |db: &Db| db.settings().map(|settings| vec![settings]);
+    let wanting = |_: &Settings, event: &Event| *event == Event::PipelinesChanged;
+    let response = live(boss.clone(), &HeaderMap::new(), snapshot, wanting).unwrap();
+    let mut body = response.into_body().into_data_stream();
+    // Nobody reads the stream meanwhile, and the change is among what the broadcast forgets.
+    boss.events.send(Event::PipelinesChanged).unwrap();
+    for n in 0..5000 {
+        let url = format!("http://w{n}");
+        boss.events.send(Event::WorkerForgotten { url }).unwrap();
+    }
+    let read = async {
+        let mut snapshots = 0;
+        while let Some(chunk) = body.next().await {
+            snapshots += String::from_utf8(chunk.unwrap().to_vec())
+                .unwrap()
+                .matches("\"Snapshot\"")
+                .count();
+        }
+        snapshots
+    };
+    let ended = timeout(Duration::from_secs(5), read).await;
+    assert_eq!(ended, Ok(1), "the stream went on past a change it missed");
 }
 
 /// Saving the settings applies them at once, a batch of tasks at a time, files and all.
