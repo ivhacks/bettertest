@@ -22,6 +22,8 @@ pub struct TaskPage {
     notice: Option<String>,
     // Whether the log has opened at the first failure it marks, which happens once.
     opened: bool,
+    // A restart sent and not yet answered: another press would start a second run.
+    restarting: bool,
     // The pane that follows the log's end: there is none under a Playwright trace.
     pane: NodeRef,
     // Whether the pane was at the log's end as the page drew, which keeps it there. column-reverse
@@ -65,6 +67,7 @@ impl Component for TaskPage {
             clock: BossClock::default(),
             notice: None,
             opened: false,
+            restarting: false,
             pane: NodeRef::default(),
             at_end: Cell::default(),
             redraw: Throttle::every(ctx.link(), LOG_MS, || TaskMsg::Redraw),
@@ -85,7 +88,9 @@ impl Component for TaskPage {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
+            TaskMsg::Restart(_) if self.restarting => return false,
             TaskMsg::Restart(url) => {
+                self.restarting = true;
                 let request = Request::post(&url).build();
                 let refused = |e: String| TaskMsg::Notice(format!("could not restart: {e}"));
                 load(ctx.link(), request, TaskMsg::Restarted, refused);
@@ -122,7 +127,11 @@ impl Component for TaskPage {
                 }
             },
             TaskMsg::Redraw => return self.redraw.over(),
-            TaskMsg::Notice(text) => self.notice = Some(text),
+            TaskMsg::Notice(text) => {
+                // Whatever went wrong, a restart may be pressed again.
+                self.restarting = false;
+                self.notice = Some(text);
+            }
             TaskMsg::Tick => {
                 let task = self.snapshot.as_ref().map(|s| &s.task);
                 return counts_up(task, ctx.props().shown);

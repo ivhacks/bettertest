@@ -2364,13 +2364,13 @@ fn a_packed_stage_lists_its_own_tasks() {
     let Some(stage) = run.stages.first() else {
         panic!("no stage");
     };
-    let classes: Vec<_> = stage.tasks.iter().map(state_class).collect();
+    let classes: Vec<_> = stage.tasks.iter().map(|t| t.state.as_str()).collect();
     assert_eq!(
         classes,
         ["pass", "pass", "fail", "running", "pass", "pass", "pass"]
     );
     let order: Vec<_> = (popup_tasks(stage, Packing::Summary).into_iter())
-        .map(|task_run| (task_run.name.as_str(), state_class(task_run)))
+        .map(|task_run| (task_run.name.as_str(), task_run.state.as_str()))
         .collect();
     assert_eq!(
         order,

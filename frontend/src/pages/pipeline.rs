@@ -623,14 +623,14 @@ impl Component for RunRow {
     /// Only a changed run renders: the row's cells are this run's now.
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
-        let run = props.run.clone();
-        let (packing, popup) = (props.packing.clone(), props.popup.clone());
+        let (run, popup) = (props.run.clone(), props.popup.clone());
+        // A run packed whole has no stage of its own to open a popup on.
+        let packings = match &props.packing {
+            view::RowPacking::Stages(packings) => packings.clone(),
+            view::RowPacking::Whole(_) => vec![],
+        };
         let pointed = Rc::new(move |event: &MouseEvent, opens: bool| {
-            let stages = match &packing {
-                view::RowPacking::Stages(p) => p.as_slice(),
-                view::RowPacking::Whole(_) => &[],
-            };
-            point(&popup, event, &run, stages, opens)
+            point(&popup, event, &run, &packings, opens)
         });
         // Over the stage the popup shows, its tasks follow the pointer; it opens nowhere else.
         let at = pointed.clone();
