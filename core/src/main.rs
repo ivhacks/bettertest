@@ -54,6 +54,10 @@ enum Command {
         /// Port this worker listens on.
         #[arg(long, default_value_t = worker::LISTEN_PORT, value_parser = value_parser!(u16).range(1..))]
         worker_port: u16,
+        /// Listen on loopback only (127.0.0.1 and ::1), for a worker only the boss on its own
+        /// machine uses. Without it, the worker listens on every interface.
+        #[arg(long)]
+        localhost: bool,
     },
     /// Run one task on its worker, without a boss, and print its log.
     ///
@@ -189,7 +193,8 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
             labels,
             tasks,
             worker_port,
-        } => worker::entry(labels, tasks, worker_port).await?,
+            localhost,
+        } => worker::entry(labels, tasks, worker_port, localhost).await?,
         Command::Dispatch {
             pipedef,
             stage,
@@ -207,7 +212,7 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
             let key = worker::key()?;
             // The worker returns once a SIGTERM has stopped it, and the whole process stops with it.
             tokio::select! {
-                stopped = worker::entry(vec![], 1, worker_port) => stopped?,
+                stopped = worker::entry(vec![], 1, worker_port, true) => stopped?,
                 stopped = boss.serve(Some((&local, &key))) => stopped?,
             }
         }

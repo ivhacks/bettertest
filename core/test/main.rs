@@ -365,3 +365,16 @@ fn a_poisoned_mutex_still_locks() {
     assert!(mutex.is_poisoned());
     assert_eq!(*lock(&mutex), 2);
 }
+
+/// worker --localhost is for a worker beside its boss; without it a worker listens everywhere.
+#[test]
+fn worker_localhost_is_off_unless_asked() {
+    let Command::Worker { localhost, .. } = parse(&["bettertest", "worker"]) else {
+        panic!("expected worker");
+    };
+    assert!(!localhost);
+    let Command::Worker { localhost, .. } = parse(&["bettertest", "worker", "--localhost"]) else {
+        panic!("expected worker");
+    };
+    assert!(localhost);
+}

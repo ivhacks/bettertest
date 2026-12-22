@@ -62,6 +62,26 @@ use tokio_stream::{
 };
 use uuid::Uuid;
 
+/// Listens on `port`: on every interface, or with `localhost` on loopback only, 127.0.0.1 and ::1
+/// both, since a boss on this machine reaches its worker at either (127.0.0.1 or [::1]), and a
+/// vm's calls through qemu arrive on 127.0.0.1.
+async fn listen(port: u16, localhost: bool) -> io::Result<Vec<TcpListener>> {
+    if !localhost {
+        return Ok(vec![TcpListener::bind(("::", port)).await?]);
+    }
+    let v4 = TcpListener::bind(("127.0.0.1", port)).await?;
+    // Port 0 is any free port: ::1 takes the one 127.0.0.1 got.
+    let port = v4.local_addr()?.port();
+    let mut listeners = vec![v4];
+    // Without IPv6, ::1 cannot be bound, and nothing reaches the worker there either.
+    match TcpListener::bind(("::1", port)).await {
+        Ok(v6) => listeners.push(v6),
+        Err(e) if e.kind() != io::ErrorKind::AddrInUse => {}
+        Err(e) => return Err(e),
+    }
+    Ok(listeners)
+}
+
 pub const LISTEN_PORT: u16 = 7358;
 
 /// Where a worker started on `port` is reached. Unified enrolls this same string, and `entry`
@@ -310,10 +330,14 @@ struct Shared {
 /// `labels` are what tasks can pick this worker by, besides its architecture's. `capacity` is how
 /// many tasks it runs at once. `port` is where it listens (`--worker-port`, 7358 unless told
 /// otherwise).
+/// `localhost`: listen on loopback only (127.0.0.1 and ::1), for the worker `unified` runs in its
+/// own process and for a `worker --localhost` beside its boss. Otherwise on every interface, as a
+/// dedicated worker that bosses on other machines use.
 pub async fn entry(
     mut labels: Vec<String>,
     capacity: u32,
     port: u16,
+    localhost: bool,
 ) -> Result<(), Box<dyn Error>> {
     // Labels go into pipedefs as enum values and onto the workers page: keep them plain names.
     if let Some(bad) = labels.iter().find(|l| !valid_artifact_name(l)) {
@@ -324,7 +348,7 @@ pub async fn entry(
     labels.insert(0, native);
     // Before anything is removed as left over: a worker started again by mistake, while this one
     // still runs, fails here rather than take this one's containers, vms and tasks with it.
-    let listener = TcpListener::bind(("::", port)).await?;
+    let listeners = listen(port, localhost).await?;
     let key = key()?;
     // Anything left over is from a worker process that died. Nothing will ever stop it otherwise.
     // Failing to clean up is worth a warning, not worth refusing to start.
@@ -375,6 +399,15 @@ pub async fn entry(
     );
     // start-task learns the boss's address from the connection it arrives on.
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    // One router on each address it listens on.
+    let mut listeners = listeners.into_iter();
+    let listener = listeners.next().expect("listen binds at least one");
+    for other in listeners {
+        let service = service.clone();
+        spawn(async move {
+            let _ = axum::serve(other.tap_io(crate::no_delay), service).await;
+        });
+    }
     tokio::select! {
         served = axum::serve(listener.tap_io(crate::no_delay), service) => served?,
         _ = terminate.recv() => {}
