@@ -432,13 +432,14 @@ def test_the_login_page_sends_someone_logged_in_on(browser, base, device):
 
 
 def test_logging_in_comes_back_to_the_run_it_was_sent(browser, base, device):
-    """A link to a run's results, on a boss that lets nobody in without logging in, comes back to
-    that run once logged in, not to the grid of its pipeline."""
+    """A link to a stage of a run's results, on a boss that lets nobody in without logging in, comes
+    back to that run and that stage once logged in, not to the grid of its pipeline nor the top of
+    the results."""
     context = browser.new_context(**device)
     page = context.new_page()
     logged_in = shell.ME
     try:
-        results = f"/pipeline/app?run={shell.RUN}"
+        results = f"/pipeline/app?run={shell.RUN}#stage-Test"
         shell.ME = b'{"name":"logged out","role":"none","logged_in":false}'
         page.goto(base + results)
         page.wait_for_url(base + "/login?next=" + results, timeout=10_000)
@@ -449,8 +450,35 @@ def test_logging_in_comes_back_to_the_run_it_was_sent(browser, base, device):
         page.click("form.login button.primary")
         page.wait_for_url(base + results, timeout=10_000)
         page.wait_for_selector(".results")
+        assert page.evaluate("location.hash") == "#stage-Test"
     finally:
         shell.ME = logged_in
+        context.close()
+
+
+def test_a_restart_starts_once_however_often_it_is_pressed(browser, base, device):
+    """A double click on a restart button starts one restart, not two runs: until the boss answers,
+    the buttons send nothing more. Once it refuses, they send again."""
+    context = browser.new_context(**device)
+    page = context.new_page()
+    held = []
+    page.route("**/api/restart/**", lambda route: held.append(route))
+    try:
+        page.goto(f"{base}/task/{shell.TASK}")
+        run = page.locator("header .restart button", has_text="Run")
+        run.dblclick()
+        run.click()
+        page.wait_for_timeout(500)
+        assert len(held) == 1, f"{len(held)} restarts for one press"
+        held[0].fulfill(status=409, content_type="text/plain", body="the run is running")
+        notice = page.locator("pre.notice").filter(visible=True)
+        notice.wait_for()
+        assert notice.inner_text() == "could not restart: the run is running", notice.inner_text()
+        run.click()
+        page.wait_for_timeout(500)
+        assert len(held) == 2, f"{len(held)} restarts once the first was refused"
+        held[1].abort()
+    finally:
         context.close()
 
 
@@ -999,6 +1027,7 @@ def main():
                     test_logging_out_shows_it,
                     test_the_login_page_sends_someone_logged_in_on,
                     test_logging_in_comes_back_to_the_run_it_was_sent,
+                    test_a_restart_starts_once_however_often_it_is_pressed,
                     test_a_run_s_results_then_its_grid,
                     test_the_grid_is_drawn_before_it_first_shows,
                     test_a_refusal_shows_until_a_change_goes_through,

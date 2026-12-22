@@ -287,10 +287,12 @@ pub fn row_style(run: &Run, packing: &RowPacking) -> String {
         RowPacking::Stages(_) => columns(run.stages.iter().map(|stage| stage.tasks.len())),
         RowPacking::Whole(_) => columns([1]),
     };
-    format!(
-        "grid-template-columns: {columns}; --stages: {}",
-        run.stages.len()
-    )
+    tracks(&columns, run.stages.len())
+}
+
+/// A row's style: its grid's `columns`, and how many stages it has.
+fn tracks(columns: &str, stages: usize) -> String {
+    format!("grid-template-columns: {columns}; --stages: {stages}")
 }
 
 /// Where a phone's stages do not fit a finger (46px) each beside the run's id (56px and a pixel
@@ -331,10 +333,7 @@ pub fn grid(
     node: &NodeRef,
 ) -> Html {
     let columns = columns(pipeline.stages.iter().map(|stage| stage.tasks.len()));
-    let tracks = format!(
-        "grid-template-columns: {columns}; --stages: {}",
-        pipeline.stages.len()
-    );
+    let tracks = tracks(&columns, pipeline.stages.len());
     let (stages, tasks) = (layout.stages, layout.tasks);
     html! {
         <div class="grid" ref={node} role="table">
@@ -468,7 +467,7 @@ fn stage_cells(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing:
 /// opens nothing. `first` opens its stage, after the gap between stages; `most` is the one a phone
 /// shows.
 fn cell(row: &mut String, task_run: &TaskRun, first: bool, most: bool) {
-    let state = state_class(task_run);
+    let state = task_run.state.as_str();
     let carried = carried_class(task_run);
     let first = if first { " first" } else { "" };
     let most = if most { " most" } else { "" };
@@ -485,11 +484,6 @@ fn cell(row: &mut String, task_run: &TaskRun, first: bool, most: bool) {
             row.push_str(r#"" draggable="false"></a>"#);
         }
     }
-}
-
-/// The class of a task's state.
-fn state_class(task_run: &TaskRun) -> &'static str {
-    task_run.state.as_str()
 }
 
 /// The class that fades a task a restart carried over, after its state's.
@@ -550,7 +544,7 @@ fn bar(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing: Packing
 /// Appends the SVG tiles or summary bar for `tasks` inside a packed `.bar` link.
 fn draw_packed(row: &mut String, tasks: &[&TaskRun], packing: Packing) {
     let n = tasks.len();
-    let look = |task_run: &&TaskRun| (state_class(task_run), carried_class(task_run));
+    let look = |task_run: &&TaskRun| (task_run.state.as_str(), carried_class(task_run));
     match packing {
         Packing::Tiles(rows) => {
             let rows = rows as usize;
@@ -577,7 +571,7 @@ fn draw_packed(row: &mut String, tasks: &[&TaskRun], packing: Packing) {
         _ => {
             row.push_str(r#"<span class="summary" aria-hidden="true">"#);
             for state in SUMMARY {
-                let count = tasks.iter().filter(|t| state_class(t) == state).count();
+                let count = tasks.iter().filter(|t| t.state.as_str() == state).count();
                 if count > 0 {
                     let _ = write!(row, r#"<i class="{state}" style="flex-grow: {count}"></i>"#);
                 }
@@ -721,7 +715,7 @@ pub fn wheeled(target: f64, forward: f64, least: f64) -> f64 {
 pub fn popup_tasks(stage: &StageRun, packing: Packing) -> Vec<&TaskRun> {
     let mut tasks: Vec<_> = stage.tasks.iter().collect();
     if packing == Packing::Summary {
-        tasks.sort_by_key(|t| SUMMARY.iter().position(|s| *s == state_class(t)));
+        tasks.sort_by_key(|t| SUMMARY.iter().position(|s| *s == t.state.as_str()));
     }
     tasks
 }
