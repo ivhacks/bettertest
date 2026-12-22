@@ -260,10 +260,11 @@ A pipeline that lives in a git repo is tied to commits. Every run records the co
 
 - The boss keeps a bare mirror per repo in `/var/tmp/bettertest/repos/` (git `--shared=0666`, for intern 2), fetched at startup, when "new run" is pressed, and when a push arrives. Git gets the url without credentials, never in the mirror's config: it finds them through its `store` helper, in a 0600 file written for that one git command and removed after it (deliberately not 0666: it is a secret, and it outlives nothing). So with `--sources`, the token shows in no process's command line. A repo the forge cannot be reached for still serves from its mirror.
 - Pipelines are the `.bettertest/*.py` files of the default branch (added to as fetches find more). The page shows the pipedef as the default branch has it; "new run" runs the default branch's newest commit.
-- `POST /api/push-hook` takes a Forgejo/Gitea/GitHub push webhook: fetch, then start every pipeline the pushed commit has, at that commit. Tags and deleted branches are ignored, and a body with no `ref` (GitHub's ping, the first delivery of a new webhook) is answered 200 and starts nothing.
+- `POST /api/push-hook` takes a Forgejo/Gitea/GitHub push webhook: fetch, then start every pipeline the pushed commit has, at that commit. Tags are ignored, and a body with no `ref` (GitHub's ping, the first delivery of a new webhook) is answered 200 and starts nothing.
 - A tab's stream holds the pipelines, and each pipedef, as its snapshot had them. A fetch that finds a new pipeline, or a pipedef the page shows changed, broadcasts `PipelinesChanged`, and every tab's stream ends on it: the browser opens it again, to a snapshot of the pipelines as they are now.
 - Each run reports its state to the forge as a commit status, context `bettertest/<pipeline>`: pending when it starts, success or failure when it ends, linking to the pipeline page as the webhook or browser reached the boss. Forgejo and Gitea take that at `/api/v1/repos/<owner>/<repo>/statuses/<sha>` on the repo's host. A github.com repo is reported at `https://api.github.com/repos/<owner>/<repo>/statuses/<sha>`, with `User-Agent: bettertest` and the token from the repo url (`https://<token>@github.com/...` or `https://user:<token>@github.com/...`) as a bearer token. The token is not in that url, which is what a failure logs. GitHub answers 403, citing its user-agent rule, when the header is missing, and 401 when the header is present but there is no token. GitHub has no `warning` state and keeps 140 characters of description, so a cancelled run is `failure` there. A report the forge rejects is logged and the run still finishes. A pipedef that does not parse at the pushed commit is reported as failure.
 - Only the newest commit of a branch is worth finishing. A run starting for a commit cancels the unfinished runs of the same pipeline on the same branch at other commits: the running task's stream ends with the reason ("cancelled: main @ 3fe66e3 replaced it"), so the worker kills the task while its sandbox is still stopped the normal way, and the stages left are skipped. The tasks it cut short show as cancelled, those it skipped as skipped; the run counts as failed, and the forge gets a `warning` status (GitHub records that as `failure`, since it has no warning).
+- A deleted branch has nothing left to merge: its deletion cancels the unfinished runs of the repo's pipelines on that branch the same way ("cancelled: its branch was deleted"). Forgejo and Gitea say so only with a delete event (`X-GitHub-Event: delete`, which all three forges send, `ref_type` `branch`, the ref `refs/heads/x` from Forgejo and `x` from Gitea), so their webhook needs delete events as well as pushes; GitHub sends a push to all zeros as well. A deleted tag cancels nothing.
 - Anyone with `write` can cancel a running run the same way, with Cancel Run at the head of the run's results or in a task page's header (`POST /api/cancel-run/{run}`): running tasks are hung up on, and so killed, every task still to come is skipped without starting (a slot the cancel frees starts nothing more), and a sandbox still starting stops being waited for (the worker finishes starting it, and it is stopped as soon as it is up).
 - The forge's branch protection makes `bettertest/<pipeline>` a required check, so a PR cannot merge until its newest commit is green.
 - Workers need neither git nor the repo's credentials: they get `git archive` of the commit from the boss.
@@ -454,7 +455,9 @@ Boss :7357 (`--boss-port`)
                                           each a message, then the events of the workers and of all their
                                           runs
   POST /api/start-run/{pipeline}          create a run, returns it (422 if the pipedef is broken)
-  POST /api/push-hook                     Forgejo/Gitea push webhook: runs every pipeline at the commit
+  POST /api/push-hook                     Forgejo/Gitea/GitHub push webhook: runs every pipeline at the commit;
+                                          a deleted branch (a delete event, or a push to all zeros) cancels
+                                          its runs
   POST /api/cancel-run/{run}               cancels a running run, all of it (409 once it is over)
   POST /api/restart/{run}[/{stage}[/{task}]]  restart from there, carrying over what came before; returns the
                                           new run (409 while the run runs, unless this is Restart Task of a
@@ -579,7 +582,7 @@ nohup ./bettertest boss --sources sources.txt > boss.log 2>&1 &
 # the key shows in no process list.
 printf '{"url":"http://worker-host:7358","key":"%s"}' "$(cat worker-key)" |
   curl -X POST http://boss-host:7357/api/add-worker -H 'content-type: application/json' --data @-
-# then in the forge, repo settings > webhooks: push events, POST, json, to
+# then in the forge, repo settings > webhooks: push and delete events, POST, json, to
 #   http://boss-host:7357/api/push-hook
 #   (once logins are needed: Authorization Header "Bearer <the forge user's API token>", see Users)
 
