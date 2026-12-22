@@ -14,8 +14,11 @@ running, so later runs in the same container measure the same boss and the same 
 First paint is Chromium's first-contentful-paint: index.html paints nothing, so the first paint
 of anything is the app's header. Fully loaded is the moment the page's data is on screen (LOADED),
 checked on every animation frame from the moment the navigation starts. Each time is the fastest
-of TRIES, since a slower try measures the machine, not the page. Each line says the time and its
-limit, `<what>: <ms> ms, limit <ms> ms`, which the CI's views draw; any over its limit fails.
+of TRIES, since a slower try measures the machine, not the page. Cold loads go in rounds, each over
+every page: a few seconds of a busy machine then slow one try of each page, where tries back to
+back had them slow every try of one page, which failed (cold loaded workers: 508 ms of 400, with
+132 to 196 ms in the other 39 of 40 runs). Each line says the time and its limit,
+`<what>: <ms> ms, limit <ms> ms`, which the CI's views draw; any over its limit fails.
 """
 
 import json
@@ -195,28 +198,36 @@ def timed(page, action, cond):
 
 def cold(chromium, pages):
     """A new browser for every load: nothing cached, no connection open."""
-    for name, path in pages:
-        paints, loads = [], []
-        for _ in range(COLD_TRIES):
-            browser = chromium.launch()
-            page = browser.new_page()
-            # Watches from before the document's first script, so the time is the navigation's.
-            page.add_init_script(
-                f"""(function check() {{
-                    if ({LOADED[name]}) window.loadedAt = performance.now();
-                    else requestAnimationFrame(check);
-                }})();"""
-            )
-            page.goto(BOSS + path, wait_until="commit")
-            loads.append(page.wait_for_function("window.loadedAt").json_value())
-            paints.append(
-                page.wait_for_function(
-                    "performance.getEntriesByName('first-contentful-paint')[0]?.startTime"
-                ).json_value()
-            )
-            browser.close()
-        yield f"cold first paint {name}", min(paints), LIMITS["cold first paint"]
-        yield f"cold loaded {name}", min(loads), LIMITS["cold loaded"]
+    paints = {name: [] for name, _ in pages}
+    loads = {name: [] for name, _ in pages}
+    for _ in range(COLD_TRIES):
+        for name, path in pages:
+            paint, loaded = cold_load(chromium, name, path)
+            paints[name].append(paint)
+            loads[name].append(loaded)
+    for name, _ in pages:
+        yield f"cold first paint {name}", min(paints[name]), LIMITS["cold first paint"]
+        yield f"cold loaded {name}", min(loads[name]), LIMITS["cold loaded"]
+
+
+def cold_load(chromium, name, path):
+    """Page `name` at `path` in a new browser: when it first painted and when it loaded, in ms."""
+    browser = chromium.launch()
+    page = browser.new_page()
+    # Watches from before the document's first script, so the time is the navigation's.
+    page.add_init_script(
+        f"""(function check() {{
+            if ({LOADED[name]}) window.loadedAt = performance.now();
+            else requestAnimationFrame(check);
+        }})();"""
+    )
+    page.goto(BOSS + path, wait_until="commit")
+    loaded = page.wait_for_function("window.loadedAt").json_value()
+    paint = page.wait_for_function(
+        "performance.getEntriesByName('first-contentful-paint')[0]?.startTime"
+    ).json_value()
+    browser.close()
+    return paint, loaded
 
 
 def tabs(page):
