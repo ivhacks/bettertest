@@ -36,8 +36,8 @@ const CONNECT: Duration = Duration::from_secs(10);
 pub struct WorkerClient {
     pub url: String,
     pub http: Client,
-    /// Told when the worker's /events stream has said nothing for QUIET (see follow_worker in the
-    /// boss), so a call waiting on it gives up. Dispatch follows no such stream: never told.
+    /// Told whenever the boss finds the worker quiet for QUIET (see follow_worker), so a call waiting
+    /// on it gives up. Dispatch follows no such stream: never told.
     pub quiet: Arc<Notify>,
 }
 
@@ -67,6 +67,14 @@ impl WorkerClient {
     pub async fn lost(&self) -> String {
         self.quiet.notified().await;
         lost(&self.url)
+    }
+
+    /// What `call` to the worker gave, unless the worker is lost first (see lost).
+    pub async fn unless_lost<T>(&self, call: impl Future<Output = T>) -> Result<T, String> {
+        tokio::select! {
+            done = call => Ok(done),
+            reason = self.lost() => Err(reason),
+        }
     }
 }
 
@@ -284,9 +292,8 @@ pub async fn stop_sandbox(worker: &WorkerClient, target: &Target) -> Result<(), 
         return Ok(());
     };
     let url = format!("{}/{kind}/{id}", worker.url);
-    check(&url, worker.http.delete(&url).send().await)
-        .await
-        .map(drop)
+    let sent = worker.unless_lost(worker.http.delete(&url).send()).await?;
+    check(&url, sent).await.map(drop)
 }
 
 /// Runs the task body on `worker`, in an already started sandbox. Returns whether it passed. The
@@ -422,7 +429,8 @@ async fn follow_task(
                 }
                 "artifact" => {
                     let outputs = io.outputs()?;
-                    let artifact = save_artifact(worker, &data, &outputs).await?;
+                    let saving = save_artifact(worker, &data, &outputs);
+                    let artifact = worker.unless_lost(saving).await??;
                     let kept = format!("kept artifact {} ({} bytes)", artifact.name, artifact.size);
                     io.log(kept);
                     io.saved(artifact);
@@ -437,7 +445,10 @@ async fn follow_task(
                 // A path in the report, which goes in a url: nothing that leads out of it.
                 "playwright" if data.is_empty() || data.split('/').all(valid_artifact_name) => {
                     if let Some(report) = report.take() {
-                        save_artifact(worker, &report, &io.outputs()?).await?;
+                        let outputs = io.outputs()?;
+                        worker
+                            .unless_lost(save_artifact(worker, &report, &outputs))
+                            .await??;
                     }
                     io.playwright_trace(data)
                 }

@@ -204,7 +204,11 @@ impl Boss {
             if workers.contains_key(url) && !rekeyed {
                 return Ok((None, ()));
             }
-            let client = WorkerClient::new(url, db.worker_key(url).map_err(text)?.as_deref())?;
+            let mut client = WorkerClient::new(url, db.worker_key(url).map_err(text)?.as_deref())?;
+            // Calls made with an old key, still under way, hear of it going quiet.
+            if let Some(known) = workers.get(url) {
+                client.quiet = known.client.quiet.clone();
+            }
             // Down since it was last heard from, as far as the boss knows yet.
             let since = db.last_heartbeat(url).map_err(text)?.unwrap_or_else(now);
             let watcher = spawn(watch_worker(self.clone(), client.clone()));
@@ -464,6 +468,8 @@ pub(super) async fn follow_worker(boss: &Boss, worker: &WorkerClient) -> String 
     let events = format!("{url}/events");
     // A frozen worker can accept the connection and then never answer.
     let Ok(sent) = timeout(client::QUIET, worker.http.get(&events).send()).await else {
+        // Quiet still: so is every call made since it went quiet.
+        worker.quiet.notify_waiters();
         return format!("{url} did not answer");
     };
     if matches!(&sent, Ok(r) if r.status() == StatusCode::UNAUTHORIZED) {
@@ -584,8 +590,8 @@ pub(super) async fn sweep_worker(
 ) -> Result<StatusCode, Failure> {
     let worker = boss.worker_client(&url)?;
     let sweep = format!("{}/sweep", worker.url);
-    let sent = worker.http.post(&sweep).send().await;
-    answered(&sweep, sent).await?;
+    let sent = worker.unless_lost(worker.http.post(&sweep).send()).await;
+    answered(&sweep, sent.map_err(internal)?).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -652,8 +658,8 @@ async fn send_update(worker: &WorkerClient, dl: &Path, arch: Arch) -> Result<(),
         .http
         .post(&update)
         .header(client::SHA256_HEADER, sha256);
-    let sent = request.body(binary).send().await;
-    answered(&update, sent).await
+    let sent = worker.unless_lost(request.body(binary).send()).await;
+    answered(&update, sent.map_err(internal)?).await
 }
 
 /// The bettertest binary a worker of architecture `arch` updates to: `bettertest-<arch>` in `dl`,
