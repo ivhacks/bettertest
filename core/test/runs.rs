@@ -808,6 +808,117 @@ async fn a_push_runs_its_commit_and_a_newer_one_replaces_it() {
     fs::remove_dir_all(mirror).unwrap();
 }
 
+/// A worker whose every task prints "first try" and then never ends.
+async fn worker_hanging() -> String {
+    // Reads the form before answering: a worker that hangs up on it first breaks the upload.
+    let start_task = |_form: axum::body::Bytes| async {
+        let line = Ok::<_, Infallible>("event: stdout\ndata: first try\n\n");
+        let body =
+            tokio_stream::StreamExt::chain(tokio_stream::once(line), tokio_stream::pending());
+        let body = Body::from_stream(body);
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let app = Router::new().route("/start-task", post(start_task));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// A deleted branch has nothing left to merge: its runs are cancelled, however the forge says so.
+/// Forgejo and Gitea send a delete event alone (its ref the whole name, or the short one), GitHub
+/// a push to all zeros. Runs of other branches, hand-started ones included, go on, and a deleted
+/// tag, or a branch of another repo, cancels nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_branch_s_runs_are_cancelled() {
+    let forge = Forge::new().await;
+    let worker = worker_hanging().await;
+    let app = format!(
+        "from bettertest import Stage, task\n\n\nclass Test(Stage):\n    worker = \"{worker}\"\n\n    \
+         @task()\n    def unit():\n        pass\n"
+    );
+    let sha = forge.commit(&[(".bettertest/app.py", &app)]);
+    let mut owned = Arc::into_inner(boss(workers(&[(&worker, &["x86"], 0, 8)]))).unwrap();
+    owned.repos = vec![Arc::new(Repo::new(&forge.url).unwrap())];
+    let boss = Arc::new(owned);
+    boss.fetch(&boss.repos[0]).await;
+    let mut events = boss.events.subscribe();
+
+    let hook = |event: &str, body: Value| {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-github-event", event.parse().unwrap());
+        push_hook(State(boss.clone()), headers, Json(body))
+    };
+    let push = |git_ref: &str, after: &str| {
+        let body = json!({"ref": git_ref, "after": after, "repository": {"full_name": "team/app"}});
+        hook("push", body)
+    };
+    let delete = |git_ref: &str, ref_type: &str, repo: &str| {
+        let body = json!({"ref": git_ref, "ref_type": ref_type, "repository": {"full_name": repo}});
+        hook("delete", body)
+    };
+    let mut runs = BTreeMap::new();
+    for branch in ["gitea", "forgejo", "github", "kept"] {
+        let Json(started) = push(&format!("refs/heads/{branch}"), &sha).await.unwrap();
+        let [run] = &started[..] else {
+            panic!("{started:?}")
+        };
+        runs.insert(branch, run.id);
+    }
+    let by_hand = start_run(
+        State(boss.clone()),
+        AxumPath("app".into()),
+        HeaderMap::new(),
+    );
+    runs.insert("main", by_hand.await.unwrap().0.id);
+    let mut tried = 0;
+    let all_running = async {
+        while tried < runs.len() {
+            if let Ok(Event::Log { line, .. }) = events.recv().await
+                && line.line == "first try"
+            {
+                tried += 1;
+            }
+        }
+    };
+    timeout(Duration::from_secs(20), all_running).await.unwrap();
+
+    let zeros = "0".repeat(40);
+    let nothing = |hooked: Result<Json<Vec<Run>>, Failure>| hooked.unwrap().0.is_empty();
+    assert!(nothing(push("refs/tags/v1", &zeros).await));
+    assert!(nothing(delete("v1", "tag", "team/app").await));
+    let other = delete("gitea", "branch", "team/other").await;
+    assert_eq!(other.map(|_| ()).unwrap_err(), not_found("repo team/other"));
+    assert!(nothing(delete("gitea", "branch", "team/app").await));
+    assert!(nothing(
+        delete("refs/heads/forgejo", "branch", "Team/App").await
+    ));
+    assert!(nothing(push("refs/heads/github", &zeros).await));
+
+    let mut ended = BTreeMap::new();
+    let three = async {
+        while ended.len() < 3 {
+            if let Ok(Event::RunFinished { run, state, .. }) = events.recv().await {
+                ended.insert(run, state);
+            }
+        }
+    };
+    timeout(Duration::from_secs(20), three).await.unwrap();
+    let deleted = ["gitea", "forgejo", "github"].map(|branch| (runs[branch], RunState::Fail));
+    assert_eq!(ended, BTreeMap::from(deleted));
+    let reason = "cancelled: its branch was deleted".to_string();
+    for branch in ["gitea", "forgejo", "github"] {
+        let run = boss.db().run(runs[branch]).unwrap().unwrap();
+        let log = log_text(&boss, run.stages[0].tasks[0].id);
+        assert!(log.contains(&reason), "{log:?}");
+    }
+    for branch in ["kept", "main"] {
+        assert!(lock(&boss.going).contains_key(&runs[branch]), "{branch}");
+        let run = boss.db().run(runs[branch]).unwrap().unwrap();
+        assert_eq!(run.state, RunState::Running, "{branch}");
+    }
+}
+
 /// The names of the files in a tar archive, in order.
 fn tar_names(tar: &[u8]) -> Vec<String> {
     let mut names = vec![];

@@ -221,18 +221,22 @@ pub(super) fn begin_run(
     let mut going = lock(&boss.going);
     // Only the newest commit of a branch is worth finishing: cancel runs of older ones.
     if let Some(new) = &run.commit {
+        let older = |old: &Commit| old.branch == new.branch && old.sha != new.sha;
+        let replaced = |other: &Run| {
+            other.pipeline == run.pipeline && other.commit.as_ref().is_some_and(older)
+        };
         let reason = format!("cancelled: {} replaced it", new.label());
-        for other in going.values_mut() {
-            let older = |old: &Commit| old.branch == new.branch && old.sha != new.sha;
-            let replaced =
-                other.run.pipeline == run.pipeline && other.run.commit.as_ref().is_some_and(older);
-            if replaced {
-                other.stop(reason.clone(), false);
-            }
-        }
+        cancel_where(&mut going, replaced, &reason);
     }
     go(boss, &mut going, run.clone(), pipeline, source, force, link);
     Ok(run)
+}
+
+/// Cancels every unfinished run `stale` picks, for `reason`.
+fn cancel_where(going: &mut HashMap<Uuid, Going>, stale: impl Fn(&Run) -> bool, reason: &str) {
+    for other in going.values_mut().filter(|other| stale(&other.run)) {
+        other.stop(reason.to_string(), false);
+    }
 }
 
 /// Runs `run`, which the db has, from its first pending task on. It is `going` until it is over,
@@ -444,13 +448,22 @@ struct Push {
     repository: PushedRepo,
 }
 
+/// A forge's delete event: a branch or a tag went.
+#[derive(Deserialize)]
+struct Deleted {
+    #[serde(rename = "ref")]
+    git_ref: String,
+    ref_type: String,
+    repository: PushedRepo,
+}
+
 #[derive(Deserialize)]
 struct PushedRepo {
     full_name: String,
 }
 
 /// A forge's push webhook (Forgejo, Gitea, GitHub): fetches the repo and starts every pipeline the
-/// pushed commit has, at that commit. Returns the runs.
+/// pushed commit has, at that commit. Returns the runs. A deleted branch cancels its runs.
 pub(super) async fn push_hook(
     State(boss): State<Shared>,
     headers: HeaderMap,
@@ -471,17 +484,33 @@ async fn push(
     if hook.get("ref").is_none() {
         return Ok(vec![]);
     }
+    // Forgejo and Gitea tell of a deleted branch with a delete event alone, its ref the branch's
+    // whole name (Forgejo) or its short one (Gitea); GitHub with a push to all zeros, and a delete
+    // event too where the webhook asks for one. All three name the event in this header.
+    let event = header::HeaderName::from_static("x-github-event");
+    if text_header(&headers, event) == "delete" {
+        let deleted: Deleted = serde_json::from_value(hook).map_err(unprocessable)?;
+        if deleted.ref_type == "branch" {
+            let git_ref = &deleted.git_ref;
+            let branch = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
+            branch_deleted(
+                &boss,
+                pushed_repo(&boss, &deleted.repository.full_name)?,
+                branch,
+            );
+        }
+        return Ok(vec![]);
+    }
     let push: Push = serde_json::from_value(hook).map_err(unprocessable)?;
-    // A tag, or a deleted branch, has nothing to run.
+    // A tag has nothing to run.
     let Some(branch) = push.git_ref.strip_prefix("refs/heads/") else {
         return Ok(vec![]);
     };
+    let repo = pushed_repo(&boss, &push.repository.full_name)?;
     if push.after.chars().all(|c| c == '0') {
+        branch_deleted(&boss, repo, branch);
         return Ok(vec![]);
     }
-    let pushed = &push.repository.full_name;
-    let found = (boss.repos.iter()).find(|repo| repo.full_name.eq_ignore_ascii_case(pushed));
-    let repo = found.ok_or_else(|| not_found(format!("repo {pushed}")))?;
     boss.fetch(repo).await;
 
     let commit = Commit {
@@ -511,6 +540,29 @@ async fn push(
         runs.push(run);
     }
     Ok(runs)
+}
+
+/// The boss's repo named `name` (`owner/repo`, as a webhook gives it).
+fn pushed_repo<'a>(boss: &'a Boss, name: &str) -> Result<&'a Arc<Repo>, Failure> {
+    let found = (boss.repos.iter()).find(|repo| repo.full_name.eq_ignore_ascii_case(name));
+    found.ok_or_else(|| not_found(format!("repo {name}")))
+}
+
+/// Cancels the unfinished runs of `repo`'s pipelines on `branch`, which is gone: nothing of it is
+/// left to merge.
+fn branch_deleted(boss: &Boss, repo: &Arc<Repo>, branch: &str) {
+    let ours = |name: &str| boss.pipedef(name).is_ok_and(|pipedef| pipedef.is_in(repo));
+    let on_branch = |run: &Run| {
+        run.commit
+            .as_ref()
+            .is_some_and(|commit| commit.branch == branch)
+            && ours(&run.pipeline)
+    };
+    cancel_where(
+        &mut lock(&boss.going),
+        on_branch,
+        "cancelled: its branch was deleted",
+    );
 }
 
 /// Cancels a running run, all of it: its running tasks are hung up on (which kills them on their
