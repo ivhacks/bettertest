@@ -885,64 +885,100 @@ async fn follow(boss: &Boss, url: &str) -> String {
     follow_worker(boss, &boss.worker_client(url).unwrap()).await
 }
 
-/// A stand-in worker that takes longer to start a container, or to fetch a task's checkout before
-/// it answers start-task, than the boss waits for a word from a worker, then passes the task. It
-/// speaks as a worker from before setup was judged by silence does: nothing on those calls until
-/// they are done, keep-alives on /events. `frozen`, it says nothing more on /events after who it
-/// is, and answers neither call, as a worker stopped with SIGSTOP.
-async fn worker_setting_up(frozen: bool) -> String {
-    let events = move || async move {
-        let who =
-            r#"{"hostname":"rig","arch":"x86_64","version":"0.2.0","labels":["x86"],"capacity":1}"#;
-        let who = axum::response::sse::Event::default()
-            .event("worker")
-            .data(who);
-        let said = tokio_stream::once(Ok::<_, Infallible>(who)).chain(tokio_stream::pending());
-        // Frozen, never: a frozen worker says nothing more.
-        let every = if frozen {
-            Duration::from_secs(3600)
-        } else {
-            client::KEEP_ALIVE
-        };
-        let alive = axum::response::sse::KeepAlive::new().interval(every);
-        axum::response::sse::Sse::new(said).keep_alive(alive)
-    };
-    let setup = move || async move {
-        if frozen {
-            std::future::pending::<()>().await;
+/// What a stand-in worker's task publishes.
+const PUBLISHED: &str = "6dfde700-0000-4000-8000-000000000000/a.txt";
+
+/// A stand-in worker that runs a task in container c1, publishing artifact a.txt, and sweeps and
+/// updates when asked. A call whose path starts with one of `slow` takes longer than QUIET before
+/// it answers, as a big image, checkout or artifact, a long stop or an update waiting for tasks
+/// does, while keep-alives go on on /events: a worker of any version says nothing on such a call
+/// until it is done. `frozen`, the first such call is never answered, nor anything after it, and
+/// /events says nothing more, as a worker stopped with SIGSTOP right then.
+async fn worker_slow_at(slow: &'static [&'static str], frozen: bool) -> String {
+    let froze = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let events = {
+        let froze = froze.clone();
+        move || async move {
+            let who = r#"{"hostname":"rig","arch":"x86_64","version":"0.2.0","labels":["x86"],"capacity":1}"#;
+            let (said, hears) = tokio::sync::mpsc::channel(1);
+            let who = axum::response::sse::Event::default()
+                .event("worker")
+                .data(who);
+            let _ = said.send(who).await;
+            spawn(async move {
+                while !said.is_closed() {
+                    sleep(client::KEEP_ALIVE).await;
+                    // Frozen, it says nothing, though the connection stays open.
+                    if !froze.load(Ordering::SeqCst) {
+                        let _ = said
+                            .send(axum::response::sse::Event::default().comment(""))
+                            .await;
+                    }
+                }
+            });
+            let hears = tokio_stream::wrappers::ReceiverStream::new(hears);
+            axum::response::sse::Sse::new(hears.map(Ok::<_, Infallible>))
         }
-        sleep(client::QUIET + client::KEEP_ALIVE).await;
     };
-    let start_container = move || async move {
-        setup().await;
-        Json(json!({ "id": "c1" }))
+    let stall = move |request: axum::extract::Request, next: axum::middleware::Next| {
+        let froze = froze.clone();
+        async move {
+            // Frozen, it answers nothing at all, a new /events stream included.
+            if froze.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            if slow
+                .iter()
+                .any(|path| request.uri().path().starts_with(path))
+            {
+                if frozen {
+                    froze.store(true, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                }
+                sleep(client::QUIET + client::KEEP_ALIVE).await;
+            }
+            next.run(request).await
+        }
     };
-    let start_task = move || async move {
-        setup().await;
+    let start_task = || async {
         let sse = [(header::CONTENT_TYPE, "text/event-stream")];
-        (sse, "event: exit\ndata: 0\n\n")
+        (
+            sse,
+            format!("event: artifact\ndata: {PUBLISHED}\n\nevent: exit\ndata: 0\n\n"),
+        )
     };
     let app = Router::new()
         .route("/events", get(events))
-        .route("/start-container", post(start_container))
+        .route(
+            "/start-container",
+            post(|| async { Json(json!({ "id": "c1" })) }),
+        )
         .route("/start-task", post(start_task))
-        .route("/container/{id}", axum::routing::delete(|| async {}));
+        .route("/output/{id}/{name}", get(|| async { "hello" }))
+        .route("/container/{id}", axum::routing::delete(|| async {}))
+        .route("/sweep", post(|| async { StatusCode::ACCEPTED }))
+        .route("/update", post(|| async {}))
+        .layer(axum::middleware::from_fn(stall));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     spawn(async move { axum::serve(listener, app).await.unwrap() });
     url
 }
 
-/// Runs a task on the worker at `url`, in a container of `image` if any, and says whether it
-/// passed, what its log says, and how long it took. The boss follows the worker as it would any
-/// enrolled one. Never more than three times QUIET: a run that waits on a frozen worker forever
-/// fails the test instead.
-async fn set_up_on(url: &str, image: Option<&str>) -> (bool, Vec<String>, Duration) {
+/// A boss that follows the worker at `url`, as it would any enrolled one, once it is connected.
+async fn following(url: &str) -> Shared {
     let boss = boss(BTreeMap::new());
     boss.enroll(url, Some("key")).unwrap();
     while worker(&boss, url).info.is_none() {
         sleep(Duration::from_millis(10)).await;
     }
+    boss
+}
+
+/// Runs a task on the worker at `url`, in a container of `image` if any, and says whether it
+/// passed, what its log says, and how long it took. Never more than three times QUIET: a run that
+/// waits on a frozen worker forever fails the test instead.
+async fn set_up_on(boss: &Shared, url: &str, image: Option<&str>) -> (bool, Vec<String>, Duration) {
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Build".into(),
@@ -980,45 +1016,175 @@ async fn set_up_on(url: &str, image: Option<&str>) -> (bool, Vec<String>, Durati
     )
 }
 
+/// What a task's log, or a call, says of worker `url` gone quiet.
+fn lost(url: &str) -> String {
+    let quiet = client::QUIET.as_secs();
+    format!("lost {url}: it has said nothing for {quiet}s, not even a keep-alive")
+}
+
 /// A worker that freezes while it starts a task's container is lost once it has said nothing for
 /// QUIET, and the task fails saying so, as a running task's would.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_frozen_while_it_starts_a_sandbox_is_lost() {
-    let url = worker_setting_up(true).await;
-    let (passed, log, _) = set_up_on(&url, Some("debian:trixie")).await;
+    let url = worker_slow_at(&["/start-container"], true).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, &url, Some("debian:trixie")).await;
     assert!(!passed);
-    let lost = format!(
-        "lost {url}: it has said nothing for {}s, not even a keep-alive",
-        client::QUIET.as_secs()
+    assert_eq!(
+        log,
+        ["starting container debian:trixie".to_string(), lost(&url)]
     );
-    assert_eq!(log, ["starting container debian:trixie".to_string(), lost]);
 }
 
 /// So is one that freezes while it fetches a task's checkout, before it answers start-task.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_frozen_while_it_fetches_a_checkout_is_lost() {
-    let url = worker_setting_up(true).await;
-    let (passed, log, _) = set_up_on(&url, None).await;
+    let url = worker_slow_at(&["/start-task"], true).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, &url, None).await;
     assert!(!passed);
-    let lost = format!(
-        "lost {url}: it has said nothing for {}s, not even a keep-alive",
-        client::QUIET.as_secs()
-    );
-    assert_eq!(log, [lost]);
+    assert_eq!(log, [lost(&url)]);
 }
 
-/// Setup that takes longer than QUIET, a big image or checkout, is not cut off while its worker is
-/// alive, though the calls themselves say nothing all that time, as an older worker's do.
+/// So is one that freezes while it hands over an artifact the task published.
 #[tokio::test(flavor = "multi_thread")]
-async fn slow_setup_on_a_living_worker_is_never_cut_off() {
-    let url = worker_setting_up(false).await;
-    let (passed, log, took) = set_up_on(&url, Some("debian:trixie")).await;
+async fn a_worker_frozen_while_it_hands_over_an_artifact_is_lost() {
+    let url = worker_slow_at(&["/output"], true).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, &url, None).await;
+    assert!(!passed);
+    assert_eq!(log, [lost(&url)]);
+}
+
+/// A worker that freezes while it stops a task's sandbox is lost too. The task passed, but a
+/// sandbox that does not stop fails it, as one the worker refuses to stop always has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_frozen_while_it_stops_a_sandbox_is_lost() {
+    let url = worker_slow_at(&["/container"], true).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, &url, Some("debian:trixie")).await;
+    assert!(!passed);
+    let said = [
+        "starting container debian:trixie".to_string(),
+        "started container c1".to_string(),
+        "kept artifact a.txt (5 bytes)".to_string(),
+        "exit code 0".to_string(),
+        lost(&url),
+    ];
+    assert_eq!(log, said);
+}
+
+/// A sandbox on a worker that was lost while it ran the task is let go too: asked to stop it once
+/// the worker has gone quiet, the boss gives up when its next try to reach the worker finds it
+/// quiet still.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sandbox_on_a_lost_worker_is_let_go() {
+    let url = worker_slow_at(&["/start-task"], true).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, &url, Some("debian:trixie")).await;
+    assert!(!passed);
+    let said = [
+        "starting container debian:trixie".to_string(),
+        "started container c1".to_string(),
+        lost(&url),
+        lost(&url),
+    ];
+    assert_eq!(log, said);
+}
+
+/// A frozen worker answers no sweep or update: each gives up once it is lost, rather than keep the
+/// workers page waiting, or an update holding its binary, for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frozen_worker_is_asked_nothing_for_good() {
+    let url = worker_slow_at(&["/sweep", "/update"], true).await;
+    let boss = following(&url).await;
+    fs::create_dir_all(&boss.dl).unwrap();
+    fs::write(boss.dl.join("bettertest-x86_64"), "new binary").unwrap();
+    let asked = || Json(WorkerUrl { url: url.clone() });
+    let (swept, updated) = timeout(client::QUIET * 3, async {
+        tokio::join!(
+            sweep_worker(State(boss.clone()), asked()),
+            update_worker(State(boss.clone()), asked()),
+        )
+    })
+    .await
+    .expect("both calls ended");
+    assert_eq!(swept, Err(internal(lost(&url))));
+    assert_eq!(updated, Err(internal(lost(&url))));
+    fs::remove_dir_all(&boss.dl).unwrap();
+}
+
+/// A worker given a new key while a call to it is under way is still judged by what it says: the
+/// call goes on while it lives, and gives up once it freezes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_under_way_hears_of_its_worker_after_a_new_key() {
+    let slow = ["/start-container"].as_slice();
+    let (alive, frozen) = (
+        worker_slow_at(slow, false).await,
+        worker_slow_at(slow, true).await,
+    );
+    let set_up_rekeyed = |url: String| async move {
+        let boss = following(&url).await;
+        let rekey = {
+            let (boss, url) = (boss.clone(), url.clone());
+            spawn(async move {
+                sleep(client::KEEP_ALIVE).await;
+                boss.enroll(&url, Some("new key")).unwrap();
+            })
+        };
+        let set_up = set_up_on(&boss, &url, Some("debian:trixie")).await;
+        rekey.await.unwrap();
+        set_up
+    };
+    let ((passed, log, took), (frozen_passed, frozen_log, _)) =
+        tokio::join!(set_up_rekeyed(alive), set_up_rekeyed(frozen.clone()));
     assert!(passed, "{log:?}");
+    assert!(took > client::QUIET, "{took:?}");
+    assert!(!frozen_passed);
+    assert_eq!(
+        frozen_log,
+        [
+            "starting container debian:trixie".to_string(),
+            lost(&frozen)
+        ]
+    );
+}
+
+/// Calls that take longer than QUIET (setup, an artifact, a stop, a sweep, an update) are not cut
+/// off while their worker is alive, though they say nothing all that time, as an older worker's do.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_calls_on_a_living_worker_are_never_cut_off() {
+    let task = |slow: &'static [&'static str]| async move {
+        let url = worker_slow_at(slow, false).await;
+        set_up_on(&following(&url).await, &url, Some("debian:trixie")).await
+    };
+    let admin = async {
+        let url = worker_slow_at(&["/sweep", "/update"], false).await;
+        let boss = following(&url).await;
+        fs::create_dir_all(&boss.dl).unwrap();
+        fs::write(boss.dl.join("bettertest-x86_64"), "new binary").unwrap();
+        let asked = || Json(WorkerUrl { url: url.clone() });
+        let started = std::time::Instant::now();
+        let asked = tokio::join!(
+            sweep_worker(State(boss.clone()), asked()),
+            update_worker(State(boss.clone()), asked()),
+        );
+        fs::remove_dir_all(&boss.dl).unwrap();
+        (asked, started.elapsed())
+    };
+    let (setup, output, stop, ((swept, updated), took)) = tokio::join!(
+        task(&["/start-container", "/start-task"]),
+        task(&["/output"]),
+        task(&["/container"]),
+        admin,
+    );
     let said = [
         "starting container debian:trixie",
         "started container c1",
+        "kept artifact a.txt (5 bytes)",
         "exit code 0",
     ];
-    assert_eq!(log, said);
-    assert!(took > client::QUIET * 2, "{took:?}");
+    for (passed, log, took) in [setup, output, stop] {
+        assert!(passed, "{log:?}");
+        assert_eq!(log, said);
+        assert!(took > client::QUIET, "{took:?}");
+    }
+    assert_eq!(swept, Ok(StatusCode::ACCEPTED));
+    assert_eq!(updated, Ok(StatusCode::OK));
+    assert!(took > client::QUIET, "{took:?}");
 }
