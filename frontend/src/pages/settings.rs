@@ -11,6 +11,9 @@ pub struct SettingsPage {
     // What saving did, or what went wrong.
     saved: Option<String>,
     notice: Option<String>,
+    // A save sent and not yet answered: another would find nothing left to delete, and say so over
+    // what this one deleted.
+    saving: bool,
     artifacts: NodeRef,
     logs: NodeRef,
 }
@@ -35,11 +38,14 @@ impl Component for SettingsPage {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
+            SettingsMsg::Save if self.saving => return false,
             SettingsMsg::Notice(text) => {
+                self.saving = false;
                 self.notice = Some(text);
                 self.saved = None;
             }
             SettingsMsg::Save => {
+                self.saving = true;
                 let days = |input: &NodeRef| value(input).trim().parse::<u32>().ok();
                 let settings = Settings {
                     artifact_days: days(&self.artifacts),
@@ -51,12 +57,15 @@ impl Component for SettingsPage {
                 return false;
             }
             SettingsMsg::Saved(settings, swept) => {
+                self.saving = false;
                 self.settings = Some(settings);
                 self.notice = None;
-                self.saved = Some(format!(
-                    "Saved. Deleted the logs of {} tasks and the artifacts of {}.",
-                    swept.logs, swept.artifacts
-                ));
+                self.saved = Some(match (swept.logs, swept.artifacts) {
+                    (0, 0) => "Saved.".to_string(),
+                    (logs, artifacts) => format!(
+                        "Saved. Deleted the logs of {logs} tasks and the artifacts of {artifacts}."
+                    ),
+                });
             }
         }
         true

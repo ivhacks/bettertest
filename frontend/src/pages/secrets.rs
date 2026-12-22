@@ -13,6 +13,9 @@ pub struct SecretsPage {
     // Only the newest load's names show.
     loads: crate::Loads,
     notice: Option<String>,
+    // A change sent and not yet answered: another press would send it again, and a second remove
+    // be refused, the secret being gone.
+    sending: bool,
     new_name: NodeRef,
     new_value: NodeRef,
 }
@@ -35,6 +38,7 @@ impl SecretsPage {
         sent: impl Future<Output = Result<String, String>> + 'static,
     ) {
         self.notice = None;
+        self.sending = true;
         change(ctx.link(), sent, SecretsMsg::Notice, SecretsMsg::Load);
     }
 }
@@ -54,7 +58,10 @@ impl Component for SecretsPage {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
+            SecretsMsg::Set | SecretsMsg::Remove(_) if self.sending => return false,
+            // A change is answered by the load after it.
             SecretsMsg::Load => {
+                self.sending = false;
                 let n = self.loads.ask();
                 let request = Request::get("/api/secrets").build();
                 let loaded = move |names| SecretsMsg::Loaded(n, names);
@@ -67,7 +74,10 @@ impl Component for SecretsPage {
                 }
                 self.names = Some(names);
             }
-            SecretsMsg::Notice(text) => self.notice = Some(text),
+            SecretsMsg::Notice(text) => {
+                self.sending = false;
+                self.notice = Some(text);
+            }
             SecretsMsg::Set => {
                 let body =
                     json!({ "name": value(&self.new_name), "value": value(&self.new_value) });

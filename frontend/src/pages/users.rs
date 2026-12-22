@@ -14,6 +14,9 @@ pub struct UsersPage {
     // buttons: one rebuilt under a press gets no click.
     loads: crate::Loads,
     notice: Option<String>,
+    // A change sent and not yet answered: another press would send it again, and the boss refuse it
+    // (a user added twice) or make another (a second token, never shown).
+    sending: bool,
     // The user the set-password window is open for.
     password_for: Option<i64>,
     // A secret the boss hands over this once (an API token, a certificate's password): the
@@ -50,7 +53,23 @@ impl UsersPage {
         sent: impl Future<Output = Result<String, String>> + 'static,
     ) {
         self.notice = None;
+        self.sending = true;
         crate::change(ctx.link(), sent, UsersMsg::Notice, UsersMsg::Load);
+    }
+
+    /// Asks the boss at `url` to make user `id` something it hands over this once, which `made`
+    /// shows.
+    fn make<T: serde::de::DeserializeOwned + 'static>(
+        &mut self,
+        ctx: &Context<Self>,
+        url: &str,
+        id: i64,
+        made: impl FnOnce(T) -> UsersMsg + 'static,
+    ) {
+        self.notice = None;
+        self.sending = true;
+        let request = Request::post(url).json(&json!({ "id": id }));
+        load(ctx.link(), request, made, UsersMsg::Notice);
     }
 
     fn name(&self, id: i64) -> &str {
@@ -73,7 +92,19 @@ impl Component for UsersPage {
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
+            UsersMsg::Post(..)
+            | UsersMsg::NewToken(_)
+            | UsersMsg::NewCertificate(_)
+            | UsersMsg::NewPasskey(_)
+            | UsersMsg::SetPassword
+            | UsersMsg::Add
+                if self.sending =>
+            {
+                return false;
+            }
+            // A change is answered by the load after it, or by why there is none.
             UsersMsg::Load => {
+                self.sending = false;
                 let n = self.loads.ask();
                 let request = Request::get("/api/users").build();
                 let loaded = move |users| UsersMsg::Loaded(n, users);
@@ -86,7 +117,10 @@ impl Component for UsersPage {
                 }
                 self.users = users;
             }
-            UsersMsg::Notice(text) => self.notice = Some(text),
+            UsersMsg::Notice(text) => {
+                self.sending = false;
+                self.notice = Some(text);
+            }
             UsersMsg::Post(url, body) => self.change(ctx, send(Request::post(url).json(&body))),
             UsersMsg::AskPassword(id) => self.password_for = Some(id),
             UsersMsg::Cancel => {
@@ -94,8 +128,6 @@ impl Component for UsersPage {
                 self.secret = None;
             }
             UsersMsg::NewCertificate(id) => {
-                self.notice = None;
-                let request = Request::post("/api/new-certificate").json(&json!({ "id": id }));
                 let made = |made: NewCertificate| {
                     let label = made.label;
                     let about = html! {
@@ -108,7 +140,7 @@ impl Component for UsersPage {
                     };
                     UsersMsg::Secret(format!("Certificate {label}"), about, made.password)
                 };
-                load(ctx.link(), request, made, UsersMsg::Notice);
+                self.make(ctx, "/api/new-certificate", id, made);
                 return false;
             }
             UsersMsg::NewPasskey(id) => {
@@ -116,16 +148,14 @@ impl Component for UsersPage {
                 return false;
             }
             UsersMsg::NewToken(id) => {
-                self.notice = None;
                 let name = self.name(id).to_string();
-                let request = Request::post("/api/new-token").json(&json!({ "id": id }));
                 let made = move |NewToken { token }| {
                     let about =
                         html! { "Shown this once: copy it now. Scripts and curl send it as" };
                     let header = format!("Authorization: Bearer {token}");
                     UsersMsg::Secret(format!("A token for {name}"), about, header)
                 };
-                load(ctx.link(), request, made, UsersMsg::Notice);
+                self.make(ctx, "/api/new-token", id, made);
                 return false;
             }
             UsersMsg::Secret(title, about, secret) => {
