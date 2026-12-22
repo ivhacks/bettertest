@@ -44,6 +44,11 @@ fn a_skipped_disabled_task_offers_play() {
 }
 
 #[test]
+fn a_worker_s_terminal_opens_takes_keys_and_closes() {
+    playwright("test/worker_terminal.py");
+}
+
+#[test]
 fn try_now_panel_follows_the_architecture() {
     playwright_at(&repo(), "/repo", "site/try_now.py");
 }

@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Clicking Terminal on /workers opens a libghostty terminal over HTTP POST + SSE, runs a
 command, shows its output in the terminal buffer, and closes cleanly. A stream the boss refuses
-says it could not open and why, a shell that exits says so, and a stream that drops says so."""
+says it could not open and why, a shell that exits says so, and a stream that drops says so. All
+of that in Chromium and WebKit; and in WebKit on a phone, 390 and 320px wide with touch, the
+window fits the screen without sideways scroll, takes typed text, closes with its button, and its
+buttons take a finger.
+
+The boss is shell.py's stand-in. Like shell.py, it runs in Playwright's image (see shell_nav.rs)."""
 
 import base64
 import fcntl
@@ -22,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import sync_playwright
 
+import disabled_task
 import shell
 
 shell.ME = b'{"name":"admin","role":"admin","logged_in":true}'
@@ -189,122 +195,184 @@ class TerminalHandler(shell.Handler):
             self._close_session(sid)
 
 
+SIDEWAYS = disabled_task.SIDEWAYS
+
+
+class Terminal:
+    """The workers page's terminal window in one page, opened and closed by tapping on touch."""
+
+    def __init__(self, page, touch):
+        self.page = page
+        self.touch = touch
+        self.modal = page.locator(".terminal-window")
+
+    def press(self, locator):
+        if self.touch:
+            locator.tap()
+        else:
+            locator.click()
+
+    def open(self):
+        button = self.page.locator('button[aria-label="Terminal"]').first
+        button.wait_for(state="visible", timeout=10000)
+        self.press(button)
+        self.modal.wait_for(state="visible", timeout=10000)
+
+    def close(self):
+        self.press(self.page.locator(".terminal-close"))
+        self.modal.wait_for(state="detached", timeout=5000)
+        for _ in range(30):
+            with SESSIONS_LOCK:
+                if not SESSIONS:
+                    break
+            time.sleep(0.05)
+        with SESSIONS_LOCK:
+            assert not SESSIONS, f"leaked terminal sessions: {list(SESSIONS.keys())}"
+
+    def status_is(self, text):
+        self.page.wait_for_function(
+            "(t) => document.querySelector('.terminal-status').textContent === t",
+            arg=text,
+            timeout=10000,
+        )
+
+    def screen(self):
+        return self.page.evaluate(
+            """() => {
+                const term = document.querySelector('.terminal-host')?._ghosttyTerm;
+                if (!term) return '';
+                const buf = term.buffer.active;
+                let text = '';
+                for (let i = 0; i < buf.length; i++) {
+                    const line = buf.getLine(i);
+                    if (line) text += line.translateToString(true) + '\\n';
+                }
+                return text;
+            }"""
+        )
+
+    def shown(self, text):
+        for _ in range(100):
+            if text in self.screen():
+                return
+            time.sleep(0.1)
+        raise AssertionError(f"{text!r} not in the terminal: {self.screen()!r}")
+
+    def type(self, line):
+        self.press(self.page.locator(".terminal-host"))
+        self.page.keyboard.type(line)
+        self.page.keyboard.press("Enter")
+
+
+def a_terminal_runs_and_says_how_it_ended(browser, base):
+    global STREAM
+    STREAM = None
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page.goto(f"{base}/workers", wait_until="domcontentloaded")
+    t = Terminal(page, touch=False)
+    t.open()
+    # Once connected, the status says nothing more.
+    t.status_is("")
+    has_ghostty = page.evaluate(
+        "() => Boolean(window.GhosttyWeb && document.querySelector('.terminal-host canvas') && document.querySelector('.terminal-host')._ghosttyTerm)"
+    )
+    assert has_ghostty, "libghostty (GhosttyWeb) terminal canvas did not mount"
+    # The shell's answer, not the echo of what was typed.
+    t.type("echo hello-$((6 * 7))")
+    t.shown("hello-42")
+    t.close()
+
+    # A shell that exits says so.
+    t.open()
+    t.status_is("")
+    t.type("exit 3")
+    t.status_is("exited")
+    t.shown("[process exited: 3]")
+    t.close()
+
+    # A stream that drops once open says so.
+    STREAM = "drop"
+    t.open()
+    t.status_is("disconnected")
+    assert "process exited" not in t.screen(), t.screen()
+    t.close()
+
+    # Each way the boss refuses a stream: the window says it could not open, and why.
+    refusals = [
+        (401, "log in: this needs admin access"),
+        (403, "only the boss's own pages may change anything"),
+        (404, "no worker http://gpu-rig-01:7358"),
+        (502, "http://gpu-rig-01:7358/terminal/stream?cols=80&rows=24: connection refused"),
+    ]
+    for status, why in refusals:
+        STREAM = (status, why)
+        t.open()
+        t.status_is("could not open")
+        t.shown(f"[{why}]")
+        # A window shows nothing of the one before it.
+        assert "process exited" not in t.screen(), t.screen()
+        t.close()
+    STREAM = None
+    page.close()
+
+
+def a_phone_s_terminal_fits_and_takes_a_finger(browser, base):
+    failures = []
+    for width in (390, 320):
+        context = browser.new_context(
+            viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
+        )
+        page = context.new_page()
+        page.goto(f"{base}/workers", wait_until="domcontentloaded")
+        where = f"{width}px"
+        t = Terminal(page, touch=True)
+        t.open()
+        t.status_is("")
+        window = t.modal.bounding_box()
+        if window["x"] < 0 or window["x"] + window["width"] > width:
+            failures.append(f"{where}: the terminal window is {window}, wider than the screen")
+        failures += [f"{where}: {m}" for m in page.evaluate(SIDEWAYS)]
+        for name, selector in [("Terminal", 'button[aria-label="Terminal"]'), ("Close", ".terminal-close")]:
+            box = page.locator(selector).first.bounding_box()
+            if box["width"] < disabled_task.FINGER or box["height"] < disabled_task.FINGER:
+                failures.append(f"{where}: {name} is {box}, under {disabled_task.FINGER}px")
+        t.type(f"echo phone-$(({width} + 1))")
+        t.shown(f"phone-{width + 1}")
+        t.close()
+        context.close()
+    assert not failures, "\n".join(failures)
+
+
 def main():
-    assert shell.DIST.is_dir(), f"{shell.DIST} missing; run ./frontend/build.sh first"
+    shell.require_fresh_dist()
     server = ThreadingHTTPServer(("127.0.0.1", 0), TerminalHandler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{port}"
+    failed = 0
     try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
-            page.goto(f"{base}/workers", wait_until="domcontentloaded")
-            modal = page.locator(".terminal-window")
-
-            def open_terminal():
-                term_btn = page.locator('button[aria-label="Terminal"]').first
-                term_btn.wait_for(state="visible", timeout=10000)
-                term_btn.click()
-                modal.wait_for(state="visible", timeout=10000)
-
-            def close_terminal():
-                page.locator(".terminal-close").click()
-                modal.wait_for(state="detached", timeout=5000)
-
-            def status_is(text):
-                page.wait_for_function(
-                    "(t) => document.querySelector('.terminal-status').textContent === t",
-                    arg=text,
-                    timeout=10000,
-                )
-
-            def screen():
-                return page.evaluate(
-                    """() => {
-                        const term = document.querySelector('.terminal-host')?._ghosttyTerm;
-                        if (!term) return '';
-                        const buf = term.buffer.active;
-                        let text = '';
-                        for (let i = 0; i < buf.length; i++) {
-                            const line = buf.getLine(i);
-                            if (line) text += line.translateToString(true) + '\\n';
-                        }
-                        return text;
-                    }"""
-                )
-
-            def shown(text):
-                for _ in range(100):
-                    if text in screen():
-                        return
-                    time.sleep(0.1)
-                raise AssertionError(f"{text!r} not in the terminal: {screen()!r}")
-
-            global STREAM
-            open_terminal()
-            # Once connected, the status says nothing more.
-            status_is("")
-
-            # Verify genuine libghostty (GhosttyWeb) + canvas rendered
-            has_ghostty = page.evaluate(
-                "() => Boolean(window.GhosttyWeb && document.querySelector('.terminal-host canvas') && document.querySelector('.terminal-host')._ghosttyTerm)"
-            )
-            assert has_ghostty, "libghostty (GhosttyWeb) terminal canvas did not mount"
-
-            # Type command and verify output appears in libghostty's active buffer
-            page.locator(".terminal-host").click()
-            page.keyboard.type("echo hello-ghostty")
-            page.keyboard.press("Enter")
-            shown("hello-ghostty")
-
-            # Close cleanly
-            close_terminal()
-            for _ in range(30):
-                with SESSIONS_LOCK:
-                    if not SESSIONS:
-                        break
-                time.sleep(0.05)
-            with SESSIONS_LOCK:
-                assert not SESSIONS, f"leaked terminal sessions: {list(SESSIONS.keys())}"
-
-            # A shell that exits says so.
-            open_terminal()
-            status_is("")
-            page.locator(".terminal-host").click()
-            page.keyboard.type("exit 3")
-            page.keyboard.press("Enter")
-            status_is("exited")
-            shown("[process exited: 3]")
-            close_terminal()
-
-            # A stream that drops once open says so.
-            STREAM = "drop"
-            open_terminal()
-            status_is("disconnected")
-            assert "process exited" not in screen(), screen()
-            close_terminal()
-
-            # Each way the boss refuses a stream: the window says it could not open, and why.
-            refusals = [
-                (401, "log in: this needs admin access"),
-                (403, "only the boss's own pages may change anything"),
-                (404, "no worker http://gpu-rig-01:7358"),
-                (502, "http://gpu-rig-01:7358/terminal/stream?cols=80&rows=24: connection refused"),
+        with sync_playwright() as playwright:
+            chromium = playwright.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            webkit = playwright.webkit.launch()
+            tests = [
+                (a_terminal_runs_and_says_how_it_ended, "chromium", chromium),
+                (a_terminal_runs_and_says_how_it_ended, "webkit", webkit),
+                (a_phone_s_terminal_fits_and_takes_a_finger, "webkit", webkit),
             ]
-            for status, why in refusals:
-                STREAM = (status, why)
-                open_terminal()
-                status_is("could not open")
-                shown(f"[{why}]")
-                # A window shows nothing of the one before it.
-                assert "process exited" not in screen(), screen()
-                close_terminal()
-            browser.close()
-        print("worker_terminal.py: PASS")
+            for test, name, browser in tests:
+                try:
+                    test(browser, base)
+                    print(f"PASS {test.__name__} ({name})")
+                except Exception as error:
+                    failed += 1
+                    print(f"FAIL {test.__name__} ({name})\n{error}")
+            webkit.close()
+            chromium.close()
     finally:
         server.shutdown()
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
