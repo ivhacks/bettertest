@@ -7,6 +7,8 @@
 - clicking Play is Restart Task of that task: the page goes to the new run's task and shows its
   log, with Cancel Run while that run is going;
 - once that task has run, its page is a normal task page: logs, restart buttons, no Play;
+- one Restart Task started that a cancel cut short is a normal page too, and its Task button
+  starts it again;
 - a running task that is not disabled still offers Cancel Run, and a skipped task that is not
   disabled still has no Play.
 
@@ -26,6 +28,8 @@ KICKED = "d15ab1ed-0000-4000-8000-000000000011"
 KICKED_HOLD = "d15ab1ed-0000-4000-8000-000000000012"
 RAN = "d15ab1ed-0000-4000-8000-000000000021"
 SKIPPED = "d15ab1ed-0000-4000-8000-000000000031"
+CANCELLED = "d15ab1ed-0000-4000-8000-000000000041"
+STOPPED = "d15ab1ed-0000-4000-8000-dddddddddddd"
 FIRST = "d15ab1ed-0000-4000-8000-aaaaaaaaaaaa"
 SECOND = "d15ab1ed-0000-4000-8000-bbbbbbbbbbbb"
 DONE = "d15ab1ed-0000-4000-8000-cccccccccccc"
@@ -33,51 +37,6 @@ WIDTHS = (320, 390, 1280)
 FINGER = 44
 POINTER = 24
 SHOWN = ".page:not([hidden])"
-
-PIPELINE = {
-    "stages": [
-        {
-            "name": "Build",
-            "sandbox": None,
-            "tasks": [
-                {
-                    "name": "off",
-                    "worker": None,
-                    "labels": ["x86"],
-                    "image": None,
-                    "vm": None,
-                    "arch": None,
-                    "timeout": None,
-                    "sandbox": None,
-                    "needs": [],
-                    "secrets": [],
-                    "disabled": True,
-                }
-            ],
-        },
-        {
-            "name": "Check",
-            "sandbox": None,
-            "tasks": [
-                {
-                    "name": "hold",
-                    "worker": None,
-                    "labels": ["x86"],
-                    "image": None,
-                    "vm": None,
-                    "arch": None,
-                    "timeout": None,
-                    "sandbox": None,
-                    "needs": [],
-                    "secrets": [],
-                    "disabled": False,
-                }
-            ],
-        },
-    ],
-    "sandboxes": {},
-}
-
 
 def task_run(task_id, name, state, disabled=False):
     started = None if state in ("pending", "skipped") else 1_000
@@ -123,7 +82,6 @@ def snapshot(run, stage, task, lines):
         "artifacts": [],
         "failures": [],
         "playwright_trace": None,
-        "pipeline": PIPELINE,
     }
 
 
@@ -144,19 +102,32 @@ def running_hold():
     )
 
 
+# Restart Task started it: its run does not leave it out.
 def kicked_off():
-    off = task_run(KICKED, "off", "running", disabled=True)
+    off = task_run(KICKED, "off", "running")
     hold = task_run(KICKED_HOLD, "hold", "pending")
     return snapshot(
         run(SECOND, "running", off, hold),
         "Build",
         off,
-        [{"stream": "bettertest", "line": "Restart Task: running this disabled task"}],
+        [{"stream": "stdout", "line": "starting off"}],
+    )
+
+
+def cancelled_off():
+    off = task_run(CANCELLED, "off", "skipped")
+    off["started"] = 1_000
+    hold = task_run("d15ab1ed-0000-4000-8000-000000000042", "hold", "skipped")
+    return snapshot(
+        run(STOPPED, "fail", off, hold),
+        "Build",
+        off,
+        [{"stream": "stdout", "line": "starting off"}],
     )
 
 
 def skipped_hold():
-    off = task_run(RAN, "off", "pass", disabled=True)
+    off = task_run(RAN, "off", "pass")
     hold = task_run(SKIPPED, "hold", "skipped")
     return snapshot(
         run(DONE, "fail", off, hold),
@@ -167,7 +138,7 @@ def skipped_hold():
 
 
 def ran_off():
-    off = task_run(RAN, "off", "pass", disabled=True)
+    off = task_run(RAN, "off", "pass")
     hold = task_run("d15ab1ed-0000-4000-8000-000000000022", "hold", "pass")
     return snapshot(
         run(DONE, "pass", off, hold),
@@ -178,7 +149,7 @@ def ran_off():
 
 
 def kicked_run():
-    off = task_run(KICKED, "off", "pending", disabled=True)
+    off = task_run(KICKED, "off", "pending")
     hold = task_run(KICKED_HOLD, "hold", "pending")
     return run(SECOND, "running", off, hold)
 
@@ -258,7 +229,7 @@ def play_kicks_the_task(browser, base):
     if page.locator("button.play").count():
         failures.append("Play stayed after the task was kicked")
     log = page.locator(f"{SHOWN} .log").inner_text()
-    if "Restart Task: running this disabled task" not in log:
+    if "starting off" not in log:
         failures.append(f"the kicked task's log is {log!r}")
     if "Cancel Run" not in header_buttons(page):
         failures.append("a kicked task whose run is going has no Cancel Run")
@@ -277,6 +248,34 @@ def a_kicked_task_is_a_normal_page(browser, base):
     buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
     if buttons != ["Task", "Stage", "Run"]:
         failures.append(f"restart buttons {buttons}")
+    page.close()
+    assert not failures, "\n".join(failures)
+
+
+def a_cancelled_kicked_task_starts_again(browser, base):
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    asked = []
+
+    def restart(route):
+        asked.append(route.request.url)
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(kicked_run()),
+        )
+
+    page.route("**/api/restart/**", restart)
+    pipeline_page.settle(page, f"{base}/task/{CANCELLED}", ".log")
+    failures = []
+    if page.locator("button.play").count():
+        failures.append("Play on a disabled task a cancel cut short")
+    buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
+    if buttons != ["Task", "Stage", "Run"]:
+        failures.append(f"restart buttons {buttons}")
+    page.locator(f"{SHOWN} header .restart button", has_text="Task").click()
+    page.wait_for_url(f"**/task/{KICKED}")
+    if asked != [f"{base}/api/restart/{STOPPED}/Build/off"]:
+        failures.append(f"Task asked {asked}")
     page.close()
     assert not failures, "\n".join(failures)
 
@@ -310,6 +309,7 @@ def main():
     shell.TASKS[HOLD] = shell.snapshot(running_hold())
     shell.TASKS[KICKED] = shell.snapshot(kicked_off())
     shell.TASKS[RAN] = shell.snapshot(ran_off())
+    shell.TASKS[CANCELLED] = shell.snapshot(cancelled_off())
     shell.TASKS[SKIPPED] = shell.snapshot(skipped_hold())
     shell.TASKS[run_page.WAITING] = shell.snapshot(run_page.waiting_task())
     server, base = shell.start_server()
@@ -327,6 +327,7 @@ def main():
                 (skipped_disabled_offers_play, browsers),
                 (play_kicks_the_task, chromium),
                 (a_kicked_task_is_a_normal_page, chromium),
+                (a_cancelled_kicked_task_starts_again, chromium),
                 (other_tasks_keep_their_controls, chromium),
             ]
             for test, engine in tests:

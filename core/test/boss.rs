@@ -209,16 +209,27 @@ fn spanning_pipeline() -> Pipeline {
 
 #[test]
 fn a_sandbox_spanning_stages_stops_after_the_last_one_using_it() {
+    use TaskState::Pending;
     let pipeline = spanning_pipeline();
-    let names = |index| {
-        last_used_in(&pipeline, index, None)
+    let mut run = run(&[
+        ("Build", &[("compile", Pending)]),
+        ("Install", &[("debian", Pending), ("fedora", Pending)]),
+        ("Reboot", &[("debian", Pending), ("fedora", Pending)]),
+        ("Check", &[("web", Pending)]),
+    ]);
+    let names = |run: &Run, index| {
+        last_used_in(&pipeline, run, index)
             .into_iter()
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(0), Vec::<String>::new());
-    assert_eq!(names(1), Vec::<String>::new());
-    assert_eq!(names(2), ["DEBIAN", "FEDORA"]);
-    assert_eq!(names(3), Vec::<String>::new());
+    assert_eq!(names(&run, 0), Vec::<String>::new());
+    assert_eq!(names(&run, 1), Vec::<String>::new());
+    assert_eq!(names(&run, 2), ["DEBIAN", "FEDORA"]);
+    assert_eq!(names(&run, 3), Vec::<String>::new());
+    // A task the run leaves out does not keep its sandbox up.
+    run.stages[2].tasks[0].disabled = true;
+    assert_eq!(names(&run, 1), ["DEBIAN"]);
+    assert_eq!(names(&run, 2), ["FEDORA"]);
 }
 
 #[test]
@@ -271,15 +282,14 @@ fn an_interrupted_run_goes_on_from_its_first_stage_not_passed() {
         ("Deploy", &[("push", Pass), ("smoke", Pass)]),
     ]);
     assert_eq!(resume_from(&passed, &pipeline()), None);
-    // A disabled task a normal run skipped does not keep the run from being over.
-    let mut skipped = pipeline();
-    skipped.stages[0].tasks[0].disabled = true;
-    let passed = run(&[
+    // A task the run left out, and skipped, does not keep the run from being over.
+    let mut passed = run(&[
         ("Build", &[("compile", Skipped)]),
         ("Test", &[("unit", Pass), ("e2e", Pass)]),
         ("Deploy", &[("push", Pass), ("smoke", Pass)]),
     ]);
-    assert_eq!(resume_from(&passed, &skipped), None);
+    passed.stages[0].tasks[0].disabled = true;
+    assert_eq!(resume_from(&passed, &pipeline()), None);
     // Reboot needs DEBIAN and FEDORA as Install left them, gone with the restart: from Install.
     let interrupted = run(&[
         ("Build", &[("compile", Pass)]),
@@ -304,13 +314,13 @@ fn tasks_the_pipedef_gained_since_run() {
 
 #[test]
 fn a_skipped_disabled_task_is_carried_over_like_one_that_passed() {
-    let mut pipeline = pipeline();
-    pipeline.stages[0].tasks[0].disabled = true;
-    let earlier = run(&[
+    let pipeline = pipeline();
+    let mut earlier = run(&[
         ("Build", &[("compile", Skipped)]),
         ("Test", &[("unit", Pass), ("e2e", Pass)]),
         ("Deploy", &[("push", Pass), ("smoke", Pass)]),
     ]);
+    earlier.stages[0].tasks[0].disabled = true;
     let carried = carry_over(&earlier, &pipeline, Some("Test"), None);
     assert_eq!(names(&carried.unwrap()), ["Build.compile"]);
     // Restarting the disabled task itself carries nothing of its stage: it is the one to run.
@@ -939,7 +949,6 @@ async fn parallel_stage(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
-        force: None,
     };
     let passed = run_shared_stage(&r, &stage, &sandbox, &run.stages[0]).await;
     let mut started = vec![];
@@ -1026,7 +1035,6 @@ async fn a_sandbox_s_tasks_in_a_stage_hand_their_slot_on() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
-        force: None,
     };
     assert!(run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await);
     let name = |task| run.locate(task).map(|(_, name)| name.to_string()).unwrap();
@@ -1084,7 +1092,6 @@ async fn test_counts_a_task_reports_are_kept_and_sent_live() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
-        force: None,
     };
     assert!(!run_shared_stage(&r, &stage, &sandbox, &run.stages[0]).await);
     let tests = Tests {
@@ -1215,7 +1222,6 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
         (source, pipeline),
         None,
         &BTreeMap::new(),
-        None,
         None,
     )
     .expect("run");
@@ -1375,7 +1381,6 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
         cancelled: cancelled.clone(),
         spanning: Spanning::default(),
         holds: Holds::default(),
-        force: None,
     };
     let labels = vec!["x86".to_string()];
 
@@ -2229,7 +2234,6 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
         None,
         &BTreeMap::new(),
         None,
-        None,
     )
     .unwrap();
     let once = run.stages[0].tasks[0].id;
@@ -2338,7 +2342,6 @@ async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
         (source, pipeline),
         None,
         &BTreeMap::new(),
-        None,
         None,
     )
     .unwrap();

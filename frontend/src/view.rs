@@ -844,30 +844,16 @@ pub fn cancel_button(run: &Run, cancel: &Callback<String>) -> Html {
 /// A disabled task a normal run skipped, waiting to be kicked. Earlier stages must have settled:
 /// Restart Task of a later one 409s, and Play is that restart.
 pub fn waiting_to_run(snapshot: &TaskSnapshot) -> bool {
-    let pipeline = snapshot.pipeline.as_ref();
     snapshot.task.state == TaskState::Skipped
-        && disabled(pipeline, &snapshot.stage, &snapshot.task)
-        && settled_before(&snapshot.run, pipeline, &snapshot.stage)
+        && snapshot.task.disabled
+        && settled_before(&snapshot.run, &snapshot.stage)
 }
 
-/// Whether task `ran` of `stage` is disabled. Disabled is the run's own; `pipeline` fills that in
-/// for a db that predates the flag.
-fn disabled(pipeline: Option<&Pipeline>, stage: &str, ran: &TaskRun) -> bool {
-    ran.disabled
-        || pipeline
-            .and_then(|pipeline| pipeline.task(stage, &ran.name))
-            .is_some_and(|defined| defined.disabled)
-}
-
-/// Whether every task of `run` before `stage` passed, or was disabled and skipped: what Restart
-/// Task and Restart Stage need of the stages before theirs.
-fn settled_before(run: &Run, pipeline: Option<&Pipeline>, stage: &str) -> bool {
-    let settled = |stage: &StageRun, ran: &TaskRun| {
-        ran.state == TaskState::Pass
-            || (disabled(pipeline, &stage.name, ran) && ran.state == TaskState::Skipped)
-    };
+/// Whether every task of `run` before `stage` passed, or the run left it out: what Restart Task
+/// and Restart Stage need of the stages before theirs.
+fn settled_before(run: &Run, stage: &str) -> bool {
     let mut before = run.stages.iter().take_while(|s| s.name != stage);
-    before.all(|s| s.tasks.iter().all(|t| settled(s, t)))
+    before.all(|s| s.tasks.iter().all(TaskRun::settled))
 }
 
 /// Play, where a skipped disabled task's log would be: Restart Task of that task, `url`.
@@ -1107,24 +1093,17 @@ pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
 /// A failed task's own is the one to press, and so is a disabled one a normal run skipped: Restart
 /// Task is how it is run. A stage after one that failed never ran, so there is nothing to restart
 /// from it: only the whole run. A disabled task skipped in an earlier stage still lets the stages
-/// after it restart. Disabled is the run's own, as the pipedef that started it had it; `pipeline`
-/// fills that in for a db that predates the flag. Without either, only a passed task counts.
-pub fn restart_buttons(
-    run: &Run,
-    pipeline: Option<&Pipeline>,
-    stage: &str,
-    task: &TaskRun,
-    restart: &Callback<String>,
-) -> Html {
+/// after it restart.
+pub fn restart_buttons(run: &Run, stage: &str, task: &TaskRun, restart: &Callback<String>) -> Html {
     let whole = format!("/api/restart/{}", run.id);
     let from_stage = format!("{whole}/{stage}");
     let button = |url: String, label: &str, primary: bool| {
         let onclick = restart.reform(move |_| url.clone());
         html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
     };
-    let ran = settled_before(run, pipeline, stage);
-    let primary = task.state == TaskState::Fail
-        || (disabled(pipeline, stage, task) && task.state == TaskState::Skipped);
+    let ran = settled_before(run, stage);
+    let primary =
+        task.state == TaskState::Fail || (task.disabled && task.state == TaskState::Skipped);
     html! {
         <span class="restart" role="group" aria-label="Restart">
             { "Restart" }

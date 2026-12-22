@@ -520,7 +520,6 @@ fn runs_show_their_commit() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
-        pipeline: None,
     };
     // The path is pipeline, run, stage and task: the commit is a fact beside the worker, and a
     // pass, the usual end, goes unsaid (the 12/7 QA found the path in three lines at 390px).
@@ -655,7 +654,6 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
-        pipeline: None,
     };
     assert_eq!(
         to_html(&task_crumbs(&snapshot)),
@@ -769,7 +767,6 @@ fn stages_after_a_failure_only_restart_the_run() {
         let task = &run.stages[stage].tasks[t];
         to_html(&restart_buttons(
             &run,
-            None,
             &run.stages[stage].name,
             task,
             &Callback::noop(),
@@ -828,26 +825,8 @@ fn restart_task_runs_a_skipped_disabled_task() {
         ],
         commit: None,
     };
-    let mut x86 = task("x86");
-    x86.disabled = true;
-    let pipeline = Pipeline {
-        stages: vec![
-            Stage {
-                name: "Build".into(),
-                sandbox: None,
-                tasks: vec![task("arm"), x86],
-            },
-            Stage {
-                name: "Check".into(),
-                sandbox: None,
-                tasks: vec![task("ok")],
-            },
-        ],
-        sandboxes: Default::default(),
-    };
     let html = to_html(&restart_buttons(
         &run,
-        Some(&pipeline),
         "Build",
         &run.stages[0].tasks[1],
         &Callback::noop(),
@@ -859,9 +838,24 @@ fn restart_task_runs_a_skipped_disabled_task() {
     // Check comes after a stage whose disabled task was skipped: Task and Stage still show.
     let html = to_html(&restart_buttons(
         &run,
-        Some(&pipeline),
         "Check",
         &run.stages[1].tasks[0],
+        &Callback::noop(),
+    ));
+    assert_eq!(
+        html,
+        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Stage</button><button>Run</button></span>"#
+    );
+    // Restart Task started it and a cancel cut it short: the run did not leave it out, and its
+    // Task button starts it again.
+    let cancelled = TaskRun {
+        started: Some(1),
+        ..ran(5, "x86", TaskState::Skipped)
+    };
+    let html = to_html(&restart_buttons(
+        &run,
+        "Build",
+        &cancelled,
         &Callback::noop(),
     ));
     assert_eq!(
@@ -889,7 +883,7 @@ fn play_kicks_a_skipped_disabled_task() {
 
 #[test]
 fn a_skipped_disabled_task_is_waiting_to_run() {
-    let snapshot = |disabled, state, pipeline: Option<Pipeline>| TaskSnapshot {
+    let snapshot = |disabled, state| TaskSnapshot {
         now: 0,
         run: Run {
             id: id(1),
@@ -917,29 +911,12 @@ fn a_skipped_disabled_task_is_waiting_to_run() {
         artifacts: vec![],
         failures: vec![],
         playwright_trace: None,
-        pipeline,
     };
-    assert!(waiting_to_run(&snapshot(true, TaskState::Skipped, None)));
-    assert!(!waiting_to_run(&snapshot(true, TaskState::Pass, None)));
-    assert!(!waiting_to_run(&snapshot(false, TaskState::Skipped, None)));
-    // A db that predates the flag: the pipedef still says the task is disabled.
-    let mut x86 = task("x86");
-    x86.disabled = true;
-    let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Build".into(),
-            sandbox: None,
-            tasks: vec![x86],
-        }],
-        sandboxes: Default::default(),
-    };
-    assert!(waiting_to_run(&snapshot(
-        false,
-        TaskState::Skipped,
-        Some(pipeline)
-    )));
+    assert!(waiting_to_run(&snapshot(true, TaskState::Skipped)));
+    assert!(!waiting_to_run(&snapshot(true, TaskState::Pass)));
+    assert!(!waiting_to_run(&snapshot(false, TaskState::Skipped)));
     // An earlier stage that failed: Restart Task 409s, so this is no Play.
-    let mut after = snapshot(true, TaskState::Skipped, None);
+    let mut after = snapshot(true, TaskState::Skipped);
     after.stage = "Check".into();
     after.run.stages = vec![
         StageRun {
@@ -1006,7 +983,6 @@ fn carried_over_tasks_say_where_from() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
-        pipeline: None,
     };
     assert_eq!(
         to_html(&carried(&snapshot)),
@@ -1049,7 +1025,6 @@ fn retention_says_what_it_deleted() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
-        pipeline: None,
     };
     assert_eq!(to_html(&retention_note(&snapshot)), "");
     snapshot.log_deleted = Some(9_000);
@@ -2164,7 +2139,6 @@ fn retention_names_only_what_it_deleted() {
         lines: vec![],
         artifacts: vec![],
         failures: vec![],
-        pipeline: None,
     };
     let note = |what: &str| {
         format!(
