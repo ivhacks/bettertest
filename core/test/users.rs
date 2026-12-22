@@ -1162,7 +1162,8 @@ async fn no_passkey_for_logged_out_or_a_user_who_is_not_there() {
 
 /// A page of another origin on the same site, like an artifact's, gets the session cookie with
 /// what it sends: the boss takes no change from it, nor from another site. Its own pages, and curl
-/// or a forge, which send no Sec-Fetch-Site, change things as before; reads stay open.
+/// or a forge, which send no Sec-Fetch-Site, change things as before; reads stay open, but for a
+/// terminal's stream, which starts a shell.
 #[tokio::test]
 async fn only_the_boss_s_own_pages_change_anything() {
     let (_, url) = served().await;
@@ -1174,6 +1175,7 @@ async fn only_the_boss_s_own_pages_change_anything() {
         ..Caller::anyone(&url)
     };
     let worker = json!({"url": "http://worker-host:7358", "key": "k3y"});
+    const TERMINAL: &str = "/api/worker-terminal/stream?url=http://nowhere:7358&cols=80&rows=24";
     for site in ["same-site", "cross-site"] {
         let refused = fetched_from(site)
             .post("/api/add-worker", worker.clone())
@@ -1187,7 +1189,18 @@ async fn only_the_boss_s_own_pages_change_anything() {
             fetched_from(site).get("/api/workers").await.status,
             StatusCode::OK
         );
+        // A GET, but it starts a shell on the worker.
+        let refused = fetched_from(site).get(TERMINAL).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{site}");
     }
+    let opened = fetched_from("same-origin").get(TERMINAL).await;
+    assert_eq!(
+        (opened.status, opened.body),
+        (
+            StatusCode::NOT_FOUND,
+            "no worker http://nowhere:7358".into()
+        )
+    );
     let added = fetched_from("same-origin")
         .post("/api/add-worker", worker.clone())
         .await;

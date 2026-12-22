@@ -128,14 +128,16 @@ pub(super) async fn guard(
     next: Next,
 ) -> Response {
     // Only the boss's own pages change things. A page in the artifacts' origin is the same site,
-    // so the browser sends it the session cookie, which keeps no other site out.
+    // so the browser sends it the session cookie, which keeps no other site out. A terminal's stream
+    // is a GET, but it starts a shell on the worker.
     let fetched_from = text_header(request.headers(), SEC_FETCH_SITE);
+    let path = request.uri().path();
     let reads = matches!(request.method().as_str(), "GET" | "HEAD");
-    if !reads && matches!(fetched_from, "same-site" | "cross-site") {
+    let changes = !reads || path == "/api/worker-terminal/stream";
+    if changes && matches!(fetched_from, "same-site" | "cross-site") {
         let refused = "only the boss's own pages may change anything";
         return (StatusCode::FORBIDDEN, refused).into_response();
     }
-    let path = request.uri().path();
     let Some(needed) = auth::needed(request.method().as_str(), path) else {
         return next.run(request).await;
     };
