@@ -8,7 +8,7 @@ use gloo::{
     utils::window,
 };
 use gloo_net::http::Request;
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::JsCast;
 use web_sys::MessageEvent;
 use yew::prelude::*;
@@ -24,11 +24,13 @@ pub struct TaskPage {
     opened: bool,
     // The pane that follows the log's end: there is none under a Playwright trace.
     pane: NodeRef,
-    // Whether the pane was at the log's end before the next render, which keeps it there.
-    // column-reverse does that by itself, but in WebKit, once a pane of a fractional height
-    // (565.5px, under a phone's header) grows, its end is -1 and no longer 0, where WebKit
-    // follows: the pane fell behind with every line.
-    at_end: bool,
+    // Whether the pane was at the log's end as the page drew, which keeps it there. column-reverse
+    // does that by itself, but in WebKit, once a pane of a fractional height (565.5px, under a
+    // phone's header) grows, its end is -1 and no longer 0, where WebKit follows: the pane fell
+    // behind with every line. Noted in view, just before the DOM changes: noted at every message,
+    // it was stale by the time of a redraw that waited, or that hiding the tab brought, and put a
+    // log scrolled up back at its end.
+    at_end: Cell<bool>,
     // Lines come every 20 ms while the task prints, and each redraw lays out the log's end again.
     redraw: Throttle<Timeout>,
     _tick: Interval,
@@ -64,7 +66,7 @@ impl Component for TaskPage {
             notice: None,
             opened: false,
             pane: NodeRef::default(),
-            at_end: false,
+            at_end: Cell::default(),
             redraw: Throttle::every(ctx.link(), LOG_MS, || TaskMsg::Redraw),
             _tick: Interval::new(1_000, move || tick.emit(())),
             _frame: EventListener::new(&window(), "message", fit_frame),
@@ -82,7 +84,6 @@ impl Component for TaskPage {
     }
 
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
-        self.at_end = (self.pane.cast::<web_sys::Element>()).is_some_and(|p| p.scroll_top() >= -1);
         match msg {
             TaskMsg::Restart(url) => {
                 let request = Request::post(&url).build();
@@ -133,7 +134,7 @@ impl Component for TaskPage {
     // A failed task's log opens at its first failed test, as the log names it, rather than at its
     // end. A task with a Playwright trace opens at the trace instead, which the log is under.
     fn rendered(&mut self, _ctx: &Context<Self>, _first_render: bool) {
-        if std::mem::take(&mut self.at_end)
+        if self.at_end.get()
             && let Some(pane) = self.pane.cast::<web_sys::Element>()
         {
             // As far down as it goes: 0, or -1 in WebKit's off-by-one.
@@ -153,6 +154,8 @@ impl Component for TaskPage {
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
+        let pane = self.pane.cast::<web_sys::Element>();
+        self.at_end.set(pane.is_some_and(|p| p.scroll_top() >= -1));
         let Some(snapshot) = &self.snapshot else {
             // Under why there is no task to show (there is no such task, or no boss), the way on.
             let body = match self.notice {
