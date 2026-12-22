@@ -21,6 +21,7 @@ Playwright's image (see shell_nav.rs).
 import json
 import sys
 
+import disabled_task
 import pipeline_page
 import run_page
 import shell
@@ -106,6 +107,7 @@ def pages():
         (f"/pipeline/selftest?run={run_page.UNDER_WAY}", ".results"),
         (f"/pipeline/many_stages?run={many}", ".results"),
         (f"/task/{task}", ".log"),
+        (f"/task/{disabled_task.OFF}", "button.play"),
         ("/workers", "table.workers button"),
         ("/settings", "input"),
         ("/users", "table.users .cert button"),
@@ -389,6 +391,7 @@ def main():
     shell.require_fresh_dist()
     shell.PIPELINES["many_stages"] = shell.part("Pipeline", pipeline_page.body())
     shell.PIPELINES["selftest"] = shell.part("Pipeline", run_page.body())
+    shell.TASKS[disabled_task.OFF] = shell.snapshot(disabled_task.skipped_off())
     # Rows, so their buttons are measured too: Forget on each worker, a user's on theirs.
     shell.WORKERS = shell.part("Workers", run_page.WORKERS)
     shell.USERS = json.dumps([shell.LOGGED_OUT, USER]).encode()
