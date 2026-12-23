@@ -110,7 +110,12 @@ fn a_binary_labeled_user_tmp_t_warns_at_startup_and_a_bin_t_one_does_not() {
     // Written by cp, not this process: a test on another thread forking meanwhile would hold the
     // copy open for writing until its child's exec, and running the copy would fail, "Text file busy".
     let copied = Command::new("cp").arg(&built).arg(&copy).status().unwrap();
-    assert!(copied.success(), "cp {} {}", built.display(), copy.display());
+    assert!(
+        copied.success(),
+        "cp {} {}",
+        built.display(),
+        copy.display()
+    );
 
     // A fresh file in the temp directory gets its label, user_tmp_t under /tmp.
     let copied_label = label(&copy).unwrap();
