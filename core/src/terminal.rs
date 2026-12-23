@@ -173,9 +173,11 @@ impl Session {
     }
 }
 
-/// The user's own shell (`$SHELL`, or bash, or sh) in their home directory, as a login would
-/// start it, in a new terminal: its session's, and its standard input and output. Ok is the
-/// terminal's master end, non-blocking.
+/// bash, or sh, in the user's home directory, as a login would start it, in a new terminal: its
+/// session's, and its standard input and output. Ok is the terminal's master end, non-blocking.
+///
+/// The packages run the worker as a user whose login shell is nologin, and systemd puts that in
+/// `SHELL`. Execing `$SHELL` then prints "This account is currently not available." and exits.
 fn start_shell(size: Size) -> io::Result<(OwnedFd, Child)> {
     let master =
         rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
@@ -186,8 +188,7 @@ fn start_shell(size: Size) -> io::Result<(OwnedFd, Child)> {
     let slave = rustix::fs::open(name, flags, Mode::empty())?;
     resize_terminal(&master, size)?;
     rustix::io::ioctl_fionbio(&master, true)?;
-    let login =
-        r#"cd 2>/dev/null; [ -x "$SHELL" ] || SHELL=$(command -v bash || echo sh); exec "$SHELL""#;
+    let login = r#"cd 2>/dev/null; exec "$(command -v bash || echo sh)""#;
     let mut shell = Command::new("sh");
     shell.args(["-c", login]);
     shell
