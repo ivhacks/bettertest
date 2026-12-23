@@ -993,15 +993,7 @@ async fn the_first_burst_paints_the_shell_before_the_app_and_its_fonts() {
     workers_once(&unified, |workers| workers.iter().any(up_with_label)).await;
     let mount = format!("{}:/repo:ro,z", repo_root());
     let status = Command::new("timeout")
-        .args([
-            "300",
-            "docker",
-            "run",
-            "--rm",
-            "--init",
-            "--network",
-            "host",
-        ])
+        .args(["300", "docker", "run", "--rm", "--init", "--network", "host"])
         .args(["--volume", &mount, "--workdir", "/repo"])
         .args([
             "bettertest-test-playwright",
@@ -1183,122 +1175,5 @@ async fn the_page_reads_an_artifact_image_from_the_boss() {
         status.success(),
         "the page did not read the artifact image ({status})\n{}",
         boss.logs()
-    );
-}
-
-/// A worker in a container of its own, run as a user whose login shell is nologin, with `SHELL`
-/// set from that passwd entry as systemd does. The packages' `bettertest` user is that user.
-fn nologin_worker(network: &Network, hostname: &str) -> Container {
-    let name = format!("bettertest-unified-{}", uuid::Uuid::new_v4());
-    let binary = format!(
-        "{}:/usr/bin/bettertest:ro",
-        env!("CARGO_BIN_EXE_bettertest")
-    );
-    // runuser does not set SHELL from passwd; systemd does. The start matches systemd.
-    let start = "useradd --create-home --shell /usr/sbin/nologin worker && \
-         mkdir -p /var/tmp/bettertest && chown worker:worker /var/tmp/bettertest && \
-         exec runuser -u worker -- env SHELL=/usr/sbin/nologin /usr/bin/bettertest worker";
-    docker(&[
-        "run",
-        "--detach",
-        "--init",
-        "--name",
-        &name,
-        "--hostname",
-        hostname,
-        "--network",
-        &network.0,
-        "--network-alias",
-        hostname,
-        "--sysctl",
-        "net.ipv6.conf.all.disable_ipv6=0",
-        "--volume",
-        &binary,
-        IMAGE,
-        "sh",
-        "-c",
-        start,
-    ]);
-    Container(name)
-}
-
-fn hostname_of(container: &Container) -> String {
-    docker(&["exec", &container.0, "hostname"])
-}
-
-/// The Terminal button on the workers page opens a shell on that worker, not on the boss. Boss
-/// and worker are two containers, two machines. The worker runs as a nologin user, as the
-/// packages do: execing `$SHELL` printed "This account is currently not available." and the
-/// hostname never came back. Sibling qemu VMs cannot talk to each other, so the two machines
-/// are these containers, as the rest of this file's harness is.
-#[tokio::test]
-async fn the_workers_page_terminal_runs_on_the_worker() {
-    require_docker();
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/dist/index.html");
-    assert!(
-        dist.is_file(),
-        "frontend/dist is missing: run ./build.sh (or frontend/build.sh) first"
-    );
-    build_image();
-    playwright_image();
-    let pipedefs =
-        std::env::temp_dir().join(format!("bettertest-terminal-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&pipedefs).unwrap();
-    let network = Network::new();
-    let target = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../target")
-        .canonicalize()
-        .unwrap();
-    let ui = format!("{}:{}:ro,z", target.display(), target.display());
-    let boss = Container::start_with(&network, "boss", &pipedefs, &["boss", "/pipedefs"], &[&ui]);
-    let worker = nologin_worker(&network, "worker-vm");
-    let url = {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            match reqwest::get(format!("{}/api/pipelines", boss.boss())).await {
-                Ok(reply) if reply.status().is_success() => break boss.boss(),
-                _ => {}
-            }
-            assert!(
-                Instant::now() < deadline,
-                "boss never answered\n{}",
-                boss.logs()
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    add_worker(&boss, "http://worker-vm:7358", &key_of(&worker).await).await;
-    workers_once(&boss, |w| w.iter().any(up_with_label)).await;
-    let worker_host = hostname_of(&worker);
-    let boss_host = hostname_of(&boss);
-    assert_ne!(worker_host, boss_host);
-    let mount = format!("{}:/repo:ro,z", repo_root());
-    let status = Command::new("timeout")
-        .args([
-            "180",
-            "docker",
-            "run",
-            "--rm",
-            "--init",
-            "--network",
-            "host",
-        ])
-        .args(["--volume", &mount, "--workdir", "/repo"])
-        .args([
-            "bettertest-test-playwright",
-            "python3",
-            "frontend/test/worker_terminal_hosts.py",
-            &url,
-            &worker_host,
-            &boss_host,
-        ])
-        .status()
-        .unwrap();
-    let _ = fs::remove_dir_all(&pipedefs);
-    assert!(
-        status.success(),
-        "the workers page terminal did not run on the worker ({status})\nboss:\n{}\nworker:\n{}",
-        boss.logs(),
-        worker.logs()
     );
 }

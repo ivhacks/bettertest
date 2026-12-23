@@ -37,6 +37,11 @@ webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
 name = "unified"
 path = "test/unified.rs"
 
+# Two qemu vms, a boss in one and a worker in the other: needs the binary, as unified does.
+[[test]]
+name = "terminal_vms"
+path = "test/terminal_vms.rs"
+
 [build-dependencies]
 brotli = "8"
 flate2 = "1"

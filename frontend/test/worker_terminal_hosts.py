@@ -2,7 +2,8 @@
 """The workers page's Terminal button, against a real boss whose worker is another machine.
 
 Opens /workers on the boss URL, clicks Terminal, runs hostname and a marker, and requires the
-output to be the worker's hostname, not the boss's. A worker whose login shell is nologin used to
+output to be the worker's hostname, not the boss's. The cargo test terminal_vms boots two qemu
+vms, the boss in one and the worker in the other. A worker whose login shell is nologin used to
 print "This account is currently not available." and exit, so the hostname never arrived.
 
     python3 frontend/test/worker_terminal_hosts.py http://127.0.0.1:7357 worker-host boss-host
