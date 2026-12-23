@@ -904,4 +904,4 @@ impl Db {
 
 #[cfg(test)]
 #[path = "../test/db.rs"]
-mod tests;
+pub(crate) mod tests;

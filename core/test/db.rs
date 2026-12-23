@@ -11,6 +11,31 @@ fn db() -> Db {
     prepare(Connection::open_in_memory().unwrap()).unwrap()
 }
 
+/// Makes `db` as full as a full disk makes it, or no longer: a write that needs more room fails,
+/// "database or disk is full".
+pub(crate) fn fill(db: &Db, full: bool) {
+    if !full {
+        return db
+            .conn
+            .pragma_update(None, "max_page_count", 1 << 30)
+            .unwrap();
+    }
+    db.conn
+        .execute("CREATE TABLE IF NOT EXISTS filler (b BLOB)", [])
+        .unwrap();
+    // No more pages, and none of the room left in those it has.
+    db.conn.pragma_update(None, "max_page_count", 1).unwrap();
+    for size in [4096, 512, 64, 8, 1] {
+        let sql = "INSERT INTO filler VALUES (zeroblob(?1))";
+        while db.conn.execute(sql, [size]).is_ok() {}
+    }
+}
+
+/// Makes `db` refuse every write, or no longer: a disk with no room even for what fits in place.
+pub(crate) fn refuse_writes(db: &Db, refuse: bool) {
+    db.conn.pragma_update(None, "query_only", refuse).unwrap();
+}
+
 /// When retention deleted a task's log and its artifacts.
 fn deleted(log: Option<u64>, artifacts: Option<u64>) -> Deleted {
     Deleted { log, artifacts }

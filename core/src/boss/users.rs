@@ -98,9 +98,11 @@ pub(super) fn who(
         let hash = auth::token_hash(token);
         if let Some((id, name, role, expires)) = db.session(&hash, now).map_err(internal)? {
             // Pushed out once a day at most, so using the boss does not write on every request.
-            if expires < now + auth::SESSION_MS - 24 * 60 * 60 * 1000 {
-                db.extend_session(&hash, now + auth::SESSION_MS)
-                    .map_err(internal)?;
+            // One not pushed out (a full disk) is still good until it expires.
+            if expires < now + auth::SESSION_MS - 24 * 60 * 60 * 1000
+                && let Err(e) = db.extend_session(&hash, now + auth::SESSION_MS)
+            {
+                eprintln!("could not extend a session: {e}");
             }
             return Ok((me(name, role), Some(id)));
         }

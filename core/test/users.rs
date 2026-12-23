@@ -215,6 +215,25 @@ async fn a_session_in_use_lasts_and_an_old_one_does_not() {
     assert_eq!(old.me().await.json()["logged_in"], false);
 }
 
+/// A session the boss cannot push out, its disk full, still logs its user in until it expires:
+/// every page, settings included, answered 500 to it.
+#[tokio::test]
+async fn a_session_due_to_be_pushed_out_still_works_on_a_full_disk() {
+    let (boss, url) = served().await;
+    let anyone = Caller::anyone(&url);
+    add_user(&anyone, "iv", "admin").await;
+    let auth::Token { token, hash } = auth::new_token().unwrap();
+    let iv = user_id(&boss, "iv");
+    (boss
+        .db()
+        .add_session(&hash, iv, now() + 2 * 24 * 60 * 60 * 1000))
+    .unwrap();
+    let caller = anyone.with_cookie(&format!("bettertest_session={token}"));
+    db::tests::refuse_writes(&boss.db(), true);
+    assert_eq!(caller.get("/settings").await.status, StatusCode::OK);
+    assert_eq!(caller.me().await.json()["name"], "iv");
+}
+
 #[tokio::test]
 async fn locking_down_takes_an_admin_who_can_log_in_and_then_roles_count() {
     let (boss, url) = served().await;

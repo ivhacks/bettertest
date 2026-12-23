@@ -259,7 +259,8 @@ pub async fn entry(
         let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
         loop {
             hourly.tick().await;
-            if let Err(e) = swept.sweep() {
+            let settings = swept.db().settings();
+            if let Err(e) = settings.and_then(|settings| swept.sweep(&settings)) {
                 eprintln!("retention failed: {e}");
             }
         }
@@ -430,8 +431,10 @@ async fn put_settings(
             return Err(bad_request(why));
         }
     }
+    // Deleting first makes the room a full disk needs to save them.
+    let swept = boss.sweep(&settings).map_err(internal)?;
     boss.db().set_settings(&settings).map_err(internal)?;
-    boss.sweep().map(Json).map_err(internal)
+    Ok(Json(swept))
 }
 
 /// An SSE stream that starts with a snapshot, then sends every event `wanted` keeps of any part of
@@ -942,9 +945,22 @@ impl Boss {
         }
     }
 
+    /// `record`, for the end of a task or a run: while the disk is full it tries again, so the run
+    /// waits for room rather than go on unrecorded.
+    async fn record_surely(&self, what: &str, write: impl Fn(&Db) -> rusqlite::Result<Event>) {
+        while let Err(e) = self.record(|db| Ok((write(db)?, ()))) {
+            eprintln!("could not record {what}: {e}");
+            if e.sqlite_error_code() != Some(rusqlite::ErrorCode::DiskFull) {
+                return;
+            }
+            sleep(Duration::from_secs(5)).await;
+        }
+    }
+
     /// Records the state task `task` ended in: passed, failed or skipped.
-    fn set_task_state(&self, run: &Run, task: Uuid, state: TaskState) {
-        self.record_or_log(format_args!("task {task} as {}", state.as_str()), |db| {
+    async fn set_task_state(&self, run: &Run, task: Uuid, state: TaskState) {
+        let what = format!("task {task} as {}", state.as_str());
+        self.record_surely(&what, |db| {
             let at = now();
             db.set_task_state(task, state, at)?;
             Ok(Event::TaskState {
@@ -954,25 +970,19 @@ impl Boss {
                 state,
                 at,
             })
-        });
+        })
+        .await;
         self.task_ended(task);
     }
 
-    /// Deletes the logs and artifacts the settings keep no longer, a batch at a time so that
+    /// Deletes the logs and artifacts `settings` keep no longer, a batch at a time so that
     /// running tasks can log in between, and the sessions that expired. Says how many tasks lost
-    /// their log, and how many their artifacts.
-    fn sweep(&self) -> rusqlite::Result<Swept> {
+    /// their log, and how many their artifacts. Artifacts first: they make room on a full disk.
+    fn sweep(&self, settings: &Settings) -> rusqlite::Result<Swept> {
         let now = now();
         const DAY: u64 = 24 * 60 * 60 * 1000;
-        self.db().expire_sessions(now)?;
-        let settings = self.db().settings()?;
         let cutoff = |days: u32| now.saturating_sub(u64::from(days) * DAY);
         let (mut logs, mut artifacts) = (0, 0);
-        if let Some(days) = settings.log_days {
-            while let n @ 1.. = self.db().expire_logs(cutoff(days), now)? {
-                logs += n;
-            }
-        }
         if let Some(days) = settings.artifact_days {
             loop {
                 let tasks = self.db().expiring_artifacts(cutoff(days))?;
@@ -988,6 +998,12 @@ impl Boss {
                 artifacts += tasks.len();
             }
         }
+        if let Some(days) = settings.log_days {
+            while let n @ 1.. = self.db().expire_logs(cutoff(days), now)? {
+                logs += n;
+            }
+        }
+        self.db().expire_sessions(now)?;
         if logs + artifacts > 0 {
             println!("retention deleted the logs of {logs} tasks and the artifacts of {artifacts}");
         }

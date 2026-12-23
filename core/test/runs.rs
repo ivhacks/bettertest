@@ -60,18 +60,24 @@ async fn run_to_end(url: &str, source: &str) -> (Shared, Run) {
 
 /// run_to_end, on a worker that takes `capacity` tasks at once.
 async fn run_to_end_on(url: &str, capacity: u32, source: &str) -> (Shared, Run) {
+    let boss = boss(workers(&[(url, &["x86"], 0, capacity)]));
+    let run = run_with(&boss, url, source).await;
+    (boss, run)
+}
+
+/// run_to_end, by `boss`.
+async fn run_with(boss: &Shared, url: &str, source: &str) -> Run {
     let source = source.replace("WORKER", url);
     let file = std::env::temp_dir().join(format!("sandboxes-{}.py", Uuid::new_v4()));
     fs::write(&file, &source).unwrap();
-    let boss = boss(workers(&[(url, &["x86"], 0, capacity)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
-    let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
+    let (source, pipeline) = runs::load_pipeline(boss, "app", None)
         .await
         .unwrap()
         .unwrap();
     let mut events = boss.events.subscribe();
     let run = begin_run(
-        &boss,
+        boss,
         "app",
         (source, pipeline),
         None,
@@ -81,8 +87,7 @@ async fn run_to_end_on(url: &str, capacity: u32, source: &str) -> (Shared, Run) 
     .unwrap();
     finished(&mut events, run.id).await;
     fs::remove_file(&file).unwrap();
-    let run = boss.db().run(run.id).unwrap().unwrap();
-    (boss, run)
+    boss.db().run(run.id).unwrap().unwrap()
 }
 
 fn states(run: &Run) -> Vec<(String, TaskState)> {
@@ -1025,6 +1030,54 @@ async fn the_boss_keeps_what_a_task_publishes() {
     let said = format!("{url}/output/{id}/app.rpm said 404 Not Found: no such file");
     assert_eq!(log.last(), Some(&said), "{log:?}");
     assert!(boss.db().artifacts(task).unwrap().is_empty());
+}
+
+/// Lines of `size` hex digits each, as one SSE event of `stream`: what deflate cannot shrink, so
+/// they take as much room in the db packed as they do on the wire.
+fn noise(stream: &str, lines: usize, size: usize) -> String {
+    let line = || (0..size.div_ceil(32)).map(|_| Uuid::new_v4().simple().to_string());
+    let data: String = (0..lines)
+        .map(|_| format!("data: {}\n", &line().collect::<String>()[..size]))
+        .collect();
+    format!("event: {stream}\n{data}\n")
+}
+
+/// A full disk loses no task's end: the boss waits for room to record it, and the run goes on only
+/// then. The task neither stays running nor passes unrecorded, its run with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_ends_on_a_full_disk_is_recorded_once_there_is_room() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
+    let full = boss.clone();
+    // The disk fills once the task's first lines are kept: the rest, and its end, find no room.
+    let start_task = move |_form: axum::body::Bytes| async move {
+        let (tx, rx) = mpsc::channel::<Result<String, Infallible>>(4);
+        spawn(async move {
+            tx.send(Ok(noise("stdout", 100, 1000))).await.unwrap();
+            sleep(Duration::from_millis(500)).await;
+            db::tests::fill(&full.db(), true);
+            let lost = noise("stderr", 10, 1000);
+            tx.send(Ok(format!("{lost}event: exit\ndata: 0\n\n")))
+                .await
+                .unwrap();
+            sleep(Duration::from_millis(1500)).await;
+            db::tests::fill(&full.db(), false);
+        });
+        let body = axum::body::Body::from_stream(ReceiverStream::new(rx));
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let app = Router::new().route("/start-task", post(start_task));
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let started = std::time::Instant::now();
+    let run = run_with(&boss, &url, ONE_TASK).await;
+    assert!(started.elapsed() >= Duration::from_millis(2000));
+    assert_eq!(run.state, RunState::Pass);
+    let task = &run.stages[0].tasks[0];
+    assert_eq!(task.state, TaskState::Pass);
+    let log = log_text(&boss, task.id);
+    assert_eq!(log[0].lines().count(), 100);
+    assert_eq!(log[1..], ["exit code 0"], "{log:?}");
 }
 
 /// `POST /api/restart/{run}[/{stage}[/{task}]]`: never while the run runs, never from after a stage
