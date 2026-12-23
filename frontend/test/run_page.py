@@ -2132,7 +2132,7 @@ RUNNING = "bettertest 5e1f7e Build.packages"
 HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
 # On a phone, what each worker shows, whole, by its cell's place: its name, memory, disk, uptime,
 # what runs on it; or, down, its name, why and since when.
-PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "9.4/16.0 GB", 8: "up 23h 59m"}
+PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "6.1/14.9 GiB", 8: "up 23h 59m"}
 PHONE_DOWN = {0: "http://10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
 
 
@@ -2163,7 +2163,7 @@ def workers_fit(engines, base):
                     failures.append(f"{where}: headings {names}")
                 up, down = got["rows"]
                 running, disk = up["cells"][9], up["cells"][7]
-                if "low" not in disk["text"] or "swept" not in disk["text"] or "3.2 GB freed" not in disk["title"]:
+                if "low" not in disk["text"] or "swept" not in disk["text"] or "3.0 GiB freed" not in disk["title"]:
                     failures.append(f"{where}: disk {disk}")
                 if width >= WORKERS_LINE:
                     failures += one_line_a_worker(got, where)

@@ -1371,7 +1371,7 @@ fn workers_show_what_runs_where() {
     let up = concat!(
         r#"</td></tr><tr class="up"><td title="http://worker-a:7358" class="worker">rack-1</td><td class="address">worker-a</td>"#,
         r#"<td>x86_64</td><td title="x86">x86</td><td>0.1.0</td><td>1/2</td>"#,
-        r#"<td title="3.8 GB of 8.0 GB free" data-label="memory">3.8/8.0 GB</td>"#,
+        r#"<td title="3.9 GiB of 7.5 GiB used" data-label="memory">3.9/7.5 GiB</td>"#,
     );
     let tail = concat!(
         r#"<td class="since">up 1m 23s</td>"#,
@@ -1380,7 +1380,7 @@ fn workers_show_what_runs_where() {
     );
     let end = "</td></tr></tbody></table>";
     // Not an admin: no Sweep, no Update and Reboot. The disk cell says how the last sweep went short; its title, whole.
-    let swept = r#"<td title="41.2 GB of 250.0 GB free, swept 1m 23s ago, 3.2 GB freed" data-label="disk">41.2/250.0 GB <span class="swept">swept 1m 23s ago</span></td>"#;
+    let swept = r#"<td title="194 GiB of 233 GiB used, swept 1m 23s ago, 3.0 GiB freed" data-label="disk">194/233 GiB <span class="swept">swept 1m 23s ago</span></td>"#;
     assert_eq!(
         to_html(&super::workers(
             &workers,
@@ -1446,7 +1446,7 @@ fn workers_show_what_runs_where() {
             rows,
             &forget,
             up,
-            r#"<td title="9.0 GB of 250.0 GB free, sweeping" data-label="disk"><span class="state low">low</span> 9.0/250.0 GB <span class="swept">sweeping</span></td>"#,
+            r#"<td title="224 GiB of 233 GiB used, sweeping" data-label="disk"><span class="state low">low</span> 224/233 GiB <span class="swept">sweeping</span></td>"#,
             tail,
             &terminal_button,
             &update_button,
@@ -1464,7 +1464,7 @@ fn workers_show_what_runs_where() {
             rows,
             &forget,
             up,
-            r#"<td title="9.0 GB of 250.0 GB free, sweeping once its runs end" data-label="disk"><span class="state low">low</span> 9.0/250.0 GB <span class="swept">waiting to sweep</span></td>"#,
+            r#"<td title="224 GiB of 233 GiB used, sweeping once its runs end" data-label="disk"><span class="state low">low</span> 224/233 GiB <span class="swept">waiting to sweep</span></td>"#,
             tail,
             &terminal_button,
             &update_button,
