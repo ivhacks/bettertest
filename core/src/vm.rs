@@ -1,8 +1,9 @@
 // Virtual machines, without root. qemu's user-mode networking needs no bridge, tap device or setuid
 // helper: the vm reaches the worker at 10.0.2.2, and the worker reaches the vm's ssh through a port
-// forwarded on 127.0.0.1. cloud-init inside the vm fetches its config from the worker and installs a
-// unit that calls back every time the vm finishes booting, so nothing waits on a timer or retries
-// ssh until it works.
+// forwarded on 127.0.0.1. A second NIC joins every vm of this worker on one qemu socket multicast
+// LAN, so sibling vms can reach each other. cloud-init inside the vm fetches its config from the
+// worker and installs a unit that calls back every time the vm finishes booting, so nothing waits
+// on a timer or retries ssh until it works.
 
 use crate::{client, lock, text, tools, workdir, worker};
 use bettertest_shared::Arch;
@@ -34,6 +35,10 @@ pub struct Vms {
     // cloud-init may ask for its config (user-data, meta-data) on any boot, so it is served for the
     // vm's whole life.
     cloud_init: Mutex<HashMap<String, String>>,
+    // The sibling-LAN address of each vm, as cloud-init's network-config.
+    network_config: Mutex<HashMap<String, String>>,
+    // Next host number on 10.42.0.0/24. 0 means none taken yet; the first vm gets .2.
+    next_lan: Mutex<u8>,
     // Who is waiting for a vm to finish booting, the first time or after a reboot.
     waiting: Mutex<HashMap<String, oneshot::Sender<()>>>,
     running: Mutex<HashMap<String, Vm>>,
@@ -124,6 +129,9 @@ impl Vms {
         let host = format!("http://10.0.2.2:{}/vm/{id}", self.port);
         let config = user_data(public_key.trim(), &host);
         lock(&self.cloud_init).insert(id.to_string(), config);
+        let (user_mac, lan_mac, lan_ip) = self.take_lan();
+        lock(&self.network_config)
+            .insert(id.to_string(), network_config(&user_mac, &lan_mac, &lan_ip));
         let booted = self.wait_for_boot(id);
 
         let console = dir.join("console.log");
@@ -142,7 +150,16 @@ impl Vms {
             .arg(format!("file={},if=virtio", disk.display()))
             .arg("-netdev")
             .arg(format!("user,id=net,hostfwd=tcp:127.0.0.1:{ssh_port}-:22"))
-            .args(["-device", "virtio-net-pci,netdev=net"])
+            .arg("-device")
+            .arg(format!("virtio-net-pci,netdev=net,mac={user_mac}"))
+            // Sibling vms of this worker share this LAN. localaddr keeps the multicast on the host.
+            .arg("-netdev")
+            .arg(format!(
+                "socket,id=lan,mcast=230.0.0.1:{},localaddr=127.0.0.1",
+                self.mcast_port()
+            ))
+            .arg("-device")
+            .arg(format!("virtio-net-pci,netdev=lan,mac={lan_mac}"))
             // TCG has no hardware rng. cloud-init and sshd wait on /dev/random without this.
             .args(["-device", "virtio-rng-pci"])
             // Tells cloud-init to fetch user-data and meta-data from the worker.
@@ -209,7 +226,30 @@ impl Vms {
     /// Drops vm `id`'s cloud-init config and whoever waits for it to boot, which ends that wait.
     fn forget(&self, id: &str) {
         lock(&self.cloud_init).remove(id);
+        lock(&self.network_config).remove(id);
         lock(&self.waiting).remove(id);
+    }
+
+    /// MACs of the user-mode NIC and the sibling NIC, and the sibling IPv4 address, unique among
+    /// this worker's vms.
+    fn take_lan(&self) -> (String, String, String) {
+        let mut next = lock(&self.next_lan);
+        if *next < 2 {
+            *next = 2;
+        }
+        let n = *next;
+        *next = n.saturating_add(1);
+        (
+            format!("52:54:42:00:01:{n:02x}"),
+            format!("52:54:42:00:00:{n:02x}"),
+            format!("10.42.0.{n}"),
+        )
+    }
+
+    /// UDP port of the sibling LAN. The worker's own port, so two workers on one machine do not
+    /// share a LAN. Tests that pass port 0 still get a usable multicast port.
+    fn mcast_port(&self) -> u16 {
+        if self.port == 0 { 3758 } else { self.port }
     }
 
     /// Runs `script` as root in vm `id`, with `input` on its stdin.
@@ -259,8 +299,10 @@ impl Vms {
         match file {
             "user-data" => Some(user_data),
             "meta-data" => Some(format!(
-                "instance-id: {id}\nlocal-hostname: bettertest-vm\n"
+                "instance-id: {id}\nlocal-hostname: {}\n",
+                hostname(id)
             )),
+            "network-config" => lock(&self.network_config).get(id).cloned(),
             _ => None,
         }
     }
@@ -293,6 +335,32 @@ impl Drop for Unbooted<'_> {
 pub const NATIVE: Arch = Arch::Aarch64;
 #[cfg(not(target_arch = "aarch64"))]
 pub const NATIVE: Arch = Arch::X86_64;
+
+/// Each vm's hostname, unique so a terminal on one is not mistaken for a terminal on another.
+fn hostname(id: &str) -> String {
+    let short: String = id.chars().take(12).collect();
+    format!("bt-{short}")
+}
+
+/// cloud-init replaces the guest's network when it is given a network-config, so the user-mode
+/// NIC keeps DHCP here too: ssh and the ready callback use it. The sibling NIC gets a static
+/// address and no gateway, so the default route stays on the user-mode NIC.
+fn network_config(user_mac: &str, lan_mac: &str, ip: &str) -> String {
+    format!(
+        "version: 2
+ethernets:
+  user:
+    match:
+      macaddress: \"{user_mac}\"
+    dhcp4: true
+  sibling:
+    match:
+      macaddress: \"{lan_mac}\"
+    addresses:
+      - {ip}/24
+"
+    )
+}
 
 fn user_data(public_key: &str, host: &str) -> String {
     // bettertest-ready runs at the end of every boot, after sshd is up, and tells the worker. On the

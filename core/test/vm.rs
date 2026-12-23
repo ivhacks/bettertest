@@ -360,8 +360,10 @@ async fn a_vm_s_cloud_init_config_lives_as_long_as_the_vm() {
     let ready = format!("r.Request('{host}/ready', method='POST')");
     assert!(user.contains(&ready), "{user}");
     let meta = vms.cloud_init("configured", "meta-data");
-    let meta_data = "instance-id: configured\nlocal-hostname: bettertest-vm\n";
+    let meta_data = "instance-id: configured\nlocal-hostname: bt-configured\n";
     assert_eq!(meta.as_deref(), Some(meta_data));
+    // This fake vm never took a sibling-LAN address.
+    assert_eq!(vms.cloud_init("configured", "network-config"), None);
     assert_eq!(vms.cloud_init("configured", "vendor-data"), None);
     assert_eq!(vms.cloud_init("configured", "../key"), None);
     assert_eq!(vms.cloud_init("unknown", "user-data"), None);
