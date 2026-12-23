@@ -131,6 +131,8 @@ frontend/               bettertest-frontend: Yew/wasm, built by trunk, embedded 
   src/view.rs           pure view functions
   test/view.rs          their exact-HTML tests
   test/shell.py         playwright: the document burst, the shell staying put, Syeve beside it
+  test/first_paint.py   playwright against the real boss: the header painted, text visible, with the wasm,
+                        its JS and the fonts held back; the document and what blocks rendering in the burst
   test/narrow.py        every page at phone widths in Playwright, against long_names.py's pipeline
   test/pipeline_page.py playwright: the pipeline page never scrolls sideways; how grid cells answer; how
                         stages pack, tile without gaps, light up whole and link their place in the
@@ -407,6 +409,8 @@ Syeve loads on that first visit no matter which page it is. It starts in the bac
 After the first visit the shell stays. Hashed JS, wasm, and CSS, and the versioned files under `assets/`, are `public, max-age=31536000, immutable`. The app has no wasm-bindgen snippets (`inline_js`): their name follows the crate's name and version, not their code, so they cannot be cached forever, and an iPhone that kept an `inline0.js` from an earlier build never started the app ("Importing binding name 'passkey' is not found"). An in-app link pushes history and swaps the page component; the request is that page's live stream. Back and forward restore the URL and the page. A reload rechecks `index.html` and takes the shell from cache.
 
 `frontend/test/shell.py` (cargo: `shell_nav::shell_stays_across_navigation`) measures this. The 14KB assertion is the document's `transferSize`, headers included. The same run downloads a Syeve payload larger than the burst and requires the document check to stay on the document. It fails when an in-app navigation transfers the shell or any other large body, when a repeat load transfers a large cached asset again, or when the document itself exceeds the burst. It also holds the wasm and checks the frame: painted, not the wordmark alone, the header within a few pixels of the mounted app, no sideways scroll at 320 and 390, in Chromium and in WebKit as an iPhone.
+
+`frontend/test/first_paint.py` (cargo: `unified::the_first_burst_paints_the_shell_before_the_app_and_its_fonts`) holds it against the real boss, in Chromium at 1280 and 390px, dark and light, at `/` and a task's page: with the wasm, its JS and the fonts never sent, a screenshot has each piece of the header's and the page's text, and each icon, in its own color (text a loading font hides counts as not painted), and the document with every response that blocks rendering, headers and compressed bodies as the boss sends them, is at most 14,600 bytes (9,719 at 0.2.0: the document 5,032, the stylesheet 4,687).
 
 ## Secrets
 
