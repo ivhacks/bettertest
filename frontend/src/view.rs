@@ -1362,8 +1362,8 @@ pub fn ask_window(
         ),
         Ask::Update => (
             "Update and Reboot Worker?",
-            "gets this boss's bettertest binary once its running tasks end, then reboots its \
-             machine.",
+            "gets this boss's bettertest binary and upgrades its system packages once its \
+             running tasks end, then reboots its machine.",
             "Update & Reboot",
         ),
     };

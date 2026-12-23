@@ -191,6 +191,7 @@ fn shared(capacity: usize, docker: &str) -> Shared {
         stats: Arc::default(),
         docker: docker.into(),
         exe: PathBuf::from("/nonexistent/bettertest"),
+        package_update: Some("true".into()),
         reboot: "exit 1".into(),
         updating: Arc::default(),
         holds: Arc::new(watch::channel(Holds::new()).0),
@@ -2864,7 +2865,7 @@ async fn the_boss_is_reached_where_it_called_from_whatever_dns_says_of_its_name(
 /// A worker updating with stand-ins for its binary, `<scratch>/bettertest`, which says "old", and
 /// for its reboot, which leaves `<scratch>/rebooted` (or fails, unless `reboots`). Ok is the
 /// worker's url and the scratch directory.
-async fn updating_worker(reboots: bool) -> (String, PathBuf) {
+async fn updating_worker_with(package_update: String, reboots: bool) -> (String, PathBuf) {
     let scratch = workdir::dir(&format!("update-{}", Uuid::new_v4())).unwrap();
     let exe = scratch.join("bettertest");
     fs::write(&exe, "old").unwrap();
@@ -2874,10 +2875,15 @@ async fn updating_worker(reboots: bool) -> (String, PathBuf) {
     };
     let shared = Shared {
         exe,
+        package_update: Some(package_update),
         reboot,
         ..shared(1, "/nonexistent/docker")
     };
     (serve(shared, watch::channel(false).0).await, scratch)
+}
+
+async fn updating_worker(reboots: bool) -> (String, PathBuf) {
+    updating_worker_with("true".into(), reboots).await
 }
 
 /// A binary that runs anywhere: a shell script, over 2 MB like a real one, which axum's limit on a
@@ -3432,4 +3438,114 @@ async fn a_dedicated_worker_listens_on_every_interface() {
             "{ip} does not reach a dedicated worker"
         );
     }
+}
+
+/// A worker update runs its package upgrade after draining tasks and before replacing the binary
+/// and rebooting.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_runs_package_update_before_replacing_binary_and_rebooting() {
+    let scratch = workdir::dir(&format!("update-pkg-{}", Uuid::new_v4())).unwrap();
+    let exe = scratch.join("bettertest");
+    let log = scratch.join("order.log");
+    let rebooted = scratch.join("rebooted");
+    fs::write(&exe, "old").unwrap();
+    let shared = Shared {
+        exe: exe.clone(),
+        package_update: Some(format!(
+            "test \"$(cat {})\" = old && echo pkg >> {}",
+            exe.display(),
+            log.display()
+        )),
+        reboot: format!(
+            "echo reboot >> {} && touch {}",
+            log.display(),
+            rebooted.display()
+        ),
+        ..shared(1, "/nonexistent/docker")
+    };
+    let url = serve(shared, watch::channel(false).0).await;
+    let client = keyed();
+    let binary = new_binary();
+    let updated = client
+        .post(format!("{url}/update"))
+        .header(client::SHA256_HEADER, sha256_hex(&binary))
+        .body(binary.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert_eq!(fs::read(&exe).unwrap(), binary);
+    timeout(Duration::from_secs(10), async {
+        while !rebooted.exists() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a reboot");
+    assert_eq!(fs::read_to_string(&log).unwrap(), "pkg\nreboot\n");
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+/// If the OS package update fails, the error is returned to the caller, the old binary is left in
+/// place, no reboot happens, and the worker goes back to running tasks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_package_update_reports_the_error_and_does_not_reboot() {
+    let (url, scratch) =
+        updating_worker_with("echo 'mirror unreachable' >&2; exit 1".into(), true).await;
+    let client = keyed();
+    let binary = new_binary();
+    let updated = client
+        .post(format!("{url}/update"))
+        .header(client::SHA256_HEADER, sha256_hex(&binary))
+        .body(binary)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let why = updated.text().await.unwrap();
+    assert!(why.contains("package update failed"), "{why}");
+    assert!(why.contains("mirror unreachable"), "{why}");
+    assert_eq!(fs::read(scratch.join("bettertest")).unwrap(), b"old");
+    assert!(!scratch.join("bettertest.new").exists());
+    sleep(Duration::from_millis(400)).await;
+    assert!(!scratch.join("rebooted").exists());
+    let started = client
+        .post(format!("{url}/start-task"))
+        .multipart(task_form("noop"))
+        .send()
+        .await
+        .unwrap();
+    assert!(started.status().is_success(), "{}", started.status());
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+/// package_update_command picks the right distro command from /etc/os-release.
+#[test]
+fn package_update_command_picks_distro() {
+    assert_eq!(
+        package_update_command("ID=fedora\nVERSION_ID=44\n", false).unwrap(),
+        "sudo -n dnf update -y"
+    );
+    assert_eq!(
+        package_update_command("ID=fedora\n", true).unwrap(),
+        "dnf update -y"
+    );
+    assert_eq!(
+        package_update_command("ID=ubuntu\nID_LIKE=debian\n", false).unwrap(),
+        "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"
+    );
+    assert_eq!(
+        package_update_command("ID=debian\n", true).unwrap(),
+        "env DEBIAN_FRONTEND=noninteractive apt-get update && env DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"
+    );
+    assert_eq!(
+        package_update_command("ID=arch\n", false).unwrap(),
+        "sudo -n pacman -Syu --noconfirm"
+    );
+    assert_eq!(
+        package_update_command("ID=endeavouros\nID_LIKE=arch\n", false).unwrap(),
+        "sudo -n pacman -Syu --noconfirm"
+    );
+    let err = package_update_command("ID=gentoo\n", false).unwrap_err();
+    assert!(err.contains("unsupported distro"), "{err}");
 }

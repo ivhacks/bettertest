@@ -1536,7 +1536,7 @@ fn updating_a_worker_asks_first() {
         )),
         concat!(
             r#"<div class="backdrop"><div role="dialog" class="window"><h2>Update and Reboot Worker?</h2>"#,
-            r#"<p>http://worker-03:7358 gets this boss's bettertest binary once its running tasks end, then reboots its machine.</p>"#,
+            r#"<p>http://worker-03:7358 gets this boss's bettertest binary and upgrades its system packages once its running tasks end, then reboots its machine.</p>"#,
             r#"<div class="buttons"><button>Cancel</button><button class="primary">Update & Reboot</button></div></div></div>"#,
         )
     );

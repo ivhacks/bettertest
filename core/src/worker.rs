@@ -312,6 +312,8 @@ struct Shared {
     /// The binary an update replaces: this one, or a stand-in in tests, which must never replace
     /// the real one.
     exe: PathBuf,
+    /// Stand-in package-update command for tests; None determines the distro from /etc/os-release.
+    package_update: Option<String>,
     /// How an update reboots the machine, a command for sh: REBOOT, or a stand-in in tests, which
     /// must never reboot it.
     reboot: String,
@@ -383,6 +385,7 @@ pub async fn entry(
         stats: Arc::default(),
         docker: "docker".into(),
         exe: std::env::current_exe()?,
+        package_update: None,
         reboot: REBOOT.into(),
         updating: Arc::default(),
         holds: Arc::new(watch::channel(Holds::new()).0),
@@ -1417,9 +1420,42 @@ async fn drain(body: Body) {
     while let Some(Ok(_)) = chunks.next().await {}
 }
 
+/// Determines the worker's distro from `/etc/os-release` (`ID` and `ID_LIKE`) and returns the
+/// shell command to upgrade its OS packages.
+pub(crate) fn package_update_command(os_release: &str, is_root: bool) -> Result<String, String> {
+    let mut tokens = Vec::new();
+    for line in os_release.lines() {
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        if matches!(key.trim(), "ID" | "ID_LIKE") {
+            let unquoted = val.trim().trim_matches('"').trim_matches('\'');
+            tokens.extend(unquoted.split_whitespace().map(str::to_ascii_lowercase));
+        }
+    }
+    let has = |names: &[&str]| tokens.iter().any(|t| names.contains(&t.as_str()));
+    let sudo = if is_root { "" } else { "sudo -n " };
+    if has(&["fedora", "rhel", "centos", "rocky", "almalinux"]) {
+        Ok(format!("{sudo}dnf update -y"))
+    } else if has(&["ubuntu", "debian"]) {
+        Ok(format!(
+            "{sudo}env DEBIAN_FRONTEND=noninteractive apt-get update && \
+             {sudo}env DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"
+        ))
+    } else if has(&["arch", "archlinux"]) {
+        Ok(format!("{sudo}pacman -Syu --noconfirm"))
+    } else {
+        Err(format!(
+            "unsupported distro in /etc/os-release ({})",
+            tokens.join(", ")
+        ))
+    }
+}
+
 /// How a worker reboots its machine: the first of these that works, for a worker that is root or
 /// may reboot through sudo without a password.
-const REBOOT: &str = "systemctl reboot || sudo -n systemctl reboot || reboot || sudo -n reboot";
+const REBOOT: &str =
+    "systemctl --no-ask-password reboot || sudo -n systemctl reboot || reboot || sudo -n reboot";
 
 /// The most an update may be: the binary is about 22 MB, and a worker's disk is not for anything
 /// that comes along.
@@ -1463,6 +1499,22 @@ impl Shared {
             .map_err(|e| bad_request(format!("the binary does not run on this worker: {e}")))?;
         let drained =
             (self.slots.clone().acquire_many_owned(self.capacity).await).map_err(internal)?;
+        // Upgrade OS packages while no tasks are running and before replacing the binary or
+        // rebooting. A failure aborts the update, reports the error, and skips the reboot so the
+        // worker stays reachable and consistent.
+        let pkg_cmd = match &self.package_update {
+            Some(cmd) => cmd.clone(),
+            None => {
+                let os_release = fs::read_to_string("/etc/os-release")
+                    .map_err(|e| internal(format!("could not read /etc/os-release: {e}")))?;
+                let is_root = rustix::process::geteuid().is_root();
+                package_update_command(&os_release, is_root)
+                    .map_err(|e| internal(format!("package update failed: {e}")))?
+            }
+        };
+        output(Command::new("sh").args(["-c", &pkg_cmd]), None)
+            .await
+            .map_err(|e| internal(format!("package update failed: {e}")))?;
         // Keeps the right to listen below port 1024 the old binary may have had. Only root may
         // give it, and this worker may well not be root: it is fine without.
         let mut setcap = Command::new("setcap");

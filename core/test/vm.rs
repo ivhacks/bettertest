@@ -979,3 +979,361 @@ async fn a_vm_whose_caller_hangs_up_while_it_boots_leaves_nothing() {
     assert!(lock(&vms.waiting).is_empty());
     fs::remove_file(base).unwrap();
 }
+
+/// Distro configuration for real cloud-VM worker update-and-reboot tests.
+struct UpdateDistro {
+    name: &'static str,
+    image_url: &'static str,
+    arch: bettertest_shared::Arch,
+    /// Shell snippet run after reboot (with BEFORE_TS and BEFORE_LOG_LINES exported) that exits 0
+    /// iff the distro's package manager actually ran an upgrade.
+    verify_pkg_log: &'static str,
+    /// Shell snippet to count baseline log lines before /update.
+    baseline_log_lines: &'static str,
+}
+
+fn find_bettertest_bin(arch: bettertest_shared::Arch) -> std::path::PathBuf {
+    let env_key = format!("BETTERTEST_VM_BIN_{}", arch.as_str().to_ascii_uppercase());
+    if let Ok(path) = std::env::var(&env_key) {
+        let p = std::path::PathBuf::from(path);
+        assert!(p.is_file(), "{env_key}={} does not exist", p.display());
+        return p;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let musl = root.join(format!(
+        "target/{}-unknown-linux-musl/release/bettertest",
+        arch.as_str()
+    ));
+    if musl.is_file() {
+        return musl;
+    }
+    if arch == super::NATIVE {
+        for rel in ["target/release/bettertest", "target/debug/bettertest"] {
+            let p = root.join(rel);
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    panic!(
+        "no bettertest binary found for {} (checked {env_key} and {})",
+        arch.as_str(),
+        musl.display()
+    );
+}
+
+async fn vm_ssh(
+    vms: &Vms,
+    id: &str,
+    cmd: &str,
+    limit: Duration,
+) -> Result<(i32, String, String), String> {
+    let options = vms.ssh(id).ok_or_else(|| format!("no vm {id}"))?;
+    let mut ssh = tokio::process::Command::new(crate::tools::path("ssh")?);
+    ssh.args(options.split_whitespace())
+        .args(["bt@127.0.0.1", cmd])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(limit, ssh.output())
+        .await
+        .map_err(|_| format!("ssh timed out after {limit:?}: {cmd}"))?
+        .map_err(crate::text)?;
+    Ok((
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+async fn vm_scp(vms: &Vms, id: &str, local: &Path, remote: &str) -> Result<(), String> {
+    let options = vms.ssh(id).ok_or_else(|| format!("no vm {id}"))?;
+    let mut scp = tokio::process::Command::new(crate::tools::path("scp")?);
+    scp.arg("-S")
+        .arg(crate::tools::path("ssh")?)
+        .args(options.split_whitespace())
+        .arg(local)
+        .arg(format!("bt@127.0.0.1:{remote}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(120), scp.output())
+        .await
+        .map_err(|_| format!("scp timed out: {}", local.display()))?
+        .map_err(crate::text)?;
+    if !out.status.success() {
+        return Err(format!(
+            "scp {} failed: {}",
+            local.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+async fn verify_worker_update_and_reboot(distro: UpdateDistro) {
+    use axum::{Router, extract::Path as AxumPath, http::StatusCode, routing::get, routing::post};
+    use std::sync::Arc;
+
+    let bin_path = find_bettertest_bin(distro.arch);
+    let bin_bytes = fs::read(&bin_path).unwrap();
+    // Append a harmless trailing comment to the ELF binary so the updated binary has a distinct
+    // sha256 while remaining a valid executable.
+    let mut new_bytes = bin_bytes.clone();
+    new_bytes.extend_from_slice(b"\n#bettertest-vm-update-test\n");
+    let new_sha = crate::auth::hex(&openssl::sha::sha256(&new_bytes));
+    let scratch = crate::workdir::dir(&format!("vm-upd-{}", uuid::Uuid::new_v4())).unwrap();
+    let new_bin_path = scratch.join("bettertest.new");
+    fs::write(&new_bin_path, &new_bytes).unwrap();
+
+    // Serve cloud-init user-data/meta-data and the /ready boot callback for Vms.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let vms = Arc::new(Vms::new(port));
+    let vms_ci = vms.clone();
+    let vms_ready = vms.clone();
+    let app = Router::new()
+        .route(
+            "/vm/{id}/{file}",
+            get(move |AxumPath((id, file)): AxumPath<(String, String)>| {
+                let vms = vms_ci.clone();
+                async move {
+                    match vms.cloud_init(&id, &file) {
+                        Some(body) => (StatusCode::OK, body),
+                        None => (StatusCode::NOT_FOUND, String::new()),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/vm/{id}/ready",
+            post(move |AxumPath(id): AxumPath<String>| {
+                let vms = vms_ready.clone();
+                async move {
+                    vms.ready(&id);
+                    StatusCode::OK
+                }
+            }),
+        );
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let id = vms
+        .start(distro.image_url, Some(distro.arch))
+        .await
+        .unwrap_or_else(|e| panic!("[{}] vm start failed: {e}", distro.name));
+
+    let result: Result<(), String> = async {
+        // Install bettertest worker binary & systemd service inside the VM.
+        vm_scp(&vms, &id, &bin_path, "/tmp/bettertest").await?;
+        vm_scp(&vms, &id, &new_bin_path, "/var/tmp/bettertest.new").await?;
+
+        let setup = r#"set -ex
+sudo install -m 755 /tmp/bettertest /usr/local/bin/bettertest
+sudo chown bt:bt /usr/local/bin /usr/local/bin/bettertest
+command -v restorecon >/dev/null 2>&1 && sudo restorecon /usr/local/bin/bettertest || true
+sudo tee /etc/systemd/system/bettertest-worker.service >/dev/null <<'UNIT'
+[Unit]
+Description=bettertest worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=bt
+ExecStart=/usr/local/bin/bettertest worker --worker-port 7358 --localhost
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable --now bettertest-worker
+for _ in $(seq 1 60); do
+  if [ -f /var/tmp/bettertest/worker-key ] && curl -sf -H "Authorization: Bearer $(cat /var/tmp/bettertest/worker-key)" http://127.0.0.1:7358/health >/dev/null; then
+    exit 0
+  fi
+  sleep 1
+done
+echo "worker did not become ready" >&2
+sudo journalctl -u bettertest-worker --no-pager -n 40 >&2
+exit 1
+"#;
+        let (code, out, err) = vm_ssh(&vms, &id, setup, Duration::from_secs(180)).await?;
+        if code != 0 {
+            return Err(format!("setup failed ({code}): {out}{err}"));
+        }
+
+        // Record boot_id and package-log baseline before triggering /update.
+        let (code, boot_before, err) = vm_ssh(
+            &vms,
+            &id,
+            "cat /proc/sys/kernel/random/boot_id",
+            Duration::from_secs(30),
+        )
+        .await?;
+        if code != 0 {
+            return Err(format!("read boot_id before failed: {err}"));
+        }
+        let boot_before = boot_before.trim().to_string();
+
+        let (_, before_ts, _) =
+            vm_ssh(&vms, &id, "date +%s", Duration::from_secs(30)).await?;
+        let before_ts = before_ts.trim().to_string();
+
+        let (_, baseline_lines, _) =
+            vm_ssh(&vms, &id, distro.baseline_log_lines, Duration::from_secs(30)).await?;
+        let baseline_lines = baseline_lines.trim().to_string();
+
+        // Register the next-boot callback BEFORE triggering /update so a dropped SSH session
+        // (exit 255) during reboot can never race or cause a false failure.
+        let rebooted = vms.wait_for_boot(&id);
+
+        let header = crate::client::SHA256_HEADER;
+        let update_cmd = [
+            "KEY=$(cat /var/tmp/bettertest/worker-key)",
+            &format!(
+                "RESP=$(curl -sS -w '\\n%{{http_code}}' -X POST -H \"Authorization: Bearer $KEY\" -H \"{header}: {new_sha}\" --data-binary @/var/tmp/bettertest.new http://127.0.0.1:7358/update)"
+            ),
+            "CODE=$(printf '%s' \"$RESP\" | tail -n1)",
+            "echo \"$RESP\"",
+            "test \"$CODE\" = 200",
+        ]
+        .join(" && ");
+        let update_limit = if distro.arch == super::NATIVE {
+            Duration::from_secs(1200)
+        } else {
+            Duration::from_secs(1800)
+        };
+        let (code, out, err) = vm_ssh(&vms, &id, &update_cmd, update_limit).await?;
+        // Exit 255 means sshd closed as the guest began rebooting right after answering.
+        if code != 0 && code != 255 {
+            return Err(format!("/update failed (ssh exit {code}): {out}{err}"));
+        }
+
+        // Wait for bettertest-ready.service from the NEW boot.
+        let boot_timeout = if distro.arch == super::NATIVE {
+            super::NATIVE_BOOT_TIMEOUT
+        } else {
+            super::EMULATED_BOOT_TIMEOUT
+        };
+        tokio::time::timeout(boot_timeout, rebooted)
+            .await
+            .map_err(|_| format!("vm did not come back after reboot within {boot_timeout:?}"))?
+            .map_err(|_| "boot wait channel closed".to_string())?;
+
+        // Verify boot_id changed, new binary is installed, worker is active, and pkg update ran.
+        let (code, boot_after, err) = vm_ssh(
+            &vms,
+            &id,
+            "cat /proc/sys/kernel/random/boot_id",
+            Duration::from_secs(60),
+        )
+        .await?;
+        if code != 0 {
+            return Err(format!("read boot_id after reboot failed: {err}"));
+        }
+        let boot_after = boot_after.trim().to_string();
+        if boot_after == boot_before {
+            return Err(format!(
+                "boot_id did not change ({boot_before}); machine did not reboot"
+            ));
+        }
+
+        let verify_worker = [
+            "set -ex",
+            "for _ in $(seq 1 30); do systemctl is-active bettertest-worker && break; sleep 1; done",
+            "systemctl is-active bettertest-worker",
+            "GOT=$(sha256sum /usr/local/bin/bettertest | awk '{print $1}')",
+            &format!("test \"$GOT\" = \"{new_sha}\""),
+            "curl -sf -H \"Authorization: Bearer $(cat /var/tmp/bettertest/worker-key)\" http://127.0.0.1:7358/health >/dev/null",
+        ]
+        .join("\n");
+        let (code, out, err) = vm_ssh(&vms, &id, &verify_worker, Duration::from_secs(90)).await?;
+        if code != 0 {
+            return Err(format!("post-reboot worker check failed: {out}{err}"));
+        }
+
+        let verify_pkg = format!(
+            "BEFORE_TS={before_ts} BEFORE_LOG_LINES={baseline_lines} sh -ex -c '{}'",
+            distro.verify_pkg_log
+        );
+        let (code, out, err) = vm_ssh(&vms, &id, &verify_pkg, Duration::from_secs(60)).await?;
+        if code != 0 {
+            return Err(format!("package update verification failed: {out}{err}"));
+        }
+
+        println!(
+            "[{}] update+reboot passed: boot_id {} -> {}, binary updated, package upgrade verified",
+            distro.name,
+            &boot_before[..8],
+            &boot_after[..8],
+        );
+        Ok(())
+    }
+    .await;
+
+    let _ = vms.delete(&id).await;
+    server.abort();
+    let _ = fs::remove_dir_all(&scratch);
+    if let Err(e) = result {
+        panic!("[{}] {e}", distro.name);
+    }
+}
+
+/// Real Fedora cloud VM: worker /update runs dnf update, replaces binary, reboots, and comes back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a real cloud VM and runs OS package updates"]
+async fn fedora_update_and_reboot() {
+    let image_url = if cfg!(target_arch = "aarch64") {
+        "https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-44-1.7.aarch64.qcow2"
+    } else {
+        "https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2"
+    };
+    verify_worker_update_and_reboot(UpdateDistro {
+        name: "fedora",
+        image_url,
+        arch: super::NATIVE,
+        baseline_log_lines: "wc -l /var/log/dnf5.log /var/log/dnf.log 2>/dev/null | tail -n1 | awk '{print $1+0}'",
+        verify_pkg_log: r#"LOG=$(ls /var/log/dnf5.log /var/log/dnf.log 2>/dev/null | head -n1); test -n "$LOG"; tail -n +$((BEFORE_LOG_LINES + 1)) "$LOG" | grep -qiE "update|upgrade""#,
+    })
+    .await;
+}
+
+/// Real Ubuntu cloud VM: worker /update runs apt-get update && apt-get upgrade, replaces binary,
+/// reboots, and comes back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a real cloud VM and runs OS package updates"]
+async fn ubuntu_update_and_reboot() {
+    let image_url = if cfg!(target_arch = "aarch64") {
+        "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64.img"
+    } else {
+        "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
+    };
+    verify_worker_update_and_reboot(UpdateDistro {
+        name: "ubuntu",
+        image_url,
+        arch: super::NATIVE,
+        baseline_log_lines: "wc -l /var/log/apt/history.log 2>/dev/null | awk '{print $1+0}'",
+        verify_pkg_log: r#"if [ -f /var/log/apt/history.log ] && tail -n +$((BEFORE_LOG_LINES + 1)) /var/log/apt/history.log | grep -q "apt-get upgrade"; then exit 0; fi; test $(stat -c %Y /var/cache/apt/pkgcache.bin) -ge $BEFORE_TS"#,
+    })
+    .await;
+}
+
+/// Real Arch Linux cloud VM (upstream official Arch cloudimg - the least edgy Arch-based distro:
+/// standard systemd + pacman + cloud-init without derivative quirks): worker /update runs
+/// pacman -Syu --noconfirm, replaces binary, reboots, and comes back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a real cloud VM and runs OS package updates"]
+async fn arch_update_and_reboot() {
+    verify_worker_update_and_reboot(UpdateDistro {
+        name: "arch",
+        image_url: "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2",
+        arch: bettertest_shared::Arch::X86_64,
+        baseline_log_lines: "wc -l /var/log/pacman.log 2>/dev/null | awk '{print $1+0}'",
+        verify_pkg_log: r#"tail -n +$((BEFORE_LOG_LINES + 1)) /var/log/pacman.log | grep -q "starting full system upgrade""#,
+    })
+    .await;
+}
