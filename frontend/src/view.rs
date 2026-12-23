@@ -1587,22 +1587,24 @@ fn address(url: &str) -> &str {
     }
 }
 
-/// `available` of `total` free: short for its cell, `4.7/7.9 GB` (the unit once when both share it,
-/// or `512 MB/4.0 GB` when they do not), and whole for its title, `4.7 GB of 7.9 GB free`.
-fn free(available: u64, total: u64) -> (String, String) {
-    let (available, total) = (size(available), size(total));
-    let short = match (available.split_once(' '), total.split_once(' ')) {
-        (Some((free, unit)), Some((_, same))) if unit == same => format!("{free}/{total}"),
-        _ => format!("{available}/{total}"),
+/// `available` of `total` in use: short for its cell, `3.9/7.5 GiB` (the unit once when both share it,
+/// or `512.0 MiB/7.5 GiB` when they do not), and whole for its title, `3.9 GiB of 7.5 GiB used`; in
+/// binary units, to `places` decimals.
+fn used(available: u64, total: u64, places: u32) -> (String, String) {
+    let used = binary(total.saturating_sub(available), places);
+    let total = binary(total, places);
+    let short = match (used.split_once(' '), total.split_once(' ')) {
+        (Some((used, unit)), Some((_, same))) if unit == same => format!("{used}/{total}"),
+        _ => format!("{used}/{total}"),
     };
-    (short, format!("{available} of {total} free"))
+    (short, format!("{used} of {total} used"))
 }
 
-/// A worker's memory and disk cells: what is free of each, and how its sweeping goes, said short
+/// A worker's memory and disk cells: how much of each is used of its total, and how its sweeping goes, said short
 /// on the row and whole in the disk cell's title.
 fn machine(stats: &WorkerStats, now: u64) -> Html {
-    let (memory, memory_title) = free(stats.memory_available, stats.memory_total);
-    let (disk, mut title) = free(stats.disk_available, stats.disk_total);
+    let (memory, memory_title) = used(stats.memory_available, stats.memory_total, 1);
+    let (disk, mut title) = used(stats.disk_available, stats.disk_total, 0);
     let sweep: Option<(String, String)> = match (stats.sweep, &stats.swept) {
         (SweepState::Waiting, _) => Some((
             "waiting to sweep".into(),
@@ -1611,7 +1613,7 @@ fn machine(stats: &WorkerStats, now: u64) -> Html {
         (SweepState::Sweeping, _) => Some(("sweeping".into(), "sweeping".into())),
         (SweepState::Idle, Some(Sweep { at, freed })) => {
             let ago = format!("swept {} ago", duration(now.saturating_sub(*at)));
-            Some((ago.clone(), format!("{ago}, {} freed", size(*freed))))
+            Some((ago.clone(), format!("{ago}, {} freed", binary(*freed, 1))))
         }
         (SweepState::Idle, None) => None,
     };
@@ -1643,6 +1645,25 @@ fn decimal(x: f64, places: u32) -> String {
 pub fn px(x: f64) -> String {
     let sign = if x < 0.0 { "-" } else { "" };
     format!("{sign}{}px", decimal(x.abs(), 2))
+}
+
+/// `bytes` in binary units (KiB, MiB, GiB, TiB), to `places` decimals.
+fn binary(bytes: u64, places: u32) -> String {
+    let mut shown = format!("{bytes} B");
+    let mut value = bytes as f64;
+    for unit in ["KiB", "MiB", "GiB", "TiB"] {
+        // Just short of the next unit rounds into it.
+        if value < 1024.0 - 0.5 / 10f64.powi(places as i32) {
+            break;
+        }
+        value /= 1024.0;
+        shown = if places == 0 {
+            format!("{} {unit}", value.round())
+        } else {
+            format!("{} {unit}", decimal(value, places))
+        };
+    }
+    shown
 }
 
 fn size(bytes: u64) -> String {
