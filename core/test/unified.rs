@@ -993,7 +993,15 @@ async fn the_first_burst_paints_the_shell_before_the_app_and_its_fonts() {
     workers_once(&unified, |workers| workers.iter().any(up_with_label)).await;
     let mount = format!("{}:/repo:ro,z", repo_root());
     let status = Command::new("timeout")
-        .args(["300", "docker", "run", "--rm", "--init", "--network", "host"])
+        .args([
+            "300",
+            "docker",
+            "run",
+            "--rm",
+            "--init",
+            "--network",
+            "host",
+        ])
         .args(["--volume", &mount, "--workdir", "/repo"])
         .args([
             "bettertest-test-playwright",

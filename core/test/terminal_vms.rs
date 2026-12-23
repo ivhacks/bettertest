@@ -11,8 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DEBIAN: &str =
-    "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2";
+// The image of this machine's architecture, so the vms run native rather than emulated.
+const DEBIAN: &str = if cfg!(target_arch = "aarch64") {
+    "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-arm64.qcow2"
+} else {
+    "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+};
 const PLAYWRIGHT: &str = include_str!("../../.bettertest/playwright.Dockerfile");
 const WORK: &str = "/var/tmp/bettertest";
 
@@ -167,7 +171,14 @@ async fn start_vm(worker: &HostWorker) -> String {
     let reply = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{}/start-vm", worker.port))
         .header("Authorization", format!("Bearer {}", worker.key))
-        .json(&serde_json::json!({ "image": DEBIAN }))
+        .json(&serde_json::json!({
+            "image": DEBIAN,
+            "arch": if cfg!(target_arch = "aarch64") {
+                "aarch64"
+            } else {
+                "x86_64"
+            },
+        }))
         .send()
         .await
         .unwrap();
