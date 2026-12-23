@@ -296,7 +296,7 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
         // What the restart cut short, and what was still to come, the cancel ends.
         for task in run.tasks() {
             if matches!(task.state, TaskState::Running | TaskState::Pending) {
-                boss.set_task_state(&run, task.id, TaskState::Skipped);
+                boss.set_task_state(&run, task.id, TaskState::Skipped).await;
             }
         }
         return finish(&boss, &run, Some(&reason), false, link.as_deref()).await;
@@ -313,7 +313,7 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
             // The stage runs again whole, but a task the run leaves out never ran.
             let left_out = ran.disabled && ran.state == TaskState::Skipped;
             if ran.state != TaskState::Pending && !left_out {
-                rewind(&boss, &run, ran, &why);
+                rewind(&boss, &run, ran, &why).await;
             }
         }
     }
@@ -344,10 +344,10 @@ pub(super) fn resume_from(run: &Run, pipeline: &Pipeline) -> Option<usize> {
 
 /// Puts `task` of `run` back to pending, to run again: its artifacts go, its log stays and says
 /// `why`.
-fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
+async fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
     // Files first, as retention does: should forgetting them fail, nothing refers to them anyway.
     delete_artifact_files(task.id);
-    boss.record_or_log(format_args!("task {} as pending", task.id), |db| {
+    boss.record_surely(&format!("task {} as pending", task.id), |db| {
         db.rewind_task(task.id)?;
         Ok(Event::TaskState {
             pipeline: run.pipeline.clone(),
@@ -356,7 +356,8 @@ fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
             state: TaskState::Pending,
             at: now(),
         })
-    });
+    })
+    .await;
     // A carried task's start is the earlier run's: here it never ran.
     if task.started.is_some() && task.carried_from.is_none() {
         let line = format!("{why}: running this again");
@@ -375,9 +376,9 @@ async fn end_run(boss: &Boss, run: &Run, why: &str, link: Option<&str>) {
             && task.carried_from.is_none();
         if cut_short {
             boss.log(task.id, why.to_string());
-            boss.set_task_state(run, task.id, TaskState::Fail);
+            boss.set_task_state(run, task.id, TaskState::Fail).await;
         } else if task.state == TaskState::Pending {
-            boss.set_task_state(run, task.id, TaskState::Skipped);
+            boss.set_task_state(run, task.id, TaskState::Skipped).await;
         }
     }
     let passed = run.tasks().all(TaskRun::settled);
@@ -391,14 +392,16 @@ async fn finish(boss: &Boss, run: &Run, reason: Option<&str>, passed: bool, link
         None if passed => (RunState::Pass, "success", "passed"),
         None => (RunState::Fail, "failure", "failed"),
     };
-    boss.record_or_log(format_args!("run {} as {}", run.id, state.as_str()), |db| {
+    let what = format!("run {} as {}", run.id, state.as_str());
+    boss.record_surely(&what, |db| {
         db.set_run_state(run.id, state)?;
         Ok(Event::RunFinished {
             pipeline: run.pipeline.clone(),
             run: run.id,
             state,
         })
-    });
+    })
+    .await;
     let commit = run.commit.as_ref();
     boss.report(&run.pipeline, commit, status, said, link).await;
 }
@@ -716,7 +719,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
             (stage_run.tasks.iter()).all(|ran| ran.state == TaskState::Pending || ran.settled());
         if r.is_cancelled() {
             for (_, task_run) in tasks().filter(|(_, t)| t.state == TaskState::Pending) {
-                r.skip(task_run.id);
+                r.skip(task_run.id).await;
             }
             continue;
         }
@@ -732,7 +735,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
             let blocked = failed && !so_far.as_ref().is_some_and(|run| needs_passed(task, run));
             // Tasks the run leaves out are skipped at once, no worker, no failure.
             if task_run.state == TaskState::Pending && (blocked || task_run.disabled) {
-                r.skip(task_run.id);
+                r.skip(task_run.id).await;
                 task_run.state = TaskState::Skipped;
             }
         }
@@ -806,26 +809,26 @@ impl Running {
         }
     }
 
-    fn end(&self, id: Uuid, state: TaskState) {
-        self.boss.set_task_state(&self.run, id, state);
+    async fn end(&self, id: Uuid, state: TaskState) {
+        self.boss.set_task_state(&self.run, id, state).await;
     }
 
-    fn skip(&self, id: Uuid) {
-        self.end(id, TaskState::Skipped);
+    async fn skip(&self, id: Uuid) {
+        self.end(id, TaskState::Skipped).await;
     }
 
     /// Ends task `id`, which could not run, saying why in its log.
-    fn refuse(&self, id: Uuid, why: String) {
+    async fn refuse(&self, id: Uuid, why: String) {
         self.boss.log(id, why);
-        self.end(id, self.outcome(false));
+        self.end(id, self.outcome(false)).await;
     }
 
     /// Ends task `id`, which got no worker: skipped without a word if the run was cancelled while it
     /// waited, since it never started; else failed, saying why.
-    fn unclaimed(&self, id: Uuid, why: Unclaimed) {
+    async fn unclaimed(&self, id: Uuid, why: Unclaimed) {
         match why {
-            Unclaimed::Cancelled => self.skip(id),
-            Unclaimed::Refused(why) => self.refuse(id, why),
+            Unclaimed::Cancelled => self.skip(id).await,
+            Unclaimed::Refused(why) => self.refuse(id, why).await,
         }
     }
 
@@ -876,7 +879,7 @@ impl Running {
                 TaskState::Pass if !stopped => self.outcome(false),
                 ended => ended,
             };
-            self.end(up.last, state);
+            self.end(up.last, state).await;
         }
         stopped
     }
@@ -925,7 +928,7 @@ pub(super) async fn run_parallel_stage(
             let worker = match r.claim(id, task.worker.as_deref(), &task.labels).await {
                 Ok(worker) => worker,
                 Err(e) => {
-                    r.unclaimed(id, e);
+                    r.unclaimed(id, e).await;
                     return false;
                 }
             };
@@ -933,7 +936,7 @@ pub(super) async fn run_parallel_stage(
             let passed =
                 client::execute_task(&worker, &r.source, &stage, None, &task, &mut io).await;
             drop(io);
-            r.end(id, r.outcome(passed));
+            r.end(id, r.outcome(passed)).await;
             passed
         });
     }
@@ -943,7 +946,8 @@ pub(super) async fn run_parallel_stage(
         // Not returning: dropping `tasks` would abort the tasks started already.
         let Some(sandbox) = pipeline.sandboxes.get(&name).cloned() else {
             for (_, id) in group {
-                r.refuse(id, format!("the pipeline has no sandbox {name}"));
+                r.refuse(id, format!("the pipeline has no sandbox {name}"))
+                    .await;
             }
             passed = false;
             continue;
@@ -1014,7 +1018,7 @@ async fn run_in_sandbox(
     for (task, id) in group {
         let id = *id;
         if down || r.is_cancelled() {
-            r.skip(id);
+            r.skip(id).await;
             continue;
         }
         let up = match ran.take() {
@@ -1024,7 +1028,7 @@ async fn run_in_sandbox(
                     let (db, mut workers) = (r.boss.db(), lock(&r.boss.workers));
                     (r.boss).start_task_on(&db, &mut workers, &r.run, id, &before.worker.url);
                 }
-                r.end(before.last, before_ended);
+                r.end(before.last, before_ended).await;
                 Ok(before)
             }
             None => r.bring_up(id, name, sandbox).await,
@@ -1032,7 +1036,7 @@ async fn run_in_sandbox(
         let mut up = match up {
             Ok(up) => up,
             Err(e) => {
-                r.unclaimed(id, e);
+                r.unclaimed(id, e).await;
                 passed = false;
                 down = true;
                 continue;
@@ -1058,7 +1062,7 @@ async fn run_in_sandbox(
     // A later stage takes it over.
     let id = up.last;
     lock(&r.spanning).insert(name.to_string(), up);
-    r.end(id, ended);
+    r.end(id, ended).await;
     passed
 }
 
@@ -1089,9 +1093,9 @@ pub(super) async fn run_shared_stage(
         Ok(up) => run_together(r, &stage.name, &fresh, up).await,
         // Nothing can run when the sandbox cannot: the first task says why, and the rest are skipped.
         Err(e) => {
-            r.unclaimed(first, e);
+            r.unclaimed(first, e).await;
             for (_, id) in fresh.iter().skip(1) {
-                r.skip(*id);
+                r.skip(*id).await;
             }
             false
         }
@@ -1116,7 +1120,7 @@ async fn run_together(r: &Running, stage: &str, tasks_here: &[(Task, Uuid)], mut
         if id != first
             && let Err(e) = r.claim(id, Some(&up.worker.url), &[]).await
         {
-            r.unclaimed(id, e);
+            r.unclaimed(id, e).await;
             // The rest have ended: the stop shows in this one's log.
             if left.fetch_sub(1, Ordering::SeqCst) == 1 {
                 up.last = id;
@@ -1130,7 +1134,7 @@ async fn run_together(r: &Running, stage: &str, tasks_here: &[(Task, Uuid)], mut
             let ended = r.run_task(id, &worker, &stage, &task, &target).await;
             let last = left.fetch_sub(1, Ordering::SeqCst) == 1;
             if !last {
-                r.end(id, ended);
+                r.end(id, ended).await;
             }
             (id, ended, last)
         });

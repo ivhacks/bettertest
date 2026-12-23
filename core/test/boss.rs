@@ -2725,7 +2725,7 @@ fn expired_sessions_go_without_anyone_logging_out() {
     let then = now();
     (boss.db().add_session("stale", 0, then - 1)).unwrap();
     (boss.db().add_session("good", 0, then + 60_000)).unwrap();
-    boss.sweep().unwrap();
+    boss.sweep(&Settings::default()).unwrap();
     // As of 1970 every session is unexpired: whichever is found is still in the db.
     assert_eq!(boss.db().session("stale", 0).unwrap(), None);
     assert!(boss.db().session("good", 0).unwrap().is_some());
@@ -2763,9 +2763,7 @@ fn retention_goes_on_past_files_that_will_not_go() {
         artifact_days: Some(1),
         log_days: None,
     };
-    boss.db().set_settings(&settings).unwrap();
-
-    let swept = boss.sweep().unwrap();
+    let swept = boss.sweep(&settings).unwrap();
     assert_eq!((swept.logs, swept.artifacts), (0, tasks.len()));
     for &task in &tasks {
         assert_eq!(boss.db().artifacts(task).unwrap(), []);
@@ -2774,8 +2772,45 @@ fn retention_goes_on_past_files_that_will_not_go() {
     for &task in &tasks[1..] {
         assert!(!task_artifacts_dir(task).unwrap().exists());
     }
-    assert_eq!(boss.sweep().unwrap().artifacts, 0);
+    assert_eq!(boss.sweep(&settings).unwrap().artifacts, 0);
     fs::remove_file(stuck).unwrap();
+}
+
+/// Saving a shorter retention is the way out of a full disk, so it deletes the artifacts' files
+/// before it writes anything: their room is what the db needs to save the settings.
+#[tokio::test]
+async fn a_shorter_retention_deletes_artifacts_on_a_disk_too_full_to_save_it() {
+    let boss = boss(BTreeMap::new());
+    let run = boss
+        .db()
+        .insert_run("app", &pipeline(), None, &BTreeMap::new())
+        .unwrap();
+    let task = run.stages[0].tasks[0].id;
+    let artifact = Artifact {
+        name: "app.deb".into(),
+        size: 3,
+    };
+    boss.db().add_artifact(task, &artifact).unwrap();
+    boss.db().set_task_state(task, TaskState::Pass, 1).unwrap();
+    let dir = task_artifacts_dir(task).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("app.deb"), "deb").unwrap();
+    let settings = Settings {
+        artifact_days: Some(1),
+        log_days: Some(1),
+    };
+    db::tests::refuse_writes(&boss.db(), true);
+    let refused = put_settings(State(boss.clone()), Json(settings.clone())).await;
+    assert_eq!(refused.err().unwrap().0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!dir.exists());
+    // With the room that made, saving them works.
+    db::tests::refuse_writes(&boss.db(), false);
+    let swept = put_settings(State(boss.clone()), Json(settings.clone())).await;
+    assert_eq!(
+        (swept.unwrap().0.logs, boss.db().settings().unwrap()),
+        (1, settings)
+    );
+    assert!(boss.db().deleted(task).unwrap().artifacts.is_some());
 }
 
 /// What the boss keeps of `worker`, which it shows a key the tests' stand-ins take.
