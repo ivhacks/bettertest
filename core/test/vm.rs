@@ -1,54 +1,16 @@
 // Tests of vm.rs, a child module of it (see the #[path] at its end), so they
 // reach what it keeps private.
 
-use super::{
-    EMULATED_KERNEL_ARGS, MARKER, Vm, Vms, cmdline_stamp, console_excerpt, debugfs,
-    ensure_emulated_cmdline, extend_linux_cmdline, find_grub, largest_partition_offset,
-    remove_stale_temps, sibling, tool as run_tool, user_data, write_marker,
-};
+use super::{Vm, Vms, console_excerpt, remove_stale_temps, user_data};
 use crate::lock;
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::{
-        fs::{MetadataExt, PermissionsExt},
-        process::CommandExt,
-    },
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
-
-#[test]
-fn linux_command_gains_the_emulated_timeout_once() {
-    let cfg = "\
-menuentry 'Debian GNU/Linux' {\n\
-\tlinux\t/boot/vmlinuz root=PARTUUID=abc ro  \n\
-\tinitrd\t/boot/initrd.img\n\
-}\n\
-menuentry 'recovery' {\n\
-\tlinuxefi /boot/vmlinuz root=PARTUUID=abc ro single\n\
-}\n";
-    let once = extend_linux_cmdline(cfg).unwrap();
-    let extended = format!(
-        "\
-menuentry 'Debian GNU/Linux' {{\n\
-\tlinux /boot/vmlinuz root=PARTUUID=abc ro {EMULATED_KERNEL_ARGS}\n\
-\tinitrd\t/boot/initrd.img\n\
-}}\n\
-menuentry 'recovery' {{\n\
-\tlinuxefi /boot/vmlinuz root=PARTUUID=abc ro single {EMULATED_KERNEL_ARGS}\n\
-}}\n"
-    );
-    assert_eq!(once, extended);
-    // A last line without a newline keeps going without one.
-    let last = extend_linux_cmdline("  linux /vmlinuz").unwrap();
-    assert_eq!(last, format!("  linux /vmlinuz {EMULATED_KERNEL_ARGS}"));
-    let twice = extend_linux_cmdline(&once).unwrap();
-    assert_eq!(once, twice);
-    let err = extend_linux_cmdline("set default=0\n").unwrap_err();
-    assert!(err.contains("no linux command"), "{err}");
-}
 
 #[test]
 fn console_excerpt_keeps_the_failure_under_apparmor_spam() {
@@ -67,189 +29,9 @@ fn console_excerpt_keeps_the_failure_under_apparmor_spam() {
     assert!(!excerpt.contains("profile_load"));
 }
 
-#[test]
-fn largest_partition_is_the_root_not_the_efi_one() {
-    let disk = gpt(&[(2048, 262143), (262144, 6289407)]);
-    let offset = largest_partition_offset(&disk).unwrap();
-    assert_eq!(offset, 262144 * 512);
-    let err = largest_partition_offset(&[0; 2048]).unwrap_err();
-    assert!(err.contains("no GPT"), "{err}");
-    // Of two the same size, the first. Unused entries and backwards ones are no partitions.
-    let offset = largest_partition_offset(&gpt(&[(10, 19), (30, 39)])).unwrap();
-    assert_eq!(offset, 10 * 512);
-    for parts in [&[][..], &[(100, 50)]] {
-        let err = largest_partition_offset(&gpt(parts)).unwrap_err();
-        assert_eq!(err, "vm image GPT has no partitions");
-    }
-    // A table of no entries has none either.
-    let mut empty = gpt(&[(10, 19)]);
-    empty[512 + 80..512 + 84].copy_from_slice(&0u32.to_le_bytes());
-    let err = largest_partition_offset(&empty).unwrap_err();
-    assert_eq!(err, "vm image GPT has no partitions");
-    let mut far = gpt(&[(10, 19)]);
-    far[512 + 72..512 + 80].copy_from_slice(&1000u64.to_le_bytes());
-    let err = largest_partition_offset(&far).unwrap_err();
-    assert_eq!(
-        err,
-        "vm image partition table is past the start of the disk"
-    );
-    // Where the table would be overflows a u64: past the disk, not a panic.
-    far[512 + 72..512 + 80].copy_from_slice(&u64::MAX.to_le_bytes());
-    let err = largest_partition_offset(&far).unwrap_err();
-    assert_eq!(
-        err,
-        "vm image partition table is past the start of the disk"
-    );
-    // So does the partition's own offset. Whatever it saturates to, debugfs finds no filesystem.
-    let huge = gpt(&[(u64::MAX - 10, u64::MAX)]);
-    assert_eq!(largest_partition_offset(&huge).unwrap(), u64::MAX);
-    // A partition of every sector a u64 counts is larger than any other, not one that overflows
-    // (a panic in a debug build, a size of 0 in a release one).
-    let whole = gpt(&[(10, 19), (0, u64::MAX)]);
-    assert_eq!(largest_partition_offset(&whole).unwrap(), 0);
-}
-
-/// debugfs rewrite of a real grub.cfg inside a qcow2, the same path a worker takes.
-#[test]
-fn emulated_cmdline_is_written_into_the_image() {
-    let dir = &crate::workdir::dir("vm-cmdline-test").unwrap();
-    let _ = fs::remove_dir_all(dir);
-    fs::create_dir_all(dir).unwrap();
-    let qcow = corrupt_grub_image(dir);
-    ensure_emulated_cmdline(&qcow).unwrap();
-    let patched = dir.join("patched.raw");
-    assert!(
-        Command::new(tool("qemu-img"))
-            .args([
-                "convert",
-                "-f",
-                "qcow2",
-                "-O",
-                "raw",
-                &qcow.to_string_lossy(),
-                &patched.to_string_lossy(),
-            ])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let spec = format!("{}?offset={}", patched.display(), 2048 * 512);
-    let read = Command::new(tool("debugfs"))
-        .args(["-R", "cat /boot/grub/grub.cfg", &spec])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&read.stdout);
-    assert!(
-        text.contains(EMULATED_KERNEL_ARGS),
-        "stdout {}\nstderr {}",
-        text,
-        String::from_utf8_lossy(&read.stderr)
-    );
-    // A new file must not be handed grub.cfg's inode. That is what made reboot stop at grub>.
-    let extra = dir.join("extra.txt");
-    fs::write(&extra, "not grub\n").unwrap();
-    let wrote = Command::new(tool("debugfs"))
-        .args([
-            "-w",
-            "-R",
-            &format!("write {} /extra.txt", extra.display()),
-            &spec,
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        wrote.status.success(),
-        "{}",
-        String::from_utf8_lossy(&wrote.stderr)
-    );
-    let check = Command::new(tool("e2fsck"))
-        .args(["-fn", &spec])
-        .output()
-        .unwrap();
-    assert!(
-        check.status.success(),
-        "stdout {}\nstderr {}",
-        String::from_utf8_lossy(&check.stdout),
-        String::from_utf8_lossy(&check.stderr)
-    );
-    let read = Command::new(tool("debugfs"))
-        .args(["-R", "cat /boot/grub/grub.cfg", &spec])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&read.stdout);
-    assert!(text.contains(EMULATED_KERNEL_ARGS), "{text}");
-    // The marker makes a second boot skip the rewrite.
-    let before = fs::metadata(&qcow).unwrap().modified().unwrap();
-    ensure_emulated_cmdline(&qcow).unwrap();
-    assert_eq!(fs::metadata(&qcow).unwrap().modified().unwrap(), before);
-    let _ = fs::remove_dir_all(dir);
-}
-
-/// An empty 32 MiB ext4 filesystem, `root.img` in `dir`.
-fn ext4(dir: &Path) -> std::path::PathBuf {
-    let root = dir.join("root.img");
-    // mkfs.ext4 only makes the fixture, so it runs in a container: the tests need nothing from the
-    // machine but docker. As the directory's owner, so the file is this test's to read.
-    crate::tests::require_docker();
-    let image = "bettertest-test-mkfs";
-    let mut build = Command::new("docker")
-        .args(["buildx", "build", "--load", "--quiet", "--tag", image, "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let dockerfile = b"FROM debian:trixie\n\
-        RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs\n";
-    build.stdin.take().unwrap().write_all(dockerfile).unwrap();
-    assert!(build.wait().unwrap().success(), "could not build {image}");
-    let owner = fs::metadata(dir).unwrap();
-    let user = format!("{}:{}", owner.uid(), owner.gid());
-    let mount = format!("{0}:{0}:z", dir.display());
-    let root_path = root.display().to_string();
-    let mkfs = Command::new("docker")
-        .args(["run", "--rm", "--user", &user, "--volume", &mount, image])
-        .args(["mkfs.ext4", "-q", "-F", "-L", "rootfs", &root_path, "32M"])
-        .output()
-        .unwrap();
-    assert!(
-        mkfs.status.success(),
-        "{}",
-        String::from_utf8_lossy(&mkfs.stderr)
-    );
-    root
-}
-
-/// Fedora keeps grub.cfg in /boot/grub2. debugfs says a file is not found on stderr, so a missing
-/// /boot/grub/grub.cfg once read as an empty one, and that image failed for having no linux line.
-#[test]
-fn grub_cfg_is_found_where_the_image_keeps_it() {
-    let dir = &crate::workdir::dir("vm-grub2-test").unwrap();
-    let _ = fs::remove_dir_all(dir);
-    fs::create_dir_all(dir).unwrap();
-    let spec = ext4(dir).display().to_string();
-    assert_eq!(find_grub(&spec).unwrap(), None);
-    let grub = dir.join("grub.cfg");
-    fs::write(&grub, "linux /vmlinuz ro\n").unwrap();
-    for request in [
-        "mkdir /boot".to_string(),
-        "mkdir /boot/grub2".to_string(),
-        format!("write {} /boot/grub2/grub.cfg", grub.display()),
-    ] {
-        let debugfs = Command::new(tool("debugfs"))
-            .args(["-w", "-R", &request, &spec])
-            .output()
-            .unwrap();
-        assert!(debugfs.status.success(), "{debugfs:?}");
-    }
-    let found = find_grub(&spec).unwrap();
-    let expected = ("/boot/grub2/grub.cfg", "linux /vmlinuz ro\n".to_string());
-    assert_eq!(found, Some(expected));
-    let _ = fs::remove_dir_all(dir);
-}
-
-/// A worker killed during a download or a rewrite leaves its temporary files beside the image,
-/// one of them a raw copy the size of the disk. Once they are old, the next vm start deletes them;
-/// fresh ones may be another worker's rewrite under way, and the image and its marker stay.
+/// A worker killed during a download leaves its partial file beside the image. Once it is old,
+/// the next vm start deletes it; a fresh one may be another worker's download under way, and the
+/// image stays.
 #[test]
 fn stale_temporary_files_beside_images_are_removed() {
     let dir = &crate::workdir::dir("vm-stale-test").unwrap();
@@ -264,14 +46,10 @@ fn stale_temporary_files_beside_images_are_removed() {
             .set_modified(modified)
             .unwrap();
     };
-    for suffix in ["raw", "qcow2", "grub.cfg"] {
-        file(&sibling(&image, &format!("{id}.{suffix}")), old);
-    }
     // A download's partial file, as client::save names it.
-    file(&sibling(&image, &id.to_string()), old);
+    file(&crate::workdir::sibling(&image, &id.to_string()), old);
     file(&image, old);
-    file(&sibling(&image, MARKER), old);
-    let fresh = sibling(&image, &format!("{}.raw", uuid::Uuid::new_v4().simple()));
+    let fresh = image.with_file_name(format!(".{}.partial", uuid::Uuid::new_v4().simple()));
     file(&fresh, SystemTime::now() - Duration::from_secs(600));
     remove_stale_temps("vm-stale-test");
     let mut left: Vec<_> = fs::read_dir(dir)
@@ -279,7 +57,7 @@ fn stale_temporary_files_beside_images_are_removed() {
         .map(|e| e.unwrap().path())
         .collect();
     left.sort();
-    let mut expected = vec![sibling(&image, MARKER), fresh, image];
+    let mut expected = vec![fresh, image];
     expected.sort();
     assert_eq!(left, expected);
     let _ = fs::remove_dir_all(dir);
@@ -313,197 +91,6 @@ fn stale_tool_unpacks_are_removed() {
     assert!(fresh.join("ssh").exists(), "{}", fresh.display());
     assert!(unpacked.join("ssh").exists());
     fs::remove_dir_all(fresh).unwrap();
-}
-
-/// A qcow2 disk whose root partition has a grub.cfg naming a deleted inode, as debugfs `ln` left
-/// real images.
-fn corrupt_grub_image(dir: &Path) -> std::path::PathBuf {
-    let disk = dir.join("disk.raw");
-    let root = ext4(dir);
-    let grub = dir.join("grub.cfg");
-    let qcow = dir.join("image.qcow2");
-    // The small partition stands in for the EFI system partition. The root is the 32 MiB one at
-    // 1 MiB, which is where the ext4 image goes.
-    let mut disk_bytes = vec![0u8; 48 * 1024 * 1024];
-    let table = gpt(&[(34, 2047), (2048, 2048 + 65536 - 1)]);
-    disk_bytes[..table.len()].copy_from_slice(&table);
-    let root_bytes = fs::read(&root).unwrap();
-    disk_bytes[1024 * 1024..1024 * 1024 + root_bytes.len()].copy_from_slice(&root_bytes);
-    fs::write(&disk, disk_bytes).unwrap();
-    fs::write(
-        &grub,
-        "menuentry 'Debian' {\n\tlinux\t/boot/vmlinuz root=PARTUUID=abc ro\n\tinitrd\t/boot/initrd.img\n}\n",
-    )
-    .unwrap();
-    let spec = format!("{}?offset={}", disk.display(), 2048 * 512);
-    for request in ["mkdir /boot", "mkdir /boot/grub"] {
-        let _ = Command::new(tool("debugfs"))
-            .args(["-w", "-R", request, &spec])
-            .status();
-    }
-    let planted = Command::new(tool("debugfs"))
-        .args([
-            "-w",
-            "-R",
-            &format!("write {} /boot/grub/grub.cfg", grub.display()),
-            &spec,
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        planted.status.success(),
-        "{}",
-        String::from_utf8_lossy(&planted.stdout)
-    );
-    // The failure seen on a real image: link the file onto itself the way debugfs ln does, so
-    // grub.cfg names a deleted inode. Rewriting has to give it a new one, not only the same bytes.
-    let linked = Command::new(tool("debugfs"))
-        .args([
-            "-w",
-            "-R",
-            "ln /boot/grub/grub.cfg /boot/grub/grub.cfg.linked",
-            &spec,
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        linked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&linked.stderr)
-    );
-    let removed = Command::new(tool("debugfs"))
-        .args(["-w", "-R", "rm /boot/grub/grub.cfg.linked", &spec])
-        .output()
-        .unwrap();
-    assert!(
-        removed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&removed.stderr)
-    );
-    let broken = Command::new(tool("e2fsck"))
-        .args(["-fn", &spec])
-        .output()
-        .unwrap();
-    assert!(!broken.status.success(), "the fixture should start corrupt");
-    assert!(
-        Command::new(tool("qemu-img"))
-            .args([
-                "convert",
-                "-f",
-                "raw",
-                "-O",
-                "qcow2",
-                &disk.to_string_lossy(),
-                &qcow.to_string_lossy(),
-            ])
-            .status()
-            .unwrap()
-            .success()
-    );
-
-    qcow
-}
-
-/// The image `two_workers_rewrite_one_image_at_once` has its workers rewrite.
-fn race_dir() -> std::path::PathBuf {
-    crate::workdir::dir("vm-race-test").unwrap()
-}
-
-/// One worker's rewrite, run as a process of its own so it shares no state with the other. It
-/// starts once the `go` file appears, so both rewrite at the same moment. It gives up after a
-/// minute, so a parent that failed before writing `go` leaves no process spinning forever.
-#[test]
-#[ignore]
-fn rewrite_the_race_image() {
-    let dir = &race_dir();
-    let start = Instant::now();
-    while !dir.join("go").exists() {
-        assert!(start.elapsed() < Duration::from_secs(60), "no go file");
-        std::thread::yield_now();
-    }
-    ensure_emulated_cmdline(&dir.join("image.qcow2")).unwrap();
-}
-
-/// Two workers, separate processes, can boot one emulated image at once. Each has to succeed and
-/// leave the edit in place: with fixed temp names, one converted the other's half-written raw copy
-/// and installed an image without the boot timeout, or found its files deleted under it.
-#[test]
-fn two_workers_rewrite_one_image_at_once() {
-    let dir = &race_dir();
-    let _ = fs::remove_dir_all(dir);
-    fs::create_dir_all(dir).unwrap();
-    let fixture = dir.join("fixture.qcow2");
-    fs::rename(corrupt_grub_image(dir), &fixture).unwrap();
-    let qcow = dir.join("image.qcow2");
-    // The rewrite takes milliseconds, so one round may not interleave the workers; fifty do.
-    for _ in 0..50 {
-        let _ = fs::remove_file(dir.join("go"));
-        let _ = fs::remove_file(dir.join(".image.qcow2.emulated-cmdline"));
-        fs::copy(&fixture, &qcow).unwrap();
-        let workers: Vec<_> = (0..2)
-            .map(|_| {
-                Command::new(std::env::current_exe().unwrap())
-                    .args(["vm::tests::rewrite_the_race_image", "--exact", "--ignored"])
-                    .args(["--nocapture"])
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap()
-            })
-            .collect();
-        fs::write(dir.join("go"), "").unwrap();
-        for worker in workers {
-            let out = worker.wait_with_output().unwrap();
-            let output =
-                String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
-            assert!(
-                out.status.success() && output.contains("1 passed"),
-                "{output}"
-            );
-        }
-        let patched = dir.join("patched.raw");
-        let (qcow_arg, patched_arg) = (qcow.to_string_lossy(), patched.to_string_lossy());
-        let convert = [
-            "convert",
-            "-f",
-            "qcow2",
-            "-O",
-            "raw",
-            &qcow_arg,
-            &patched_arg,
-        ];
-        assert!(
-            Command::new(tool("qemu-img"))
-                .args(convert)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let spec = format!("{}?offset={}", patched.display(), 2048 * 512);
-        let read = Command::new(tool("debugfs"))
-            .args(["-R", "cat /boot/grub/grub.cfg", &spec])
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&read.stdout);
-        assert!(text.contains(EMULATED_KERNEL_ARGS), "{text}");
-        let check = Command::new(tool("e2fsck"))
-            .args(["-fn", &spec])
-            .output()
-            .unwrap();
-        assert!(
-            check.status.success(),
-            "{}",
-            String::from_utf8_lossy(&check.stdout)
-        );
-        let mut left: Vec<_> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with('.'))
-            .collect();
-        left.sort();
-        assert_eq!(left, [".image.qcow2.emulated-cmdline"]);
-    }
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// A container's sshd standing in for a vm, its key in `dir`: (the container, `docker run`, sshd's
@@ -703,68 +290,6 @@ fn tool(name: &str) -> std::path::PathBuf {
     crate::tools::path(name).unwrap()
 }
 
-fn gpt(parts: &[(u64, u64)]) -> Vec<u8> {
-    let mut disk = vec![0u8; 512 * (2 + 128)];
-    disk[512..520].copy_from_slice(b"EFI PART");
-    disk[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
-    disk[512 + 80..512 + 84].copy_from_slice(&128u32.to_le_bytes());
-    disk[512 + 84..512 + 88].copy_from_slice(&128u32.to_le_bytes());
-    for (i, (first, last)) in parts.iter().enumerate() {
-        let at = 512 * 2 + i * 128;
-        disk[at] = 1;
-        disk[at + 32..at + 40].copy_from_slice(&first.to_le_bytes());
-        disk[at + 40..at + 48].copy_from_slice(&last.to_le_bytes());
-    }
-    disk
-}
-
-/// The marker beside a cached vm image is rewritten when the image is: by intern 2's worker too,
-/// whose marker is intern 1's, which intern 2 may replace (the directory is 0777) but not write.
-/// The new one is 0666 whatever the umask, so whoever comes next can do the same.
-#[test]
-fn a_marker_someone_else_wrote_is_replaced_and_left_for_anyone() {
-    let dir = std::env::temp_dir().join(format!("bettertest-marker-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&dir).unwrap();
-    let marker = dir.join(".image.qcow2.emulated-cmdline");
-    fs::write(&marker, "v1\n").unwrap();
-    // As intern 1's file is to intern 2: there, but not theirs to write.
-    fs::set_permissions(&marker, fs::Permissions::from_mode(0o444)).unwrap();
-    write_marker(&marker).unwrap();
-    assert_eq!(fs::read_to_string(&marker).unwrap(), cmdline_stamp());
-    let mode = fs::metadata(&marker).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o666, "{mode:o}");
-    fs::remove_dir_all(dir).unwrap();
-}
-
-/// Two workers, maybe two users, can rewrite one marker at once. Neither may fail for the other,
-/// and what they leave is one whole marker, still 0666.
-#[test]
-fn markers_rewritten_at_once_all_succeed() {
-    let dir = std::env::temp_dir().join(format!("bettertest-marker-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&dir).unwrap();
-    let marker = dir.join(".image.qcow2.emulated-cmdline");
-    let start = std::sync::Barrier::new(2);
-    std::thread::scope(|scope| {
-        for _ in 0..2 {
-            scope.spawn(|| {
-                start.wait();
-                for _ in 0..500 {
-                    write_marker(&marker).unwrap();
-                }
-            });
-        }
-    });
-    assert_eq!(fs::read_to_string(&marker).unwrap(), cmdline_stamp());
-    let mode = fs::metadata(&marker).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o666, "{mode:o}");
-    let names: Vec<_> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(names, [".image.qcow2.emulated-cmdline"]);
-    fs::remove_dir_all(dir).unwrap();
-}
-
 /// A vm that never calls back, at an ssh port where nothing listens, so `reboot` asks in vain and
 /// can only finish once it gives up or something else ends its wait.
 fn silent_vm(vms: &Vms, name: &str) -> std::path::PathBuf {
@@ -880,76 +405,6 @@ async fn ssh_that_cannot_reach_its_vm_says_why_whatever_it_was_given() {
     assert!(!dir.exists());
 }
 
-/// Timeouts an earlier worker wrote, with other values, give way to these rather than stack: the
-/// kernel would take the last of each, but the line would grow with every change. Other words of
-/// the line stay as they were, in their order.
-#[test]
-fn old_timeout_values_give_way_to_the_new_ones() {
-    let cfg = "\tlinux /vmlinuz systemd.default_device_timeout_sec=90 ro \
-               systemd.default_timeout_start_sec=120 quiet\n";
-    let extended = extend_linux_cmdline(cfg).unwrap();
-    assert_eq!(
-        extended,
-        format!("\tlinux /vmlinuz ro quiet {EMULATED_KERNEL_ARGS}\n")
-    );
-    // Only grub's linux commands: a word that starts like one, or a linux16, is something else.
-    let others = "linuxfoo /x\nlinux16 /x\n# linux /x\n";
-    let err = extend_linux_cmdline(others).unwrap_err();
-    assert!(err.contains("no linux command"), "{err}");
-}
-
-/// A GPT header cut short, or one whose entries are not what a worker parses, is an error, never
-/// an index out of bounds.
-#[test]
-fn a_gpt_this_worker_cannot_read_is_refused() {
-    let disk = gpt(&[(10, 19)]);
-    for len in [520, 512 + 80, 512 + 87] {
-        let err = largest_partition_offset(&disk[..len]).unwrap_err();
-        assert_eq!(err, "truncated partition table", "{len}");
-    }
-    let unusual = "vm image has a GPT this worker will not parse";
-    for (count, size) in [(129u32, 128u32), (128, 64), (128, 1024)] {
-        let mut disk = gpt(&[(10, 19)]);
-        disk[512 + 80..512 + 84].copy_from_slice(&count.to_le_bytes());
-        disk[512 + 84..512 + 88].copy_from_slice(&size.to_le_bytes());
-        let err = largest_partition_offset(&disk).unwrap_err();
-        assert_eq!(err, unusual, "{count} of {size}");
-    }
-    // Bigger entries than 128 bytes are read at their own size.
-    let mut wide = vec![0u8; 512 * 2 + 4 * 256];
-    wide[512..520].copy_from_slice(b"EFI PART");
-    wide[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
-    wide[512 + 80..512 + 84].copy_from_slice(&4u32.to_le_bytes());
-    wide[512 + 84..512 + 88].copy_from_slice(&256u32.to_le_bytes());
-    for (i, (first, last)) in [(10u64, 19u64), (100, 999)].iter().enumerate() {
-        let at = 512 * 2 + i * 256;
-        wide[at] = 1;
-        wide[at + 32..at + 40].copy_from_slice(&first.to_le_bytes());
-        wide[at + 40..at + 48].copy_from_slice(&last.to_le_bytes());
-    }
-    assert_eq!(largest_partition_offset(&wide), Ok(100 * 512));
-}
-
-/// debugfs exits 0 on a disk that holds no filesystem, saying so only in what it prints: that is
-/// a failure all the same, as is a tool that exits non-zero, with what it said.
-#[test]
-fn tools_that_fail_say_so_whatever_their_exit_status() {
-    let dir = &crate::workdir::dir("vm-tool-test").unwrap();
-    let _ = fs::remove_dir_all(dir);
-    fs::create_dir_all(dir).unwrap();
-    let zeros = dir.join("zeros.img");
-    fs::write(&zeros, vec![0u8; 1 << 20]).unwrap();
-    let spec = zeros.display().to_string();
-    let err = debugfs(&["-R", "cat /boot/grub/grub.cfg", &spec]).unwrap_err();
-    assert!(err.starts_with("debugfs failed: "), "{err}");
-    assert!(err.contains("Bad magic"), "{err}");
-    let err = find_grub(&spec).unwrap_err();
-    assert!(err.contains("Bad magic"), "{err}");
-    let err = run_tool("e2fsck", &["-fn", &spec]).unwrap_err();
-    assert!(err.starts_with("e2fsck failed: "), "{err}");
-    let _ = fs::remove_dir_all(dir);
-}
-
 /// A caller that hangs up while its vm boots (a boss restarting, say) drops `start` midway: the
 /// vm's directory, its disk and its cloud-init config go with it, as they do when a boot fails.
 #[tokio::test]
@@ -958,7 +413,13 @@ async fn a_vm_whose_caller_hangs_up_while_it_boots_leaves_nothing() {
     let images = crate::workdir::dir("vm-images").unwrap();
     let base = images.join(format!("{}.qcow2", crate::worker::cache_key(url)));
     let created = ["create", "-q", "-f", "qcow2", &base.to_string_lossy(), "1M"];
-    run_tool("qemu-img", &created).unwrap();
+    assert!(
+        Command::new(tool("qemu-img"))
+            .args(created)
+            .status()
+            .unwrap()
+            .success()
+    );
     let vms = Vms::new(0);
     let id = {
         let start = vms.start(url, None);
@@ -1325,13 +786,14 @@ async fn ubuntu_update_and_reboot() {
 /// Real Arch Linux cloud VM (upstream official Arch cloudimg - the least edgy Arch-based distro:
 /// standard systemd + pacman + cloud-init without derivative quirks): worker /update runs
 /// pacman -Syu --noconfirm, replaces binary, reboots, and comes back.
+#[cfg(target_arch = "x86_64")]
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "boots a real cloud VM and runs OS package updates"]
+#[ignore = "boots a real cloud VM and runs OS package updates; needs an x86_64 worker"]
 async fn arch_update_and_reboot() {
     verify_worker_update_and_reboot(UpdateDistro {
         name: "arch",
         image_url: "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2",
-        arch: bettertest_shared::Arch::X86_64,
+        arch: super::NATIVE,
         baseline_log_lines: "wc -l /var/log/pacman.log 2>/dev/null | awk '{print $1+0}'",
         verify_pkg_log: r#"tail -n +$((BEFORE_LOG_LINES + 1)) /var/log/pacman.log | grep -q "starting full system upgrade""#,
     })

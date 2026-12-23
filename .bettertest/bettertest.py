@@ -19,10 +19,7 @@ Install. Each qemu is given 2048 MiB, so that is 8 GiB before qemu's own overhea
 builds running beside them. A 4 GiB worker cannot run this pipeline; give it about 10 GiB. Build starts five tasks at once, so
 --tasks 5 is enough to not queue there; a smaller capacity only queues, and the VMs still all
 stay up. The arm VM is emulated on x86, by the qemu and UEFI firmware the binary carries. Emulation
-keeps the guest clock at wall speed, so Debian's 90s wait for /boot/efi used to drop the boot
-into emergency mode; the worker lengthens that wait and allows 30 minutes for the ready callback.
-That grub.cfg is written as a new file. A hard link debugfs does not count leaves the name on a
-deleted inode, and the guest's journal takes it, so the next boot stops at the GRUB prompt.
+keeps the guest clock at wall speed, so the worker allows 30 minutes for its ready callback.
 """
 
 import re
