@@ -961,6 +961,56 @@ async fn a_leftover_container_that_will_not_die_does_not_hold_up_the_worker() {
     );
 }
 
+/// Issue #6: on a cold load, with the wasm, its JS and the fonts held back, the header and page are
+/// already visibly painted, and the document with what blocks its rendering fits the first burst,
+/// as this boss sends them. See frontend/test/first_paint.py.
+#[tokio::test]
+async fn the_first_burst_paints_the_shell_before_the_app_and_its_fonts() {
+    require_docker();
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/dist/index.html");
+    assert!(
+        dist.is_file(),
+        "frontend/dist is missing: run ./build.sh (or frontend/build.sh) first"
+    );
+    build_image();
+    playwright_image();
+    let pipedefs = pipedef_dir();
+    let network = Network::new();
+    // A debug build reads the UI from the build directory, the files a release build embeds.
+    let target = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../target")
+        .canonicalize()
+        .unwrap();
+    let ui = format!("{}:{}:ro,z", target.display(), target.display());
+    let unified = Container::start_with(
+        &network,
+        "unified",
+        &pipedefs,
+        &["unified", "/pipedefs"],
+        &[&ui],
+    );
+    // The script runs hello for a task's page, so its worker has to be up.
+    workers_once(&unified, |workers| workers.iter().any(up_with_label)).await;
+    let mount = format!("{}:/repo:ro,z", repo_root());
+    let status = Command::new("timeout")
+        .args(["300", "docker", "run", "--rm", "--init", "--network", "host"])
+        .args(["--volume", &mount, "--workdir", "/repo"])
+        .args([
+            "bettertest-test-playwright",
+            "python3",
+            "frontend/test/first_paint.py",
+            &unified.boss(),
+        ])
+        .status()
+        .unwrap();
+    let _ = fs::remove_dir_all(&pipedefs);
+    assert!(
+        status.success(),
+        "the first burst did not paint the shell ({status})\n{}",
+        unified.logs()
+    );
+}
+
 fn repo_root() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
