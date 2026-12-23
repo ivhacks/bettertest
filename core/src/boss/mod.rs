@@ -88,6 +88,8 @@ struct Boss {
     // The hashes of the tokens of tasks running now, which may read from the boss (their checkout,
     // artifacts) whatever logged out may do.
     task_tokens: Mutex<HashSet<String>>,
+    // What the db could not keep of each task (a full disk), and why: those tasks do not pass.
+    lost: Mutex<HashMap<Uuid, BTreeSet<String>>>,
     // Passkey ceremonies under way, by the id the boss handed out for each.
     ceremonies: Mutex<HashMap<String, Pending>>,
     events: broadcast::Sender<Event>,
@@ -234,6 +236,7 @@ pub async fn entry(
         db: Mutex::new(db),
         workers: Mutex::default(),
         task_tokens: Mutex::default(),
+        lost: Mutex::default(),
         ceremonies: Mutex::default(),
         events,
         freed: Notify::new(),
@@ -933,15 +936,20 @@ impl Boss {
         Ok((snapshot(&db)?, self.events.subscribe()))
     }
 
-    /// `record`, for a write whose failing is no reason to stop a run: it says so in the boss's log,
-    /// that it could not record `what`, and carries on.
+    /// `record`, for a write of task `task`'s whose failing is no reason to stop its run: it says so
+    /// in the boss's log, that it could not record the task's `what`, and the task cannot pass.
     fn record_or_log(
         &self,
-        what: std::fmt::Arguments,
+        task: Uuid,
+        what: &str,
         write: impl FnOnce(&Db) -> rusqlite::Result<Event>,
     ) {
         if let Err(e) = self.record(|db| Ok((write(db)?, ()))) {
-            eprintln!("could not record {what}: {e}");
+            eprintln!("could not record task {task}'s {what}: {e}");
+            lock(&self.lost)
+                .entry(task)
+                .or_default()
+                .insert(format!("{what}: {e}"));
         }
     }
 
@@ -957,7 +965,7 @@ impl Boss {
         }
     }
 
-    /// Records the state task `task` ended in: passed, failed or skipped.
+    /// Records the state task `task` ended in: passed, failed or skipped, and what the db lost of it.
     async fn set_task_state(&self, run: &Run, task: Uuid, state: TaskState) {
         let what = format!("task {task} as {}", state.as_str());
         self.record_surely(&what, |db| {
@@ -972,6 +980,14 @@ impl Boss {
             })
         })
         .await;
+        let lost = lock(&self.lost).remove(&task);
+        if let Some(lost) = lost {
+            let lost: Vec<String> = lost.into_iter().collect();
+            self.log(
+                task,
+                format!("the boss could not keep this task's {}", lost.join("; ")),
+            );
+        }
         self.task_ended(task);
     }
 
@@ -1016,7 +1032,7 @@ impl Boss {
     }
 
     fn log_line(&self, task: Uuid, line: LogLine) {
-        self.record_or_log(format_args!("the log of task {task}"), |db| {
+        self.record_or_log(task, "log lines", |db| {
             db.append_log(task, &line)?;
             Ok(Event::Log { task, line })
         });

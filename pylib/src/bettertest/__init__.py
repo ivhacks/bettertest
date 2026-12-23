@@ -7,6 +7,7 @@ import select
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
@@ -743,15 +744,20 @@ def _publish(path: str | Path, name: str) -> str:
     published = os.path.join(files["dir"], "outputs", name)
     if os.path.exists(published):
         raise ValueError(f"this task already published an artifact named {name}")
+    # Into a hidden directory the worker never publishes first: a copy cut short is no artifact.
+    partial = os.path.join(
+        tempfile.mkdtemp(prefix=".", dir=os.path.dirname(published)), name
+    )
     if _target is None:
         if os.path.isdir(path):
-            shutil.copytree(path, published, symlinks=True)
+            shutil.copytree(path, partial, symlinks=True)
         else:
-            shutil.copyfile(path, published)
+            shutil.copyfile(path, partial)
     elif _target["kind"] == "container":
-        _call(["docker", "cp", f"{_target['id']}:{path}", published])
+        _call(["docker", "cp", f"{_target['id']}:{path}", partial])
     else:
-        _scp(_target, f"bt@127.0.0.1:{path}", published)
+        _scp(_target, f"bt@127.0.0.1:{path}", partial)
+    os.rename(partial, published)
     return published
 
 

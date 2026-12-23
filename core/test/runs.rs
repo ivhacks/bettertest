@@ -1043,7 +1043,8 @@ fn noise(stream: &str, lines: usize, size: usize) -> String {
 }
 
 /// A full disk loses no task's end: the boss waits for room to record it, and the run goes on only
-/// then. The task neither stays running nor passes unrecorded, its run with it.
+/// then. The task neither stays running nor passes unrecorded, its run with it. Nor does it pass
+/// without the lines the boss could not keep: its log says they are gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_that_ends_on_a_full_disk_is_recorded_once_there_is_room() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1072,12 +1073,13 @@ async fn a_task_that_ends_on_a_full_disk_is_recorded_once_there_is_room() {
     let started = std::time::Instant::now();
     let run = run_with(&boss, &url, ONE_TASK).await;
     assert!(started.elapsed() >= Duration::from_millis(2000));
-    assert_eq!(run.state, RunState::Pass);
+    assert_eq!(run.state, RunState::Fail);
     let task = &run.stages[0].tasks[0];
-    assert_eq!(task.state, TaskState::Pass);
+    assert_eq!(task.state, TaskState::Fail);
     let log = log_text(&boss, task.id);
     assert_eq!(log[0].lines().count(), 100);
-    assert_eq!(log[1..], ["exit code 0"], "{log:?}");
+    let lost = "the boss could not keep this task's log lines: database or disk is full";
+    assert_eq!(log[1..], ["exit code 0", lost], "{log:?}");
 }
 
 /// `POST /api/restart/{run}[/{stage}[/{task}]]`: never while the run runs, never from after a stage

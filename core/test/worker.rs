@@ -3204,6 +3204,38 @@ fn a_task_publishes_only_files_and_directories_of_valid_names() {
     assert!(!dir.exists());
 }
 
+/// An artifact whose copy was cut short is not published: a full disk left a whole file's first
+/// part, or nothing, which the boss kept and listed like any other.
+#[tokio::test]
+async fn an_artifact_cut_short_is_not_published() {
+    let url = worker(1).await;
+    let pipedef = r#"
+import resource
+
+from bettertest import Stage, artifact, task
+
+class T(Stage):
+    @task()
+    def cut_short():
+        with open("whole", "wb") as f:
+            f.write(b"x" * 100_000)
+        # No more than 4 KiB per file from here on, like a disk with that much room left.
+        resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+        try:
+            artifact("whole", name="whole")
+        except OSError as e:
+            print(e.strerror)
+"#;
+    let log = said(&url, pipedef, "cut_short").await;
+    assert_eq!(
+        events(&log, "stdout"),
+        ["$ artifact whole", "File too large"],
+        "{log}"
+    );
+    assert_eq!(events(&log, "artifact"), [] as [String; 0], "{log}");
+    assert_eq!(events(&log, "exit"), ["0"], "{log}");
+}
+
 /// A boss name goes into the url the task fetches from: nothing in it may make that another url.
 #[test]
 fn a_boss_name_that_would_change_the_url_is_refused() {
