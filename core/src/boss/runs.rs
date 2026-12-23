@@ -809,6 +809,11 @@ impl Running {
         }
     }
 
+    /// Whether the db kept all of task `id`: one it could not keep some of does not pass.
+    fn kept(&self, id: Uuid) -> bool {
+        !lock(&self.boss.lost).contains_key(&id)
+    }
+
     async fn end(&self, id: Uuid, state: TaskState) {
         self.boss.set_task_state(&self.run, id, state).await;
     }
@@ -894,8 +899,8 @@ impl Running {
         target: &client::Target,
     ) -> TaskState {
         let mut io = BossTask::new(self, id);
-        let passed = client::run_task(worker, &self.source, stage, task, target, &mut io);
-        self.outcome(passed.await)
+        let passed = client::run_task(worker, &self.source, stage, task, target, &mut io).await;
+        self.outcome(passed && self.kept(id))
     }
 }
 
@@ -933,8 +938,8 @@ pub(super) async fn run_parallel_stage(
                 }
             };
             let mut io = BossTask::new(&r, id);
-            let passed =
-                client::execute_task(&worker, &r.source, &stage, None, &task, &mut io).await;
+            let ran = client::execute_task(&worker, &r.source, &stage, None, &task, &mut io);
+            let passed = ran.await && r.kept(id);
             drop(io);
             r.end(id, r.outcome(passed)).await;
             passed
@@ -1214,28 +1219,24 @@ impl client::TaskIo for BossTask<'_> {
     }
 
     fn tests(&mut self, tests: Tests, failures: Vec<String>) {
-        self.r
-            .boss
-            .record_or_log(format_args!("the tests of task {}", self.id), |db| {
-                db.set_tests(self.id, tests, &failures)?;
-                Ok(Event::TaskTests {
-                    pipeline: self.r.run.pipeline.clone(),
-                    run: self.r.run.id,
-                    task: self.id,
-                    tests,
-                    failures,
-                })
-            });
+        self.r.boss.record_or_log(self.id, "test counts", |db| {
+            db.set_tests(self.id, tests, &failures)?;
+            Ok(Event::TaskTests {
+                pipeline: self.r.run.pipeline.clone(),
+                run: self.r.run.id,
+                task: self.id,
+                tests,
+                failures,
+            })
+        });
     }
 
     fn playwright_trace(&mut self, trace: String) {
         let task = self.id;
-        self.r
-            .boss
-            .record_or_log(format_args!("the Playwright trace of task {task}"), |db| {
-                db.set_playwright_trace(task, &trace)?;
-                Ok(Event::PlaywrightTrace { task, trace })
-            });
+        self.r.boss.record_or_log(task, "Playwright trace", |db| {
+            db.set_playwright_trace(task, &trace)?;
+            Ok(Event::PlaywrightTrace { task, trace })
+        });
     }
 
     fn artifact(&self, image: &ArtifactImage) -> Result<PathBuf, String> {
@@ -1253,12 +1254,10 @@ impl client::TaskIo for BossTask<'_> {
 
     fn saved(&mut self, artifact: Artifact) {
         let task = self.id;
-        self.r
-            .boss
-            .record_or_log(format_args!("an artifact of task {task}"), |db| {
-                db.add_artifact(task, &artifact)?;
-                Ok(Event::Artifact { task, artifact })
-            });
+        self.r.boss.record_or_log(task, "artifacts", |db| {
+            db.add_artifact(task, &artifact)?;
+            Ok(Event::Artifact { task, artifact })
+        });
     }
 
     fn boss(&self) -> Option<client::FromBoss<'_>> {
