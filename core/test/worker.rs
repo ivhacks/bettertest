@@ -68,7 +68,6 @@ async fn every_route_refuses_a_caller_without_the_key() {
         "{routes:?}"
     );
     let http = reqwest::Client::new();
-    let tasks_before = lock(&TASKS).len();
     for route in routes.iter().map(String::as_str).chain(["/no-such-route"]) {
         let path = called(route);
         for method in [Method::GET, Method::POST, Method::PUT, Method::DELETE] {
@@ -98,7 +97,10 @@ async fn every_route_refuses_a_caller_without_the_key() {
     assert_eq!(shared.stats.borrow().sweep, SweepState::Idle);
     assert!(!shared.updating.load(Ordering::SeqCst));
     assert_eq!(shared.holds.borrow().count, 0);
-    assert_eq!(lock(&TASKS).len(), tasks_before);
+    // This worker's own, not TASKS: that is every worker's in the process, and other tests' tasks
+    // end meanwhile.
+    assert!(lock(&shared.forks).is_empty());
+    assert_eq!(shared.slots.available_permits(), 1);
     // The key goes through.
     let health = keyed().get(format!("{url}/health")).send().await.unwrap();
     assert_eq!(health.text().await.unwrap(), "ok");

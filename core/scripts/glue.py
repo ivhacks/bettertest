@@ -12,6 +12,10 @@ import sys
 import threading
 import types
 
+# Nothing past stdin, stdout and stderr reaches the pipedef and what it starts: descriptors the
+# worker or boss inherited from whatever started it (an app's IPC socket) would reach every task.
+os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+
 library = types.ModuleType("bettertest")
 exec(json.loads(sys.stdin.readline()), library.__dict__)
 sys.modules["bettertest"] = library
