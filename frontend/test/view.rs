@@ -1286,6 +1286,37 @@ fn update_and_reboot_is_two_arrows_round_a_circle() {
     assert!(!UPDATE.contains("M12 3 18 9"));
 }
 
+/// Used reads in its total's unit, the unit once: "616.1 MiB/3.8 GiB" did not fit its column at
+/// 1280px, where a worker is a line.
+#[test]
+fn used_reads_in_its_totals_unit() {
+    const GIB: u64 = 1 << 30;
+    let total = 38 * GIB / 10;
+    let pair = |short: &str, whole: &str| (short.to_string(), whole.to_string());
+    assert_eq!(
+        super::used(total - 616 * (1 << 20), total, 1),
+        pair("0.6/3.8 GiB", "0.6 GiB of 3.8 GiB used")
+    );
+    assert_eq!(
+        super::used(total, total, 1),
+        pair("0.0/3.8 GiB", "0.0 GiB of 3.8 GiB used")
+    );
+    assert_eq!(
+        super::used(0, total, 1),
+        pair("3.8/3.8 GiB", "3.8 GiB of 3.8 GiB used")
+    );
+    // Disk, to whole GiB: under one used is 0.
+    assert_eq!(
+        super::used(233 * GIB - GIB / 3, 233 * GIB, 0),
+        pair("0/233 GiB", "0 GiB of 233 GiB used")
+    );
+    // A total under a GiB keeps its own unit.
+    assert_eq!(
+        super::used(256 << 20, 512 << 20, 1),
+        pair("256.0/512.0 MiB", "256.0 MiB of 512.0 MiB used")
+    );
+}
+
 #[test]
 fn workers_show_what_runs_where() {
     let workers = vec![
