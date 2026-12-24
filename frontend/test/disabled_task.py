@@ -4,8 +4,8 @@
 - Play sits where the log would be, and Cancel Run is gone, even while the run is still going;
 - Play is at least 44px on a phone and 24px with a mouse, and the page never scrolls sideways
   at 320, 390 and 1280px;
-- clicking Play is Restart Task of that task: the page goes to the new run's task and shows its
-  log, with Cancel Run while that run is going;
+- clicking Play starts that task in place, in its own run: it asks to start that task, and the page
+  stays on it;
 - once that task has run, its page is a normal task page: logs, restart buttons, no Play;
 - one Restart Task started that a cancel cut short is a normal page too, and its Task button
   starts it again;
@@ -206,33 +206,29 @@ def skipped_disabled_offers_play(browsers, base):
     assert not failures, "\n".join(failures)
 
 
-def play_kicks_the_task(browser, base):
+def play_starts_the_task_in_its_run(browser, base):
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     asked = []
 
-    def restart(route):
-        asked.append(route.request.url)
-        route.fulfill(
-            status=200,
-            content_type="application/json",
-            body=json.dumps(kicked_run()),
-        )
+    started = {
+        **run(FIRST, "running", task_run(OFF, "off", "pending", disabled=False), task_run(HOLD, "hold", "running")),
+    }
 
-    page.route("**/api/restart/**", restart)
+    def start(route):
+        asked.append(route.request.url)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(started))
+
+    page.route("**/api/start-task/**", start)
+    page.route("**/api/restart/**", start)
     pipeline_page.settle(page, f"{base}/task/{OFF}", "button.play")
-    page.locator("button.play").click()
-    page.wait_for_url(f"**/task/{KICKED}")
-    page.wait_for_selector(f"{SHOWN} .log")
+    with page.expect_response(lambda r: "/api/start-task/" in r.url or "/api/restart/" in r.url):
+        page.locator("button.play").click()
+    page.wait_for_timeout(500)
     failures = []
-    if asked != [f"{base}/api/restart/{FIRST}/Build/off"]:
+    if asked != [f"{base}/api/start-task/{OFF}"]:
         failures.append(f"Play asked {asked}")
-    if page.locator("button.play").count():
-        failures.append("Play stayed after the task was kicked")
-    log = page.locator(f"{SHOWN} .log").inner_text()
-    if "starting off" not in log:
-        failures.append(f"the kicked task's log is {log!r}")
-    if "Cancel Run" not in header_buttons(page):
-        failures.append("a kicked task whose run is going has no Cancel Run")
+    if not page.url.endswith(f"/task/{OFF}"):
+        failures.append(f"Play left the task's page for {page.url}")
     page.close()
     assert not failures, "\n".join(failures)
 
@@ -325,7 +321,7 @@ def main():
             browsers = [("chromium", chromium), ("webkit", webkit)]
             tests = [
                 (skipped_disabled_offers_play, browsers),
-                (play_kicks_the_task, chromium),
+                (play_starts_the_task_in_its_run, chromium),
                 (a_kicked_task_is_a_normal_page, chromium),
                 (a_cancelled_kicked_task_starts_again, chromium),
                 (other_tasks_keep_their_controls, chromium),

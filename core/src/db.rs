@@ -888,6 +888,11 @@ impl Db {
 
     /// Puts a task back to pending, as if it had never run, but for its log: a resumed run runs it
     /// again. Its artifacts' files are the caller's to delete.
+    pub fn set_task_disabled(&self, task: Uuid, disabled: bool) -> rusqlite::Result<()> {
+        let sql = "UPDATE task_runs SET disabled = ?1 WHERE id = ?2";
+        self.write(sql, (disabled, task.to_string()))
+    }
+
     pub fn rewind_task(&self, task: Uuid) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let task = task.to_string();

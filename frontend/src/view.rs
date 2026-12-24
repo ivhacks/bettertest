@@ -842,7 +842,7 @@ pub fn cancel_button(run: &Run, cancel: &Callback<String>) -> Html {
 }
 
 /// A disabled task a normal run skipped, waiting to be kicked. Earlier stages must have settled:
-/// Restart Task of a later one 409s, and Play is that restart.
+/// Restart Task of a later one 409s, and Play starts it in its run.
 pub fn waiting_to_run(snapshot: &TaskSnapshot) -> bool {
     snapshot.task.state == TaskState::Skipped
         && snapshot.task.disabled
@@ -856,7 +856,7 @@ fn settled_before(run: &Run, stage: &str) -> bool {
     before.all(|s| s.tasks.iter().all(TaskRun::settled))
 }
 
-/// Play, where a skipped disabled task's log would be: Restart Task of that task, `url`.
+/// Play, where a skipped disabled task's log would be: starts that task in its run, `url`.
 pub fn play_button(url: String, restart: &Callback<String>) -> Html {
     let onclick = restart.reform(move |_| url.clone());
     html! {

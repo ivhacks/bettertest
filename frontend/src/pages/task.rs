@@ -173,7 +173,7 @@ impl Component for TaskPage {
             };
             return crate::plain(self.notice.as_deref(), body);
         };
-        // A disabled task a normal run skipped has not run: Play kicks it, and Cancel Run is
+        // A disabled task a normal run skipped has not run: Play starts it in this run, and Cancel Run is
         // for a run this page is watching, not one this task never joined.
         let waiting = view::waiting_to_run(snapshot);
         let button = match snapshot.run.state {
@@ -207,10 +207,7 @@ impl Component for TaskPage {
                 if waiting {
                     <main class="kick">
                         { view::play_button(
-                            format!(
-                                "/api/restart/{}/{}/{}",
-                                snapshot.run.id, snapshot.stage, snapshot.task.name
-                            ),
+                            format!("/api/start-task/{}", snapshot.task.id),
                             &ctx.link().callback(TaskMsg::Restart),
                         ) }
                     </main>

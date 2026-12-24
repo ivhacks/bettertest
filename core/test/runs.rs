@@ -2768,6 +2768,86 @@ class Check(Stage):
     fs::remove_file(&file).unwrap();
 }
 
+/// Play on a skipped disabled task starts it in place, in its own run, while a later stage of that
+/// run is still going: no new run, the same task runs and passes, and its run goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn play_starts_a_skipped_disabled_task_in_its_own_run() {
+    let start_task = |mut form: Multipart| async move {
+        let mut task = String::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            if field.name() == Some("task") {
+                task = field.text().await.unwrap();
+            }
+        }
+        if task == "hold" {
+            let forever =
+                tokio_stream::pending::<Result<axum::body::Bytes, std::convert::Infallible>>();
+            let body = axum::body::Body::from_stream(forever);
+            return ([(header::CONTENT_TYPE, "text/event-stream")], body);
+        }
+        let body =
+            axum::body::Body::from("event: stdout\ndata: ran off\n\nevent: exit\ndata: 0\n\n");
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    };
+    let app = Router::new().route("/start-task", post(start_task));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let source = r#"
+from bettertest import Labels, Stage, task
+
+class Label(Labels):
+    x86 = "x86"
+
+
+class Build(Stage):
+    @task(labels=[Label.x86], disabled=True)
+    def off():
+        pass
+
+
+class Check(Stage):
+    @task(labels=[Label.x86])
+    def hold():
+        pass
+"#;
+    let boss = boss(workers(&[(&url, &["x86"], 0, 2)]));
+    let file = pipedef_file(&boss, "app", &url, source);
+    let mut events = boss.events.subscribe();
+    let first = start(&boss, "app").await;
+    let off = first.stages[0].tasks[0].id;
+    assert_eq!(until_ended(&mut events, off).await, Skipped);
+
+    let Json(run) = start_disabled(State(boss.clone()), AxumPath(off.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(run.id, first.id, "Play started another run");
+    let ended = loop {
+        let state = until_ended(&mut events, off).await;
+        if state != TaskState::Pending {
+            break state;
+        }
+    };
+    assert_eq!(ended, Pass);
+    assert!(
+        log_text(&boss, off)
+            .iter()
+            .any(|line| line.contains("ran off")),
+        "{:?}",
+        log_text(&boss, off)
+    );
+    let runs = boss.db().runs("app", 10).unwrap();
+    assert_eq!(runs.len(), 1, "Play made {} runs", runs.len());
+    let run = boss.db().run(first.id).unwrap().unwrap();
+    assert_eq!(run.state, RunState::Running, "the run stopped going");
+    assert!(!run.stages[0].tasks[0].disabled);
+
+    assert_eq!(cancel(&boss, first.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(finished(&mut events, first.id).await, RunState::Fail);
+    fs::remove_file(&file).unwrap();
+}
+
 /// A stage of only disabled tasks ends cleanly, and the stages after it run.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stage_of_only_disabled_tasks_does_not_fail_the_run() {
