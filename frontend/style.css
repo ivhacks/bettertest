@@ -1042,65 +1042,57 @@ code {
     height: 640px;
 }
 
-/* A line a row, whatever its cells hold: each column keeps the width its `col` gives it, and what
-   does not fit ends in an ellipsis, the whole of it in the cell's title. Running takes what is
-   left, the most of any: at 1280px, a task's pipeline, run, stage and name whole. Widths are
-   shares of the page, so they never add up past it. */
-.workers,
 .results {
     table-layout: fixed;
 }
 
-.workers col.worker {
-    width: 11%;
-}
-
-.workers col.address {
-    width: 8%;
-}
-
-.workers col.arch {
-    width: 6%;
-}
-
-.workers col.labels {
-    width: 4.5%;
-}
-
-.workers col.version {
-    width: 4.5%;
-}
-
-.workers col.busy {
-    width: 3.5%;
-}
-
-.workers col.memory {
-    width: 9%;
-}
-
-/* A low disk's badge and its figure, whole: "low 446/466 GiB". Only its sweep ends in an ellipsis. */
-.workers col.disk {
-    width: 12.5%;
-}
-
-/* "down 57m 38s" whole at 1250px. */
-.workers col.since {
-    width: 9.2%;
-}
-
-/* Four buttons edge to edge: Terminal, Sweep, Update and Reboot, Forget. */
-.workers col.buttons {
-    width: 152px;
-}
-
+/* A line a row, each short fact's column as wide as the widest of its values, whole, so none is
+   ever cut short. The free text (the worker's name, its labels, its sweep, what runs on it, why it
+   is down) shares what is left, in these proportions, and ends in an ellipsis, the whole of it in
+   the cell's title. A host longer than any IPv4 does the same. */
 .workers :is(th, td) {
     padding-block: 3px;
     padding-right: 12px;
-    overflow: hidden;
     white-space: nowrap;
-    text-overflow: ellipsis;
     vertical-align: middle;
+}
+
+@media (min-width: 1250px) {
+    .workers td {
+        width: 1px;
+    }
+
+    /* In a monospace, so a column keeps its width as its figures count. */
+    .workers td:not(.problem, .tasks) {
+        font: 13px var(--mono);
+    }
+
+    .workers :is(.worker, .address, .labels, .swept, .tasks, .problem) {
+        max-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .workers td.worker {
+        width: 25%;
+    }
+
+    /* A character to spare past 255.255.255.255: at exactly 15, WebKit cut it to "255.255.255.25…". */
+    .workers td.address {
+        max-width: 16ch;
+    }
+
+    .workers td.labels {
+        width: 10%;
+    }
+
+    .workers td.swept {
+        width: 10%;
+    }
+
+    .workers td.tasks {
+        width: 55%;
+    }
 }
 
 .workers :is(th, td):last-child {
@@ -1289,7 +1281,7 @@ select {
 }
 
 /* Narrower, the table's columns shrink past their words (all of them at 693px, the 12/20 QA). A
-   worker is a block: its name and buttons, then its memory and disk free and its uptime, then a
+   worker is a block: its name and buttons, then its memory and disk, its sweep and uptime, then a
    line a running task, all whole. Its IP, arch, labels, version and busy wait for 1250px. */
 @media (max-width: 1249px) {
     .workers,
@@ -1318,11 +1310,10 @@ select {
     .workers td {
         padding: 0;
         border: none;
-        overflow: visible;
         white-space: normal;
     }
 
-    .workers td:is(:empty, :not(.worker, .problem, [data-label], .since, .tasks, .buttons)) {
+    .workers td:is(:empty, :not(.worker, .problem, [data-label], .swept, .since, .tasks, .buttons)) {
         display: none;
     }
 
@@ -1498,11 +1489,6 @@ select {
 
     .results td {
         vertical-align: middle;
-    }
-
-    /* Four buttons side by side, each its own 44px. */
-    .workers col.buttons {
-        width: 176px;
     }
 
     .workers .glyph {

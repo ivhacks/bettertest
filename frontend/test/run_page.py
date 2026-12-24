@@ -2130,10 +2130,10 @@ WORKERS_TABLE = """() => {
     };
 }"""
 RUNNING = "bettertest 5e1f7e Build.packages"
-HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
+HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Sweep", "Uptime", "Running", None]
 # On a phone, what each worker shows, whole, by its cell's place: its name, memory, disk, uptime,
-# what runs on it; or, down, its name, why and since when.
-PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "0.6/3.8 GiB", 8: "up 23h 59m"}
+# how its sweep went, what runs on it; or, down, its name, why and since when.
+PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "0.6/3.8 GiB", 8: "swept 5m 00s ago", 9: "up 23h 59m"}
 PHONE_DOWN = {0: "http://10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
 
 
@@ -2163,9 +2163,9 @@ def workers_fit(engines, base):
                 if names != HEADINGS:
                     failures.append(f"{where}: headings {names}")
                 up, down = got["rows"]
-                running, disk = up["cells"][9], up["cells"][7]
-                if "low" not in disk["text"] or "swept" not in disk["text"] or "3.0 GiB freed" not in disk["title"]:
-                    failures.append(f"{where}: disk {disk}")
+                running, disk, sweep = up["cells"][10], up["cells"][7], up["cells"][8]
+                if disk["text"] != "low 446/466 GiB" or sweep["text"] != "swept 5m 00s ago" or "3.0 GiB freed" not in sweep["title"]:
+                    failures.append(f"{where}: disk {disk}, sweep {sweep}")
                 if width >= WORKERS_LINE:
                     failures += one_line_a_worker(got, where)
                 else:
@@ -2182,8 +2182,8 @@ def workers_fit(engines, base):
 def one_line_a_worker(got, where):
     failures = []
     for th in got["head"]:
-        # Every heading named is an icon, titled for the pointer, but uptime's.
-        icon = th["name"] not in ("Uptime", None)
+        # Every heading named is an icon, titled for the pointer, but the sweep's and uptime's.
+        icon = th["name"] not in ("Sweep", "Uptime", None)
         if th["icon"] != icon or (icon and th["title"] != th["name"]):
             failures.append(f"{where}: heading {th}")
     up, down = got["rows"]
@@ -2193,12 +2193,12 @@ def one_line_a_worker(got, where):
         failures.append(f"{where}: the worker down is {down['cells'][:2]}")
     # A running task shows whole at 1280px, where the 12/18 QA found it cut to "betterte…" (Running
     # had 75px).
-    if where.endswith("1280px") and up["cells"][9]["cut"]:
+    if where.endswith("1280px") and up["cells"][10]["cut"]:
         failures.append(f"{where}: the running task is cut short")
     # Every short field shows whole: the IP, arch, version, busy, memory and uptime (the 12/19 QA
-    # found "up 57m 38s" cut to "up 57m …"). Only the long ones, the name, labels, disk and what
-    # runs, may end in an ellipsis, their whole text in their title.
-    for cell in [up["cells"][p] for p in (1, 2, 4, 5, 6, 8)] + [down["cells"][1], down["cells"][3]]:
+    # found "up 57m 38s" cut to "up 57m …"), and the disk. Only the free text, the name, labels,
+    # sweep and what runs, may end in an ellipsis, their whole text in their title.
+    for cell in [up["cells"][p] for p in (1, 2, 4, 5, 6, 7, 9)] + [down["cells"][1], down["cells"][3]]:
         if cell["cut"]:
             failures.append(f"{where}: {cell['text']!r} is cut short")
     heights = [row["height"] for row in got["rows"]]
@@ -2473,18 +2473,20 @@ LOW_DISK = """() => {
     });
     return {
         text: cell.textContent,
+        sweep: cell.nextElementSibling.textContent,
         figure: {text: figure.textContent, ...place([...range.getClientRects()])},
         badge: badge && {text: badge.textContent, ...place([...badge.getClientRects()])},
         page: [document.documentElement.scrollWidth, document.documentElement.clientWidth],
         // On a line, the cells that must show whole, to a fraction of a pixel (scrollWidth rounds:
         // "down 57m 38s" read "down 57m 3…" at 1250px with a scrollWidth no wider than its cell).
         cut: [...document.querySelectorAll('table.workers tbody tr')].flatMap(row =>
-            // The fourth of a worker up is its labels.
-            [...row.children].filter((td, i) => !td.matches('.worker, [data-label=disk], .problem, .buttons') && !(row.matches('.up') && i === 3))
+            [...row.children].filter(td => !td.matches('.worker, .labels, .swept, .problem, .buttons'))
         ).filter(td => {
             const range = document.createRange();
             range.selectNodeContents(td);
-            const right = td.getBoundingClientRect().left + td.clientLeft + td.clientWidth - parseFloat(getComputedStyle(td).paddingRight);
+            // From its box, not clientWidth, which rounds: WebKit's columns are fractions of a pixel.
+            const style = getComputedStyle(td);
+            const right = td.getBoundingClientRect().right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
             return range.getBoundingClientRect().right > right + 0.01;
         }).map(td => td.textContent),
     };
@@ -2512,7 +2514,7 @@ def a_low_disks_figure_shows_whole(engines, base):
             if state == "never swept":
                 stats["swept"] = None
             shell.WORKERS = shell.part("Workers", workers)
-            want = " ".join(["low", "446/466 GiB"] + [says] * (says is not None))
+            want = "low 446/466 GiB"
             for name, engine in engines:
                 for width in PHONES + [640, 693, 1024, WORKERS_LINE - 1, WORKERS_LINE, 1280]:
                     for touch in (False, True) if width in PHONES else (False,):
@@ -2525,8 +2527,8 @@ def a_low_disks_figure_shows_whole(engines, base):
                         context.close()
                         where = f"{state}, {name} {width}px{' touch' if touch else ''}"
                         whole = {"lines": 1, "cut": False}
-                        if got["text"] != want:
-                            failures.append(f"{where}: the disk reads {got['text']!r}, not {want!r}")
+                        if got["text"] != want or got["sweep"] != (says or ""):
+                            failures.append(f"{where}: the disk reads {got['text']!r}, its sweep {got['sweep']!r}")
                         if got["figure"] != {"text": "446/466 GiB", **whole}:
                             failures.append(f"{where}: the figure is {got['figure']}")
                         if got["badge"] != {"text": "low", **whole}:
