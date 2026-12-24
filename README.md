@@ -106,7 +106,7 @@ class Test(Stage):
 ```
 
 For IDE support (completion, types, no red squiggles under `from bettertest import ...`), install
-the library from the repo into a venv, editable, once after cloning:
+the library into a venv, editable. For the pipedefs in this repo, once after cloning:
 
 ```sh
 uv sync                  # .venv at the repo root, with pylib/ installed editable
@@ -114,8 +114,22 @@ uv sync                  # .venv at the repo root, with pylib/ installed editabl
 python3 -m venv .venv && .venv/bin/pip install -e pylib
 ```
 
-Editors find `.venv` at the repo root by themselves (Zed, VS Code, PyCharm). On a worker nothing
-is installed: the binary carries the library.
+For pipedefs in another repo, install the library into a venv at that repo's root. For example, for
+`~/soundslurp/.bettertest/soundslurp.py`, with bettertest cloned to `~/bettertest`:
+
+```sh
+cd ~/soundslurp
+uv venv && uv pip install -e ~/bettertest/pylib
+# or, without uv:
+python3 -m venv .venv && .venv/bin/pip install -e ~/bettertest/pylib
+```
+
+Open `~/soundslurp` itself in the editor, not a directory inside it, and keep `.venv` out of git.
+The install is editable, so a `git pull` in `~/bettertest` updates the completion too.
+
+Editors find `.venv` at the repo root by themselves (Zed, VS Code, PyCharm); if one does not, pick
+`.venv/bin/python` as its Python interpreter. On a worker nothing is installed: the binary carries
+the library.
 
 A stage is a step, not a group: put each task in the first stage after everything it needs, and
 it runs as soon as it can.
