@@ -1415,8 +1415,8 @@ pub fn playwright_trace(files: &str, trace: &str) -> Html {
 /// boss's clock, for how long each has been up or down.
 /// `sweep` and `update` are for an admin, the one who may sweep or update a worker: None shows no
 /// Sweep or Update and Reboot button.
-/// Wider than a phone, every row keeps to one line, whatever its cells hold: what does not fit ends
-/// in an ellipsis.
+/// From 1250px every row keeps to one line, whatever its cells hold: its free text ends in an
+/// ellipsis, the whole of it in the cell's title.
 pub fn workers(
     workers: &[Worker],
     now: u64,
@@ -1430,14 +1430,8 @@ pub fn workers(
             <p class="empty">{ "No workers yet. A pipedef that names one adds it." }</p>
         };
     }
-    // A class a column, for its width (style.css), which a phone narrows to nothing for some.
-    let columns = [
-        "worker", "address", "arch", "labels", "version", "busy", "memory", "disk", "since",
-        "tasks", "buttons",
-    ];
     html! {
         <table class="workers">
-            <colgroup>{ for columns.iter().map(|class| html! { <col class={*class} /> }) }</colgroup>
             <thead>
                 <tr>
                     { column("Worker", SERVER) }
@@ -1448,6 +1442,7 @@ pub fn workers(
                     { column("Busy", GAUGE) }
                     { column("Memory", RAM) }
                     { column("Disk", DRIVE) }
+                    <th aria-label="Sweep"></th>
                     <th aria-label="Uptime"></th>
                     { column("Running", PLAY) }
                     <th></th>
@@ -1527,16 +1522,16 @@ fn worker_row(
             html! {
                 <>
                     <td>{ info.arch.as_str() }</td>
-                    <td title={labels.clone()}>{ labels }</td>
+                    <td class="labels" title={labels.clone()}>{ labels }</td>
                     <td>{ &info.version }</td>
                     <td>{ format!("{}/{}", worker.tasks.len(), info.capacity) }</td>
-                    { stats.map_or_else(|| html! { <><td></td><td></td></> }, |s| machine(s, now)) }
+                    { stats.map_or_else(|| html! { <><td></td><td></td><td></td></> }, |s| machine(s, now)) }
                 </>
             }
         }
         None => {
             let problem = worker.problem.as_deref().unwrap_or("connecting");
-            html! { <td colspan="6" class="problem" title={problem.to_string()}>{ problem }</td> }
+            html! { <td colspan="7" class="problem" title={problem.to_string()}>{ problem }</td> }
         }
     };
     let state = if worker.info.is_some() { "up" } else { "down" };
@@ -1545,8 +1540,8 @@ fn worker_row(
         .collect::<Vec<_>>();
     html! {
         <tr class={state}>
-            <td class="worker" title={worker.url.clone()}>{ worker_name(worker) }</td>
-            <td class="address">{ address(&worker.url) }</td>
+            <td class="worker" title={whole_name(worker)}>{ worker_name(worker) }</td>
+            <td class="address" title={address(&worker.url).to_string()}>{ address(&worker.url) }</td>
             { about }
             <td class="since">{ format!("{state} {}", duration(now.saturating_sub(worker.since))) }</td>
             <td class="tasks" title={(!running.is_empty()).then(|| running.join(", "))}>
@@ -1570,6 +1565,15 @@ pub fn worker_name(worker: &Worker) -> &str {
     match &worker.info {
         Some(info) if !info.hostname.is_empty() => &info.hostname,
         _ => &worker.url,
+    }
+}
+
+/// A worker's name and where the boss reaches it, for its cell's title, which shows the url alone
+/// when that is its name.
+fn whole_name(worker: &Worker) -> String {
+    match worker_name(worker) {
+        name if name == worker.url => name.to_string(),
+        name => format!("{name}, {}", worker.url),
     }
 }
 
@@ -1597,15 +1601,15 @@ fn used(available: u64, total: u64, places: u32) -> (String, String) {
     (short, format!("{used} {unit} of {total} {unit} used"))
 }
 
-/// A worker's memory and disk cells: how much of each is used of its total, and how its sweeping goes, said short
-/// on the row and whole in the disk cell's title.
+/// A worker's memory and disk cells: how much of each is used of its total, then how its sweeping
+/// goes, each said short on the row and whole in its cell's title.
 fn machine(stats: &WorkerStats, now: u64) -> Html {
     let (memory, memory_title) = used(stats.memory_available, stats.memory_total, 1);
-    let (disk, mut title) = used(stats.disk_available, stats.disk_total, 0);
+    let (disk, title) = used(stats.disk_available, stats.disk_total, 0);
     let sweep: Option<(String, String)> = match (stats.sweep, &stats.swept) {
         (SweepState::Waiting, _) => Some((
             "waiting to sweep".into(),
-            "sweeping once its runs end".into(),
+            "waiting to sweep until its runs end".into(),
         )),
         (SweepState::Sweeping, _) => Some(("sweeping".into(), "sweeping".into())),
         (SweepState::Idle, Some(Sweep { at, freed })) => {
@@ -1616,18 +1620,15 @@ fn machine(stats: &WorkerStats, now: u64) -> Html {
         }
         (SweepState::Idle, None) => None,
     };
-    if let Some((_, whole)) = &sweep {
-        title += &format!(", {whole}");
-    }
+    let (sweep, sweep_title) = sweep.unzip();
     html! {
         <>
             <td title={memory_title} data-label="memory">{ memory }</td>
-            // A low disk's badge first, where cutting the line short never reaches it.
             <td {title} data-label="disk">
                 if stats.disk_low() { <><span class="state low">{ "low" }</span>{ " " }</> }
                 { disk }
-                { for sweep.map(|(short, _)| html! { <>{ " " }<span class="swept">{ short }</span></> }) }
             </td>
+            <td class="swept" title={sweep_title}>{ sweep }</td>
         </>
     }
 }

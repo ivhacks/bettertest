@@ -39,6 +39,11 @@ fn run_page_and_grid_fit_a_phone() {
 }
 
 #[test]
+fn workers_rows_keep_their_short_facts_whole() {
+    playwright("test/workers_page.py");
+}
+
+#[test]
 fn a_skipped_disabled_task_offers_play() {
     playwright("test/disabled_task.py");
 }

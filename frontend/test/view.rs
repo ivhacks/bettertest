@@ -1368,9 +1368,7 @@ fn workers_show_what_runs_where() {
         )
     };
     let head = [
-        r#"<table class="workers"><colgroup><col class="worker"></col><col class="address"></col><col class="arch"></col>"#.to_string(),
-        r#"<col class="labels"></col><col class="version"></col><col class="busy"></col><col class="memory"></col><col class="disk"></col>"#.to_string(),
-        r#"<col class="since"></col><col class="tasks"></col><col class="buttons"></col></colgroup><thead><tr>"#.to_string(),
+        r#"<table class="workers"><thead><tr>"#.to_string(),
         column("Worker", super::SERVER),
         column("IP", super::ETHERNET),
         column("Arch", super::CHIP),
@@ -1379,7 +1377,7 @@ fn workers_show_what_runs_where() {
         column("Busy", super::GAUGE),
         column("Memory", super::RAM),
         column("Disk", super::DRIVE),
-        r#"<th aria-label="Uptime"></th>"#.to_string(),
+        r#"<th aria-label="Sweep"></th><th aria-label="Uptime"></th>"#.to_string(),
         column("Running", super::PLAY),
         r#"<th></th></tr></thead><tbody>"#.to_string(),
     ]
@@ -1393,15 +1391,16 @@ fn workers_show_what_runs_where() {
     let sweep_button = button("Sweep", super::BROOM);
     let update_button = button("Update and reboot", super::UPDATE);
     let terminal_button = button("Terminal", super::TERMINAL);
-    // Down, a worker is its url; up, the name it gives itself. Its IP is where the boss reaches it.
+    // Down, a worker is its url; up, the name it gives itself, and its url in the title. Its IP is
+    // where the boss reaches it.
     let rows = concat!(
-        r#"<tr class="down"><td title="http://worker-b:7358" class="worker">http://worker-b:7358</td><td class="address">worker-b</td>"#,
-        r#"<td colspan="6" title="could not reach http://worker-b:7358/events" class="problem">could not reach http://worker-b:7358/events</td>"#,
+        r#"<tr class="down"><td title="http://worker-b:7358" class="worker">http://worker-b:7358</td><td title="worker-b" class="address">worker-b</td>"#,
+        r#"<td colspan="7" title="could not reach http://worker-b:7358/events" class="problem">could not reach http://worker-b:7358/events</td>"#,
         r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td class="buttons">"#,
     );
     let up = concat!(
-        r#"</td></tr><tr class="up"><td title="http://worker-a:7358" class="worker">rack-1</td><td class="address">worker-a</td>"#,
-        r#"<td>x86_64</td><td title="x86">x86</td><td>0.1.0</td><td>1/2</td>"#,
+        r#"</td></tr><tr class="up"><td title="rack-1, http://worker-a:7358" class="worker">rack-1</td><td title="worker-a" class="address">worker-a</td>"#,
+        r#"<td>x86_64</td><td title="x86" class="labels">x86</td><td>0.1.0</td><td>1/2</td>"#,
         r#"<td title="3.9 GiB of 7.5 GiB used" data-label="memory">3.9/7.5 GiB</td>"#,
     );
     let tail = concat!(
@@ -1410,8 +1409,12 @@ fn workers_show_what_runs_where() {
         r#"<td class="buttons">"#,
     );
     let end = "</td></tr></tbody></table>";
-    // Not an admin: no Sweep, no Update and Reboot. The disk cell says how the last sweep went short; its title, whole.
-    let swept = r#"<td title="194 GiB of 233 GiB used, swept 1m 23s ago, 3.0 GiB freed" data-label="disk">194/233 GiB <span class="swept">swept 1m 23s ago</span></td>"#;
+    // Not an admin: no Sweep, no Update and Reboot. Beside the disk, how the last sweep went, short;
+    // its title, whole.
+    let swept = concat!(
+        r#"<td title="194 GiB of 233 GiB used" data-label="disk">194/233 GiB</td>"#,
+        r#"<td title="swept 1m 23s ago, 3.0 GiB freed" class="swept">swept 1m 23s ago</td>"#,
+    );
     assert_eq!(
         to_html(&super::workers(
             &workers,
@@ -1477,7 +1480,8 @@ fn workers_show_what_runs_where() {
             rows,
             &forget,
             up,
-            r#"<td title="224 GiB of 233 GiB used, sweeping" data-label="disk"><span class="state low">low</span> 224/233 GiB <span class="swept">sweeping</span></td>"#,
+            r#"<td title="224 GiB of 233 GiB used" data-label="disk"><span class="state low">low</span> 224/233 GiB</td>"#,
+            r#"<td title="sweeping" class="swept">sweeping</td>"#,
             tail,
             &terminal_button,
             &update_button,
@@ -1495,7 +1499,8 @@ fn workers_show_what_runs_where() {
             rows,
             &forget,
             up,
-            r#"<td title="224 GiB of 233 GiB used, sweeping once its runs end" data-label="disk"><span class="state low">low</span> 224/233 GiB <span class="swept">waiting to sweep</span></td>"#,
+            r#"<td title="224 GiB of 233 GiB used" data-label="disk"><span class="state low">low</span> 224/233 GiB</td>"#,
+            r#"<td title="waiting to sweep until its runs end" class="swept">waiting to sweep</td>"#,
             tail,
             &terminal_button,
             &update_button,
@@ -1504,10 +1509,37 @@ fn workers_show_what_runs_where() {
         ]
         .concat()
     );
+    // Never swept, its sweep's cell is empty.
+    let mut unswept = workers.clone();
+    unswept[1].stats.as_mut().unwrap().swept = None;
+    assert_eq!(
+        to_html(&super::workers(
+            &unswept,
+            1_083_000,
+            &Callback::noop(),
+            None,
+            None,
+            None
+        )),
+        [
+            &head,
+            rows,
+            &forget,
+            up,
+            r#"<td title="194 GiB of 233 GiB used" data-label="disk">194/233 GiB</td><td class="swept"></td>"#,
+            tail,
+            &forget,
+            end
+        ]
+        .concat()
+    );
     // A worker up that gave no hostname is still its url.
     let mut nameless = workers.clone();
     nameless[1].info.as_mut().unwrap().hostname = String::new();
-    let up = up.replace(">rack-1<", ">http://worker-a:7358<");
+    let up = up.replace(
+        r#""rack-1, http://worker-a:7358" class="worker">rack-1<"#,
+        r#""http://worker-a:7358" class="worker">http://worker-a:7358<"#,
+    );
     assert_eq!(
         to_html(&super::workers(
             &nameless,
