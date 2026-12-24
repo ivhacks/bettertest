@@ -1064,33 +1064,34 @@ code {
 }
 
 .workers col.labels {
-    width: 6%;
+    width: 4.5%;
 }
 
 .workers col.version {
-    width: 5%;
+    width: 4.5%;
 }
 
 .workers col.busy {
-    width: 4%;
+    width: 3.5%;
 }
 
 .workers col.memory {
     width: 9%;
 }
 
-/* Its sweep ends in an ellipsis on a line, so it gives Running the room the Terminal took. */
+/* A low disk's badge and its figure, whole: "low 446/466 GiB". Only its sweep ends in an ellipsis. */
 .workers col.disk {
-    width: 8%;
+    width: 12.5%;
 }
 
+/* "down 57m 38s" whole at 1250px. */
 .workers col.since {
-    width: 9%;
+    width: 9.2%;
 }
 
-/* Four buttons: Terminal, Sweep, Update and Reboot, Forget. */
+/* Four buttons edge to edge: Terminal, Sweep, Update and Reboot, Forget. */
 .workers col.buttons {
-    width: 182px;
+    width: 152px;
 }
 
 .workers :is(th, td) {
@@ -1123,8 +1124,8 @@ code {
     vertical-align: middle;
 }
 
-.workers :is(.glyph, .updating) + .glyph {
-    margin-left: 10px;
+.workers .updating {
+    margin-right: 10px;
 }
 
 .workers .worker,
@@ -1502,10 +1503,6 @@ select {
     /* Four buttons side by side, each its own 44px. */
     .workers col.buttons {
         width: 176px;
-    }
-
-    .workers :is(.glyph, .updating) + .glyph {
-        margin-left: 0;
     }
 
     .workers .glyph {

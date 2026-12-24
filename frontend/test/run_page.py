@@ -100,6 +100,7 @@ The boss is shell.py's stand-in with this pipeline and its views. Like shell.py,
 Playwright's image (see shell_nav.rs, which runs it in cargo test).
 """
 
+import copy
 import json
 import runpy
 import sys
@@ -2449,6 +2450,96 @@ def memory_under_a_gib_shows_whole(browser, base):
     assert {k: cell[k] for k in want} == want and cell["scroll"] <= cell["client"], cell
 
 
+# The disk cell of the worker up: its text, and where its low badge and its figure lie, each in
+# the lines it takes and whether it reaches past the room the cell's padding leaves, less the
+# ellipsis's own where the cell's text goes on past it (the ellipsis covers what it lands on).
+LOW_DISK = """() => {
+    const cell = document.querySelector('table.workers tbody td[data-label=disk]');
+    const box = cell.getBoundingClientRect();
+    const goesOn = cell.scrollWidth > cell.clientWidth;
+    const ellipsis = document.createElement('span');
+    ellipsis.textContent = '\u2026';
+    cell.append(ellipsis);
+    const room = goesOn ? ellipsis.getBoundingClientRect().width : 0;
+    ellipsis.remove();
+    const edge = box.left + cell.clientLeft + cell.clientWidth - parseFloat(getComputedStyle(cell).paddingRight) - room;
+    const figure = [...cell.childNodes].find(n => n.nodeType === Node.TEXT_NODE && n.textContent.includes('/'));
+    const range = document.createRange();
+    range.selectNodeContents(figure);
+    const badge = cell.querySelector('.state.low');
+    const place = (rects) => ({
+        lines: new Set(rects.map(r => Math.round(r.top))).size,
+        cut: rects.some(r => r.right > edge + 0.5),
+    });
+    return {
+        text: cell.textContent,
+        figure: {text: figure.textContent, ...place([...range.getClientRects()])},
+        badge: badge && {text: badge.textContent, ...place([...badge.getClientRects()])},
+        page: [document.documentElement.scrollWidth, document.documentElement.clientWidth],
+        // On a line, the cells that must show whole, to a fraction of a pixel (scrollWidth rounds:
+        // "down 57m 38s" read "down 57m 3…" at 1250px with a scrollWidth no wider than its cell).
+        cut: [...document.querySelectorAll('table.workers tbody tr')].flatMap(row =>
+            // The fourth of a worker up is its labels.
+            [...row.children].filter((td, i) => !td.matches('.worker, [data-label=disk], .problem, .buttons') && !(row.matches('.up') && i === 3))
+        ).filter(td => {
+            const range = document.createRange();
+            range.selectNodeContents(td);
+            const right = td.getBoundingClientRect().left + td.clientLeft + td.clientWidth - parseFloat(getComputedStyle(td).paddingRight);
+            return range.getBoundingClientRect().right > right + 0.01;
+        }).map(td => td.textContent),
+    };
+}"""
+
+
+def a_low_disks_figure_shows_whole(engines, base):
+    """At 1280px a low disk read "low 446/…": its badge took its column's room, and the ellipsis
+    cut the figure, just when it matters most. From 320px to 1280px, low and whether it is swept,
+    waiting or sweeping, the badge and the whole figure show on one line; only the sweep may be cut
+    short (its whole text in the cell's title). On a line, no other short field nor the running
+    task is cut for it, and the page never scrolls sideways."""
+    sweeps = {
+        "swept": ("idle", "swept 5m 00s ago"),
+        "never swept": ("idle", None),
+        "waiting": ("waiting", "waiting to sweep"),
+        "sweeping": ("sweeping", "sweeping"),
+    }
+    failures = []
+    try:
+        for state, (sweep, says) in sweeps.items():
+            workers = copy.deepcopy(WORKERS)
+            stats = workers["workers"][0]["stats"]
+            stats["sweep"] = sweep
+            if state == "never swept":
+                stats["swept"] = None
+            shell.WORKERS = shell.part("Workers", workers)
+            want = " ".join(["low", "446/466 GiB"] + [says] * (says is not None))
+            for name, engine in engines:
+                for width in PHONES + [640, 693, 1024, WORKERS_LINE - 1, WORKERS_LINE, 1280]:
+                    for touch in (False, True) if width in PHONES else (False,):
+                        context = engine.new_context(
+                            viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
+                        )
+                        page = context.new_page()
+                        settle(page, f"{base}/workers", "table.workers td.worker")
+                        got = page.evaluate(LOW_DISK)
+                        context.close()
+                        where = f"{state}, {name} {width}px{' touch' if touch else ''}"
+                        whole = {"lines": 1, "cut": False}
+                        if got["text"] != want:
+                            failures.append(f"{where}: the disk reads {got['text']!r}, not {want!r}")
+                        if got["figure"] != {"text": "446/466 GiB", **whole}:
+                            failures.append(f"{where}: the figure is {got['figure']}")
+                        if got["badge"] != {"text": "low", **whole}:
+                            failures.append(f"{where}: the low badge is {got['badge']}")
+                        if width >= WORKERS_LINE and got["cut"]:
+                            failures.append(f"{where}: cut short: {got['cut']}")
+                        if got["page"][0] > got["page"][1]:
+                            failures.append(f"{where}: the page is {got['page'][0]}px wide in {got['page'][1]}px")
+    finally:
+        shell.WORKERS = shell.part("Workers", WORKERS)
+    assert not failures, "\n".join(failures)
+
+
 # Each settings row: how many lines its words take, from the tops of its text and input.
 SETTINGS_ROWS = """() => [...document.querySelectorAll('form.settings label')].map(label => {
     const range = document.createRange();
@@ -2769,6 +2860,7 @@ def main():
                 (new_run_starts_the_header, browser),
                 (workers_fit, engines),
                 (memory_under_a_gib_shows_whole, browser),
+                (a_low_disks_figure_shows_whole, engines),
                 (long_log_lines_wrap_in_the_log, engines),
                 (log_words_wrap_whole, engines),
                 (loading_says_so_until_the_runs_arrive, browser),
