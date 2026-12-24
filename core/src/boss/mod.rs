@@ -327,6 +327,7 @@ fn router(boss: Shared) -> Router {
         .route("/api/push-hook", post(push_hook))
         .route("/api/cancel-run/{run}", post(cancel_run))
         .route("/api/restart/{*restart}", post(restart))
+        .route("/api/start-task/{task}", post(start_disabled))
         .route("/api/settings", put(put_settings))
         .route("/api/startup-error", post(startup_error))
         .route("/api/login", post(login))
