@@ -3153,7 +3153,9 @@ class Check(Stage):
 
 /// Starting a task of a big stage costs it the same however many siblings it has: each copies its
 /// own task, never the whole stage (2,000 tasks each copying 2,000 was 4 million copies a stage).
-#[tokio::test(flavor = "multi_thread")]
+/// One thread does all of it, so its time leaves out its waiting for a CPU: the machine's load,
+/// such as the vms other tests boot, does not count.
+#[tokio::test]
 async fn a_big_stage_starts_its_tasks_without_copying_the_stage_for_each() {
     let boss = boss(BTreeMap::new());
     let stage = Stage {
@@ -3176,10 +3178,10 @@ async fn a_big_stage_starts_its_tasks_without_copying_the_stage_for_each() {
         spanning: Spanning::default(),
         holds: Holds::default(),
     };
-    let started = std::time::Instant::now();
+    let (started, waited) = (std::time::Instant::now(), waited_for_cpu());
     // No worker has the label: every task fails at once, saying so.
     assert!(!run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await);
-    let took = started.elapsed();
+    let took = started.elapsed().saturating_sub(waited_for_cpu() - waited);
     println!("2000 tasks refused in {took:?}");
     let kept = boss.db().run(run.id).unwrap().unwrap();
     assert!(kept.tasks().all(|t| t.state == Fail));
