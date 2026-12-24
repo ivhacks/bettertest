@@ -2130,10 +2130,12 @@ WORKERS_TABLE = """() => {
     };
 }"""
 RUNNING = "bettertest 5e1f7e Build.packages"
-HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Sweep", "Uptime", "Running", None]
-# On a phone, what each worker shows, whole, by its cell's place: its name, memory, disk, uptime,
-# how its sweep went, what runs on it; or, down, its name, why and since when.
-PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "0.6/3.8 GiB", 8: "swept 5m 00s ago", 9: "up 23h 59m"}
+HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
+# On a phone, what each worker shows, whole, by its cell's place: its name, memory, uptime; or,
+# down, its name, why and since when.
+PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "0.6/3.8 GiB", 8: "up 23h 59m"}
+# How the last sweep went is no cell of its own, idle as that is: the Sweep button's name says it.
+SWEEP = "Sweep (last swept 5m 00s ago, 3.0 GiB freed)"
 PHONE_DOWN = {0: "http://10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
 
 
@@ -2144,7 +2146,8 @@ WORKERS_LINE = 1250
 
 def workers_fit(engines, base):
     """From 1250px, each worker a line, its long text cut short with an ellipsis: the 12/17
-    workers page wrapped the running tasks and the sweep's status onto lines of their own. Below,
+    workers page wrapped the running tasks and the sweep's status onto lines of their own, and the
+    sweep's own column cut "swept 16h 07m ago" to "swep…" live. Below,
     each worker a block, nothing cut short: the 12/18 QA found the name, the disk and the running
     task cut to "be…", "18.8/…" and "bett…" at 320px, and the 12/20 QA every column cut to an
     ellipsis at 693px."""
@@ -2163,9 +2166,13 @@ def workers_fit(engines, base):
                 if names != HEADINGS:
                     failures.append(f"{where}: headings {names}")
                 up, down = got["rows"]
-                running, disk, sweep = up["cells"][10], up["cells"][7], up["cells"][8]
-                if disk["text"] != "low 446/466 GiB" or sweep["text"] != "swept 5m 00s ago" or "3.0 GiB freed" not in sweep["title"]:
-                    failures.append(f"{where}: disk {disk}, sweep {sweep}")
+                running, disk = up["cells"][9], up["cells"][7]
+                if disk["text"] != "low 446/466 GiB":
+                    failures.append(f"{where}: disk {disk}")
+                sweep = page.locator("table.workers tr.up button[aria-label^=Sweep]")
+                said = [sweep.get_attribute("title"), sweep.get_attribute("aria-label")]
+                if said != [SWEEP, SWEEP]:
+                    failures.append(f"{where}: Sweep is named {said}")
                 if width >= WORKERS_LINE:
                     failures += one_line_a_worker(got, where)
                 else:
@@ -2182,8 +2189,8 @@ def workers_fit(engines, base):
 def one_line_a_worker(got, where):
     failures = []
     for th in got["head"]:
-        # Every heading named is an icon, titled for the pointer, but the sweep's and uptime's.
-        icon = th["name"] not in ("Sweep", "Uptime", None)
+        # Every heading named is an icon, titled for the pointer, but the uptime's.
+        icon = th["name"] not in ("Uptime", None)
         if th["icon"] != icon or (icon and th["title"] != th["name"]):
             failures.append(f"{where}: heading {th}")
     up, down = got["rows"]
@@ -2193,12 +2200,12 @@ def one_line_a_worker(got, where):
         failures.append(f"{where}: the worker down is {down['cells'][:2]}")
     # A running task shows whole at 1280px, where the 12/18 QA found it cut to "betterte…" (Running
     # had 75px).
-    if where.endswith("1280px") and up["cells"][10]["cut"]:
+    if where.endswith("1280px") and up["cells"][9]["cut"]:
         failures.append(f"{where}: the running task is cut short")
     # Every short field shows whole: the IP, arch, version, busy, memory and uptime (the 12/19 QA
     # found "up 57m 38s" cut to "up 57m …"), and the disk. Only the free text, the name, labels,
-    # sweep and what runs, may end in an ellipsis, their whole text in their title.
-    for cell in [up["cells"][p] for p in (1, 2, 4, 5, 6, 7, 9)] + [down["cells"][1], down["cells"][3]]:
+    # and what runs, may end in an ellipsis, their whole text in their title.
+    for cell in [up["cells"][p] for p in (1, 2, 4, 5, 6, 7, 8)] + [down["cells"][1], down["cells"][3]]:
         if cell["cut"]:
             failures.append(f"{where}: {cell['text']!r} is cut short")
     heights = [row["height"] for row in got["rows"]]
@@ -2473,14 +2480,16 @@ LOW_DISK = """() => {
     });
     return {
         text: cell.textContent,
-        sweep: cell.nextElementSibling.textContent,
+        sweeping: cell.closest('tr').querySelector('.sweeping')?.textContent ?? '',
         figure: {text: figure.textContent, ...place([...range.getClientRects()])},
         badge: badge && {text: badge.textContent, ...place([...badge.getClientRects()])},
         page: [document.documentElement.scrollWidth, document.documentElement.clientWidth],
         // On a line, the cells that must show whole, to a fraction of a pixel (scrollWidth rounds:
         // "down 57m 38s" read "down 57m 3…" at 1250px with a scrollWidth no wider than its cell).
+        // A sweep under way goes first among the running tasks and takes their room: they may end
+        // in an ellipsis then, titled, and workers_page.py holds the sweep itself whole.
         cut: [...document.querySelectorAll('table.workers tbody tr')].flatMap(row =>
-            [...row.children].filter(td => !td.matches('.worker, .labels, .swept, .problem, .buttons'))
+            [...row.children].filter(td => !td.matches('.worker, .labels, .problem, .tasks:has(.sweeping)'))
         ).filter(td => {
             const range = document.createRange();
             range.selectNodeContents(td);
@@ -2496,11 +2505,11 @@ LOW_DISK = """() => {
 def a_low_disks_figure_shows_whole(engines, base):
     """At 1280px a low disk read "low 446/…": its badge took its column's room, and the ellipsis
     cut the figure, just when it matters most. From 320px to 1280px, low and whether it is swept,
-    waiting or sweeping, the badge and the whole figure show on one line; only the sweep may be cut
-    short (its whole text in the cell's title). On a line, no other short field nor the running
-    task is cut for it, and the page never scrolls sideways."""
+    waiting or sweeping, the badge and the whole figure show on one line, and a sweep under way
+    says so whole, before what runs on it. On a line, no other short field nor the running task is
+    cut for it, and the page never scrolls sideways."""
     sweeps = {
-        "swept": ("idle", "swept 5m 00s ago"),
+        "swept": ("idle", None),
         "never swept": ("idle", None),
         "waiting": ("waiting", "waiting to sweep"),
         "sweeping": ("sweeping", "sweeping"),
@@ -2527,8 +2536,8 @@ def a_low_disks_figure_shows_whole(engines, base):
                         context.close()
                         where = f"{state}, {name} {width}px{' touch' if touch else ''}"
                         whole = {"lines": 1, "cut": False}
-                        if got["text"] != want or got["sweep"] != (says or ""):
-                            failures.append(f"{where}: the disk reads {got['text']!r}, its sweep {got['sweep']!r}")
+                        if got["text"] != want or got["sweeping"] != (says or ""):
+                            failures.append(f"{where}: the disk reads {got['text']!r}, then {got['sweeping']!r}")
                         if got["figure"] != {"text": "446/466 GiB", **whole}:
                             failures.append(f"{where}: the figure is {got['figure']}")
                         if got["badge"] != {"text": "low", **whole}:

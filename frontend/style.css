@@ -1047,9 +1047,9 @@ code {
 }
 
 /* A line a row, each short fact's column as wide as the widest of its values, whole, so none is
-   ever cut short. The free text (the worker's name, its labels, its sweep, what runs on it, why it
-   is down) shares what is left, in these proportions, and ends in an ellipsis, the whole of it in
-   the cell's title. A host longer than any IPv4 does the same. */
+   ever cut short. The free text (the worker's name, its labels, what runs on it, why it is down)
+   shares what is left, in these proportions, and ends in an ellipsis, the whole of it in the
+   cell's title. A host longer than any IPv4 does the same. */
 .workers :is(th, td) {
     padding-block: 3px;
     padding-right: 12px;
@@ -1067,14 +1067,14 @@ code {
         font: 13px var(--mono);
     }
 
-    .workers :is(.worker, .address, .labels, .swept, .tasks, .problem) {
+    .workers :is(.worker, .address, .labels, .tasks, .problem) {
         max-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
     }
 
     .workers td.worker {
-        width: 25%;
+        width: 30%;
     }
 
     /* A character to spare past 255.255.255.255: at exactly 15, WebKit cut it to "255.255.255.25…". */
@@ -1086,12 +1086,8 @@ code {
         width: 10%;
     }
 
-    .workers td.swept {
-        width: 10%;
-    }
-
     .workers td.tasks {
-        width: 55%;
+        width: 60%;
     }
 }
 
@@ -1134,7 +1130,7 @@ code {
     border-left-color: var(--fail);
 }
 
-.workers .tasks a + a {
+.workers .tasks > * + * {
     margin-left: 12px;
 }
 
@@ -1143,7 +1139,7 @@ code {
 .state.skipped,
 .workers .problem,
 .workers .since,
-.workers .swept,
+.workers .sweeping,
 .workers .updating,
 .empty,
 .note,
@@ -1281,8 +1277,8 @@ select {
 }
 
 /* Narrower, the table's columns shrink past their words (all of them at 693px, the 12/20 QA). A
-   worker is a block: its name and buttons, then its memory and disk, its sweep and uptime, then a
-   line a running task, all whole. Its IP, arch, labels, version and busy wait for 1250px. */
+   worker is a block: its name and buttons, then its memory, disk and uptime, then a line a sweep
+   under way and a running task, all whole. Its IP, arch, labels, version and busy wait for 1250px. */
 @media (max-width: 1249px) {
     .workers,
     .workers :is(tbody, td) {
@@ -1313,7 +1309,7 @@ select {
         white-space: normal;
     }
 
-    .workers td:is(:empty, :not(.worker, .problem, [data-label], .swept, .since, .tasks, .buttons)) {
+    .workers td:is(:empty, :not(.worker, .problem, [data-label], .since, .tasks, .buttons)) {
         display: none;
     }
 
@@ -1340,11 +1336,11 @@ select {
         flex-basis: 100%;
     }
 
-    .workers .tasks a {
+    .workers .tasks > * {
         display: block;
     }
 
-    .workers .tasks a + a {
+    .workers .tasks > * + * {
         margin-left: 0;
     }
 

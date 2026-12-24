@@ -1442,7 +1442,6 @@ pub fn workers(
                     { column("Busy", GAUGE) }
                     { column("Memory", RAM) }
                     { column("Disk", DRIVE) }
-                    <th aria-label="Sweep"></th>
                     <th aria-label="Uptime"></th>
                     { column("Running", PLAY) }
                     <th></th>
@@ -1497,19 +1496,26 @@ fn worker_row(
 ) -> Html {
     let stats = worker.stats.as_ref().filter(|_| worker.info.is_some());
     // An icon, named, that gives `act` the worker's url.
-    let button = |name: &'static str, path: &'static str, act: &Callback<String>| {
-        let url = worker.url.clone();
+    let button = |name: &str, path: &'static str, act: &Callback<String>| {
+        let (url, name) = (worker.url.clone(), name.to_string());
         html! {
-            <button class="glyph" title={name} aria-label={name} onclick={act.reform(move |_| url.clone())}>
+            <button class="glyph" title={name.clone()} aria-label={name} onclick={act.reform(move |_| url.clone())}>
                 { glyph(path) }
             </button>
         }
     };
+    // A sweep under way shows with the tasks; the last one, no news, in Sweep's name.
+    let sweeping = match stats.map(|s| s.sweep) {
+        Some(SweepState::Waiting) => Some("waiting to sweep"),
+        Some(SweepState::Sweeping) => Some("sweeping"),
+        _ => None,
+    };
     // An updating worker is about to reboot: nothing more to ask of it, but to forget it.
     let idle = !worker.updating;
+    let swept = stats.and_then(|s| s.swept.as_ref());
     let sweep = sweep
         .filter(|_| idle && stats.is_some_and(|s| s.sweep == SweepState::Idle))
-        .map(|sweep| button("Sweep", BROOM, sweep));
+        .map(|sweep| button(&last_sweep(swept, now), BROOM, sweep));
     let update = update
         .filter(|_| idle && worker.info.is_some())
         .map(|update| button("Update and reboot", UPDATE, update));
@@ -1525,13 +1531,13 @@ fn worker_row(
                     <td class="labels" title={labels.clone()}>{ labels }</td>
                     <td>{ &info.version }</td>
                     <td>{ format!("{}/{}", worker.tasks.len(), info.capacity) }</td>
-                    { stats.map_or_else(|| html! { <><td></td><td></td><td></td></> }, |s| machine(s, now)) }
+                    { stats.map_or_else(|| html! { <><td></td><td></td></> }, machine) }
                 </>
             }
         }
         None => {
             let problem = worker.problem.as_deref().unwrap_or("connecting");
-            html! { <td colspan="7" class="problem" title={problem.to_string()}>{ problem }</td> }
+            html! { <td colspan="6" class="problem" title={problem.to_string()}>{ problem }</td> }
         }
     };
     let state = if worker.info.is_some() { "up" } else { "down" };
@@ -1545,6 +1551,7 @@ fn worker_row(
             { about }
             <td class="since">{ format!("{state} {}", duration(now.saturating_sub(worker.since))) }</td>
             <td class="tasks" title={(!running.is_empty()).then(|| running.join(", "))}>
+                if let Some(sweeping) = sweeping { <span class="sweeping">{ sweeping }</span> }
                 { for worker.tasks.iter().zip(&running).map(|(t, text)| html! {
                     <a href={format!("/task/{}", t.id)}>{ text }</a>
                 }) }
@@ -1601,26 +1608,24 @@ fn used(available: u64, total: u64, places: u32) -> (String, String) {
     (short, format!("{used} {unit} of {total} {unit} used"))
 }
 
-/// A worker's memory and disk cells: how much of each is used of its total, then how its sweeping
-/// goes, each said short on the row and whole in its cell's title.
-fn machine(stats: &WorkerStats, now: u64) -> Html {
-    let (memory, memory_title) = used(stats.memory_available, stats.memory_total, 1);
-    let (disk, title) = used(stats.disk_available, stats.disk_total, 0);
-    let sweep: Option<(String, String)> = match (stats.sweep, &stats.swept) {
-        (SweepState::Waiting, _) => Some((
-            "waiting to sweep".into(),
-            "waiting to sweep until its runs end".into(),
-        )),
-        (SweepState::Sweeping, _) => Some(("sweeping".into(), "sweeping".into())),
-        (SweepState::Idle, Some(Sweep { at, freed })) => {
-            let ago = format!("swept {} ago", duration(now.saturating_sub(*at)));
+/// The Sweep button's name, with when the worker last swept and what that freed.
+fn last_sweep(swept: Option<&Sweep>, now: u64) -> String {
+    match swept {
+        Some(Sweep { at, freed }) => {
             let (unit, size) = binary(*freed, 1);
             let freed = decimal(*freed as f64 / size, 1);
-            Some((ago.clone(), format!("{ago}, {freed} {unit} freed")))
+            let ago = duration(now.saturating_sub(*at));
+            format!("Sweep (last swept {ago} ago, {freed} {unit} freed)")
         }
-        (SweepState::Idle, None) => None,
-    };
-    let (sweep, sweep_title) = sweep.unzip();
+        None => "Sweep".into(),
+    }
+}
+
+/// A worker's memory and disk cells: how much of each is used of its total, short on the row and
+/// whole in its cell's title.
+fn machine(stats: &WorkerStats) -> Html {
+    let (memory, memory_title) = used(stats.memory_available, stats.memory_total, 1);
+    let (disk, title) = used(stats.disk_available, stats.disk_total, 0);
     html! {
         <>
             <td title={memory_title} data-label="memory">{ memory }</td>
@@ -1628,7 +1633,6 @@ fn machine(stats: &WorkerStats, now: u64) -> Html {
                 if stats.disk_low() { <><span class="state low">{ "low" }</span>{ " " }</> }
                 { disk }
             </td>
-            <td class="swept" title={sweep_title}>{ sweep }</td>
         </>
     }
 }

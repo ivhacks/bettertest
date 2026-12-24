@@ -3,9 +3,11 @@
 
 From 1250px each worker is a line, and its short facts are whole whatever they hold: an IP up to
 255.255.255.255, its arch, version, busy up to 16/16, memory up to 1023.9/1023.9 GiB, its disk up
-to "low 1022/1023 GiB", and its uptime, up a year or down one. Live, at 1250 to 1440px, the
-hand-tuned column widths cut "192.168.8.220", "100.90.127.116" and "123.4/125.7 GiB". Only the
-free text (the worker's name, its labels, how its sweep goes, what runs on it, why it is down)
+to "low 1022/1023 GiB", its uptime, up a year or down one, and a sweep under way ("sweeping",
+"waiting to sweep", beside 16 running tasks). Live, at 1250 to 1440px, the hand-tuned column
+widths cut "192.168.8.220", "100.90.127.116" and "123.4/125.7 GiB", and a column of its own cut
+"swept 16h 07m ago" to "swep…" or "w…". Only the
+free text (the worker's name, its labels, what runs on it, why it is down)
 ends in an ellipsis, the whole of it in the cell's title, and a host longer than any IPv4 (IPv6,
 a DNS name) does the same rather than widen its column. The rows are one line each, as tall as
 each other, their cells under their headings, so they read as one table; the columns stay put as
@@ -73,7 +75,16 @@ EXTREMES = [
             capacity=16,
             sweep="waiting",
         ),
-        ["255.255.255.255", "aarch64", "0.12.10", "16/16", "1023.9/1023.9 GiB", "low 1022/1023 GiB", "up 8759h 59m"],
+        [
+            "255.255.255.255",
+            "aarch64",
+            "0.12.10",
+            "16/16",
+            "1023.9/1023.9 GiB",
+            "low 1022/1023 GiB",
+            "up 8759h 59m",
+            "waiting to sweep",
+        ],
     ),
     (
         worker(
@@ -98,7 +109,7 @@ EXTREMES = [
             NOW - 23 * HOUR,
             sweep="sweeping",
         ),
-        ["100.90.127.116", "0.6/3.8 GiB", "low 481/500 GiB", "0/8"],
+        ["100.90.127.116", "0.6/3.8 GiB", "low 481/500 GiB", "0/8", "sweeping"],
     ),
     (
         worker(
@@ -230,9 +241,9 @@ def measure(page):
 
 
 def on_a_phone(text):
-    """Whether a phone shows this fact: memory, disk and uptime. The IP, arch, version and busy
-    wait for 1250px."""
-    return text.endswith("iB") or text.startswith(("up ", "down "))
+    """Whether a phone shows this fact: memory, disk, uptime and a sweep under way. The IP, arch,
+    version and busy wait for 1250px."""
+    return text.endswith("iB") or text.startswith(("up ", "down ")) or "sweep" in text
 
 
 def short_facts_whole(got, where, shown=lambda text: True):
@@ -299,6 +310,17 @@ def one_table(got, where):
     return failures
 
 
+def no_idle_sweep(got, where):
+    """How the last sweep went is the Sweep button's name, not a part of the row: idle, it is no
+    news, and a cell of its own cut it to "w…"."""
+    return [
+        f"{where}: {w['url']} shows {cell['text']!r}"
+        for (w, _), row in zip(EXTREMES, got["rows"])
+        for cell in row["cells"]
+        if "swept" in cell["text"]
+    ]
+
+
 def fits(got, where):
     failures = []
     if got["page"][0] > got["page"][1]:
@@ -318,7 +340,7 @@ def on_a_line(engines, base):
             got = measure(page)
             where = f"{name} {width}px"
             failures += short_facts_whole(got, where) + free_text_titled(got, where)
-            failures += one_table(got, where) + fits(got, where)
+            failures += one_table(got, where) + fits(got, where) + no_idle_sweep(got, where)
             context.close()
     assert not failures, "\n".join(failures)
 
@@ -336,13 +358,14 @@ def in_blocks(engines, base):
                 got = measure(page)
                 where = f"{name} {width}px{' touch' if touch else ''}"
                 failures += short_facts_whole(got, where, on_a_phone) + fits(got, where)
+                failures += no_idle_sweep(got, where)
                 for (w, _), row in zip(EXTREMES, got["rows"]):
                     for cell in row["cells"]:
                         if cell["cut"]:
                             failures.append(f"{where}: {w['url']}: {cell['text']!r} is cut short")
-                        # A worker's name, why it is down, its sweep and what runs on it show, never
-                        # squeezed to a sliver (a name 0px wide, on 28 lines, once).
-                        free = cell["class"] in ("worker", "problem", "swept", "tasks") and cell["text"]
+                        # A worker's name, why it is down and what runs on it show, never squeezed
+                        # to a sliver (a name 0px wide, on 28 lines, once).
+                        free = cell["class"] in ("worker", "problem", "tasks") and cell["text"]
                         if free and (not cell["shown"] or cell["width"] < 40):
                             failures.append(f"{where}: {w['url']}: {cell['text']!r} is {cell['width']}px wide, on {cell['lines']} lines")
                 context.close()

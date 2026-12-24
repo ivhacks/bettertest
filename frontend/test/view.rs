@@ -1377,7 +1377,7 @@ fn workers_show_what_runs_where() {
         column("Busy", super::GAUGE),
         column("Memory", super::RAM),
         column("Disk", super::DRIVE),
-        r#"<th aria-label="Sweep"></th><th aria-label="Uptime"></th>"#.to_string(),
+        r#"<th aria-label="Uptime"></th>"#.to_string(),
         column("Running", super::PLAY),
         r#"<th></th></tr></thead><tbody>"#.to_string(),
     ]
@@ -1388,14 +1388,15 @@ fn workers_show_what_runs_where() {
         )
     };
     let forget = button("Forget", super::BIN);
-    let sweep_button = button("Sweep", super::BROOM);
+    // Its name says when the worker last swept, and what that freed.
+    let sweep_button = button("Sweep (last swept 1m 23s ago, 3.0 GiB freed)", super::BROOM);
     let update_button = button("Update and reboot", super::UPDATE);
     let terminal_button = button("Terminal", super::TERMINAL);
     // Down, a worker is its url; up, the name it gives itself, and its url in the title. Its IP is
     // where the boss reaches it.
     let rows = concat!(
         r#"<tr class="down"><td title="http://worker-b:7358" class="worker">http://worker-b:7358</td><td title="worker-b" class="address">worker-b</td>"#,
-        r#"<td colspan="7" title="could not reach http://worker-b:7358/events" class="problem">could not reach http://worker-b:7358/events</td>"#,
+        r#"<td colspan="6" title="could not reach http://worker-b:7358/events" class="problem">could not reach http://worker-b:7358/events</td>"#,
         r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td class="buttons">"#,
     );
     let up = concat!(
@@ -1409,12 +1410,8 @@ fn workers_show_what_runs_where() {
         r#"<td class="buttons">"#,
     );
     let end = "</td></tr></tbody></table>";
-    // Not an admin: no Sweep, no Update and Reboot. Beside the disk, how the last sweep went, short;
-    // its title, whole.
-    let swept = concat!(
-        r#"<td title="194 GiB of 233 GiB used" data-label="disk">194/233 GiB</td>"#,
-        r#"<td title="swept 1m 23s ago, 3.0 GiB freed" class="swept">swept 1m 23s ago</td>"#,
-    );
+    // Not an admin: no Sweep, no Update and Reboot, and nothing of the last sweep, an idle state.
+    let disk = r#"<td title="194 GiB of 233 GiB used" data-label="disk">194/233 GiB</td>"#;
     assert_eq!(
         to_html(&super::workers(
             &workers,
@@ -1424,7 +1421,7 @@ fn workers_show_what_runs_where() {
             None,
             None
         )),
-        [&head, rows, &forget, up, swept, tail, &forget, end].concat()
+        [&head, rows, &forget, up, disk, tail, &forget, end].concat()
     );
     // An admin sweeps a worker that is up and not sweeping already, and updates one that is up.
     let (sweep, update, terminal) = (Callback::noop(), Callback::noop(), Callback::noop());
@@ -1445,7 +1442,7 @@ fn workers_show_what_runs_where() {
             rows,
             &forget,
             up,
-            swept,
+            disk,
             tail,
             &terminal_button,
             &sweep_button,
@@ -1465,11 +1462,18 @@ fn workers_show_what_runs_where() {
     assert_eq!(
         admin(&updating),
         [
-            &head, rows, says, &forget, up, swept, tail, says, &forget, end
+            &head, rows, says, &forget, up, disk, tail, says, &forget, end
         ]
         .concat()
     );
-    // A low disk is a badge; while a sweep is under way, it says so, and there is no Sweep.
+    // A low disk is a badge; while a sweep is under way, it says so before what runs on it, and
+    // there is no Sweep.
+    let sweeping = |says: &str| {
+        tail.replace(
+            r#"class="tasks"><a"#,
+            &format!(r#"class="tasks"><span class="sweeping">{says}</span><a"#),
+        )
+    };
     let mut low = workers.clone();
     let stats = low[1].stats.as_mut().unwrap();
     (stats.disk_available, stats.sweep) = (9_000_000_000, SweepState::Sweeping);
@@ -1481,8 +1485,7 @@ fn workers_show_what_runs_where() {
             &forget,
             up,
             r#"<td title="224 GiB of 233 GiB used" data-label="disk"><span class="state low">low</span> 224/233 GiB</td>"#,
-            r#"<td title="sweeping" class="swept">sweeping</td>"#,
-            tail,
+            &sweeping("sweeping"),
             &terminal_button,
             &update_button,
             &forget,
@@ -1500,8 +1503,7 @@ fn workers_show_what_runs_where() {
             &forget,
             up,
             r#"<td title="224 GiB of 233 GiB used" data-label="disk"><span class="state low">low</span> 224/233 GiB</td>"#,
-            r#"<td title="waiting to sweep until its runs end" class="swept">waiting to sweep</td>"#,
-            tail,
+            &sweeping("waiting to sweep"),
             &terminal_button,
             &update_button,
             &forget,
@@ -1509,25 +1511,21 @@ fn workers_show_what_runs_where() {
         ]
         .concat()
     );
-    // Never swept, its sweep's cell is empty.
+    // Never swept, its Sweep is named that alone.
     let mut unswept = workers.clone();
     unswept[1].stats.as_mut().unwrap().swept = None;
     assert_eq!(
-        to_html(&super::workers(
-            &unswept,
-            1_083_000,
-            &Callback::noop(),
-            None,
-            None,
-            None
-        )),
+        admin(&unswept),
         [
             &head,
             rows,
             &forget,
             up,
-            r#"<td title="194 GiB of 233 GiB used" data-label="disk">194/233 GiB</td><td class="swept"></td>"#,
+            disk,
             tail,
+            &terminal_button,
+            &button("Sweep", super::BROOM),
+            &update_button,
             &forget,
             end
         ]
@@ -1549,7 +1547,7 @@ fn workers_show_what_runs_where() {
             None,
             None
         )),
-        [&head, rows, &forget, &up, swept, tail, &forget, end].concat()
+        [&head, rows, &forget, &up, disk, tail, &forget, end].concat()
     );
     assert_eq!(
         to_html(&super::workers(&[], 0, &Callback::noop(), None, None, None)),
