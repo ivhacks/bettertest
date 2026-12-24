@@ -2132,7 +2132,7 @@ RUNNING = "bettertest 5e1f7e Build.packages"
 HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
 # On a phone, what each worker shows, whole, by its cell's place: its name, memory, disk, uptime,
 # what runs on it; or, down, its name, why and since when.
-PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "6.1/14.9 GiB", 8: "up 23h 59m"}
+PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "0.6/3.8 GiB", 8: "up 23h 59m"}
 PHONE_DOWN = {0: "http://10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
 
 
@@ -2389,7 +2389,8 @@ def no_page_is_cut_off_on_a_phone(browser, base):
 
 
 # Up and down, so the workers page has its table, and a Forget button on each row. The one up runs a
-# task whose name, and has a disk whose state, is longer than any phone.
+# task whose name, and has a disk whose state, is longer than any phone, and uses under a GiB of
+# its memory, which once read "616.1 MiB/3.8 GiB", cut short on a line.
 WORKERS = {
     # Up a day but a minute, down an hour but a few seconds: the widest uptimes of two units.
     "now": 100_000_000,
@@ -2415,8 +2416,8 @@ WORKERS = {
                 },
             ],
             "stats": {
-                "memory_total": 16_000_000_000,
-                "memory_available": 9_400_000_000,
+                "memory_total": 4_096_000_000,
+                "memory_available": 3_450_000_000,
                 "disk_total": 500_000_000_000,
                 "disk_available": 21_000_000_000,
                 "sweep": "idle",
@@ -2432,6 +2433,21 @@ WORKERS = {
         },
     ],
 }
+
+def memory_under_a_gib_shows_whole(browser, base):
+    """At 1280px, where a worker is a line, memory under a GiB used reads in the total's unit,
+    whole: since #263 it read "616.1 MiB/3.8 GiB", which its column cut to "603.9 MiB/3…" live."""
+    context = browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    settle(page, f"{base}/workers", "table.workers td.worker")
+    cell = page.evaluate("""() => {
+        const cell = document.querySelector('table.workers tbody td[data-label=memory]');
+        return {text: cell.textContent, title: cell.title, scroll: cell.scrollWidth, client: cell.clientWidth};
+    }""")
+    context.close()
+    want = {"text": "0.6/3.8 GiB", "title": "0.6 GiB of 3.8 GiB used"}
+    assert {k: cell[k] for k in want} == want and cell["scroll"] <= cell["client"], cell
+
 
 # Each settings row: how many lines its words take, from the tops of its text and input.
 SETTINGS_ROWS = """() => [...document.querySelectorAll('form.settings label')].map(label => {
@@ -2752,6 +2768,7 @@ def main():
                 (buttons_sit_beside_the_icons_where_they_fit, browser),
                 (new_run_starts_the_header, browser),
                 (workers_fit, engines),
+                (memory_under_a_gib_shows_whole, browser),
                 (long_log_lines_wrap_in_the_log, engines),
                 (log_words_wrap_whole, engines),
                 (loading_says_so_until_the_runs_arrive, browser),

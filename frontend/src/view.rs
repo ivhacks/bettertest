@@ -1587,17 +1587,14 @@ fn address(url: &str) -> &str {
     }
 }
 
-/// `available` of `total` in use: short for its cell, `3.9/7.5 GiB` (the unit once when both share it,
-/// or `512.0 MiB/7.5 GiB` when they do not), and whole for its title, `3.9 GiB of 7.5 GiB used`; in
-/// binary units, to `places` decimals.
+/// `available` of `total` in use, both in `total`'s unit: short for its cell, `0.6/7.5 GiB`, and
+/// whole for its title, `0.6 GiB of 7.5 GiB used`; to `places` decimals.
 fn used(available: u64, total: u64, places: u32) -> (String, String) {
-    let used = binary(total.saturating_sub(available), places);
-    let total = binary(total, places);
-    let short = match (used.split_once(' '), total.split_once(' ')) {
-        (Some((used, unit)), Some((_, same))) if unit == same => format!("{used}/{total}"),
-        _ => format!("{used}/{total}"),
-    };
-    (short, format!("{used} of {total} used"))
+    let (unit, size) = binary(total, places);
+    let [used, total] =
+        [total.saturating_sub(available), total].map(|n| decimal(n as f64 / size, places));
+    let short = format!("{used}/{total} {unit}");
+    (short, format!("{used} {unit} of {total} {unit} used"))
 }
 
 /// A worker's memory and disk cells: how much of each is used of its total, and how its sweeping goes, said short
@@ -1613,7 +1610,9 @@ fn machine(stats: &WorkerStats, now: u64) -> Html {
         (SweepState::Sweeping, _) => Some(("sweeping".into(), "sweeping".into())),
         (SweepState::Idle, Some(Sweep { at, freed })) => {
             let ago = format!("swept {} ago", duration(now.saturating_sub(*at)));
-            Some((ago.clone(), format!("{ago}, {} freed", binary(*freed, 1))))
+            let (unit, size) = binary(*freed, 1);
+            let freed = decimal(*freed as f64 / size, 1);
+            Some((ago.clone(), format!("{ago}, {freed} {unit} freed")))
         }
         (SweepState::Idle, None) => None,
     };
@@ -1638,7 +1637,10 @@ fn machine(stats: &WorkerStats, now: u64) -> Html {
 fn decimal(x: f64, places: u32) -> String {
     let scale = 10u64.pow(places);
     let n = (x * scale as f64).round() as u64;
-    format!("{}.{:02$}", n / scale, n % scale, places as usize)
+    match places {
+        0 => n.to_string(),
+        _ => format!("{}.{:02$}", n / scale, n % scale, places as usize),
+    }
 }
 
 /// `x` px, to a hundredth, as CSS takes it, below 0 too.
@@ -1647,23 +1649,17 @@ pub fn px(x: f64) -> String {
     format!("{sign}{}px", decimal(x.abs(), 2))
 }
 
-/// `bytes` in binary units (KiB, MiB, GiB, TiB), to `places` decimals.
-fn binary(bytes: u64, places: u32) -> String {
-    let mut shown = format!("{bytes} B");
-    let mut value = bytes as f64;
-    for unit in ["KiB", "MiB", "GiB", "TiB"] {
+/// The binary unit (B, KiB, MiB, GiB, TiB) `bytes` reads in to `places` decimals, and its size.
+fn binary(bytes: u64, places: u32) -> (&'static str, f64) {
+    let mut unit = ("B", 1.0);
+    for next in ["KiB", "MiB", "GiB", "TiB"] {
         // Just short of the next unit rounds into it.
-        if value < 1024.0 - 0.5 / 10f64.powi(places as i32) {
+        if bytes as f64 / unit.1 < 1024.0 - 0.5 / 10f64.powi(places as i32) {
             break;
         }
-        value /= 1024.0;
-        shown = if places == 0 {
-            format!("{} {unit}", value.round())
-        } else {
-            format!("{} {unit}", decimal(value, places))
-        };
+        unit = (next, unit.1 * 1024.0);
     }
-    shown
+    unit
 }
 
 fn size(bytes: u64) -> String {
