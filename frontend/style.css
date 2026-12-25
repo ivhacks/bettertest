@@ -753,10 +753,33 @@ a.chip:focus-visible,
 }
 
 header .commit,
-header .worker,
-header .runtime {
+header .worker {
     color: var(--muted);
     font: 13px/1 var(--mono);
+}
+
+/* How long the task took, big enough to read at a glance, in the color of its state: pass green,
+   fail red, running blue, cancelled gray. */
+header .runtime {
+    font: 32px/1 var(--mono);
+    color: var(--text);
+}
+
+header .runtime.pass {
+    color: var(--pass);
+}
+
+header .runtime.fail {
+    color: var(--fail);
+}
+
+header .runtime.running {
+    color: var(--running);
+}
+
+header .runtime.cancelled,
+header .runtime.skipped {
+    color: var(--skipped);
 }
 
 /* Only what needs attention is a badge: a failure, or a worker's disk running out. */

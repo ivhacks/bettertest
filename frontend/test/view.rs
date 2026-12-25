@@ -562,8 +562,56 @@ fn task_page_names_the_worker() {
         to_html(&task_facts(Some("http://worker-a:7358"), &task, 1_042_500)),
         concat!(
             r#"<span class="worker">on worker-a:7358</span>"#,
-            r#"<span class="runtime">42s</span>"#,
+            r#"<span class="runtime running">42s</span>"#,
         )
+    );
+}
+
+#[test]
+fn task_page_runtime_takes_the_color_of_the_task_state() {
+    let task = |state, started, ended| TaskRun {
+        id: id(2),
+        name: "compile".into(),
+        state,
+        started,
+        ended,
+        carried_from: None,
+        tests: None,
+        disabled: false,
+    };
+    let runtime = |task: &TaskRun| {
+        let html = to_html(&task_facts(None, task, 1_042_500));
+        html.trim_start_matches("<span class=\"runtime ")
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        runtime(&task(TaskState::Pass, Some(1_000_000), Some(1_042_000))),
+        "pass"
+    );
+    assert_eq!(
+        runtime(&task(TaskState::Fail, Some(1_000_000), Some(1_042_000))),
+        "fail"
+    );
+    assert_eq!(
+        runtime(&task(TaskState::Running, Some(1_000_000), None)),
+        "running"
+    );
+    // Cut short by a cancel: cancelled, not skipped.
+    assert_eq!(
+        runtime(&task(TaskState::Skipped, Some(1_000_000), Some(1_042_000))),
+        "cancelled"
+    );
+    // Never started: no time at all.
+    assert_eq!(
+        to_html(&task_facts(
+            None,
+            &task(TaskState::Skipped, None, Some(1)),
+            0
+        )),
+        ""
     );
 }
 
@@ -584,7 +632,7 @@ fn finished_tasks_keep_their_runtime() {
         to_html(&task_facts(Some("http://worker:7358"), &compile, 9_000_000)),
         concat!(
             r#"<span class="worker">on worker:7358</span>"#,
-            r#"<span class="runtime">1m 23s</span>"#,
+            r#"<span class="runtime fail">1m 23s</span>"#,
         )
     );
     let run = Run {

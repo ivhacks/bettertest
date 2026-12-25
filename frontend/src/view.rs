@@ -1077,7 +1077,8 @@ fn count(n: u64) -> String {
     groups.join(",")
 }
 
-/// Where and how long the task ran (so far, by `now`). Nothing before it has started.
+/// Where and how long the task ran (so far, by `now`), the time in the color of its state.
+/// Nothing before it has started.
 pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
     html! {
         <>
@@ -1085,7 +1086,7 @@ pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
                 <span class="worker">{ "on " }{ worker.split_once("://").map_or(worker, |(_, host)| host) }</span>
             }
             if let Some(ms) = task.runtime(now) {
-                <span class="runtime">{ duration(ms) }</span>
+                <span class={classes!("runtime", state_name(task))}>{ duration(ms) }</span>
             }
         </>
     }
