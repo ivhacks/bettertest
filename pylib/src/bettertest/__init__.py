@@ -154,6 +154,8 @@ PLAYWRIGHT_REPORT = "playwright-report"
 
 # Artifact names end up in file paths and URLs. The boss checks the same rule.
 _ARTIFACT_NAME = re.compile(r"[A-Za-z0-9_\-][A-Za-z0-9_.\-]*")
+# A run id, whole, as the boss writes it.
+_RUN_ID = re.compile(r"[0-9a-fA-F-]{32,36}")
 
 
 def _one_place(
@@ -821,6 +823,27 @@ def _task_files(cant: str) -> dict:
     return files
 
 
+def _kept(files: dict, url: str, name: str | None) -> Path | None:
+    """Where the worker keeps artifact `name` of the task at `url` for its later tasks, or None
+    when it is not kept: one asked for by LATEST, or by the first digits of a run id, which may be
+    another run's next time. Without a name, the directory holds the task's only artifact, under
+    its own name."""
+    downloads = files.get("downloads")
+    run = urllib.parse.urlsplit(url).path.split("/")
+    run = run[5] if run[2] == "pipeline" else run[3]
+    if downloads is None or (run != files["run"] and not _RUN_ID.fullmatch(run)):
+        return None
+    import hashlib  # here, as http.client below
+
+    # The address too: over HTTPS the url names the boss, which another boss may be called as well.
+    key = f"{url} {files.get('boss_address') or ''}"
+    kept = Path(downloads, "artifact-" + hashlib.sha256(key.encode()).hexdigest())
+    if name is not None:
+        return kept / name
+    names = [n for n in os.listdir(kept)] if kept.is_dir() else []
+    return kept / names[0] if len(names) == 1 else kept / "only"
+
+
 def _fetch(
     files: dict, url: str, source: list[str], name: str | None, announce: str | None
 ) -> Path:
@@ -835,47 +858,30 @@ def _fetch(
         url = f"{url}/{name}"
         if (directory / name).is_file():
             return directory / name
-    # Here, not at the top: most tasks never get here, and importing these takes 25 ms.
-    import http.client
-    import socket
-    import ssl
+    kept = _kept(files, url, name)
+    lock = None
+    if kept is not None:
+        # One download per artifact at a time on this worker: tasks on its other slots wait here,
+        # and then find it. The lock goes when the file closes, even if the task dies.
+        import fcntl
 
-    parsed = urllib.parse.urlsplit(url)
-    # Over HTTPS the boss's certificate is for a name DNS may not know, so this connects to the
-    # address the boss called the worker from and checks the certificate against the name in the
-    # url, with the machine's trust store.
-    address = files.get("boss_address")
-    if address:
-        host, _, port = address.rpartition(":")
-        context = ssl.create_default_context()
-        connection = http.client.HTTPSConnection(parsed.netloc, context=context)
-        # A connection that has its socket already does not open one to the name.
-        connection.sock = context.wrap_socket(
-            socket.create_connection((host.strip("[]"), int(port))),
-            server_hostname=parsed.hostname,
-        )
-    else:
-        connection = http.client.HTTPConnection(parsed.netloc)
-    # A locked-down boss lets a running task read what its run needs, by this token.
-    token = files.get("boss_token")
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    connection.request("GET", parsed.path, headers=headers)
-    response = connection.getresponse()
-    if response.status != 200:
-        # The boss says why it has no such file. Its message is the whole story.
-        raise LookupError(response.read().decode())
-    # The boss says what a task's only artifact is called.
-    path = directory / (name or response.headers["bettertest-artifact"])
-    directory.mkdir(exist_ok=True)
-    # The file appears under its name only once complete, so a half download is never used.
-    partial = path.with_name(f".{path.name}.partial")
-    with response, open(partial, "wb") as f:
-        shutil.copyfileobj(response, f)
-    partial.rename(path)
-    if announce:
-        run = response.headers.get("bettertest-run", "").replace("-", "")[:6]
-        print(f"got {announce} from run {run}", flush=True)
-    return path
+        kept.parent.parent.mkdir(exist_ok=True)
+        lock = open(kept.parent.parent / f".{kept.parent.name}.lock", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        kept = _kept(files, url, name)
+    try:
+        if kept is not None and kept.is_file():
+            # Another task on this worker fetched it already: copied, so what this task writes to
+            # its copy stays its own.
+            directory.mkdir(exist_ok=True)
+            shutil.copyfile(kept, directory / kept.name)
+            os.utime(kept.parent)
+            return directory / kept.name
+        return _download(files, url, directory, name, announce, kept)
+    finally:
+        if lock is not None:
+            lock.close()
+
 
 
 # The run views are drawn for. Set by the glue script; None outside views.
@@ -936,6 +942,66 @@ def embed(task: Callable[..., None], *, name: str) -> dict:
         "page": f"/api/run/{_run['id'] if _run else ''}/artifact/{_STAGE}/{task_name}/{name}"
     }
 
+
+def _download(
+    files: dict,
+    url: str,
+    directory: Path,
+    name: str | None,
+    announce: str | None,
+    kept: Path | None,
+) -> Path:
+    """Fetches the artifact at `url` into `directory`, and into `kept` for later tasks when it is
+    kept."""
+    # Here, not at the top: most tasks never get here, and importing these takes 25 ms.
+    import http.client
+    import socket
+    import ssl
+
+    parsed = urllib.parse.urlsplit(url)
+    # Over HTTPS the boss's certificate is for a name DNS may not know, so this connects to the
+    # address the boss called the worker from and checks the certificate against the name in the
+    # url, with the machine's trust store.
+    address = files.get("boss_address")
+    if address:
+        host, _, port = address.rpartition(":")
+        context = ssl.create_default_context()
+        connection = http.client.HTTPSConnection(parsed.netloc, context=context)
+        # A connection that has its socket already does not open one to the name.
+        connection.sock = context.wrap_socket(
+            socket.create_connection((host.strip("[]"), int(port))),
+            server_hostname=parsed.hostname,
+        )
+    else:
+        connection = http.client.HTTPConnection(parsed.netloc)
+    # A locked-down boss lets a running task read what its run needs, by this token.
+    token = files.get("boss_token")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    connection.request("GET", parsed.path, headers=headers)
+    response = connection.getresponse()
+    if response.status != 200:
+        # The boss says why it has no such file. Its message is the whole story.
+        raise LookupError(response.read().decode())
+    # The boss says what a task's only artifact is called.
+    fetched = name or response.headers["bettertest-artifact"]
+    path = directory / fetched
+    directory.mkdir(exist_ok=True)
+    # The file appears under its name only once complete, so a half download is never used.
+    partial = path.with_name(f".{path.name}.partial")
+    with response, open(partial, "wb") as f:
+        shutil.copyfileobj(response, f)
+    if kept is not None:
+        # For the next task on this worker that asks for it, under a hidden name until complete.
+        kept = kept.parent / fetched
+        kept.parent.mkdir(exist_ok=True)
+        partial.replace(kept)
+        shutil.copyfile(kept, partial)
+        os.chmod(kept, 0o666)
+    partial.rename(path)
+    if announce:
+        run = response.headers.get("bettertest-run", "").replace("-", "")[:6]
+        print(f"got {announce} from run {run}", flush=True)
+    return path
 
 def views_json(pipedef: dict[str, Any]) -> str:
     """What every view of the pipedef shows of the run, as JSON for the results page. A view that

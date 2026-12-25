@@ -972,6 +972,105 @@ print(json.dumps({"asked": asked, "got": got, "texts": texts, "missing": missing
     );
 }
 
+/// An artifact depends() or get_artifact() fetched is kept on the worker, and the next task there
+/// that asks for it gets a copy without asking the boss again: one asked for by name, a task's only
+/// one, and one of another run named by its id. One asked for by LATEST is fetched every time, as
+/// it may be another run's. Tasks asking at once, on the worker's slots, download it once between
+/// them, and each gets all of it. A task that writes to its copy leaves the kept one as it was.
+#[test]
+fn a_later_task_gets_an_artifact_the_worker_kept() {
+    let script = r#"
+import http.server, json, os, pathlib, subprocess, sys, tempfile, threading, time, types
+library = types.ModuleType("bettertest")
+source = sys.stdin.read()
+exec(source, library.__dict__)
+asked = []
+class Boss(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        asked.append(self.path)
+        time.sleep(0.3)
+        body = b"x" * 1000000
+        self.send_response(200)
+        self.send_header("bettertest-artifact", "only.tgz")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_):
+        pass
+boss = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Boss)
+threading.Thread(target=boss.serve_forever, daemon=True).start()
+run = "0b6f3c1e-5d2a-4e8b-9f10-123456789abc"
+downloads = tempfile.mkdtemp()
+def files():
+    task = tempfile.mkdtemp()
+    pathlib.Path(task, "inputs").mkdir()
+    return {"dir": task, "boss": f"http://127.0.0.1:{boss.server_port}", "boss_token": None, "boss_address": None, "run": run, "downloads": downloads}
+library._files = files()
+@library.task("http://w")
+def build():
+    pass
+library._pipedef = globals()
+named = f"{library._files['boss']}/api/run/{run}/artifact/tasks/build/tests.tgz"
+only = f"{library._files['boss']}/api/run/{run}/artifact/tasks/build"
+other = f"{library._files['boss']}/api/pipeline/app/run/6dfde7aa-0000-4000-8000-000000000000/artifact/tasks/build/tests.tgz"
+latest = f"{library._files['boss']}/api/pipeline/app/run/latest/artifact/tasks/build/tests.tgz"
+counts = []
+got = []
+for url, source_, name in [(named, ["this-run", "build"], "tests.tgz"), (only, ["this-run", "build"], None), (other, ["app", "6dfde7aa-0000-4000-8000-000000000000", "build"], "tests.tgz"), (latest, ["app", "latest", "build"], "tests.tgz")]:
+    before = len(asked)
+    for _ in range(2):
+        library._files = files()
+        got.append(library._fetch(library._files, url, source_, name, None).read_bytes())
+    counts.append(len(asked) - before)
+# Tasks on other slots, each its own python, asking at once for one artifact none has.
+library._files = files()
+url = f"{library._files['boss']}/api/run/{run}/artifact/tasks/build/concurrent.tgz"
+child = """
+import sys, types, json
+library = types.ModuleType("bettertest")
+exec(sys.stdin.read(), library.__dict__)
+library._files = json.loads(sys.argv[1])
+print(len(library._fetch(library._files, sys.argv[2], ["this-run", "build"], "concurrent.tgz", None).read_bytes()))
+"""
+before = len(asked)
+procs = [subprocess.Popen([sys.executable, "-I", "-c", child, json.dumps(files()), url], stdin=subprocess.PIPE, stdout=subprocess.PIPE) for _ in range(4)]
+sizes = [int(p.communicate(source.encode())[0]) for p in procs]
+concurrent = len(asked) - before
+# A task writing to its copy.
+library._files = files()
+copy = library._fetch(library._files, named, ["this-run", "build"], "tests.tgz", None)
+copy.write_bytes(b"changed")
+library._files = files()
+again = library._fetch(library._files, named, ["this-run", "build"], "tests.tgz", None).read_bytes()
+kept = sorted(p.name for p in pathlib.Path(downloads).iterdir() if not p.name.startswith("."))
+print(json.dumps({"counts": counts, "same": all(g == b"x" * 1000000 for g in got), "concurrent": concurrent, "sizes": sizes, "again": again == b"x" * 1000000, "kept": len(kept)}))
+"#;
+    let mut python = std::process::Command::new("python3")
+        .args(["-I", "-c", script])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3");
+    use std::io::Write;
+    let mut stdin = python.stdin.take().unwrap();
+    stdin.write_all(LIBRARY.as_bytes()).unwrap();
+    drop(stdin);
+    let out = python.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "counts": [1, 1, 1, 2],
+            "same": true,
+            "concurrent": 1,
+            "sizes": [1000000, 1000000, 1000000, 1000000],
+            "again": true,
+            "kept": 4,
+        })
+    );
+}
+
 /// What run() relays from a command's stdout (fd 1) and stderr (fd 2), as the writes it makes,
 /// given a python function `write(out, err)` that writes to those pipes and then returns. Gathering
 /// is 10 s here, so that a write it does not wait out is one that something ended early.

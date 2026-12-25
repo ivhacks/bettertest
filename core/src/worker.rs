@@ -36,7 +36,7 @@ use std::{
     ffi::OsString,
     fs, io,
     net::{IpAddr, SocketAddr},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path as FsPath, PathBuf},
     pin::Pin,
     process::Stdio,
@@ -805,6 +805,41 @@ pub async fn output(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// How long a download no task has used stays in downloads/.
+const DOWNLOAD_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Removes what downloads/ holds that no task has used for DOWNLOAD_MAX_AGE: artifacts depends()
+/// and get_artifact() fetched (see pylib), and the locks left over. A lock a task holds stays.
+fn prune_downloads(dir: &FsPath) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|used| used.elapsed().is_ok_and(|age| age > DOWNLOAD_MAX_AGE));
+        if !old {
+            continue;
+        }
+        if path.extension().is_some_and(|ext| ext == "lock") {
+            let Ok(lock) = fs::File::open(&path) else {
+                continue;
+            };
+            if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+                .is_ok()
+            {
+                let _ = fs::remove_file(&path);
+            }
+        } else if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// FNV-1a. A stable name for a cached download, derived from its URL. The pipedef names the source;
 /// this cache is the worker's, and a later change at the same URL is not fetched again.
 pub fn cache_key(url: &str) -> String {
@@ -840,6 +875,26 @@ async fn artifact_image(
 /// Loads the `docker save` tarball that `request` fetches from `url` as image `name`, unless an
 /// image of that name is here already.
 async fn load_image(name: &str, url: &str, request: reqwest::RequestBuilder) -> Result<(), String> {
+    if docker(&["image", "inspect", name]).await.is_ok() {
+        return Ok(());
+    }
+    // One load per image at a time: containers starting together on this worker's slots wait
+    // here, and then find it loaded.
+    let dir = workdir::dir("downloads").map_err(text)?;
+    let lock_path = dir.join(format!(".image-{}.lock", cache_key(name)));
+    let _lock = tokio::task::spawn_blocking(move || -> io::Result<fs::File> {
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o666)
+            .open(lock_path)?;
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+        Ok(lock)
+    })
+    .await
+    .map_err(text)?
+    .map_err(text)?;
     if docker(&["image", "inspect", name]).await.is_ok() {
         return Ok(());
     }
@@ -1033,6 +1088,8 @@ async fn start_task(
             // Where the boss is, when its url names a host DNS may not know (HTTPS).
             "boss_address": name.map(|_| address.to_string()),
             "run": req.run,
+            // Where depends() and get_artifact() keep what they fetched, for the next task.
+            "downloads": workdir::dir("downloads").map_err(internal)?,
         },
         "task": [stage, task],
     }));
@@ -1375,6 +1432,9 @@ impl Shared {
         // While every slot is ours, no task is using a cache.
         let pruned =
             workdir::dir("caches").and_then(|dir| prune_caches(&dir, SystemTime::now(), disk_low));
+        if let Ok(dir) = workdir::dir("downloads") {
+            prune_downloads(&dir);
+        }
         if let Err(e) = pruned {
             eprintln!("sweep: could not remove old caches: {e}");
         }
