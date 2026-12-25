@@ -37,7 +37,8 @@ and a dozen tabs:
   goes from anywhere on the stage into it, straight or slanting, and it stays; clicking a task opens
   its page. It stays until Escape, a press elsewhere, a click on a stage or a right click on another
   stage, which moves it there; hovering another stage leaves it be. Each name is in its state's
-  color (a disabled one black, or gray on the dark ground), readable in dark and light, with
+  color (a disabled one black, or gray on the dark ground), and a running one's place is filled
+  with running's blue, its name white on it, readable in dark and light, with
   nothing along its edge;
 - clicking it opens the run's results at that stage, open and in view; each stage there closes and
   opens from its heading, its # link opens and goes to it, and a URL naming a stage opens there;
@@ -2065,8 +2066,12 @@ def names_rise_as_tasks_close_in(browser, base):
                             failures.append(f"{where}: a task's name is {chip['name']!r}")
                         if "ellipsis" in chip["cut"] or chip["cut"][2] != "visible":
                             failures.append(f"{where}: {chip['name']} could be cut short: {chip['cut']}")
-                        # Only the task the pointer is over lights up: no other ground covers the popup's.
-                        if " at" not in chip["state"] and chip["ground"] != "rgba(0, 0, 0, 0)":
+                        # Only the task the pointer is over lights up: no other ground covers the popup's,
+                        # but a running task's, filled with running's blue.
+                        if "running" in chip["state"].split():
+                            if chip["ground"] != "rgb(31, 79, 224)":
+                                failures.append(f"{where}: {chip['name']} is running, its ground {chip['ground']}, not running's blue")
+                        elif " at" not in chip["state"] and chip["ground"] != "rgba(0, 0, 0, 0)":
                             failures.append(f"{where}: {chip['name']} has a ground of its own: {chip['ground']}")
                         nl, nt, nr, nb = chip["nameBox"]
                         cl, _, cr, _ = chip["box"]
@@ -2425,12 +2430,13 @@ HUES = {
 
 def popup_names_are_colored_by_state(browser, base):
     """In the popup each task's name is drawn in its state's color: passed green, failed red,
-    queued (pending) sky blue, running a deeper royal blue, disabled (skipped) black where black
-    reads and gray on the dark ground, none muted gray; a carried one faded. Nothing is drawn along
-    a task's edge any more. Each name but a carried one reads, 4.5:1 or more against the popup's
-    ground, in dark and in light, and so does the one lit up under the pointer along the stage,
+    queued (pending) sky blue, disabled (skipped) black where black reads and gray on the dark
+    ground, none muted gray; a carried one faded. A running task's place is filled with running's
+    royal blue, solid, its name white on it, so it never reads as queued's sky blue. Nothing is
+    drawn along a task's edge any more. Each name but a carried one reads, 4.5:1 or more against
+    its ground, in dark and in light, and so does the one lit up under the pointer along the stage,
     whose ground lights up; hovered in the popup, a task's ground lights up too, its name still in
-    its state's color."""
+    its state's color, while a running one's stays its royal blue."""
     global_pipelines = shell.PIPELINES
     failures = []
     try:
@@ -2444,10 +2450,20 @@ def popup_names_are_colored_by_state(browser, base):
                 for chip in drawn["chips"]:
                     where = f"{scheme}: {chip['name']} ({chip['state']})"
                     state = chip["state"].split(" ")[0] if chip["state"] else ""
-                    color = over(rgba(chip["color"]), over(rgba(chip["ground"]), ground))
+                    lit = over(rgba(chip["ground"]), ground)
+                    color = over(rgba(chip["color"]), lit)
                     want = HUES[scheme][state]
                     faded = "carried" in chip["state"]
-                    if not faded:
+                    if state == "running":
+                        # Filled with running's blue, its name white on it.
+                        if hue_of(lit) != "royal blue":
+                            failures.append(f"{where}: its ground is {chip['ground']}, not royal blue")
+                        if not faded:
+                            seen.setdefault(state, lit)
+                        want = "gray"
+                    elif not chip["at"] and lit != ground:
+                        failures.append(f"{where}: its ground is {chip['ground']}, not the popup's")
+                    elif not faded:
                         seen.setdefault(state, color)
                     if hue_of(color) != want:
                         failures.append(f"{where}: its name is {chip['color']}, not {want}")
@@ -2455,16 +2471,15 @@ def popup_names_are_colored_by_state(browser, base):
                         failures.append(f"{where}: something is drawn along its edge, {chip['edge']}")
                     if faded != (chip["opacity"] < 1):
                         failures.append(f"{where}: its name's opacity is {chip['opacity']}")
-                    lit = over(rgba(chip["ground"]), ground)
                     if chip["at"] and lit == ground:
                         failures.append(f"{where}: under the pointer along the stage, its ground stays {chip['ground']}")
                     if not faded and contrast(color, lit) < 4.5:
                         failures.append(f"{where}: {chip['color']} on {lit} is {contrast(color, lit):.2f}:1")
                 if not {"pass", "fail", "running", "pending", "skipped"} <= seen.keys():
                     failures.append(f"{scheme}: the popup shows only {set(seen)}")
-                # Running's blue is the deeper of the two, queued's the lighter.
+                # Running's blue fill is the deeper of the two, queued's name the lighter sky blue.
                 elif luminance(seen["running"]) >= luminance(seen["pending"]):
-                    failures.append(f"{scheme}: running's name {seen['running']} is no deeper than queued's {seen['pending']}")
+                    failures.append(f"{scheme}: running's fill {seen['running']} is no deeper than queued's {seen['pending']}")
                 for state, color in seen.items():
                     print(f"  {scheme}: {state or 'none'} reads as {hue_of(color)}, {contrast(color, ground):.1f}:1")
                 # Each state's name lit up in the popup, hovered, still reads in its color.
@@ -2485,9 +2500,13 @@ def popup_names_are_colored_by_state(browser, base):
                     ground_lit = over(rgba(lit["ground"]), ground)
                     color = over(rgba(lit["color"]), ground_lit)
                     where = f"{scheme}: hovered {lit['state']}"
-                    if ground_lit == ground:
+                    if state == "running":
+                        if hue_of(ground_lit) != "royal blue":
+                            failures.append(f"{where}: its ground is {lit['ground']}, not royal blue")
+                    elif ground_lit == ground:
                         failures.append(f"{where}: its ground stays {lit['ground']}")
-                    if hue_of(color) != HUES[scheme][state] or contrast(color, ground_lit) < 4.5:
+                    hovered = "gray" if state == "running" else HUES[scheme][state]
+                    if hue_of(color) != hovered or contrast(color, ground_lit) < 4.5:
                         failures.append(f"{where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.2f}:1")
                     print(f"  {where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.1f}:1")
                 close(page)

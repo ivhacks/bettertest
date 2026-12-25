@@ -668,20 +668,23 @@ a.chip:focus-visible,
     --fill: var(--skipped);
 }
 
-/* Running's deep blue is too dark to read as text on the dark ground: lightened by the text's
-   color, it stays blue, and deeper than queued's. Black cannot be read there at all, so a disabled
-   task's name is the muted gray of names that have nothing to show: no hue, so never a queued
-   one's blue. */
-.chip.running {
-    --ink: 55%;
-    --lit: 45%;
+/* Running's deep blue is too dark to read as text on the dark ground, and lightened by the text's
+   color it reads as queued's sky blue. So a running task's place is filled with it, solid, and its
+   name is white on it, lit up or not. Black cannot be read there at all, so a disabled task's name
+   is the muted gray of names that have nothing to show: no hue, so never a queued one's blue. */
+.chip.running,
+a.chip.running:hover,
+a.chip.running:focus-visible,
+.popup:not(:hover) .chip.running.at {
+    background: var(--running);
+    color: #ffffff;
 }
 
 .chip:is(.skipped, .cancelled) {
     --fill: var(--muted);
 }
 
-/* On a light ground pass green and running blue read too faint as text: darkened by the text's
+/* On a light ground pass green reads too faint as text: darkened by the text's
    color, they stay theirs. Darkened that way, queued's light blue turns slate gray, so its name is
    a deeper sky blue of the same hue, still lighter than running's and nearer cyan. A disabled
    task's name is black, as its cell is. */
@@ -695,11 +698,6 @@ a.chip:focus-visible,
         --fill: #0a6fc2;
         --ink: 90%;
         --lit: 80%;
-    }
-
-    .chip.running {
-        --ink: 70%;
-        --lit: 60%;
     }
 
     .chip:is(.skipped, .cancelled) {
