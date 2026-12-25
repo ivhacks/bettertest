@@ -37,7 +37,7 @@ use std::{
 use tokio::{
     net::TcpListener,
     spawn,
-    sync::{Notify, broadcast, mpsc, watch},
+    sync::{Notify, broadcast, mpsc, oneshot, watch},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -101,7 +101,7 @@ struct Boss {
     freed: Notify,
     // The tasks waiting for a busy worker, by run order (see Db::run_order) and task, with the
     // worker or labels each needs. A freed slot goes to the oldest run that can use it.
-    waiting: Mutex<BTreeMap<(i64, Uuid), Wants>>,
+    waiting: Mutex<BTreeMap<(i64, Uuid), Waiter>>,
     http: reqwest::Client,
     // The certificate the boss presents, when it speaks HTTPS.
     tls: Option<tls::Tls>,

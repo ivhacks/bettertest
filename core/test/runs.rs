@@ -3137,3 +3137,354 @@ async fn a_newer_commit_replaces_a_run_resuming() {
     let kept = boss.db().run(run.id).unwrap().unwrap();
     assert_eq!(states(&kept), named(&[("once", Pass), ("twice", Skipped)]));
 }
+
+/// The tasks a stand-in worker runs now, each with the sender that lets it finish.
+type Gates = Arc<Mutex<Vec<(String, oneshot::Sender<()>)>>>;
+
+/// A stand-in worker where each task holds its slot until released through the channel, tracking
+/// live concurrency so tests can assert every slot stays saturated.
+struct GatedWorker {
+    url: String,
+    active: Arc<AtomicUsize>,
+    started: Gates,
+}
+
+impl GatedWorker {
+    async fn start() -> GatedWorker {
+        let active = Arc::new(AtomicUsize::new(0));
+        let started: Gates = Arc::new(Mutex::new(Vec::new()));
+        let (a, s) = (active.clone(), started.clone());
+        let start_task = move |mut form: Multipart| {
+            let (active, started) = (a.clone(), s.clone());
+            async move {
+                let mut task = String::new();
+                while let Some(field) = form.next_field().await.unwrap() {
+                    if field.name() == Some("task") {
+                        task = field.text().await.unwrap();
+                    }
+                }
+                active.fetch_add(1, Ordering::SeqCst);
+                let (tx, rx) = oneshot::channel();
+                lock(&started).push((task, tx));
+                let _ = rx.await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                let body = "event: exit\ndata: 0\n\n";
+                ([(header::CONTENT_TYPE, "text/event-stream")], body)
+            }
+        };
+        let app = Router::new()
+            .route("/start-task", post(start_task))
+            .route("/hold", get(|| async { StatusCode::OK }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        spawn(async move { axum::serve(listener, app).await.unwrap() });
+        GatedWorker {
+            url,
+            active,
+            started,
+        }
+    }
+
+    fn active(&self) -> usize {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    /// Releases one currently running task on this worker, returning its name.
+    fn release_one(&self) -> Option<String> {
+        let mut started = lock(&self.started);
+        if started.is_empty() {
+            return None;
+        }
+        let (name, tx) = started.remove(0);
+        let _ = tx.send(());
+        Some(name)
+    }
+
+    /// Releases all currently running tasks on this worker.
+    fn release_all(&self) {
+        let tasks: Vec<_> = lock(&self.started).drain(..).collect();
+        for (_, tx) in tasks {
+            let _ = tx.send(());
+        }
+    }
+}
+
+async fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
+    timeout(Duration::from_secs(10), async {
+        while !cond() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for: {desc}"));
+}
+
+/// With three workers of capacities 1, 2, and 4 (7 total slots) and 21 ready tasks, all three
+/// workers saturate immediately and stay at 100% slot utilization as tasks finish until the queue
+/// drains.
+#[tokio::test(flavor = "multi_thread")]
+async fn saturates_all_workers_across_different_capacities() {
+    let w1 = GatedWorker::start().await;
+    let w2 = GatedWorker::start().await;
+    let w3 = GatedWorker::start().await;
+    let boss = boss(workers(&[
+        (&w1.url, &["ci"], 0, 1),
+        (&w2.url, &["ci"], 0, 2),
+        (&w3.url, &["ci"], 0, 4),
+    ]));
+    let mut source = String::from(
+        "from bettertest import Labels, task\n\nclass L(Labels):\n    ci = \"ci\"\n\n",
+    );
+    for i in 0..21 {
+        source.push_str(&format!("@task(labels=[L.ci])\ndef t{i}(): pass\n\n"));
+    }
+    let pipeline = pipedef::parse(&source).await.unwrap();
+    let mut events = boss.events.subscribe();
+    let run = begin_run(
+        &boss,
+        "app",
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+
+    // Immediately saturates all 7 slots across all 3 workers (1 + 2 + 4).
+    wait_until("all 3 workers saturated (1, 2, 4)", || {
+        w1.active() == 1 && w2.active() == 2 && w3.active() == 4
+    })
+    .await;
+    assert_eq!(lock(&boss.waiting).len(), 14);
+
+    // Release tasks one at a time across each worker and verify every freed slot refills
+    // immediately while queued tasks remain.
+    for remaining_after in (0..14).rev() {
+        let worker = match remaining_after % 3 {
+            0 => &w1,
+            1 => &w2,
+            _ => &w3,
+        };
+        assert!(worker.release_one().is_some());
+        wait_until("freed slot immediately refilled", || {
+            w1.active() == 1
+                && w2.active() == 2
+                && w3.active() == 4
+                && lock(&boss.waiting).len() == remaining_after
+        })
+        .await;
+    }
+
+    // Drain the final 7 active tasks.
+    w1.release_all();
+    w2.release_all();
+    w3.release_all();
+    assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
+    assert!(lock(&boss.waiting).is_empty());
+}
+
+/// Older queued tasks waiting on a full pinned worker must not head-of-line block newer tasks that
+/// can run on other free workers with matching labels.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_head_of_line_blocking_across_heterogeneous_labels() {
+    let arm_a = GatedWorker::start().await;
+    let arm_b = GatedWorker::start().await;
+    let x86 = GatedWorker::start().await;
+    let boss = boss(workers(&[
+        (&arm_a.url, &["arm"], 0, 2),
+        (&arm_b.url, &["arm"], 0, 1),
+        (&x86.url, &["x86"], 0, 4),
+    ]));
+
+    // Run 1 (older): 4 tasks pinned to arm_a (capacity 2), leaving 2 older tasks queued.
+    let mut src1 = String::from("from bettertest import task\n\n");
+    for i in 0..4 {
+        src1.push_str(&format!(
+            "@task(worker=\"{}\")\ndef pinned_{i}(): pass\n\n",
+            arm_a.url
+        ));
+    }
+    let pipe1 = pipedef::parse(&src1).await.unwrap();
+    let mut events = boss.events.subscribe();
+    let run1 = begin_run(&boss, "r1", (src1, pipe1), None, &BTreeMap::new(), None).unwrap();
+
+    wait_until("run1 fills arm_a and queues 2", || {
+        arm_a.active() == 2 && lock(&boss.waiting).len() == 2
+    })
+    .await;
+
+    // Run 2 (newer): 2 arm tasks + 5 x86 tasks. Even while run1's 2 older tasks wait for arm_a,
+    // run2 must immediately saturate arm_b (1/1) and x86 (4/4).
+    let mut src2 = String::from(
+        "from bettertest import Labels, task\n\nclass L(Labels):\n    arm = \"arm\"\n    x86 = \"x86\"\n\n",
+    );
+    for i in 0..2 {
+        src2.push_str(&format!("@task(labels=[L.arm])\ndef arm_{i}(): pass\n\n"));
+    }
+    for i in 0..5 {
+        src2.push_str(&format!("@task(labels=[L.x86])\ndef x86_{i}(): pass\n\n"));
+    }
+    let pipe2 = pipedef::parse(&src2).await.unwrap();
+    let run2 = begin_run(&boss, "r2", (src2, pipe2), None, &BTreeMap::new(), None).unwrap();
+
+    wait_until("all 7 slots saturated across arm_a, arm_b, and x86", || {
+        arm_a.active() == 2 && arm_b.active() == 1 && x86.active() == 4
+    })
+    .await;
+    // 2 pinned + 1 arm + 1 x86 still queued.
+    assert_eq!(lock(&boss.waiting).len(), 4);
+
+    // Release everything in waves until both runs complete.
+    let mut done = BTreeSet::new();
+    let drain = async {
+        while done.len() < 2 {
+            arm_a.release_all();
+            arm_b.release_all();
+            x86.release_all();
+            while let Ok(ev) = events.try_recv() {
+                if let Event::RunFinished { run, state, .. } = ev {
+                    assert_eq!(state, RunState::Pass);
+                    done.insert(run);
+                }
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(15), drain).await.unwrap();
+    assert!(done.contains(&run1.id) && done.contains(&run2.id));
+    assert!(lock(&boss.waiting).is_empty());
+}
+
+/// A DAG fan-out from a single build task immediately saturates every slot across all workers.
+#[tokio::test(flavor = "multi_thread")]
+async fn dag_fan_out_saturates_all_worker_slots() {
+    let w1 = GatedWorker::start().await;
+    let w2 = GatedWorker::start().await;
+    let w3 = GatedWorker::start().await;
+    let boss = boss(workers(&[
+        (&w1.url, &["ci"], 0, 1),
+        (&w2.url, &["ci"], 0, 2),
+        (&w3.url, &["ci"], 0, 4),
+    ]));
+    let mut source = String::from(
+        "from bettertest import Labels, task\n\nclass L(Labels):\n    ci = \"ci\"\n\n@task(labels=[L.ci])\ndef build(): pass\n\n",
+    );
+    let mut deps = Vec::new();
+    for i in 0..14 {
+        source.push_str(&format!(
+            "@task(labels=[L.ci], depends=[build])\ndef check_{i}(): pass\n\n"
+        ));
+        deps.push(format!("check_{i}"));
+    }
+    source.push_str(&format!(
+        "@task(labels=[L.ci], depends=[{}])\ndef summary(): pass\n",
+        deps.join(", ")
+    ));
+    let pipeline = pipedef::parse(&source).await.unwrap();
+    let mut events = boss.events.subscribe();
+    let run = begin_run(
+        &boss,
+        "app",
+        (source, pipeline),
+        None,
+        &BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+
+    // Wait for build to start on one worker, then release it.
+    wait_until("build starts", || {
+        w1.active() + w2.active() + w3.active() == 1
+    })
+    .await;
+    w1.release_all();
+    w2.release_all();
+    w3.release_all();
+
+    // Fan-out of 14 checks must immediately saturate all 7 slots (1 + 2 + 4).
+    wait_until("fan-out saturates all 7 slots", || {
+        w1.active() == 1 && w2.active() == 2 && w3.active() == 4
+    })
+    .await;
+    assert_eq!(lock(&boss.waiting).len(), 7);
+
+    // Release first wave of 7 checks -> second wave of 7 checks immediately saturates all 7 slots.
+    w1.release_all();
+    w2.release_all();
+    w3.release_all();
+    wait_until("second wave of 7 checks saturates all 7 slots", || {
+        w1.active() == 1 && w2.active() == 2 && w3.active() == 4 && lock(&boss.waiting).is_empty()
+    })
+    .await;
+
+    // Release second wave -> summary runs -> release summary -> run passes.
+    w1.release_all();
+    w2.release_all();
+    w3.release_all();
+    wait_until("summary starts", || {
+        w1.active() + w2.active() + w3.active() == 1
+    })
+    .await;
+    w1.release_all();
+    w2.release_all();
+    w3.release_all();
+    assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
+    assert!(lock(&boss.waiting).is_empty());
+}
+
+/// Multiple concurrent runs saturate all eligible worker slots while still giving freed slots to
+/// the oldest run first.
+#[tokio::test(flavor = "multi_thread")]
+async fn multiple_runs_saturate_all_workers_in_priority_order() {
+    let w1 = GatedWorker::start().await;
+    let w2 = GatedWorker::start().await;
+    let boss = boss(workers(&[
+        (&w1.url, &["ci"], 0, 2),
+        (&w2.url, &["ci"], 0, 3),
+    ]));
+
+    let make_src = |prefix: &str, count: usize| {
+        let mut s = String::from(
+            "from bettertest import Labels, task\n\nclass L(Labels):\n    ci = \"ci\"\n\n",
+        );
+        for i in 0..count {
+            s.push_str(&format!(
+                "@task(labels=[L.ci])\ndef {prefix}_{i}(): pass\n\n"
+            ));
+        }
+        s
+    };
+
+    let src1 = make_src("old", 3);
+    let pipe1 = pipedef::parse(&src1).await.unwrap();
+    let src2 = make_src("new", 5);
+    let pipe2 = pipedef::parse(&src2).await.unwrap();
+
+    let mut events = boss.events.subscribe();
+    let run1 = begin_run(&boss, "r1", (src1, pipe1), None, &BTreeMap::new(), None).unwrap();
+    let run2 = begin_run(&boss, "r2", (src2, pipe2), None, &BTreeMap::new(), None).unwrap();
+
+    // All 5 slots (2 + 3) must saturate immediately: 3 from run1 + 2 from run2, 3 from run2 queued.
+    wait_until("both workers saturated across two runs", || {
+        w1.active() == 2 && w2.active() == 3 && lock(&boss.waiting).len() == 3
+    })
+    .await;
+
+    let mut done = BTreeSet::new();
+    let drain = async {
+        while done.len() < 2 {
+            w1.release_all();
+            w2.release_all();
+            while let Ok(ev) = events.try_recv() {
+                if let Event::RunFinished { run, state, .. } = ev {
+                    assert_eq!(state, RunState::Pass);
+                    done.insert(run);
+                }
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(15), drain).await.unwrap();
+    assert!(done.contains(&run1.id) && done.contains(&run2.id));
+    assert!(lock(&boss.waiting).is_empty());
+}
