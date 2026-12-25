@@ -56,7 +56,8 @@ struct Ask {
 
 /// Has glue.py do `command` with the pipedef and returns the line it answers with, answering its
 /// questions for the logs of tasks with `log` meanwhile. Err is python's complaint. "views" draws
-/// the pipedef's views of `run` as JSON for the results page (views_json in the library).
+/// the pipedef's views of `run` as JSON for the results page (views_json in the library): none for
+/// a pipedef that no longer loads.
 pub async fn ask(
     command: &str,
     pipedef: &str,

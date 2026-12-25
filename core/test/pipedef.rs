@@ -269,14 +269,16 @@ def broken(run):
     );
 }
 
+/// An old run's pipedef, as its commit has it, may import what the library no longer has. Its
+/// results show no views then, rather than a traceback; parsing it still says why it is broken.
 #[test]
-fn views_of_a_broken_pipedef_say_why() {
-    let err = run(ask("views", "import nonexistent", Some(&a_run()), |_| {
-        Ok(String::new())
-    }))
-    .expect_err("broken");
+fn a_pipedef_that_no_longer_loads_has_no_views() {
+    let source = "from bettertest import Stage, gone_from_the_library\n";
+    let views = run(ask("views", source, Some(&a_run()), |_| Ok(String::new())));
+    assert_eq!(views, Ok("[]".to_string()));
+    let err = run(parse(source)).expect_err("broken");
     assert!(
-        err.contains("ModuleNotFoundError: No module named 'nonexistent'"),
+        err.contains("ImportError: cannot import name 'gone_from_the_library' from 'bettertest'"),
         "{err}"
     );
 }
