@@ -29,6 +29,7 @@ from pathlib import Path
 import bettertest
 from bettertest import (
     LATEST,
+    Artifact,
     Labels,
     Sandbox,
     artifact,
@@ -53,13 +54,11 @@ class Label(Labels):
 X86 = [Label.x86]
 
 IMAGE = "debian:trixie"
-# These two are images on the worker that builds them, by build_image and playwright_image: with two
-# x86 workers, a task that depends on one could start on the worker that lacks it.
-BUILD_IMAGE = "bettertest-build"
-PLAYWRIGHT_IMAGE = "bettertest-playwright"
-# Chromium timing the pages. One container, so its measurements take turns rather than slow each
-# other down, against one boss that frontend/test/speed.py starts there.
-PAGES = Sandbox(labels=X86, image=PLAYWRIGHT_IMAGE, independent=True)
+# The two images build_image and playwright_image build, each saved as a `docker save` tarball and
+# published under this name, so a task that runs in one gets it from the boss on whichever worker
+# it starts on.
+BUILD_IMAGE = "bettertest-build.tar"
+PLAYWRIGHT_IMAGE = "bettertest-playwright.tar"
 
 # independent: the checks of a distro may take their turns in any order.
 DEBIAN_IMAGE = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
@@ -108,11 +107,15 @@ def made_here(text: str, name: str = "made.txt") -> None:
     artifact(name, name=name)
 
 
-def docker_build(tag: str, file: str, context: str) -> None:
+def docker_build(tag: str, file: str, context: str, saved: str) -> None:
+    """Builds the image, on the worker itself (docker's layer cache makes this instant unless the
+    Dockerfile changed), and publishes it as `saved`, a `docker save` tarball."""
     subprocess.run(
         ["docker", "buildx", "build", "--load", "--tag", tag, "--file", file, context],
         check=True,
     )
+    subprocess.run(["docker", "save", tag, "-o", saved], check=True)
+    artifact(saved, name=saved)
 
 
 def ask(pipeline="bettertest", task="made_on_worker", name="made.txt", run=LATEST):
@@ -132,16 +135,23 @@ def this_run() -> str:
 
 @task(labels=X86)
 def build_image():
-    # On the worker itself: docker's layer cache makes this instant unless the Dockerfile changed.
-    docker_build(BUILD_IMAGE, ".bettertest/build.Dockerfile", ".")
+    docker_build("bettertest-build", ".bettertest/build.Dockerfile", ".", BUILD_IMAGE)
 
 
 @task(labels=X86)
 def playwright_image():
-    docker_build(PLAYWRIGHT_IMAGE, ".bettertest/playwright.Dockerfile", ".bettertest")
+    docker_build(
+        "bettertest-playwright", ".bettertest/playwright.Dockerfile", ".bettertest", PLAYWRIGHT_IMAGE
+    )
 
 
-@task(labels=X86, image=BUILD_IMAGE, depends=[build_image])
+# Chromium timing the pages, in the image playwright_image built. One container, so its
+# measurements take turns rather than slow each other down, against one boss that
+# frontend/test/speed.py starts there.
+PAGES = Sandbox(labels=X86, image=Artifact(playwright_image, PLAYWRIGHT_IMAGE), independent=True)
+
+
+@task(labels=X86, image=Artifact(build_image, BUILD_IMAGE))
 def packages():
     binary = build_binary("x86_64")
     run("cd /src && ./deb.sh && ./rpm.sh")
@@ -152,7 +162,7 @@ def packages():
     artifact(binary, name="bettertest")
 
 
-@task(labels=X86, image=BUILD_IMAGE, depends=[build_image])
+@task(labels=X86, image=Artifact(build_image, BUILD_IMAGE))
 def arm_binary():
     # Cross-built on the x86 worker, as release.sh builds it. arm_runs runs it on the arm vm.
     artifact(build_binary("aarch64"), name="bettertest")
@@ -517,17 +527,17 @@ def intern(binary: Path = depends(packages, "bettertest")):
 TIMING = re.compile(r"^(.+): (\d+) ms, limit (\d+) ms$", re.MULTILINE)
 
 
-@task(sandbox=PAGES, depends=[playwright_image])
+@task(sandbox=PAGES)
 def cold_loads(binary: Path = depends(packages, "bettertest")):
     page_timings("cold", binary)
 
 
-@task(sandbox=PAGES, depends=[playwright_image])
+@task(sandbox=PAGES)
 def tab_switch(binary: Path = depends(packages, "bettertest")):
     page_timings("tabs", binary)
 
 
-@task(sandbox=PAGES, depends=[playwright_image])
+@task(sandbox=PAGES)
 def navigation(binary: Path = depends(packages, "bettertest")):
     page_timings("navigation", binary)
 
