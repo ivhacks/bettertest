@@ -1498,7 +1498,8 @@ pub(super) fn find_run(db: &Db, id: &str) -> Result<Run, Failure> {
 }
 
 /// What the views of run `id` show of it, drawn now, with the pipedef as the run's commit has it:
-/// JSON for the results page. 422 when the pipedef does not get that far.
+/// JSON for the results page: none for a pipedef that no longer loads. 422 when its source cannot
+/// be read, or python does not answer.
 pub(super) async fn get_views(
     State(boss): State<Shared>,
     AxumPath(id): AxumPath<String>,
