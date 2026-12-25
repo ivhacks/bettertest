@@ -227,12 +227,12 @@ struct StartTask {
     // The pipeline and run the task belongs to. Absent when dispatch runs it outside any run.
     pipeline: Option<String>,
     run: Option<Uuid>,
-    // Whether the run tests a commit, as a run of a pipeline in a git repo does. The task then runs
-    // in a checkout of it, which the boss names by the run.
-    commit: bool,
+    // The commit the run tests, as a run of a pipeline in a git repo does, and that repo's url.
+    commit: Option<String>,
+    repo: Option<String>,
     // When the boss speaks HTTPS: the name its certificate is for.
     boss_name: Option<String>,
-    // What to show the boss when fetching the commit and artifacts, so a locked-down boss lets the
+    // What to show the boss when fetching artifacts, so a locked-down boss lets the
     // task read what its run needs.
     boss_token: Option<String>,
     // The port the boss listens on, so this worker can call it at the IP of the start-task
@@ -242,7 +242,7 @@ struct StartTask {
     secrets: Option<BTreeMap<String, String>>,
 }
 
-/// A task's files on this worker: `src/` is where it runs, holding the commit its run tests,
+/// A task's files on this worker: `src/` is where it runs,
 /// `inputs/` holds the artifacts it fetched from the boss, and `outputs/` is where artifact() puts
 /// what it publishes. The caller fetches those before it hangs up. Removed when dropped, so a
 /// worker keeps nothing once the task is over.
@@ -999,7 +999,8 @@ async fn start_task(
                 Ok(run) => req.run = Some(run),
                 Err(_) => return Err(bad_request(format!("bad run {text:?}"))),
             },
-            "commit" => req.commit = true,
+            "commit" => req.commit = Some(text),
+            "repo" => req.repo = Some(text),
             "boss_token" => req.boss_token = Some(text),
             "boss_name" => req.boss_name = Some(text),
             "secrets" => match serde_json::from_str(&text) {
@@ -1054,19 +1055,6 @@ async fn start_task(
     let name = req.boss_name.as_deref();
     // A task of no run has no boss to fetch from: dispatch is not one.
     let boss = req.run.map(|_| boss_base(name, address)).transpose()?;
-    if let (true, Some(run)) = (req.commit, req.run) {
-        let source = format!("/api/run/{run}/source.tar");
-        let (url, request) = boss_get(name, address, &source, req.boss_token.as_deref())?;
-        let response = client::check(&url, request.send().await)
-            .await
-            .map_err(internal)?;
-        let mut tar = Command::new("tar");
-        tar.args(["-x", "-C"]).arg(files.dir.join("src"));
-        output(&mut tar, Some(response))
-            .await
-            .map_err(|e| internal(format!("could not unpack {url}: {e}")))?;
-    }
-
     let (secrets_path, secrets) = match &req.secrets {
         Some(secrets) => {
             let written = SecretsFile::write(&shared.vms, sandbox.flatten(), files.id, secrets);
@@ -1090,6 +1078,8 @@ async fn start_task(
             "run": req.run,
             // Where depends() and get_artifact() keep what they fetched, for the next task.
             "downloads": workdir::dir("downloads").map_err(internal)?,
+            "commit": req.commit,
+            "repo": req.repo,
         },
         "task": [stage, task],
     }));

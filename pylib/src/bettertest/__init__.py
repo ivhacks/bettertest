@@ -131,7 +131,21 @@ _secrets_file: str | None = None
 #   dir: the task's, with outputs/ (artifact() copies there, and the boss gets it all) and inputs/
 #   (where depends() and get_artifact() save what they fetch).
 #   boss, run: whose artifacts to fetch from where. None outside any run (dispatch).
+#   commit, repo: the commit the run tests, and the url of the repo it is in (credentials
+#   included), for a task that clones it. None for a run of a pipeline that is a file.
 _files: dict | None = None
+
+
+def commit() -> str | None:
+    """The commit this task's run tests, as a run of a pipeline in a git repo does. None for a run
+    of a pipeline that is a file, and outside any run (dispatch)."""
+    return _files.get("commit") if _files is not None else None
+
+
+def repo() -> str | None:
+    """The url of the git repo this task's pipeline is in, credentials included, as the boss was
+    given it: what a task that clones the repo clones from. None for a pipeline that is a file."""
+    return _files.get("repo") if _files is not None else None
 
 # The pipedef's namespace, set by the glue script. A task is called what the pipedef calls it there.
 _pipedef: dict[str, Any] = {}
@@ -662,7 +676,7 @@ def copy(local: str | Path, remote: str) -> None:
 def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
     """Keep directory `path` of this task's container on the worker, for later tasks and runs
     there: a cache, like cargo's registry. It is keyed by `name` and the contents of `key_files`
-    (paths in the checkout, like "Cargo.lock"), so a changed lock file starts an empty one. Call
+    (paths where the task runs, like "Cargo.lock"), so a changed lock file starts an empty one. Call
     it before anything writes to `path`, which must not exist in the image or be empty.
 
     Tasks that run at the same time with the same key share the one directory, read and write:

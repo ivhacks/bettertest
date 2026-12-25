@@ -727,26 +727,6 @@ async fn a_push_runs_its_commit_and_a_newer_one_replaces_it() {
     let log = log_text(&boss, unit);
     assert!(log.contains(&cancelled), "{log:?}");
 
-    // The source a task of the newer run unpacks is that commit's.
-    let source = get_source(State(boss.clone()), AxumPath(newer.id.to_string()))
-        .await
-        .unwrap();
-    let tar = axum::body::to_bytes(source.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let names = tar_names(&tar);
-    assert_eq!(
-        names,
-        [
-            ".bettertest/",
-            ".bettertest/app.py",
-            ".bettertest/broken.py",
-            "README"
-        ]
-    );
-    // git archive names the commit in its first header.
-    assert!(tar.windows(40).any(|w| w == second.as_bytes()));
-
     // What the forge heard, once the last report is in.
     let expected = BTreeSet::from(
         [
@@ -891,31 +871,6 @@ async fn a_deleted_branch_s_runs_are_cancelled() {
         let run = boss.db().run(runs[branch]).unwrap().unwrap();
         assert_eq!(run.state, RunState::Running, "{branch}");
     }
-}
-
-/// The names of the files in a tar archive, in order.
-fn tar_names(tar: &[u8]) -> Vec<String> {
-    let mut names = vec![];
-    let mut at = 0;
-    while let Some(header) = tar.get(at..at + 512) {
-        let name: Vec<u8> = header[..100]
-            .iter()
-            .copied()
-            .take_while(|&b| b != 0)
-            .collect();
-        if name.is_empty() {
-            break;
-        }
-        let size = std::str::from_utf8(&header[124..135]).unwrap();
-        let size = usize::from_str_radix(size.trim_matches(['\0', ' ']), 8).unwrap_or(0);
-        let name = String::from_utf8(name).unwrap();
-        // git archive starts with a pax header holding the commit id.
-        if name != "pax_global_header" {
-            names.push(name);
-        }
-        at += 512 + size.div_ceil(512) * 512;
-    }
-    names
 }
 
 /// A stand-in worker whose task publishes `published` (`<id>/<name>`, as its artifact event says)

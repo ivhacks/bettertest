@@ -1257,7 +1257,7 @@ async fn a_body_cut_short_names_its_url() {
 }
 
 /// A command that says more than a pipe holds before it has read all it is given still gets all of
-/// it and ends: tar unpacking a checkout whose files' times are in the future (a clock ahead of the
+/// it and ends: tar unpacking an archive whose files' times are in the future (a clock ahead of the
 /// worker's) warns of each one on stderr, and waited, with the worker feeding it, forever.
 #[tokio::test]
 async fn a_command_that_talks_before_reading_all_its_input_is_fed_all_of_it() {
@@ -1273,7 +1273,7 @@ async fn a_command_that_talks_before_reading_all_its_input_is_fed_all_of_it() {
         stream.write_all(head.as_bytes()).unwrap();
         let _ = stream.write_all(&sent);
     });
-    let response = reqwest::get(format!("http://127.0.0.1:{port}/source.tar"))
+    let response = reqwest::get(format!("http://127.0.0.1:{port}/input.tar"))
         .await
         .unwrap();
     // 1 MB on stderr and 1 MB on stdout first, more than their pipes hold, then all of stdin.
@@ -3294,7 +3294,7 @@ async fn a_refused_update_leaves_the_worker_running_tasks() {
     assert!(why.contains("it changed on the way"), "{why}");
 }
 
-/// Every task of a boss fetches its checkout with the one client the worker keeps for that boss:
+/// Every task of a boss fetches its artifacts with the one client the worker keeps for that boss:
 /// making one sets up OpenSSL, about 8 ms of CPU a task. So the tasks' requests go over one
 /// connection, which the client keeps open between them.
 #[tokio::test]
@@ -3304,10 +3304,10 @@ async fn the_tasks_of_a_boss_share_its_client_and_connection() {
     let connections = Arc::new(Mutex::new(0));
     let counted = connections.clone();
     let listener = listener.tap_io(move |_| *counted.lock().unwrap() += 1);
-    let app = axum::Router::new().route("/api/run/{run}/source.tar", get(|| async { "tar" }));
+    let app = axum::Router::new().route("/api/run/{run}/artifact", get(|| async { "tar" }));
     tokio::spawn(async move { axum::serve(listener, app).await });
     for _ in 0..3 {
-        let source = format!("/api/run/{}/source.tar", Uuid::new_v4());
+        let source = format!("/api/run/{}/artifact", Uuid::new_v4());
         let (_, request) = boss_get(None, address, &source, None).unwrap();
         assert_eq!(request.send().await.unwrap().text().await.unwrap(), "tar");
     }

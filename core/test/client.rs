@@ -72,6 +72,7 @@ impl TaskIo for Memo {
             name: Some("boss.example"),
             port: 7357,
             token: Some("t0ken"),
+            repo: None,
             cancelled: self.cancel.subscribe(),
         })
     }

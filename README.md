@@ -82,7 +82,7 @@ class Label(Labels):
 IMAGE = "debian:trixie"
 
 
-# Each task gets its own container. Its Python runs on the worker, in a checkout of the commit:
+# Each task gets its own container. Its Python runs on the worker, in an empty directory of its own:
 # copy() into the container what the commands there need. labels are what a worker must have; the
 # boss picks one that has them.
 @task(image=IMAGE, labels=[Label.x86], timeout=1800)

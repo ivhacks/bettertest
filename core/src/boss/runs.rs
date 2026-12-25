@@ -1031,11 +1031,13 @@ impl Running {
 struct BossTask<'a> {
     r: &'a Running,
     id: Uuid,
-    // What the task shows the boss when it fetches its checkout and artifacts. Good for as long
+    // What the task shows the boss when it fetches artifacts. Good for as long
     // as this lives, which is as long as the task runs.
     token: Option<String>,
     // What its log must not show: the secrets it was given (see hidden()).
     hidden: Vec<String>,
+    // The url of the repo the run's pipeline is in, credentials included.
+    repo: Option<String>,
 }
 
 impl<'a> BossTask<'a> {
@@ -1045,11 +1047,16 @@ impl<'a> BossTask<'a> {
             lock(&r.boss.task_tokens).insert(hash);
             token
         });
+        let repo = match r.boss.pipedef(&r.run.pipeline) {
+            Ok(Pipedef::Repo(repo)) => Some(repo.url().to_string()),
+            _ => None,
+        };
         BossTask {
             r,
             id,
             token,
             hidden: vec![],
+            repo,
         }
     }
 }
@@ -1132,6 +1139,7 @@ impl client::TaskIo for BossTask<'_> {
             name: self.r.boss.tls.as_ref().map(|tls| tls.name.as_str()),
             port: self.r.boss.port,
             token: self.token.as_deref(),
+            repo: self.repo.as_deref(),
             cancelled: self.r.cancelled.clone(),
         })
     }
@@ -1205,21 +1213,6 @@ pub(super) async fn run_events(
     let snapshot = move |db: &Db| db.run(id).map(Vec::from_iter);
     let wanted = |run: &Run, event: &Event| event.run().is_some_and(|(_, id)| id == run.id);
     live(boss, &headers, snapshot, wanted)
-}
-
-/// The files of the commit run `id` tests, as a tar stream, for its tasks to run in.
-pub(super) async fn get_source(
-    State(boss): State<Shared>,
-    AxumPath(id): AxumPath<String>,
-) -> Result<Response, Failure> {
-    let id = parse_id(&id)?;
-    let source = boss.db().run_source(id).map_err(internal)?;
-    let (pipeline, commit) = source.ok_or_else(|| not_found(format!("run {id}")))?;
-    let commit = commit.ok_or_else(|| not_found(format!("commit: run {id} tests none")))?;
-    let Ok(Pipedef::Repo(repo)) = boss.pipedef(&pipeline) else {
-        return Err(not_found(format!("repo: pipeline {pipeline} is in none")));
-    };
-    tar_response(&mut repo.archive(&commit.sha).map_err(internal)?)
 }
 
 /// A task's whole log as plain text, for curl.

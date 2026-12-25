@@ -9,8 +9,9 @@ Each task starts as soon as what it depends on has passed: the vms boot while th
 and Debian, Fedora and arm go through install, reboot and check side by side, each at its own pace
 in a Sandbox of its own.
 
-Each task runs in a checkout of the commit its run tests, and the packages travel to the install
-tasks as artifacts. The worker runs many tasks at once (worker --tasks 8). Tasks ask for the
+The clone task fetches the commit its run tests and publishes it as the source.tar artifact, which
+every task that needs the source unpacks where it runs; the packages travel to the install tasks as
+artifacts. The worker runs many tasks at once (worker --tasks 8). Tasks ask for the
 x86 label; enroll a worker that has it. The VMs are the cloud images as the distros publish them.
 The worker downloads those URLs itself.
 
@@ -22,8 +23,12 @@ binary carries. Emulation keeps the guest clock at wall speed, so the worker all
 its ready callback.
 """
 
+import base64
+import os
 import re
 import subprocess
+import tempfile
+import urllib.parse
 from pathlib import Path
 
 import bettertest
@@ -100,8 +105,55 @@ def build_binary(arch: str) -> str:
     return binary
 
 
+SOURCE = "source.tar"
+
+
+def git_auth(url: str) -> tuple[str, list[str]]:
+    """The url without its credentials, and git options that send them anyway, so they show in no
+    command line."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if parts.port:
+        host += f":{parts.port}"
+    public = urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
+    if not parts.username and not parts.password:
+        return public, []
+    user = urllib.parse.unquote(parts.username or "")
+    password = urllib.parse.unquote(parts.password or "")
+    basic = base64.b64encode(f"{user}:{password}".encode()).decode()
+    return public, ["-c", f"http.extraHeader=Authorization: Basic {basic}"]
+
+
+@task(labels=X86)
+def clone():
+    """Fetches the commit this run tests from its repo, and publishes its files as source.tar."""
+    sha, url = bettertest.commit(), bettertest.repo()
+    if not sha or not url:
+        raise SystemExit("this run tests no commit of a repo")
+    public, auth = git_auth(url)
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    with tempfile.TemporaryDirectory() as repo:
+        subprocess.run(["git", "init", "--quiet", repo], check=True)
+        # GitHub and most forges serve a commit by its full sha.
+        subprocess.run(
+            ["git", "-C", repo, *auth, "fetch", "--quiet", "--depth", "1", public, sha],
+            check=True,
+            env=env,
+        )
+        subprocess.run(
+            ["git", "-C", repo, "archive", "--format=tar", "-o", str(Path.cwd() / SOURCE), "FETCH_HEAD"],
+            check=True,
+        )
+    artifact(SOURCE, name=SOURCE)
+
+
+def unpack(source: Path) -> None:
+    """Unpacks clone's source.tar where this task runs."""
+    subprocess.run(["tar", "-xf", source, "-C", "."], check=True)
+
+
 def made_here(text: str, name: str = "made.txt") -> None:
-    """Publishes `name`, saying where it was made, from the task's own checkout, which the worker
+    """Publishes `name`, saying where it was made, from the task's own directory, which the worker
     deletes once the task is over."""
     Path(name).write_text(text)
     artifact(name, name=name)
@@ -134,12 +186,14 @@ def this_run() -> str:
 
 
 @task(labels=X86)
-def build_image():
+def build_image(source: Path = depends(clone, SOURCE)):
+    unpack(source)
     docker_build("bettertest-build", ".bettertest/build.Dockerfile", ".", BUILD_IMAGE)
 
 
 @task(labels=X86)
-def playwright_image():
+def playwright_image(source: Path = depends(clone, SOURCE)):
+    unpack(source)
     docker_build(
         "bettertest-playwright", ".bettertest/playwright.Dockerfile", ".bettertest", PLAYWRIGHT_IMAGE
     )
@@ -152,7 +206,8 @@ PAGES = Sandbox(labels=X86, image=Artifact(playwright_image, PLAYWRIGHT_IMAGE), 
 
 
 @task(labels=X86, image=Artifact(build_image, BUILD_IMAGE))
-def packages():
+def packages(source: Path = depends(clone, SOURCE)):
+    unpack(source)
     binary = build_binary("x86_64")
     run("cd /src && ./deb.sh && ./rpm.sh")
     run("cp /src/target/debian/bettertest_*.deb /bettertest.deb")
@@ -163,7 +218,8 @@ def packages():
 
 
 @task(labels=X86, image=Artifact(build_image, BUILD_IMAGE))
-def arm_binary():
+def arm_binary(source: Path = depends(clone, SOURCE)):
+    unpack(source)
     # Cross-built on the x86 worker, as release.sh builds it. arm_runs runs it on the arm vm.
     artifact(build_binary("aarch64"), name="bettertest")
 
@@ -430,7 +486,11 @@ fedora_services, fedora_web_ui, fedora_tests_run = checks(FEDORA, reboot_fedora)
 
 # It restarts the worker, so the checks that it came back by itself go first.
 @task(sandbox=FEDORA, depends=[fedora_services, fedora_web_ui, fedora_tests_run])
-def fedora_worker_upgrade(binary: Path = depends(packages, "bettertest")):
+def fedora_worker_upgrade(
+    binary: Path = depends(packages, "bettertest"),
+    source: Path = depends(clone, SOURCE),
+):
+    unpack(source)
     # Upgrading bettertest-worker via deploy.sh --worker under SELinux enforcing must label
     # the binary for systemd (bin_t, never user_tmp_t) so the service restarts cleanly.
     copy(binary, "/tmp/bettertest.upgrade")
@@ -479,7 +539,8 @@ def boot_arm():
 
 
 @task(sandbox=ARM, depends=[boot_arm])
-def arm_runs(binary: Path = depends(arm_binary)):
+def arm_runs(binary: Path = depends(arm_binary), source: Path = depends(clone, SOURCE)):
+    unpack(source)
     # Both ways: a file from the worker in, and one from the vm out, as an artifact.
     Path("there.txt").write_text("from the worker\n")
     copy("there.txt", "/tmp/there.txt")
@@ -509,7 +570,11 @@ def arm_rebooted():
 
 # It passes in about two minutes. Its inner run waits for its end, so a hang fails it here.
 @task(labels=X86, vm=DEBIAN_IMAGE, timeout=900)
-def intern(binary: Path = depends(packages, "bettertest")):
+def intern(
+    binary: Path = depends(packages, "bettertest"),
+    source: Path = depends(clone, SOURCE),
+):
+    unpack(source)
     # The intern test (AGENTS.md): a machine as its distro ships it, an account without sudo
     # that may use kvm, and nothing but the binary and a pipedef whose task runs in a vm.
     copy(binary, "/tmp/bettertest")
@@ -528,17 +593,29 @@ TIMING = re.compile(r"^(.+): (\d+) ms, limit (\d+) ms$", re.MULTILINE)
 
 
 @task(sandbox=PAGES)
-def cold_loads(binary: Path = depends(packages, "bettertest")):
+def cold_loads(
+    binary: Path = depends(packages, "bettertest"),
+    source: Path = depends(clone, SOURCE),
+):
+    unpack(source)
     page_timings("cold", binary)
 
 
 @task(sandbox=PAGES)
-def tab_switch(binary: Path = depends(packages, "bettertest")):
+def tab_switch(
+    binary: Path = depends(packages, "bettertest"),
+    source: Path = depends(clone, SOURCE),
+):
+    unpack(source)
     page_timings("tabs", binary)
 
 
 @task(sandbox=PAGES)
-def navigation(binary: Path = depends(packages, "bettertest")):
+def navigation(
+    binary: Path = depends(packages, "bettertest"),
+    source: Path = depends(clone, SOURCE),
+):
+    unpack(source)
     page_timings("navigation", binary)
 
 

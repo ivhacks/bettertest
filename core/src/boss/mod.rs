@@ -89,8 +89,7 @@ struct Boss {
     // By url. Changed only while holding `db` too (see change_workers), so that snapshots of them
     // are gapless like everything else.
     workers: Mutex<BTreeMap<String, Watched>>,
-    // The hashes of the tokens of tasks running now, which may read from the boss (their checkout,
-    // artifacts) whatever logged out may do.
+    // The hashes of the tokens of tasks running now, which may read from the boss (their artifacts) whatever logged out may do.
     task_tokens: Mutex<HashSet<String>>,
     // What the db could not keep of each task (a full disk), and why: those tasks do not pass.
     lost: Mutex<HashMap<Uuid, BTreeSet<String>>>,
@@ -361,7 +360,6 @@ fn router(boss: Shared) -> Router {
         .route("/api/worker-terminal/{action}", post(worker_terminal_post))
         .route("/api/run/{id}", get(get_run))
         .route("/api/run/{id}/events", get(run_events))
-        .route("/api/run/{id}/source.tar", get(get_source))
         .route("/api/run/{id}/views", get(get_views))
         .route("/api/task/{id}/log", get(get_task_log))
         .route("/api/task/{id}/events", get(task_events))

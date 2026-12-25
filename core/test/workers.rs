@@ -894,7 +894,7 @@ const PUBLISHED: &str = "6dfde700-0000-4000-8000-000000000000/a.txt";
 
 /// A stand-in worker that runs a task in container c1, publishing artifact a.txt, and sweeps and
 /// updates when asked. A call whose path starts with one of `slow` takes longer than QUIET before
-/// it answers, as a big image, checkout or artifact, a long stop or an update waiting for tasks
+/// it answers, as a big image or artifact, a long stop or an update waiting for tasks
 /// does, while keep-alives go on on /events: a worker of any version says nothing on such a call
 /// until it is done. `frozen`, the first such call is never answered, nor anything after it, and
 /// /events says nothing more, as a worker stopped with SIGSTOP right then.
@@ -1039,9 +1039,9 @@ async fn a_worker_frozen_while_it_starts_a_sandbox_is_lost() {
     );
 }
 
-/// So is one that freezes while it fetches a task's checkout, before it answers start-task.
+/// So is one that freezes while it starts a task, before it answers start-task.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_worker_frozen_while_it_fetches_a_checkout_is_lost() {
+async fn a_worker_frozen_while_it_starts_a_task_is_lost() {
     let url = worker_slow_at(&["/start-task"], true).await;
     let (passed, log, _) = set_up_on(&following(&url).await, &url, None).await;
     assert!(!passed);

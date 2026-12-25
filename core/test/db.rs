@@ -971,34 +971,6 @@ fn a_forgotten_worker_takes_its_heartbeat_along() {
     assert_eq!(db.last_heartbeat("http://a:7358").unwrap(), Some(START));
 }
 
-/// What a task's checkout needs of its run, its pipeline and commit, comes without its tasks.
-#[test]
-fn a_run_s_source_is_its_pipeline_and_commit() {
-    let db = db();
-    let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            sandbox: None,
-            tasks: vec![task("unit")],
-        }],
-        sandboxes: Default::default(),
-    };
-    let commit = Commit {
-        sha: "3fe66e3".into(),
-        branch: "main".into(),
-    };
-    let none = BTreeMap::new();
-    let tested = db.insert_run("app", &pipeline, Some(commit.clone()), &none);
-    let file = db.insert_run("file", &pipeline, None, &none).unwrap();
-    let tested = tested.unwrap().id;
-    assert_eq!(
-        db.run_source(tested).unwrap(),
-        Some(("app".into(), Some(commit)))
-    );
-    assert_eq!(db.run_source(file.id).unwrap(), Some(("file".into(), None)));
-    assert_eq!(db.run_source(Uuid::new_v4()).unwrap(), None);
-}
-
 /// Asked on every request, through a statement prepared once, logged out's role is always the one
 /// set last.
 #[test]
