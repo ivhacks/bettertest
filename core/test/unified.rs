@@ -178,7 +178,7 @@ impl Container {
     ) -> Self {
         let name = format!("bettertest-unified-{}", uuid::Uuid::new_v4());
         let binary = format!(
-            "{}:/usr/bin/bettertest:ro",
+            "{}:/usr/bin/bettertest:ro,z",
             env!("CARGO_BIN_EXE_bettertest")
         );
         let pipedefs = format!("{}:/pipedefs:ro,z", pipedefs.display());
@@ -855,7 +855,7 @@ def sleepy():
     "#;
     let name = format!("bettertest-unified-{}", uuid::Uuid::new_v4());
     let binary = format!(
-        "{}:/usr/bin/bettertest:ro",
+        "{}:/usr/bin/bettertest:ro,z",
         env!("CARGO_BIN_EXE_bettertest")
     );
     let mount = format!("{}:/pipedefs:ro,z", pipedefs.display());
@@ -911,7 +911,7 @@ async fn a_leftover_container_that_will_not_die_does_not_hold_up_the_worker() {
     "#;
     let name = format!("bettertest-unified-{}", uuid::Uuid::new_v4());
     let binary = format!(
-        "{}:/usr/bin/bettertest:ro",
+        "{}:/usr/bin/bettertest:ro,z",
         env!("CARGO_BIN_EXE_bettertest")
     );
     docker(&[

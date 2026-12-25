@@ -791,7 +791,6 @@ header .runtime.skipped {
 /* Only what needs attention is a badge: a failure, or a worker's disk running out. */
 .state.fail,
 .state.failed,
-.state.errored,
 .state.low {
     padding: 0 6px;
     background: var(--fail);
@@ -803,12 +802,6 @@ header .runtime.skipped {
     padding: 0 6px;
     outline: 1px solid;
     outline-offset: -1px;
-}
-
-/* A failed test's first line in its task's log, where the log opens. */
-.log .failure {
-    display: block;
-    background: color-mix(in srgb, var(--fail) 35%, transparent);
 }
 
 .note,
@@ -899,11 +892,6 @@ button.play svg {
 .log > div {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 256lh;
-}
-
-/* The log opens at its first failure: Safari scrolls to no line of a chunk it has not laid out. */
-.log > div:has(.failure) {
-    content-visibility: visible;
 }
 
 .add {
@@ -1442,7 +1430,7 @@ select {
         font-family: var(--font);
     }
 
-    /* Every task's row alike: outcome, stage and name, then how long it took and its tests. */
+    /* Every task's row alike: outcome, stage and name, then how long it took. */
     .results tr {
         gap: 0 16px;
     }

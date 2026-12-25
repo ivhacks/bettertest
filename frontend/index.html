@@ -93,6 +93,8 @@
       window.Plotly?.purge(element);
     }
     let ghostty;
+    // Its strings with escapes are template literals: trunk 0.21's minifier turns "\n" into `\\n`, a
+    // backslash and an n, and the terminal waited forever for the end of its first message.
     function openTerminal(element, url) {
       const state = { closed: false };
       element._terminal = state;
@@ -150,7 +152,7 @@
         ro.observe(element);
         const ended = (status, why) => {
           if (state.closed) return;
-          if (why) term.write("\r\n[" + why + "]\r\n");
+          if (why) term.write(`\r\n[${why}]\r\n`);
           setStatus(status);
         };
         const lost = () => ended(id ? "disconnected" : "could not open");
@@ -164,7 +166,7 @@
           for (;;) {
             const { done, value } = await reader.read();
             if (done) return lost();
-            const messages = (text += value).split("\n\n");
+            const messages = (text += value).split(`\n\n`);
             text = messages.pop();
             for (const message of messages) {
               // As terminal.rs writes them; a keep-alive is ":".
@@ -188,7 +190,7 @@
           if (id) post("close", { keepalive: true });
           // ghostty-web hands the next terminal this one's memory as it is: what it showed, unless
           // erased first.
-          term.write("\x1b[2J\x1b[3J\x1b[H");
+          term.write(`\x1b[2J\x1b[3J\x1b[H`);
           term.dispose();
         };
       }, (err) => {

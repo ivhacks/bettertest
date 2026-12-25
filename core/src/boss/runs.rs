@@ -1091,19 +1091,6 @@ impl client::TaskIo for BossTask<'_> {
         Ok(found)
     }
 
-    fn tests(&mut self, tests: Tests, failures: Vec<String>) {
-        self.r.boss.record_or_log(self.id, "test counts", |db| {
-            db.set_tests(self.id, tests, &failures)?;
-            Ok(Event::TaskTests {
-                pipeline: self.r.run.pipeline.clone(),
-                run: self.r.run.id,
-                task: self.id,
-                tests,
-                failures,
-            })
-        });
-    }
-
     fn playwright_trace(&mut self, trace: String) {
         let task = self.id;
         self.r.boss.record_or_log(task, "Playwright trace", |db| {
@@ -1187,7 +1174,8 @@ pub(super) fn find_run(db: &Db, id: &str) -> Result<Run, Failure> {
 }
 
 /// What the views of run `id` show of it, drawn now, with the pipedef as the run's commit has it:
-/// JSON for the results page. 422 when the pipedef does not get that far.
+/// JSON for the results page: none for a pipedef that no longer loads. 422 when its source cannot
+/// be read, or python does not answer.
 pub(super) async fn get_views(
     State(boss): State<Shared>,
     AxumPath(id): AxumPath<String>,
@@ -1260,7 +1248,6 @@ pub(super) async fn task_events(
             worker,
             lines: db.log(ran)?,
             artifacts: db.artifacts(ran)?,
-            failures: db.failures(ran)?,
             playwright_trace: db.playwright_trace(ran)?,
         }])
     };

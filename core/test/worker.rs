@@ -907,19 +907,18 @@ def commands():
 }
 
 #[tokio::test]
-async fn run_returns_what_the_command_printed_and_tests_reach_the_caller() {
+async fn run_returns_what_the_command_printed() {
     let url = worker(1).await;
     let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
-from bettertest import run, task, tests
+from bettertest import run, task
 
 
 @task()
 def commands():
     out = run('echo 2 errors; echo out of 9 tests')
     assert out == '2 errors\\nout of 9 tests\\n', repr(out)
-    tests(total=9, failed=2, failures=[f't-{n}' for n in range(12)])
 ";
     let log = run_in_container(&client, &url, &id, pipedef).await;
     client
@@ -928,11 +927,6 @@ def commands():
         .await
         .unwrap();
     assert_eq!(events(&log, "exit"), ["0"], "{log}");
-    // The first ten names are kept.
-    let said = r#"{"total": 9, "failed": 2, "failures": ["t-0", "t-1", "t-2", "t-3", "t-4", "t-5", "t-6", "t-7", "t-8", "t-9"]}"#;
-    assert_eq!(events(&log, "tests"), [said]);
-    // Before exit, so the caller has the counts when it records how the task ended.
-    assert!(log.find("event: tests") < log.find("event: exit"));
 }
 
 /// cache() keeps a directory of the container for the next container on the worker whose key
@@ -1913,11 +1907,10 @@ def prints():
 }
 
 /// The sqlite pipedef's script tasks, run against a stand-in testfixture that prints what the real
-/// one does (test/tester.tcl's finalize_testing): the summary line gives the test counts, and the
-/// exit code alone says whether the script passed, as under testrunner.tcl. The failed tests are
-/// those its last line names.
+/// one does (test/tester.tcl's finalize_testing): the exit code alone says whether the script passed,
+/// as under testrunner.tcl.
 #[tokio::test]
-async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
+async fn the_sqlite_pipedef_passes_or_fails_with_testfixture_s_exit_code() {
     let url = worker(1).await;
     let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
@@ -1927,7 +1920,6 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
             "select1-1.1... Ok\nSQLite 2026-10-16 14:45:20 555e07ef\n\
              0 errors out of 1234 tests on host Linux 64-bit\nAll memory allocations freed - no leaks",
             "exit 0",
-            Some(r#"{"total": 1234, "failed": 0, "failures": []}"#),
             "0",
         ),
         // Tests failed.
@@ -1935,21 +1927,19 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
             "select1-1.2...\nExpected: [1]\n     Got: [2]\nSQLite 2026-10-16 14:45:20 555e07ef\n\
              3 errors out of 1234 tests on host Linux 64-bit\n!Failures on these tests: select1-1.2",
             "exit 1",
-            Some(r#"{"total": 1234, "failed": 3, "failures": ["select1-1.2"]}"#),
             "1",
         ),
-        // Every test passed, then the script leaked: it fails, with no failed test (an error).
+        // Every test passed, then the script leaked: it fails.
         (
             "SQLite 2026-10-16 14:45:20 555e07ef\n0 errors out of 1234 tests on host Linux 64-bit\n\
              Unfreed memory: 96 bytes in 2 allocations",
             "exit 1",
-            Some(r#"{"total": 1234, "failed": 0, "failures": []}"#),
             "1",
         ),
-        // Crashed before its summary: no test counts, and the signal's exit code.
-        ("select1-1.1... Ok", "kill -SEGV $$", None, "139"),
+        // Crashed before its summary: the signal's exit code.
+        ("select1-1.1... Ok", "kill -SEGV $$", "139"),
     ];
-    for (printed, then, tests, exit) in outcomes {
+    for (printed, then, exit) in outcomes {
         let fake = format!("#!/bin/sh\ncat <<'END'\n{printed}\nEND\n{then}\n");
         let pipedef = format!(
             "{}\n\nimport shlex\n\n\n@task(labels=[Label.x86])\n\
@@ -1960,7 +1950,6 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
             serde_json::to_string(&fake).unwrap(),
         );
         let log = run_in_container(&client, &url, &id, &pipedef).await;
-        assert_eq!(events(&log, "tests"), Vec::from_iter(tests), "{log}");
         assert_eq!(events(&log, "exit"), [exit], "{log}");
         assert!(
             events(&log, "stdout").contains(&format!("testfixture exited {exit}")),

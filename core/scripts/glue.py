@@ -47,10 +47,16 @@ except BaseException as e:
 if command != "start":
     # One line too, because views go on reading stdin: the boss's answers to log().
     library._run = json.loads(sys.stdin.readline())["run"]
-    if broken:
+    if broken and command == "views":
+        # The pipedef as an old run's commit has it may no longer load with today's library (it
+        # imports a name since removed). That asks nothing of whoever reads the run: it has no
+        # views. A pipedef broken now says so when it is parsed.
+        print("[]", file=library._answers, flush=True)
+    elif broken:
         raise broken
-    answer = library.dump_json if command == "parse" else library.views_json
-    print(answer(pipedef.__dict__), file=library._answers, flush=True)
+    else:
+        answer = library.dump_json if command == "parse" else library.views_json
+        print(answer(pipedef.__dict__), file=library._answers, flush=True)
 else:
     # Each task is a fork of this python. Only a parent learns how its child ended, so this one
     # tells the worker, on a connection of the task's, once the task's process group is gone: what

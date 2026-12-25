@@ -1,13 +1,18 @@
 // Two qemu vms of bettertest's own: the boss in one, the worker in the other. Playwright opens
 // the boss UI, clicks Terminal, and the command has to run on the worker vm. Cargo sets
 // CARGO_BIN_EXE only for an integration test, which is why this file is one.
+//
+// The worker that boots those two vms runs in a container of its own, as unified.rs's do: a worker
+// that starts removes what it takes for leftovers, in /var/tmp/bettertest and among docker's
+// containers. Started on a machine that is a worker too, it removed the real worker's running tasks.
+// Its container has its own files and network, and no docker, so it finds nothing of this machine's.
+// Everything that talks to the vms (ssh, Playwright) runs in there with it.
 
 use std::{
     fs,
     io::Write,
-    net::TcpListener,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -19,38 +24,50 @@ const DEBIAN: &str = if cfg!(target_arch = "aarch64") {
 };
 const PLAYWRIGHT: &str = include_str!("../../.bettertest/playwright.Dockerfile");
 const WORK: &str = "/var/tmp/bettertest";
+/// A volume for the vm images the worker downloads, kept from one run of the test to the next.
+const VM_IMAGES: &str = "bettertest-test-vm-images:/var/tmp/bettertest/vm-images";
+/// How long anything in the vms may take to start: seconds with kvm, minutes without it.
+const START_TIMEOUT: Duration = Duration::from_secs(300);
 
-struct HostWorker {
-    child: Child,
-    port: u16,
-    key: String,
+fn docker(args: &[&str]) -> String {
+    let out = Command::new("docker").args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "docker {args:?}: {}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-impl Drop for HostWorker {
-    fn drop(&mut self) {
-        // SIGTERM, so the worker stops its vms. SIGKILL would leave qemu running.
-        let _ = Command::new("kill")
-            .args(["-TERM", &self.child.id().to_string()])
-            .status();
-        let _ = self.child.wait();
+/// The container of the worker that boots the vms, removed when dropped, and the vms with it.
+struct Container(String);
+
+impl Container {
+    fn exec(&self, args: &[&str]) -> String {
+        docker(&[&["exec", &self.0], args].concat())
+    }
+
+    /// Where this machine reaches `port` of the container.
+    fn url(&self, port: u16) -> String {
+        format!("http://{}", docker(&["port", &self.0, &port.to_string()]))
+    }
+
+    fn logs(&self) -> String {
+        let out = Command::new("docker")
+            .args(["logs", &self.0])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr)
     }
 }
 
-struct Tunnel(Child);
-
-impl Drop for Tunnel {
+impl Drop for Container {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = Command::new("docker")
+            .args(["rm", "--force", &self.0])
+            .output();
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn binary() -> &'static str {
@@ -112,106 +129,85 @@ fn repo_root() -> String {
         .to_string()
 }
 
-async fn start_host_worker() -> HostWorker {
-    let port = free_port();
-    let log = fs::File::create(format!(
-        "/var/tmp/bettertest-terminal-host-worker-{port}.log"
-    ))
-    .unwrap();
-    let child = Command::new(binary())
-        .args([
-            "worker",
-            "--localhost",
-            "--worker-port",
-            &port.to_string(),
-            "--tasks",
-            "2",
-        ])
-        .stdout(Stdio::from(log.try_clone().unwrap()))
-        .stderr(Stdio::from(log))
-        .spawn()
-        .unwrap();
-    let key_path = format!("{WORK}/worker-key");
+/// Starts the worker, in the playwright image, with this repo at the path it has here: the binary and
+/// the web UI are copied from there into the vms.
+async fn start_worker() -> Container {
+    let name = format!("bettertest-test-terminal-{}", uuid::Uuid::new_v4());
+    let root = repo_root();
+    let repo = format!("{root}:{root}:ro,z");
+    let mut run = vec!["run", "--detach", "--init", "--name", &name];
+    // Without kvm, qemu emulates: slower, the same otherwise.
+    if Path::new("/dev/kvm").exists() {
+        run.extend(["--device", "/dev/kvm"]);
+    }
+    // The worker listens on [::], and docker turns IPv6 off in a container by default.
+    run.extend(["--sysctl", "net.ipv6.conf.all.disable_ipv6=0"]);
+    // The worker, and the boss once it is tunneled there.
+    run.extend(["--publish", "127.0.0.1::7358"]);
+    run.extend(["--publish", "127.0.0.1::7357"]);
+    run.extend(["--volume", &repo, "--volume", VM_IMAGES]);
+    run.extend(["bettertest-test-playwright", binary(), "worker"]);
+    run.extend(["--tasks", "2"]);
+    docker(&run);
+    let worker = Container(name);
+
+    let health = format!("{}/health", worker.url(7358));
     let deadline = Instant::now() + Duration::from_secs(30);
-    let key = loop {
-        if let Ok(key) = fs::read_to_string(&key_path) {
-            let key = key.trim().to_string();
-            if !key.is_empty() {
-                break key;
-            }
-        }
+    // Any answer will do, a refusal for want of its key too: it listens once it has started.
+    while reqwest::get(&health).await.is_err() {
         assert!(
             Instant::now() < deadline,
-            "host worker never wrote {key_path}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-    let url = format!("http://127.0.0.1:{port}/health");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if reqwest::Client::new()
-            .get(&url)
-            .header("Authorization", format!("Bearer {key}"))
-            .send()
-            .await
-            .is_ok_and(|r| r.status().is_success())
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "host worker never answered {url}"
+            "the worker never answered\n{}",
+            worker.logs()
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    HostWorker { child, port, key }
+    worker
 }
 
-async fn start_vm(worker: &HostWorker) -> String {
+/// A vm the worker started.
+struct Vm<'a> {
+    worker: &'a Container,
+    id: String,
+    /// What ssh and scp are given to log in to it.
+    ssh_options: String,
+}
+
+async fn start_vm(worker: &Container) -> Vm<'_> {
+    let key = worker.exec(&["cat", &format!("{WORK}/worker-key")]);
     let reply = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{}/start-vm", worker.port))
-        .header("Authorization", format!("Bearer {}", worker.key))
-        .json(&serde_json::json!({
-            "image": DEBIAN,
-            "arch": if cfg!(target_arch = "aarch64") {
-                "aarch64"
-            } else {
-                "x86_64"
-            },
-        }))
+        .post(format!("{}/start-vm", worker.url(7358)))
+        .header("Authorization", format!("Bearer {key}"))
+        .json(&serde_json::json!({ "image": DEBIAN }))
         .send()
         .await
         .unwrap();
     let status = reply.status();
     let body = reply.text().await.unwrap_or_default();
-    assert!(status.is_success(), "start-vm {status}: {body}");
+    assert!(
+        status.is_success(),
+        "start-vm {status}: {body}\n{}",
+        worker.logs()
+    );
     let started: serde_json::Value = serde_json::from_str(&body).unwrap();
-    started["id"].as_str().unwrap().to_string()
+    let id = started["id"].as_str().unwrap().to_string();
+    let ssh_options = format!(
+        "-F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=no \
+         -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i {WORK}/vms/{id}/key -o Port={}",
+        ssh_port(worker, &id)
+    );
+    Vm {
+        worker,
+        id,
+        ssh_options,
+    }
 }
 
-fn vm_dir(id: &str) -> PathBuf {
-    Path::new(WORK).join("vms").join(id)
-}
-
-fn tool(name: &str) -> PathBuf {
-    let tools = Path::new(WORK).join("tools");
-    let mut dirs: Vec<_> = fs::read_dir(&tools)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    let dir = dirs
-        .last()
-        .unwrap_or_else(|| panic!("no vm tools in {}", tools.display()));
-    dir.join(name)
-}
-
-fn ssh_port(id: &str) -> u16 {
-    let pid = fs::read_to_string(vm_dir(id).join("qemu.pid")).unwrap();
-    let cmd = fs::read(format!("/proc/{}/cmdline", pid.trim())).unwrap();
-    let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
+/// The port the worker's qemu forwards to the ssh of vm `id`.
+fn ssh_port(worker: &Container, id: &str) -> u16 {
+    let pid = worker.exec(&["cat", &format!("{WORK}/vms/{id}/qemu.pid")]);
+    let cmd = worker.exec(&["cat", &format!("/proc/{pid}/cmdline")]);
+    let cmd = cmd.replace('\0', " ");
     let marker = "hostfwd=tcp:127.0.0.1:";
     let rest = cmd
         .split(marker)
@@ -224,71 +220,61 @@ fn ssh_port(id: &str) -> u16 {
         .unwrap_or_else(|_| panic!("ssh port in {cmd}"))
 }
 
-fn ssh_opts(id: &str) -> Vec<String> {
-    let key = vm_dir(id).join("key");
-    vec![
-        "-F".into(),
-        "/dev/null".into(),
-        "-o".into(),
-        "IdentitiesOnly=yes".into(),
-        "-o".into(),
-        "IdentityAgent=none".into(),
-        "-o".into(),
-        "StrictHostKeyChecking=no".into(),
-        "-o".into(),
-        "UserKnownHostsFile=/dev/null".into(),
-        "-o".into(),
-        "LogLevel=ERROR".into(),
-        "-i".into(),
-        key.to_str().unwrap().into(),
-        "-o".into(),
-        format!("Port={}", ssh_port(id)),
-    ]
+/// The path of the vm tool `name`, the binary's own, which the worker unpacked in its container.
+fn tool(worker: &Container, name: &str) -> String {
+    worker.exec(&["find", &format!("{WORK}/tools"), "-name", name])
 }
 
-fn ssh(id: &str, script: &str) -> String {
-    let out = Command::new(tool("ssh"))
-        .arg("-n")
-        .args(ssh_opts(id))
-        .args(["bt@127.0.0.1", script])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "ssh {id} {script}: {}\n{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn scp(id: &str, from: &Path, to: &str) {
-    let mut args = ssh_opts(id);
-    // scp takes -P, not -o Port=.
-    if let Some(i) = args.iter().position(|a| a.starts_with("Port=")) {
-        let port = args.remove(i);
-        if i > 0 && args.get(i - 1).map(String::as_str) == Some("-o") {
-            args.remove(i - 1);
-        }
-        args.push("-P".into());
-        args.push(port.trim_start_matches("Port=").into());
+impl Vm<'_> {
+    fn ssh(&self, script: &str) -> String {
+        let ssh = tool(self.worker, "ssh");
+        let mut args = vec![ssh.as_str(), "-n"];
+        args.extend(self.ssh_options.split_whitespace());
+        args.extend(["bt@127.0.0.1", script]);
+        self.worker.exec(&args)
     }
-    let dest = format!("bt@127.0.0.1:{to}");
-    // The carried scp looks for ssh at /usr/local/bin/ssh unless told otherwise.
-    let out = Command::new(tool("scp"))
-        .arg("-S")
-        .arg(tool("ssh"))
-        .args(&args)
-        .arg("-r")
-        .arg(from)
-        .arg(&dest)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "scp {from:?} -> {id}:{to}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+
+    fn scp(&self, from: &str, to: &str) {
+        let (scp, ssh) = (tool(self.worker, "scp"), tool(self.worker, "ssh"));
+        let to = format!("bt@127.0.0.1:{to}");
+        // The carried scp looks for ssh at /usr/local/bin/ssh unless told otherwise.
+        let mut args = vec![scp.as_str(), "-S", &ssh, "-r"];
+        args.extend(self.ssh_options.split_whitespace());
+        args.extend([from, &to]);
+        self.worker.exec(&args);
+    }
+
+    fn lan_ip(&self) -> String {
+        let addrs = self.ssh("ip -4 -o addr show");
+        addrs
+            .split_whitespace()
+            .find(|w| w.starts_with("10.42.0."))
+            .map(|w| w.split('/').next().unwrap().to_string())
+            .unwrap_or_else(|| panic!("vm {} has no sibling LAN address:\n{addrs}", self.id))
+    }
+
+    fn copy_bettertest(&self) {
+        self.ssh("mkdir -p /tmp/bt && chmod 777 /tmp/bt");
+        self.scp(binary(), "/tmp/bt/bettertest");
+        self.ssh("chmod 755 /tmp/bt/bettertest");
+        // A debug boss reads the UI from the build directory whose path is compiled in.
+        let ui = ui_dir();
+        let parent = ui.parent().unwrap().display();
+        self.ssh(&format!(
+            "sudo mkdir -p {parent} && sudo chmod -R 777 {parent}"
+        ));
+        self.scp(ui.to_str().unwrap(), &format!("{parent}/"));
+    }
+
+    /// Puts port 7357 of this vm, the boss's, at the same port of the worker's container.
+    fn tunnel_boss(&self) {
+        let ssh = tool(self.worker, "ssh");
+        let mut args = vec!["exec", "--detach", &self.worker.0, &ssh, "-N"];
+        args.extend(["-L", "0.0.0.0:7357:127.0.0.1:7357"]);
+        args.extend(self.ssh_options.split_whitespace());
+        args.push("bt@127.0.0.1");
+        docker(&args);
+    }
 }
 
 fn ui_dir() -> PathBuf {
@@ -313,53 +299,6 @@ fn ui_dir() -> PathBuf {
         .expect("debug UI is missing: cargo test builds it into target/debug/build")
 }
 
-fn lan_ip(id: &str) -> String {
-    let addrs = ssh(id, "ip -4 -o addr show");
-    addrs
-        .split_whitespace()
-        .find(|w| w.starts_with("10.42.0."))
-        .map(|w| w.split('/').next().unwrap().to_string())
-        .unwrap_or_else(|| panic!("vm {id} has no sibling LAN address:\n{addrs}"))
-}
-
-fn copy_bettertest(id: &str) {
-    ssh(id, "mkdir -p /tmp/bt && chmod 777 /tmp/bt");
-    scp(id, Path::new(binary()), "/tmp/bt/bettertest");
-    ssh(id, "chmod 755 /tmp/bt/bettertest");
-    // A debug boss reads the UI from the build directory whose path is compiled in.
-    let ui = ui_dir();
-    let parent = ui.parent().unwrap();
-    ssh(
-        id,
-        &format!(
-            "sudo mkdir -p {} && sudo chmod -R 777 {}",
-            parent.display(),
-            parent.display()
-        ),
-    );
-    scp(id, &ui, &format!("{}/", parent.display()));
-}
-
-fn tunnel_boss(id: &str) -> (Tunnel, u16) {
-    let local = free_port();
-    let mut args = ssh_opts(id);
-    args.extend([
-        "-N".into(),
-        "-L".into(),
-        format!("127.0.0.1:{local}:127.0.0.1:7357"),
-        "bt@127.0.0.1".into(),
-    ]);
-    let child = Command::new(tool("ssh"))
-        .arg("-n")
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    (Tunnel(child), local)
-}
-
 /// The Terminal button on the workers page opens a shell on the worker vm, not on the boss vm.
 /// The worker runs as a nologin user, as the packages do: execing `$SHELL` printed "This account
 /// is currently not available." and the hostname never came back.
@@ -372,38 +311,35 @@ async fn the_workers_page_terminal_runs_on_the_worker_vm() {
         "frontend/dist is missing: run ./build.sh (or frontend/build.sh) first"
     );
     playwright_image();
-    let host = start_host_worker().await;
+    let host = start_worker().await;
     // One after the other: the first downloads the image, the second uses the cache.
-    let boss_id = start_vm(&host).await;
-    let worker_id = start_vm(&host).await;
+    let boss_vm = start_vm(&host).await;
+    let worker_vm = start_vm(&host).await;
 
-    let boss_host = ssh(&boss_id, "hostname");
-    let worker_host = ssh(&worker_id, "hostname");
+    let boss_host = boss_vm.ssh("hostname");
+    let worker_host = worker_vm.ssh("hostname");
     assert_ne!(
         boss_host, worker_host,
         "the two vms need distinct hostnames"
     );
-    let worker_lan = lan_ip(&worker_id);
-    let boss_lan = lan_ip(&boss_id);
+    let worker_lan = worker_vm.lan_ip();
+    let boss_lan = boss_vm.lan_ip();
     assert_ne!(worker_lan, boss_lan);
-    let ping = ssh(
-        &boss_id,
-        &format!("ping -c 1 -W 5 {worker_lan} && echo ping-ok"),
-    );
+    let ping = boss_vm.ssh(&format!("ping -c 1 -W 5 {worker_lan} && echo ping-ok"));
     assert!(
         ping.contains("ping-ok"),
         "boss vm cannot reach worker vm: {ping}"
     );
 
-    copy_bettertest(&boss_id);
-    copy_bettertest(&worker_id);
+    boss_vm.copy_bettertest();
+    worker_vm.copy_bettertest();
 
-    ssh(
-        &boss_id,
-        "mkdir -p /tmp/pipedefs && setsid -f /tmp/bt/bettertest boss --boss-port 7357 --artifact-port 7359 /tmp/pipedefs </dev/null >/tmp/boss.log 2>&1",
+    boss_vm.ssh(
+        "mkdir -p /tmp/pipedefs && \
+         setsid -f /tmp/bt/bettertest boss --boss-port 7357 --artifact-port 7359 /tmp/pipedefs \
+           </dev/null >/tmp/boss.log 2>&1",
     );
-    ssh(
-        &worker_id,
+    worker_vm.ssh(
         "sudo useradd --create-home --shell /usr/sbin/nologin worker && \
          sudo mkdir -p /var/tmp/bettertest && sudo chown worker:worker /var/tmp/bettertest && \
          sudo cp /tmp/bt/bettertest /tmp/bt/bettertest-worker && \
@@ -413,20 +349,9 @@ async fn the_workers_page_terminal_runs_on_the_worker_vm() {
            </dev/null >/tmp/worker.log 2>&1",
     );
 
-    let (_tunnel, ui_port) = tunnel_boss(&boss_id);
-    let boss = format!("http://127.0.0.1:{ui_port}");
-    let tunnel_deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if std::net::TcpStream::connect(("127.0.0.1", ui_port)).is_ok() {
-            break;
-        }
-        assert!(
-            Instant::now() < tunnel_deadline,
-            "ssh tunnel to the boss vm never opened on {ui_port}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let deadline = Instant::now() + Duration::from_secs(60);
+    boss_vm.tunnel_boss();
+    let boss = host.url(7357);
+    let deadline = Instant::now() + START_TIMEOUT;
     loop {
         if reqwest::get(format!("{boss}/api/pipelines"))
             .await
@@ -435,23 +360,20 @@ async fn the_workers_page_terminal_runs_on_the_worker_vm() {
             break;
         }
         if Instant::now() >= deadline {
-            let log = ssh(&boss_id, "cat /tmp/boss.log || true");
+            let log = boss_vm.ssh("cat /tmp/boss.log || true");
             panic!("boss vm never answered\n{log}");
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    let key_deadline = Instant::now() + Duration::from_secs(30);
+    let key_deadline = Instant::now() + START_TIMEOUT;
     let worker_key = loop {
-        let key = ssh(
-            &worker_id,
-            "sudo cat /var/tmp/bettertest/worker-key 2>/dev/null || true",
-        );
+        let key = worker_vm.ssh("sudo cat /var/tmp/bettertest/worker-key 2>/dev/null || true");
         if !key.is_empty() {
             break key;
         }
         if Instant::now() >= key_deadline {
-            let log = ssh(&worker_id, "cat /tmp/worker.log || true");
+            let log = worker_vm.ssh("cat /tmp/worker.log || true");
             panic!("worker vm never wrote its key\n{log}");
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -468,7 +390,7 @@ async fn the_workers_page_terminal_runs_on_the_worker_vm() {
         .unwrap();
     assert!(add.status().is_success(), "{add:?}");
 
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + START_TIMEOUT;
     loop {
         let workers = reqwest::get(format!("{boss}/api/workers"))
             .await
@@ -485,32 +407,16 @@ async fn the_workers_page_terminal_runs_on_the_worker_vm() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    let mount = format!("{}:/repo:ro,z", repo_root());
-    let status = Command::new("timeout")
-        .args([
-            "180",
-            "docker",
-            "run",
-            "--rm",
-            "--init",
-            "--network",
-            "host",
-        ])
-        .args(["--volume", &mount, "--workdir", "/repo"])
-        .args([
-            "bettertest-test-playwright",
-            "python3",
-            "frontend/test/worker_terminal_hosts.py",
-            &boss,
-            &worker_host,
-            &boss_host,
-        ])
+    let script = format!("{}/frontend/test/worker_terminal_hosts.py", repo_root());
+    let status = Command::new("docker")
+        .args(["exec", &host.0, "timeout", "180", "python3", &script])
+        .args(["http://127.0.0.1:7357", &worker_host, &boss_host])
         .status()
         .unwrap();
     assert!(
         status.success(),
         "the workers page terminal did not run on the worker vm ({status})\nboss:\n{}\nworker:\n{}",
-        ssh(&boss_id, "cat /tmp/boss.log || true"),
-        ssh(&worker_id, "cat /tmp/worker.log || true")
+        boss_vm.ssh("cat /tmp/boss.log || true"),
+        worker_vm.ssh("cat /tmp/worker.log || true")
     );
 }

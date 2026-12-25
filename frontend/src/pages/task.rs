@@ -20,8 +20,6 @@ pub struct TaskPage {
     // The boss's clock as of the snapshot: a running task's time counts up from there.
     clock: BossClock,
     notice: Option<String>,
-    // Whether the log has opened at the first failure it marks, which happens once.
-    opened: bool,
     // A restart sent and not yet answered: another press would start a second run.
     restarting: bool,
     // The pane that follows the log's end: there is none under a Playwright trace.
@@ -66,7 +64,6 @@ impl Component for TaskPage {
             log: Log::default(),
             clock: BossClock::default(),
             notice: None,
-            opened: false,
             restarting: false,
             pane: NodeRef::default(),
             at_end: Cell::default(),
@@ -105,7 +102,7 @@ impl Component for TaskPage {
             TaskMsg::Live(live) => match *live {
                 Live::Snapshot(mut snapshot) => {
                     self.clock = BossClock::new(snapshot.now);
-                    self.log = Log::new(std::mem::take(&mut snapshot.lines), &snapshot.failures);
+                    self.log = Log::new(std::mem::take(&mut snapshot.lines));
                     self.snapshot = Some(snapshot);
                     self.notice = None;
                     // It draws now, lines that waited and all: none is left for the window's end.
@@ -121,7 +118,6 @@ impl Component for TaskPage {
                             self.log = Log::default();
                         }
                         self.log.add(snapshot.lines.drain(..));
-                        self.log.mark(&snapshot.failures);
                     }
                     return self.redraw.change(now);
                 }
@@ -140,25 +136,12 @@ impl Component for TaskPage {
         true
     }
 
-    // A failed task's log opens at its first failed test, as the log names it, rather than at its
-    // end. A task with a Playwright trace opens at the trace instead, which the log is under.
     fn rendered(&mut self, _ctx: &Context<Self>, _first_render: bool) {
         if self.at_end.get()
             && let Some(pane) = self.pane.cast::<web_sys::Element>()
         {
             // As far down as it goes: 0, or -1 in WebKit's off-by-one.
             pane.set_scroll_top(0);
-        }
-        // Nothing is marked, nor will be until the task names its failures: no need to look.
-        let marked = (self.snapshot.as_ref())
-            .is_some_and(|s| !s.failures.is_empty() && s.playwright_trace.is_none());
-        if self.opened || !marked {
-            return;
-        }
-        // A task page is the only one with a log.
-        if let Ok(Some(first)) = gloo::utils::document().query_selector(".log .failure") {
-            first.scroll_into_view();
-            self.opened = true;
         }
     }
 
@@ -228,7 +211,7 @@ impl Component for TaskPage {
 }
 
 /// Blocks of lines a chunk of the log holds. A redraw diffs every chunk's props, then draws the
-/// chunks whose lines or marks changed: the last one, as lines come.
+/// chunks whose lines changed: the last one, as lines come.
 const CHUNK: usize = 256;
 
 /// A task's log, in chunks of CHUNK blocks of lines, each drawn by a LogChunk of its own: a line
@@ -236,16 +219,12 @@ const CHUNK: usize = 256;
 #[derive(Default)]
 struct Log {
     chunks: Vec<Chunk>,
-    // The tests the task failed, as the marks are for, but empty names: every line contains one,
-    // so it would open the log at its top.
-    failures: Vec<String>,
 }
 
 impl Log {
-    fn new(lines: Vec<LogLine>, failures: &[String]) -> Self {
+    fn new(lines: Vec<LogLine>) -> Self {
         let mut log = Self::default();
         log.add(lines);
-        log.mark(failures);
         log
     }
 
@@ -258,13 +237,8 @@ impl Log {
                 .last()
                 .is_none_or(|last| last.lines.len() == CHUNK)
             {
-                let unseen = match self.chunks.last() {
-                    Some(last) => view::unseen_after(&last.lines, &last.unseen),
-                    None => self.failures.clone(),
-                };
                 let lines = Rc::default();
-                let unseen = unseen.into();
-                self.chunks.push(Chunk { lines, unseen });
+                self.chunks.push(Chunk { lines });
             }
             if let Some(last) = self.chunks.last_mut() {
                 Rc::make_mut(&mut last.lines).push(line);
@@ -272,45 +246,25 @@ impl Log {
         }
     }
 
-    /// Marks the first line naming each of `failures`, where they are not marked already.
-    fn mark(&mut self, failures: &[String]) {
-        let failures: Vec<String> = (failures.iter())
-            .filter(|name| !name.is_empty())
-            .cloned()
-            .collect();
-        if failures == self.failures {
-            return;
-        }
-        let mut unseen = failures.clone();
-        for chunk in &mut self.chunks {
-            let after = view::unseen_after(&chunk.lines, &unseen);
-            chunk.unseen = unseen.into();
-            unseen = after;
-        }
-        self.failures = failures;
-    }
-
     fn view(&self) -> Html {
         let chunks = self.chunks.iter().enumerate().map(|(i, chunk)| {
-            html! { <LogChunk key={i} lines={chunk.lines.clone()} unseen={chunk.unseen.clone()} /> }
+            html! { <LogChunk key={i} lines={chunk.lines.clone()} /> }
         });
         html! { <pre class="log">{ for chunks }</pre> }
     }
 }
 
-/// CHUNK blocks of a log's lines, or fewer in the last chunk, and the tests the task failed that
-/// no chunk before it names.
+/// CHUNK blocks of a log's lines, or fewer in the last chunk.
 #[derive(Clone, Properties)]
 struct Chunk {
     lines: Rc<Vec<LogLine>>,
-    unseen: Rc<[String]>,
 }
 
 /// Lines are the same lines by their place in memory, never by every line's text: comparing a
 /// chunk is a pointer, and lines that change are a copy (`Log::add`).
 impl PartialEq for Chunk {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.lines, &other.lines) && self.unseen == other.unseen
+        Rc::ptr_eq(&self.lines, &other.lines)
     }
 }
 
@@ -327,7 +281,7 @@ impl Component for LogChunk {
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
-        html! { <div>{ view::log_lines(&ctx.props().lines, &ctx.props().unseen) }</div> }
+        html! { <div>{ view::log_lines(&ctx.props().lines) }</div> }
     }
 }
 

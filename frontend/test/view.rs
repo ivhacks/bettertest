@@ -86,7 +86,6 @@ fn grid_matches_tasks_by_name() {
                     started: None,
                     ended: None,
                     carried_from: None,
-                    tests: None,
                     disabled: false,
                 }],
             },
@@ -99,7 +98,6 @@ fn grid_matches_tasks_by_name() {
                     started: None,
                     ended: None,
                     carried_from: None,
-                    tests: None,
                     disabled: false,
                 }],
             },
@@ -259,7 +257,6 @@ fn tilted_names_and_dense_stages() {
                 started: None,
                 ended: None,
                 carried_from: None,
-                tests: None,
                 disabled: false,
             }],
         }],
@@ -309,7 +306,6 @@ fn one_task_stands_for_each_stage_on_a_phone() {
                         started: None,
                         ended: None,
                         carried_from: None,
-                        tests: None,
                         disabled: false,
                     })
                     .collect(),
@@ -363,7 +359,6 @@ fn a_failed_run_names_what_failed() {
         started: None,
         ended: None,
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let run = Run {
@@ -516,13 +511,11 @@ fn runs_show_their_commit() {
             started: None,
             ended: None,
             carried_from: None,
-            tests: None,
             disabled: false,
         },
         worker: None,
         lines: vec![],
         artifacts: vec![],
-        failures: vec![],
     };
     // The path is pipeline, run, stage and task: the commit is a fact beside the worker, and a
     // pass, the usual end, goes unsaid (the 12/7 QA found the path in three lines at 390px).
@@ -555,7 +548,6 @@ fn task_page_names_the_worker() {
         started: None,
         ended: None,
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     assert_eq!(to_html(&task_facts(None, &task, 0)), "");
@@ -627,7 +619,6 @@ fn finished_tasks_keep_their_runtime() {
         started: Some(1_000_000),
         ended: Some(1_083_000),
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     // However late the page looks.
@@ -671,7 +662,6 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         started: Some(1_000),
         ended: Some(337_000),
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let run = Run {
@@ -703,7 +693,6 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
-        failures: vec![],
         playwright_trace: None,
     };
     assert_eq!(
@@ -724,7 +713,6 @@ fn skipped_tasks_are_no_link() {
         started: None,
         ended: None,
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let run = Run {
@@ -756,7 +744,6 @@ fn a_skipped_disabled_task_is_a_link_to_its_page() {
         started: None,
         ended: None,
         carried_from: None,
-        tests: None,
         disabled: true,
     };
     let run = Run {
@@ -788,7 +775,6 @@ fn stages_after_a_failure_only_restart_the_run() {
         started: None,
         ended: None,
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let run = Run {
@@ -851,7 +837,6 @@ fn restart_task_runs_a_skipped_disabled_task() {
         started: None,
         ended: None,
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let run = Run {
@@ -954,13 +939,11 @@ fn a_skipped_disabled_task_is_waiting_to_run() {
             started: None,
             ended: None,
             carried_from: None,
-            tests: None,
             disabled,
         },
         worker: None,
         lines: vec![],
         artifacts: vec![],
-        failures: vec![],
         playwright_trace: None,
     };
     assert!(waiting_to_run(&snapshot(true, TaskState::Skipped)));
@@ -979,7 +962,6 @@ fn a_skipped_disabled_task_is_waiting_to_run() {
                 started: None,
                 ended: None,
                 carried_from: None,
-                tests: None,
                 disabled: false,
             }],
         },
@@ -1000,7 +982,6 @@ fn carried_over_tasks_say_where_from() {
         started: None,
         ended: None,
         carried_from: Some(id(4)),
-        tests: None,
         disabled: false,
     };
     let run = Run {
@@ -1033,7 +1014,6 @@ fn carried_over_tasks_say_where_from() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
-        failures: vec![],
     };
     assert_eq!(
         to_html(&carried(&snapshot)),
@@ -1054,7 +1034,6 @@ fn retention_says_what_it_deleted() {
         started: Some(1_000),
         ended: Some(2_000),
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let mut snapshot = TaskSnapshot {
@@ -1075,7 +1054,6 @@ fn retention_says_what_it_deleted() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
-        failures: vec![],
     };
     assert_eq!(to_html(&retention_note(&snapshot)), "");
     snapshot.log_deleted = Some(9_000);
@@ -1142,7 +1120,7 @@ fn log_lines_keep_their_stream() {
         },
     ];
     assert_eq!(
-        to_html(&log_lines(&lines, &[])),
+        to_html(&log_lines(&lines)),
         r#"<div class="bettertest">starting container debian</div><div class="stderr">oops</div>"#
     );
 }
@@ -1150,65 +1128,8 @@ fn log_lines_keep_their_stream() {
 /// The first line naming each test the task failed is marked, the page opens at the first, and
 /// the lines around it keep their block and their line breaks.
 #[test]
-fn a_failed_test_s_first_line_is_marked() {
-    let line = |stream, text: &str| LogLine {
-        stream,
-        line: text.into(),
-    };
-    let lines = vec![
-        line(LogStream::Bettertest, "$ testfixture select1.test"),
-        line(
-            LogStream::Stdout,
-            "select1-1.3... Ok\nselect1-1.4...\n! select1-1.4 expected: [12]\nselect1-1.5...\nselect1-1.6... Ok",
-        ),
-        line(LogStream::Stderr, "! select1-1.5 got: [22]"),
-        line(
-            LogStream::Stdout,
-            "!Failures on these tests: select1-1.4 select1-1.5",
-        ),
-    ];
-    let failures = ["select1-1.4".to_string(), "select1-1.5".to_string()];
-    assert_eq!(
-        to_html(&log_lines(&lines, &failures)),
-        concat!(
-            r#"<div class="bettertest">$ testfixture select1.test</div>"#,
-            r#"<div class="stdout">select1-1.3... Ok<span class="failure">select1-1.4...</span>"#,
-            r#"! select1-1.4 expected: [12]<span class="failure">select1-1.5...</span>"#,
-            r#"select1-1.6... Ok</div><div class="stderr">! select1-1.5 got: [22]</div>"#,
-            r#"<div class="stdout">!Failures on these tests: select1-1.4 select1-1.5</div>"#,
-        )
-    );
-    // A name the log never mentions marks nothing, and is left for the chunks after it.
-    let unnamed = ["select1-9.9".to_string()];
-    assert_eq!(
-        to_html(&log_lines(&lines, &unnamed)),
-        to_html(&log_lines(&lines, &[]))
-    );
-    assert_eq!(unseen_after(&lines, &failures), Vec::<String>::new());
-    assert_eq!(unseen_after(&lines, &unnamed), unnamed);
-    assert_eq!(unseen_after(&lines[..1], &failures), failures);
-    assert_eq!(unseen_after(&lines[..2], &failures), Vec::<String>::new());
-}
-
-/// A name split over two lines of a block names neither, so it marks nothing, and is still unseen.
-#[test]
-fn a_name_across_a_line_break_marks_nothing() {
-    let lines = vec![LogLine {
-        stream: LogStream::Stdout,
-        line: "FAIL sel\nect1".into(),
-    }];
-    let failures = ["sel\nect1".to_string()];
-    assert_eq!(
-        to_html(&log_lines(&lines, &failures)),
-        r#"<div class="stdout">FAIL sel
-ect1</div>"#
-    );
-    assert_eq!(unseen_after(&lines, &failures), failures);
-}
-
-#[test]
 fn an_empty_log_draws_no_line() {
-    assert_eq!(to_html(&log_lines(&[], &["x".to_string()])), "");
+    assert_eq!(to_html(&log_lines(&[])), "");
 }
 
 /// A run that was cancelled says so at the head of its line, and the run before it, compared
@@ -1223,7 +1144,6 @@ fn a_cancelled_run_says_so() {
         started,
         ended: started.map(|at| at + 2_000),
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let cancelled = Run {
@@ -1918,14 +1838,13 @@ fn loading_says_so() {
 
 #[test]
 fn results_put_failures_first_then_the_slowest() {
-    let task = |n: u128, name: &str, state, seconds: u64, tests: Option<(u64, u64)>| TaskRun {
+    let task = |n: u128, name: &str, state, seconds: u64| TaskRun {
         id: id(n),
         name: name.into(),
         state,
         started: (state != TaskState::Skipped).then_some(1_000_000),
         ended: (state != TaskState::Skipped).then_some(1_000_000 + seconds * 1000),
         carried_from: None,
-        tests: tests.map(|(total, failed)| Tests { total, failed }),
         disabled: false,
     };
     let run = Run {
@@ -1935,26 +1854,26 @@ fn results_put_failures_first_then_the_slowest() {
         stages: vec![
             StageRun {
                 name: "Build".into(),
-                tasks: vec![task(2, "testfixture", TaskState::Pass, 90, None)],
+                tasks: vec![task(2, "testfixture", TaskState::Pass, 90)],
             },
             StageRun {
                 name: "Test".into(),
                 tasks: vec![
-                    task(3, "quick", TaskState::Pass, 2, Some((1_031_284, 0))),
-                    task(4, "crash", TaskState::Fail, 5, None),
-                    task(5, "fts", TaskState::Fail, 1, Some((1234, 2))),
-                    task(6, "busy", TaskState::Fail, 7, Some((10, 0))),
+                    task(3, "quick", TaskState::Pass, 2),
+                    task(4, "crash", TaskState::Fail, 5),
+                    task(5, "fts", TaskState::Fail, 1),
+                    task(6, "busy", TaskState::Fail, 7),
                 ],
             },
             StageRun {
                 name: "Report".into(),
                 tasks: vec![
-                    task(7, "summary", TaskState::Skipped, 0, None),
+                    task(7, "summary", TaskState::Skipped, 0),
                     // Cut short by a cancel: it started, and never passed or failed.
                     TaskRun {
                         started: Some(1_000_000),
                         ended: Some(1_003_000),
-                        ..task(8, "upload", TaskState::Skipped, 0, None)
+                        ..task(8, "upload", TaskState::Skipped, 0)
                     },
                 ],
             },
@@ -1971,20 +1890,20 @@ fn results_put_failures_first_then_the_slowest() {
             tasks: vec![
                 TaskRun {
                     carried_from: Some(id(9)),
-                    ..task(10, "quick", TaskState::Pass, 4000, Some((1_031_276, 0)))
+                    ..task(10, "quick", TaskState::Pass, 4000)
                 },
                 TaskRun {
                     started: Some(4_000_000),
                     ended: Some(4_295_000),
-                    ..task(11, "fts", TaskState::Pass, 0, Some((1234, 0)))
+                    ..task(11, "fts", TaskState::Pass, 0)
                 },
             ],
         }],
         ..run.clone()
     };
-    let row = |o: &str, n: u128, name: &str, took: &str, tests: &str, failed: &str| {
+    let row = |o: &str, n: u128, name: &str, took: &str| {
         format!(
-            r#"<tr><td><span class="state {o}">{o}</span></td><td><a href="/task/{}">{name}</a></td><td data-label="took" class="number">{took}</td><td data-label="tests" class="number">{tests}</td><td data-label="failed" class="number">{failed}</td></tr>"#,
+            r#"<tr><td><span class="state {o}">{o}</span></td><td><a href="/task/{}">{name}</a></td><td data-label="took" class="number">{took}</td></tr>"#,
             id(n)
         )
     };
@@ -1995,44 +1914,41 @@ fn results_put_failures_first_then_the_slowest() {
             concat!(
                 r#"<details id="stage-{name}" open="open" class="part"><summary><h2>{name}</h2>"#,
                 r#"<a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001#stage-{name}" title="Link to {name}" aria-label="Link to {name}" class="anchor">#</a>{said}</summary>"#,
-                r#"<table class="results"><thead><tr><th></th><th>Task</th><th>Took</th><th>Tests</th><th>Failed</th></tr></thead><tbody>"#,
+                r#"<table class="results"><thead><tr><th></th><th>Task</th><th>Took</th></tr></thead><tbody>"#,
             ),
             name = name,
             said = said,
         )
     };
     let end = "</tbody></table></details>".to_string();
-    // Failed without a failed test (none reported, or none failed) is an error, not a failure.
-    // The totals name what they count, tasks or tests (the 12/11 QA found "31 pass" beside
-    // "19 tests, 0 failed"), passed tasks first, as how far the run got.
     let expected = [
         concat!(
             r#"<p class="totals"><span class="state run-cancelled">run cancelled</span>"#,
-            r#"<span>2 of 7 tasks passed</span><span class="state failed">1 failed</span>"#,
-            r#"<span class="state errored">2 errored</span><span class="state cancelled">1 cancelled</span>"#,
-            r#"<span class="state skipped">1 skipped</span><span>2 of 1,032,528 tests failed</span>"#,
+            r#"<span>2 of 7 tasks passed</span><span class="state failed">3 failed</span>"#,
+            r#"<span class="state cancelled">1 cancelled</span>"#,
+            r#"<span class="state skipped">1 skipped</span>"#,
             r#"<span>took 1m 30s</span></p><p class="totals previous"><span>Previous run "#,
             r#"<a href="/pipeline/sqlite?run=e2d36a00-0000-0000-0000-000000000000">e2d36a</a></span>"#,
-            r#"<span>2 of 2 tasks passed</span><span>0 of 1,032,510 tests failed</span>"#,
+            r#"<span>2 of 2 tasks passed</span>"#,
             r#"<span>took 4m 55s</span></p>"#,
         )
         .to_string(),
         // The stages in their order, each its failures first, then the slowest.
         stage("Build", "<span>1 of 1 task passed</span>"),
-        row("passed", 2, "testfixture", "1m 30s", "", ""),
+        row("passed", 2, "testfixture", "1m 30s"),
         end.clone(),
         stage(
             "Test",
             r#"<span>1 of 4 tasks passed</span><span class="state fail">3 failed</span>"#,
         ),
-        row("failed", 5, "fts", "1.0s", "1,234", "2"),
-        row("errored", 6, "busy", "7.0s", "10", "0"),
-        row("errored", 4, "crash", "5.0s", "", ""),
-        row("passed", 3, "quick", "2.0s", "1,031,284", "0"),
+        row("failed", 6, "busy", "7.0s"),
+        row("failed", 4, "crash", "5.0s"),
+        row("failed", 5, "fts", "1.0s"),
+        row("passed", 3, "quick", "2.0s"),
         end.clone(),
         stage("Report", "<span>0 of 2 tasks passed</span>"),
-        row("cancelled", 8, "upload", "3.0s", "", ""),
-        row("skipped", 7, "summary", "", "", ""),
+        row("cancelled", 8, "upload", "3.0s"),
+        row("skipped", 7, "summary", ""),
         end,
     ];
     assert_eq!(
@@ -2114,9 +2030,9 @@ fn tallies_count_in_words() {
     assert_eq!(tally(0, 0, "test", "failed"), "");
 }
 
-/// A run of one task that ran one test, which passed, says so in the singular.
+/// A run of one task that passed says so in the singular.
 #[test]
-fn results_of_one_task_and_one_test() {
+fn results_of_one_task() {
     let task = TaskRun {
         id: id(2),
         name: "unit".into(),
@@ -2124,10 +2040,6 @@ fn results_of_one_task_and_one_test() {
         started: Some(1_000),
         ended: Some(2_000),
         carried_from: None,
-        tests: Some(Tests {
-            total: 1,
-            failed: 0,
-        }),
         disabled: false,
     };
     let run = Run {
@@ -2145,7 +2057,7 @@ fn results_of_one_task_and_one_test() {
     assert_eq!(
         totals,
         Some(concat!(
-            r#"<p class="totals"><span>1 of 1 task passed</span><span>0 of 1 test failed</span>"#,
+            r#"<p class="totals"><span>1 of 1 task passed</span>"#,
             r#"<span>took 1.0s</span></p>"#
         ))
     );
@@ -2229,7 +2141,6 @@ fn retention_names_only_what_it_deleted() {
         started: Some(1_000),
         ended: Some(2_000),
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let mut snapshot = TaskSnapshot {
@@ -2250,7 +2161,6 @@ fn retention_names_only_what_it_deleted() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
-        failures: vec![],
     };
     let note = |what: &str| {
         format!(
@@ -3025,7 +2935,6 @@ fn a_whole_run_row_is_one_bar_to_its_results() {
         started: Some(1_000),
         ended: Some(2_000),
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let stage = |name: &str, tasks| StageRun {

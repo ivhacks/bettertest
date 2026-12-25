@@ -1552,16 +1552,13 @@ def btree02():
         .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
         .unwrap();
     let id = |task: usize| run.stages[0].tasks[task].id;
-    let counts = |total, failed| Tests { total, failed };
     {
         let db = boss.db();
         db.start_task(id(0), &url, 1).unwrap();
         db.set_task_state(id(0), Pass, 2).unwrap();
         db.start_task(id(1), &url, 3).unwrap();
-        db.set_tests(id(1), counts(1234, 0), &[]).unwrap();
         db.set_task_state(id(1), Pass, 4).unwrap();
         db.start_task(id(2), &url, 3).unwrap();
-        db.set_tests(id(2), counts(99, 2), &[]).unwrap();
     }
     let mut events = boss.events.subscribe();
     spawn(resume(
@@ -1589,13 +1586,9 @@ def btree02():
     assert_eq!(kept.stages[0].tasks[0], run_task_as(&run, 0, 0, 1, 2));
     let (.., worker) = boss.db().task(run.stages[0].tasks[0].id).unwrap().unwrap();
     assert_eq!(worker, Some(url.clone()));
-    let select1 = TaskRun {
-        tests: Some(counts(1234, 0)),
-        ..run_task_as(&run, 0, 1, 3, 4)
-    };
-    assert_eq!(kept.stages[0].tasks[1], select1);
+    assert_eq!(kept.stages[0].tasks[1], run_task_as(&run, 0, 1, 3, 4));
     let ran = &kept.stages[0].tasks[2..];
-    assert!(ran.iter().all(|t| t.state == Pass && t.tests.is_none()));
+    assert!(ran.iter().all(|t| t.state == Pass));
     let again = "the boss restarted: running this again";
     for (task, cut_short) in [(2, true), (3, false), (4, false)] {
         let log = log_text(&boss, id(task));
