@@ -1537,8 +1537,14 @@ select {
         grid-auto-rows: auto;
     }
 
+    /* A run of hundreds of failed tasks would list them all down the screen: three lines show the
+       first of them, the rest ending in an ellipsis. */
     .grid .failed {
-        display: block;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+        line-clamp: 3;
+        overflow: hidden;
     }
 
     .grid :is(.cell, .bar) {

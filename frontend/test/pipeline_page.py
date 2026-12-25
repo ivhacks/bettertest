@@ -3553,11 +3553,145 @@ def a_boss_with_no_pipelines_says_so(browser, base):
         shell.FIRST = first
 
 
+# A run of soundslurp's, 508 tasks named at length, nearly all of them failed, and the run after it.
+MANY_FAILED = 500
+LONG_NAMES = [
+    "ss_no_spotify_track_a_text_art_search_http_error_is_survived_and_keeps_embedded_art",
+    "ss_offline_cli_apply_appends_extension_when_output_name_has_none",
+    "ss_offline_cli_apply_round_trip_flac_tags_and_cover",
+    "ss_offline_cli_dump_blank_mp3_null_fields_and_no_cover",
+]
+
+
+def many_failed():
+    """soundslurp as run 807a00 had it: one stage of 508 tasks, the newest run failed all but 8 of
+    them, the one before it passed."""
+    task = {"worker": None, "labels": [], "image": None, "vm": None, "arch": None,
+            "timeout": None, "sandbox": None, "needs": [], "secrets": []}
+    names = [f"{LONG_NAMES[t % len(LONG_NAMES)]}_{t}" for t in range(508)]
+
+    def one_run(r, failed):
+        return {
+            "id": f"807a0{r}00-3333-4000-8000-000000000000",
+            "pipeline": "many_failed",
+            "state": "fail" if failed else "pass",
+            "commit": None,
+            "stages": [{"name": "tasks", "tasks": [
+                {"id": f"807a0{r}00-0000-4000-8000-{t:012x}", "name": name,
+                 "state": "fail" if failed and t < MANY_FAILED else "pass",
+                 "started": 1_000, "ended": 2_000} for t, name in enumerate(names)]}],
+        }
+
+    return {
+        "name": "many_failed",
+        "pipelines": ["many_failed"],
+        "pipeline": {"Ok": {"stages": [{"name": "tasks", "sandbox": None,
+                                        "tasks": [{"name": name, **task} for name in names]}],
+                            "sandboxes": {}}},
+        "runs": [one_run(2, True), one_run(1, False)],
+    }
+
+
+# Sideways scrolling of the page or of main, which scrolls down only. Task names in the header are
+# clipped by their columns, so reaching past the screen's edge is no sideways scroll.
+NO_SIDEWAYS = """() => {
+    const problems = [];
+    const page = document.scrollingElement;
+    if (page.scrollWidth > page.clientWidth) {
+        problems.push('the page is ' + page.scrollWidth + 'px wide in ' + page.clientWidth + 'px');
+    }
+    for (const main of document.querySelectorAll('main')) {
+        if (main.scrollWidth > main.clientWidth) {
+            problems.push('main is ' + main.scrollWidth + 'px wide in ' + main.clientWidth + 'px');
+        }
+    }
+    const failed = document.querySelector('.grid .failed');
+    if (failed && failed.getClientRects().length && failed.getBoundingClientRect().right > innerWidth + 0.5) {
+        problems.push('what failed reaches ' + failed.getBoundingClientRect().right.toFixed(1) + 'px');
+    }
+    return problems;
+}"""
+
+
+# Each run's row (its id, cells and, on a phone, what failed), top to bottom.
+RUN_ROWS = """() => {
+    const runs = [...document.querySelectorAll('.page:not([hidden]) .grid .run[role=rowheader]')];
+    return runs.map(run => {
+        const box = run.getBoundingClientRect();
+        const failed = run.parentElement.querySelector('.failed');
+        const shown = failed && getComputedStyle(failed).display !== 'none';
+        const line = parseFloat(getComputedStyle(failed || run).lineHeight);
+        return {
+            id: run.textContent,
+            top: box.top,
+            bottom: Math.max(box.bottom, shown ? failed.getBoundingClientRect().bottom : box.bottom),
+            failed: shown ? {
+                height: failed.getBoundingClientRect().height,
+                lines: Math.round(failed.getBoundingClientRect().height / line),
+                clamped: failed.scrollHeight > failed.clientHeight + 1,
+                names: failed.textContent.split(', ').length,
+                right: failed.getBoundingClientRect().right,
+            } : null,
+        };
+    });
+}"""
+
+
+def many_failed_tasks_stay_a_few_lines_on_a_phone(browser, base):
+    """On a phone, what failed in a run is listed under its row, where no hover shows a cell's
+    name. A run of 500 failed tasks with long names (soundslurp's 807a00) listed them all down the
+    whole screen, pushing the next run far below it. The list stays three lines, ending in an
+    ellipsis, and the next run follows right under it, at 320 and 390px, in dark and light, and
+    nothing scrolls sideways. With a mouse at 1280px the list stays hidden."""
+    failures = []
+    cases = [(320, 640, True, "dark"), (320, 640, True, "light"),
+             (390, 844, True, "dark"), (390, 844, True, "light"),
+             (1280, 800, False, "dark")]
+    for width, height, phone, scheme in cases:
+        context = browser.new_context(
+            viewport={"width": width, "height": height}, is_mobile=phone, has_touch=phone,
+            color_scheme=scheme,
+        )
+        page = context.new_page()
+        try:
+            settle(page, f"{base}/pipeline/many_failed", ".grid .run a")
+            where = f"{width}px {scheme}"
+            rows = page.evaluate(RUN_ROWS)
+            if len(rows) != 2:
+                failures.append(f"{where}: {len(rows)} runs, not 2")
+                continue
+            failed, following = rows
+            if phone:
+                if not failed["failed"]:
+                    failures.append(f"{where}: the failed run lists nothing that failed")
+                else:
+                    listed = failed["failed"]
+                    if listed["names"] != MANY_FAILED:
+                        failures.append(f"{where}: the list names {listed['names']} tasks, not {MANY_FAILED}")
+                    if listed["lines"] > 3:
+                        failures.append(f"{where}: what failed is {listed['lines']} lines tall ({listed['height']:.0f}px)")
+                    if not listed["clamped"]:
+                        failures.append(f"{where}: what failed is not cut off after its lines")
+                    if listed["right"] > width + 0.5:
+                        failures.append(f"{where}: what failed reaches {listed['right']:.0f}px")
+                if following["top"] > height:
+                    failures.append(f"{where}: the next run starts at {following['top']:.0f}px, below the screen")
+            elif failed["failed"]:
+                failures.append(f"{where}: with a mouse, what failed is listed under the row")
+            gap = following["top"] - failed["bottom"]
+            if gap > 44:
+                failures.append(f"{where}: the next run is {gap:.0f}px under the failed run")
+            failures += [f"{where}: {p}" for p in page.evaluate(NO_SIDEWAYS)]
+        finally:
+            context.close()
+    assert not failures, "\n".join(failures)
+
 def main():
     # The browser side runs in Playwright's image, which has no trunk.
     shell.require_fresh_dist()
     shell.PIPELINES["many_stages"] = shell.part("Pipeline", body())
     shell.PIPELINES["big_ish"] = shell.part("Pipeline", big_ish())
+    shell.PIPELINES["many_failed"] = shell.part("Pipeline", many_failed())
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 
@@ -3619,6 +3753,7 @@ def main():
                 a_failure_among_a_thousand_tasks_shows,
                 sqlite_s_grid_shows_as_quickly_as_a_small_one,
                 tabs_never_flicker,
+                many_failed_tasks_stay_a_few_lines_on_a_phone,
             ]
             for test in tests:
                 try:
