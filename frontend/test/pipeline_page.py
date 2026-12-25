@@ -3613,6 +3613,113 @@ NO_SIDEWAYS = """() => {
 }"""
 
 
+def phone_colors():
+    """soundslurp's runs as a phone showed them: one stage, and backend_x86 disabled and skipped
+    in every run. 8fbaaf passed, f6b777 failed with its failure carried over from the run before,
+    1da0fb was cancelled (a task cut short, the rest skipped), and one run is still running."""
+    task = {"worker": None, "labels": [], "image": None, "vm": None, "arch": None,
+            "timeout": None, "sandbox": None, "needs": [], "secrets": []}
+
+    def t(r, n, name, state, started=1_000, carried=False, disabled=False):
+        return {"id": f"c0100{r}00-0000-4000-8000-{n:012x}", "name": name, "state": state,
+                "started": started, "ended": None if started is None else 2_000,
+                "carried_from": f"c0100{r - 1}00-0000-4000-8000-{n:012x}" if carried else None,
+                "disabled": disabled}
+
+    def one_run(r, state, tasks, stages=1):
+        per = [tasks[i::stages] for i in range(stages)]
+        return {
+            "id": f"c0100{r}00-3333-4000-8000-000000000000",
+            "pipeline": "phone_colors",
+            "state": state,
+            "commit": None,
+            "stages": [{"name": f"s{i}", "tasks": part} for i, part in enumerate(per)],
+        }
+
+    off = lambda r, carried=False: t(r, 0, "backend_x86", "skipped", None, carried, True)
+    runs = [
+        one_run(6, "running", [off(6), t(6, 1, "a", "pass"), t(6, 2, "b", "running", 1_000)]),
+        one_run(5, "pass", [off(5, True), t(5, 1, "a", "pass"), t(5, 2, "b", "pass", carried=True)]),
+        one_run(4, "fail", [off(4, True), t(4, 1, "a", "pass", carried=True),
+                           t(4, 2, "b", "fail", carried=True)]),
+        one_run(3, "fail", [off(3), t(3, 1, "a", "pass"), t(3, 2, "b", "skipped", 1_000),
+                           t(3, 3, "c", "skipped", None)]),
+        one_run(2, "fail", [off(2), t(2, 1, "a", "fail"), t(2, 2, "b", "pass")]),
+        one_run(1, "pass", [off(1), t(1, 1, "a", "pass"), t(1, 2, "b", "pass")]),
+    ]
+    # The same six runs again, each spread over 12 stages, too many for a phone to show a stage
+    # each: there a run is its one cell (.whole).
+    many = []
+    for run in runs:
+        tasks = run["stages"][0]["tasks"]
+        spread = one_run(int(run["id"][5]), run["state"], tasks, stages=12)
+        spread["id"] = spread["id"].replace("c0100", "c0200")
+        many.append(spread)
+    stage = lambda i: {"name": f"s{i}", "sandbox": None, "tasks": []}
+    return {
+        "name": "phone_colors",
+        "pipelines": ["phone_colors"],
+        "pipeline": {"Ok": {"stages": [stage(0)], "sandboxes": {}}},
+        "runs": many + runs,
+    }
+
+
+PHONE_CELLS = """() => [...document.querySelectorAll('.page:not([hidden]) .grid [role=row]:not(.head)')].map(row => {
+    const cells = [...row.querySelectorAll('.cell, .whole a')].filter(c => {
+        const box = c.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && getComputedStyle(c).visibility !== 'hidden';
+    });
+    return {id: row.querySelector('.run').textContent.trim().slice(0, 6),
+            cells: cells.map(c => [c.className, getComputedStyle(c).backgroundColor,
+                                   getComputedStyle(c).opacity, Math.round(c.getBoundingClientRect().height)])};
+})"""
+
+
+def a_phone_colors_a_run_by_how_it_went(browser, base):
+    """On a phone one cell stands for a stage, or for a run whose stages do not fit. It takes the
+    color of the task most in need of a look: failed, then running, pending, cancelled, passed,
+    and last a task skipped without running. soundslurp disables backend_x86, skipped in every
+    run, and ranked before passed it painted every passing run gray (8fbaaf, 41083d). A carried
+    over failure standing for its run faded the whole bar maroon (f6b777). At 320 and 390px, dark
+    and light: a passing run is green, a failed one red, a cancelled one gray, a running one blue,
+    all solid, whether a cell a stage or one cell a run."""
+    failures = []
+    want = {f"{prefix}{n}": state for prefix in ("c0100", "c0200")
+            for n, state in ((6, "running"), (5, "pass"), (4, "fail"), (3, "skipped"),
+                             (2, "fail"), (1, "pass"))}
+    for width, height in ((320, 640), (390, 844)):
+        for scheme in ("dark", "light"):
+            context = browser.new_context(viewport={"width": width, "height": height},
+                                          is_mobile=True, has_touch=True, color_scheme=scheme)
+            page = context.new_page()
+            try:
+                settle(page, f"{base}/pipeline/phone_colors", ".grid .run a")
+                # A running cell pulses its opacity; held still, only a carried-over fade shows.
+                page.add_style_tag(content="* { animation: none !important; }")
+                page.wait_for_timeout(300)
+                for row in page.evaluate(PHONE_CELLS):
+                    state = want.get(row["id"])
+                    where = f"{width}px {scheme} run {row['id']}"
+                    if state is None:
+                        failures.append(f"{where}: unexpected run")
+                    elif len(row["cells"]) != 1:
+                        failures.append(f"{where}: {len(row['cells'])} cells show, not one")
+                    else:
+                        klass, color, opacity, tall = row["cells"][0]
+                        if state not in klass.split():
+                            failures.append(f"{where}: its cell is '{klass}', not {state}")
+                        if color != css_rgb(FILLS[scheme][state]):
+                            failures.append(f"{where}: its cell is {color}, not {state}'s")
+                        if float(opacity) != 1:
+                            failures.append(f"{where}: its cell is faded to {opacity}")
+                        if tall < 32:
+                            failures.append(f"{where}: its cell is {tall}px tall")
+                    print(f"  {where}: {row['cells']}")
+            finally:
+                context.close()
+    assert not failures, "\n".join(failures)
+
+
 # Each run's row (its id, cells and, on a phone, what failed), top to bottom.
 RUN_ROWS = """() => {
     const runs = [...document.querySelectorAll('.page:not([hidden]) .grid .run[role=rowheader]')];
@@ -3692,6 +3799,7 @@ def main():
     shell.PIPELINES["many_stages"] = shell.part("Pipeline", body())
     shell.PIPELINES["big_ish"] = shell.part("Pipeline", big_ish())
     shell.PIPELINES["many_failed"] = shell.part("Pipeline", many_failed())
+    shell.PIPELINES["phone_colors"] = shell.part("Pipeline", phone_colors())
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 
@@ -3754,6 +3862,7 @@ def main():
                 sqlite_s_grid_shows_as_quickly_as_a_small_one,
                 tabs_never_flicker,
                 many_failed_tasks_stay_a_few_lines_on_a_phone,
+                a_phone_colors_a_run_by_how_it_went,
             ]
             for test in tests:
                 try:

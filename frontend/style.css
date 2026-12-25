@@ -736,6 +736,14 @@ a.chip.running:focus-visible,
     opacity: 0.55;
 }
 
+/* On a phone one cell stands for a stage or a run, so a carried-over task standing for it would
+   fade the whole run: a failed restart's bar turned maroon, beside the red of the same failure. */
+@media (max-width: 640px) {
+    .grid .cell.most.carried {
+        opacity: 1;
+    }
+}
+
 @keyframes pulse {
     50% {
         opacity: 0.4;

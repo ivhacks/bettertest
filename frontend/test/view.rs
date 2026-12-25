@@ -278,8 +278,11 @@ fn tilted_names_and_dense_stages() {
 
 /// On a phone a stage is one cell: the task most in need of a look stands for it, in its color (the
 /// link's class), and the link opens it (until a pointer picks another on a wider screen). A
-/// failure before anything running, running before pending, pending before skipped, skipped before
-/// passed, the first of equals; a stage with no tasks is empty.
+/// failure before anything running, running before pending, pending before cancelled (cut short,
+/// so started), cancelled before passed, passed before skipped (disabled, or never reached), the
+/// first of equals; a stage with no tasks is empty. A skipped task that never ran says nothing of
+/// how the rest went: before passed, the disabled task every soundslurp run skips painted each
+/// passing run gray on a phone.
 #[test]
 fn one_task_stands_for_each_stage_on_a_phone() {
     use TaskState::*;
@@ -287,8 +290,8 @@ fn one_task_stands_for_each_stage_on_a_phone() {
         ("Fails", vec![Pass, Skipped, Running, Fail, Pending, Fail]),
         ("Runs", vec![Pass, Pending, Running]),
         ("Waits", vec![Pass, Skipped, Pending]),
-        ("Cancelled", vec![Pass, Skipped]),
-        ("Passes", vec![Pass, Pass]),
+        ("Skips", vec![Pass, Skipped]),
+        ("Passes", vec![Skipped, Pass, Skipped]),
         ("New", vec![]),
     ];
     let run = Run {
@@ -337,8 +340,8 @@ fn one_task_stands_for_each_stage_on_a_phone() {
         ("t3: fail", "cell fail"),
         ("t2: running", "cell running"),
         ("t2: pending", "cell pending"),
-        ("", "cell skipped"),
         ("t0: pass", "cell pass"),
+        ("t1: pass", "cell pass"),
         ("", ""),
     ];
     let want: Vec<(String, String)> = (want.iter())

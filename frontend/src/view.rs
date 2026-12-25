@@ -416,8 +416,8 @@ pub fn run_row(run: &Run, packing: &RowPacking) -> String {
             stage_cells(&mut row, run, stage, s, packing);
         }
     }
-    let worst = run.tasks().map(|t| t.state).min();
-    let worst = worst.map_or("", TaskState::as_str);
+    let worst = run.tasks().min_by_key(|t| look_rank(t));
+    let worst = worst.map_or("", |t| t.state.as_str());
     let _ = write!(
         row,
         r#"<div class="whole" role="cell" hidden><a class="cell {worst}" href="{href}" aria-label="{id} {worst}" draggable="false"></a></div>"#
@@ -431,12 +431,28 @@ pub fn run_row(run: &Run, packing: &RowPacking) -> String {
     row
 }
 
+/// How much a task needs a look, for the one cell that stands for a stage or a run on a phone:
+/// failed, then running, pending, cancelled (cut short by a cancel, so it started), passed, and
+/// last skipped (disabled, or never reached). A skipped task that never ran says nothing about
+/// how the rest went: ranked before passed, the disabled task every soundslurp run skips painted
+/// each passing run gray on a phone.
+fn look_rank(task: &TaskRun) -> u8 {
+    match task.state {
+        TaskState::Fail => 0,
+        TaskState::Running => 1,
+        TaskState::Pending => 2,
+        TaskState::Skipped if task.started.is_some() => 3,
+        TaskState::Pass => 4,
+        TaskState::Skipped => 5,
+    }
+}
+
 /// Appends stage `stage` (the `s`th) of `run` to `row`, its tasks shown as `packing` says.
 fn stage_cells(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing: Packing) {
     // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all, the
     // task most in need of a look (see style.css), then one that has not run.
     let most = (stage.tasks.iter().enumerate())
-        .min_by_key(|(_, task_run)| task_run.state)
+        .min_by_key(|(_, task_run)| look_rank(task_run))
         .map(|(t, _)| t);
     let n = stage.tasks.len();
     let task_cell = |row: &mut String, t: usize| {
@@ -504,7 +520,7 @@ const SUMMARY: [&str; 5] = ["pass", "running", "fail", "pending", "skipped"];
 /// `id`, all its tasks drawn in it as one packed stage's, then the cell a phone shows for them.
 fn whole_bar(row: &mut String, run: &Run, href: &str, id: &str, packing: Packing) {
     let tasks: Vec<&TaskRun> = run.tasks().collect();
-    let Some(most) = tasks.iter().copied().min_by_key(|t| t.state) else {
+    let Some(most) = tasks.iter().copied().min_by_key(|t| look_rank(t)) else {
         return;
     };
     let _ = write!(
