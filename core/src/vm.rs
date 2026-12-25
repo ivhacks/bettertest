@@ -121,6 +121,16 @@ impl Vms {
             None,
         )
         .await?;
+        // A cloud image is a disk just big enough for itself, about a gigabyte left over: a
+        // package upgrade fills that. The guest's cloud-init grows its root into the room.
+        worker::output(
+            Command::new(tools::path("qemu-img")?)
+                .args(["resize", "-q"])
+                .arg(&disk)
+                .arg("+16G"),
+            None,
+        )
+        .await?;
 
         let ssh_port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
