@@ -35,30 +35,58 @@ fn task(name: &str) -> Task {
     }
 }
 
-// Build (compile), Test (unit, e2e), Deploy (shared sandbox: push, smoke).
+/// Task `name`, which depends on `needs`, each a stage and a name.
+fn task_after(name: &str, needs: &[(&str, &str)]) -> Task {
+    let needs = needs.iter().map(|(s, t)| (s.to_string(), t.to_string()));
+    Task {
+        needs: needs.collect(),
+        ..task(name)
+    }
+}
+
+// Build (compile), Test (unit, e2e, which depend on compile), Deploy (push, which depends on both
+// tests, and smoke, which depends on push in the Sandbox they share).
 fn pipeline() -> Pipeline {
-    let stage = |name: &str, tasks: &[&str]| Stage {
+    let stage = |name: &str, tasks: Vec<Task>| Stage {
         name: name.into(),
         sandbox: None,
-        tasks: tasks.iter().map(|t| task(t)).collect(),
+        tasks,
     };
-    let mut deploy = stage("Deploy", &["push", "smoke"]);
-    deploy.sandbox = Some(Sandbox {
+    let in_box = |task: Task| Task {
+        sandbox: Some("BOX".into()),
+        labels: vec![],
+        ..task
+    };
+    let sandbox = Sandbox {
         worker: None,
         labels: vec!["x86".into()],
         image: Some(Image::Name("debian".into())),
         vm: None,
         arch: None,
         parallel: false,
-    });
+    };
+    let compiled = [("Build", "compile")];
+    let push = task_after("push", &[("Test", "unit"), ("Test", "e2e")]);
+    let smoke = task_after("smoke", &[("Deploy", "push")]);
     Pipeline {
         stages: vec![
-            stage("Build", &["compile"]),
-            stage("Test", &["unit", "e2e"]),
-            deploy,
+            stage("Build", vec![task("compile")]),
+            stage(
+                "Test",
+                vec![task_after("unit", &compiled), task_after("e2e", &compiled)],
+            ),
+            stage("Deploy", vec![in_box(push), in_box(smoke)]),
         ],
-        sandboxes: Default::default(),
+        sandboxes: [("BOX".into(), sandbox)].into(),
     }
+}
+
+/// Runs `r`'s run of `pipeline`, and returns whether every task passed.
+async fn run_all(r: &Running, pipeline: &Pipeline) -> bool {
+    let states = r.run.tasks().map(|task| task.state).collect();
+    let schedule = Schedule::new(r, pipeline, states, String::new());
+    let ended = schedule.run().await;
+    ended.iter().all(|state| *state == TaskState::Pass)
 }
 
 fn run(states: &[(&str, &[(&str, TaskState)])]) -> Run {
@@ -95,180 +123,85 @@ fn names(carried: &BTreeMap<(String, String), TaskRun>) -> Vec<String> {
 
 use TaskState::{Fail, Pass, Skipped};
 
+/// Restarting a task runs it again with what depends on it, and carries over the rest. What it
+/// builds on in its Sandbox runs again too (see Graph::runs_again).
 #[test]
-fn restarting_a_task_carries_over_what_came_before_and_its_siblings() {
+fn restarting_a_task_carries_over_what_does_not_depend_on_it() {
     let earlier = run(&[
         ("Build", &[("compile", Pass)]),
         ("Test", &[("unit", Pass), ("e2e", Fail)]),
         ("Deploy", &[("push", Skipped), ("smoke", Skipped)]),
     ]);
-    let carried = carry_over(&earlier, &pipeline(), Some("Test"), Some("e2e"));
+    let carried = carry_over(&earlier, &pipeline(), Some(("Test", "e2e")));
     assert_eq!(names(&carried.unwrap()), ["Build.compile", "Test.unit"]);
-    // The whole stage, then.
-    let carried = carry_over(&earlier, &pipeline(), Some("Test"), None);
-    assert_eq!(names(&carried.unwrap()), ["Build.compile"]);
-    // And the whole run.
-    let carried = carry_over(&earlier, &pipeline(), None, None);
+    let carried = carry_over(&earlier, &pipeline(), Some(("Build", "compile")));
     assert!(carried.unwrap().is_empty());
-}
+    // And the whole run.
+    let carried = carry_over(&earlier, &pipeline(), None);
+    assert!(carried.unwrap().is_empty());
 
-#[test]
-fn a_failed_earlier_stage_cannot_be_carried_over() {
-    let earlier = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass), ("e2e", Fail)]),
-        ("Deploy", &[("push", Skipped), ("smoke", Skipped)]),
-    ]);
-    let refused = carry_over(&earlier, &pipeline(), Some("Deploy"), None);
-    assert_eq!(
-        refused.unwrap_err(),
-        (
-            StatusCode::CONFLICT,
-            "Test.e2e failed in run 000000, so the stages after it have nothing to build on. \
-             Restart Test instead."
-                .to_string()
-        )
-    );
-}
-
-#[test]
-fn a_task_in_a_shared_sandbox_restarts_its_whole_stage() {
     let earlier = run(&[
         ("Build", &[("compile", Pass)]),
         ("Test", &[("unit", Pass), ("e2e", Pass)]),
         ("Deploy", &[("push", Pass), ("smoke", Fail)]),
     ]);
-    let carried = carry_over(&earlier, &pipeline(), Some("Deploy"), Some("smoke"));
+    let carried = carry_over(&earlier, &pipeline(), Some(("Deploy", "smoke")));
     assert_eq!(
         names(&carried.unwrap()),
         ["Build.compile", "Test.e2e", "Test.unit"]
     );
 }
 
+/// Both tests failed, and one restarts: push, which depends on the other too, will be skipped, but
+/// that is no reason to refuse.
 #[test]
-fn a_task_in_a_parallel_shared_sandbox_restarts_alone() {
+fn a_task_restarts_beside_another_that_failed() {
     let earlier = run(&[
         ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass), ("e2e", Pass)]),
-        ("Deploy", &[("push", Pass), ("smoke", Fail)]),
+        ("Test", &[("unit", Fail), ("e2e", Fail)]),
+        ("Deploy", &[("push", Skipped), ("smoke", Skipped)]),
     ]);
-    let mut pipeline = pipeline();
-    if let Some(sandbox) = &mut pipeline.stages[2].sandbox {
-        sandbox.parallel = true;
-    }
-    let carried = carry_over(&earlier, &pipeline, Some("Deploy"), Some("smoke"));
+    let carried = carry_over(&earlier, &pipeline(), Some(("Test", "unit")));
+    assert_eq!(names(&carried.unwrap()), ["Build.compile", "Test.e2e"]);
+}
+
+#[test]
+fn a_task_whose_dependency_failed_cannot_restart() {
+    let earlier = run(&[
+        ("Build", &[("compile", Pass)]),
+        ("Test", &[("unit", Pass), ("e2e", Fail)]),
+        ("Deploy", &[("push", Skipped), ("smoke", Skipped)]),
+    ]);
+    let refused = carry_over(&earlier, &pipeline(), Some(("Deploy", "push")));
     assert_eq!(
-        names(&carried.unwrap()),
-        ["Build.compile", "Deploy.push", "Test.e2e", "Test.unit"]
+        refused.unwrap_err(),
+        (
+            StatusCode::CONFLICT,
+            "Test.e2e failed in run 000000, so push has nothing to build on. Restart Test.e2e \
+             instead."
+                .to_string()
+        )
     );
 }
 
-// Build (compile), Install (debian, fedora), Reboot (debian, fedora), Check (web); the debian
-// and fedora tasks run in the pipeline's sandboxes DEBIAN and FEDORA.
-fn spanning_pipeline() -> Pipeline {
-    let in_sandbox = |name: &str, sandbox: &str| Task {
-        sandbox: Some(sandbox.into()),
-        needs: vec![],
-        secrets: vec![],
-        labels: vec![],
-        ..task(name)
-    };
-    let stage = |name: &str, tasks: Vec<Task>| Stage {
-        name: name.into(),
-        sandbox: None,
-        tasks,
-    };
-    let vm = |image: &str| Sandbox {
-        worker: None,
-        labels: vec!["x86".into()],
-        image: None,
-        vm: Some(image.into()),
-        arch: None,
-        parallel: false,
-    };
-    let both = || {
-        vec![
-            in_sandbox("debian", "DEBIAN"),
-            in_sandbox("fedora", "FEDORA"),
-        ]
-    };
-    Pipeline {
-        stages: vec![
-            stage("Build", vec![task("compile")]),
-            stage("Install", both()),
-            stage("Reboot", both()),
-            stage("Check", vec![task("web")]),
-        ],
-        sandboxes: [
-            ("DEBIAN".into(), vm("debian")),
-            ("FEDORA".into(), vm("fedora")),
-        ]
-        .into(),
-    }
-}
-
 #[test]
-fn a_sandbox_spanning_stages_stops_after_the_last_one_using_it() {
-    use TaskState::Pending;
-    let pipeline = spanning_pipeline();
-    let mut run = run(&[
-        ("Build", &[("compile", Pending)]),
-        ("Install", &[("debian", Pending), ("fedora", Pending)]),
-        ("Reboot", &[("debian", Pending), ("fedora", Pending)]),
-        ("Check", &[("web", Pending)]),
-    ]);
-    let names = |run: &Run, index| {
-        last_used_in(&pipeline, run, index)
-            .into_iter()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(names(&run, 0), Vec::<String>::new());
-    assert_eq!(names(&run, 1), Vec::<String>::new());
-    assert_eq!(names(&run, 2), ["DEBIAN", "FEDORA"]);
-    assert_eq!(names(&run, 3), Vec::<String>::new());
-    // A task the run leaves out does not keep its sandbox up.
-    run.stages[2].tasks[0].disabled = true;
-    assert_eq!(names(&run, 1), ["DEBIAN"]);
-    assert_eq!(names(&run, 2), ["FEDORA"]);
-}
-
-#[test]
-fn restarting_a_stage_that_uses_a_spanning_sandbox_restarts_from_its_first_stage() {
-    let pipeline = spanning_pipeline();
-    // Reboot needs DEBIAN and FEDORA as Install left them: Install restarts too.
-    assert_eq!(restart_start(&pipeline, 2, None), (1, None));
-    assert_eq!(restart_start(&pipeline, 2, Some("debian")), (1, None));
-    // Install is where they start, but a task in a sandbox restarts its whole stage.
-    assert_eq!(restart_start(&pipeline, 1, Some("debian")), (1, None));
-    // Check and Build use no sandbox: as before.
-    assert_eq!(restart_start(&pipeline, 3, Some("web")), (3, Some("web")));
-    assert_eq!(restart_start(&pipeline, 0, None), (0, None));
-    let earlier = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Install", &[("debian", Pass), ("fedora", Pass)]),
-        ("Reboot", &[("debian", Fail), ("fedora", Pass)]),
-        ("Check", &[("web", Skipped)]),
-    ]);
-    let carried = carry_over(&earlier, &pipeline, Some("Reboot"), Some("debian"));
-    assert_eq!(names(&carried.unwrap()), ["Build.compile"]);
-}
-
-#[test]
-fn an_interrupted_run_goes_on_from_its_first_stage_not_passed() {
+fn an_interrupted_run_goes_on_with_what_has_not_passed() {
     use TaskState::{Pending, Running};
+    // Each task's place, in the order the pipedef has them.
+    let from_e2e = Some(vec![false, false, true, true, true]);
     let interrupted = run(&[
         ("Build", &[("compile", Pass)]),
         ("Test", &[("unit", Pass), ("e2e", Running)]),
         ("Deploy", &[("push", Pending), ("smoke", Pending)]),
     ]);
-    assert_eq!(resume_from(&interrupted, &pipeline()), Some(1));
+    assert_eq!(resume_from(&interrupted, &pipeline()), from_e2e);
     // Cut short, its tasks were skipped: the same.
     let interrupted = run(&[
         ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Skipped), ("e2e", Skipped)]),
+        ("Test", &[("unit", Pass), ("e2e", Skipped)]),
         ("Deploy", &[("push", Skipped), ("smoke", Skipped)]),
     ]);
-    assert_eq!(resume_from(&interrupted, &pipeline()), Some(1));
+    assert_eq!(resume_from(&interrupted, &pipeline()), from_e2e);
     // A failed task failed the run, restart or not. Every task passed: nothing is left to run.
     let failed = run(&[
         ("Build", &[("compile", Pass)]),
@@ -290,14 +223,16 @@ fn an_interrupted_run_goes_on_from_its_first_stage_not_passed() {
     ]);
     passed.stages[0].tasks[0].disabled = true;
     assert_eq!(resume_from(&passed, &pipeline()), None);
-    // Reboot needs DEBIAN and FEDORA as Install left them, gone with the restart: from Install.
+    // smoke needs the Sandbox as push left it, gone with the restart: push runs again.
     let interrupted = run(&[
         ("Build", &[("compile", Pass)]),
-        ("Install", &[("debian", Pass), ("fedora", Pass)]),
-        ("Reboot", &[("debian", Pass), ("fedora", Running)]),
-        ("Check", &[("web", Pending)]),
+        ("Test", &[("unit", Pass), ("e2e", Pass)]),
+        ("Deploy", &[("push", Pass), ("smoke", Running)]),
     ]);
-    assert_eq!(resume_from(&interrupted, &spanning_pipeline()), Some(1));
+    assert_eq!(
+        resume_from(&interrupted, &pipeline()),
+        Some(vec![false, false, false, true, true])
+    );
 }
 
 #[test]
@@ -308,24 +243,27 @@ fn tasks_the_pipedef_gained_since_run() {
         ("Test", &[("unit", Pass)]),
         ("Deploy", &[("push", Pass), ("smoke", Fail)]),
     ]);
-    let carried = carry_over(&earlier, &pipeline(), Some("Deploy"), None);
+    let carried = carry_over(&earlier, &pipeline(), Some(("Deploy", "push")));
     assert_eq!(names(&carried.unwrap()), ["Build.compile", "Test.unit"]);
 }
 
 #[test]
-fn a_skipped_disabled_task_is_carried_over_like_one_that_passed() {
-    let pipeline = pipeline();
+fn a_skipped_disabled_task_is_carried_over_as_it_is() {
+    let mut pipeline = pipeline();
+    pipeline.stages[0].tasks.push(task("lint"));
     let mut earlier = run(&[
-        ("Build", &[("compile", Skipped)]),
+        ("Build", &[("compile", Pass), ("lint", Skipped)]),
         ("Test", &[("unit", Pass), ("e2e", Pass)]),
         ("Deploy", &[("push", Pass), ("smoke", Pass)]),
     ]);
-    earlier.stages[0].tasks[0].disabled = true;
-    let carried = carry_over(&earlier, &pipeline, Some("Test"), None);
-    assert_eq!(names(&carried.unwrap()), ["Build.compile"]);
-    // Restarting the disabled task itself carries nothing of its stage: it is the one to run.
-    let carried = carry_over(&earlier, &pipeline, Some("Build"), Some("compile"));
-    assert!(carried.unwrap().is_empty());
+    earlier.stages[0].tasks[1].disabled = true;
+    let carried = carry_over(&earlier, &pipeline, Some(("Deploy", "push"))).unwrap();
+    let lint = &carried[&("Build".to_string(), "lint".to_string())];
+    assert_eq!((lint.state, lint.disabled), (Skipped, true));
+    // Restarting the disabled task itself carries over all the others.
+    let carried = carry_over(&earlier, &pipeline, Some(("Build", "lint"))).unwrap();
+    assert_eq!(carried.len(), 5);
+    assert!(!carried.contains_key(&("Build".to_string(), "lint".to_string())));
 }
 
 // Each worker: url, labels, tasks running, tasks it takes.
@@ -858,11 +796,11 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
 }
 
 #[test]
-fn unknown_stages_and_tasks() {
+fn unknown_tasks() {
     let earlier = run(&[("Build", &[("compile", Pass)])]);
-    let missing = carry_over(&earlier, &pipeline(), Some("Lint"), None);
-    assert_eq!(missing.unwrap_err().1, "no stage Lint in app");
-    let missing = carry_over(&earlier, &pipeline(), Some("Build"), Some("unit"));
+    let missing = carry_over(&earlier, &pipeline(), Some((TASKS, "lint")));
+    assert_eq!(missing.unwrap_err().1, "no task lint in app");
+    let missing = carry_over(&earlier, &pipeline(), Some(("Build", "unit")));
     assert_eq!(missing.unwrap_err().1, "no task Build.unit in app");
 }
 
@@ -912,9 +850,9 @@ async fn worker_saying(stream: &'static str) -> String {
     url
 }
 
-/// Runs a `parallel` stage of tasks t0 to t39 on a worker that takes two at once, restarting task
+/// Runs tasks t0 to t39 of a `parallel` Sandbox on a worker that takes two at once, restarting task
 /// `restart` of `earlier` if given: whether it passed, and the tasks it started, in order.
-async fn parallel_stage(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
+async fn parallel_tasks(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
     let url = quick_worker().await;
     let boss = boss(workers(&[(&url, &["x86"], 0, 2)]));
     let mut events = boss.events.subscribe();
@@ -926,17 +864,21 @@ async fn parallel_stage(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
         arch: None,
         parallel: true,
     };
-    let stage = Stage {
-        name: "Test".into(),
-        sandbox: Some(sandbox.clone()),
-        tasks: (0..40).map(|i| task(&format!("t{i}"))).collect(),
+    let in_box = |i| Task {
+        sandbox: Some("box".into()),
+        labels: vec![],
+        ..task(&format!("t{i}"))
     };
     let pipeline = Pipeline {
-        stages: vec![stage.clone()],
-        sandboxes: Default::default(),
+        stages: vec![Stage {
+            name: "Test".into(),
+            sandbox: None,
+            tasks: (0..40).map(in_box).collect(),
+        }],
+        sandboxes: [("box".to_string(), sandbox)].into(),
     };
     let carried = match restart {
-        Some((earlier, name)) => carry_over(earlier, &pipeline, Some("Test"), Some(name)).unwrap(),
+        Some((earlier, name)) => carry_over(earlier, &pipeline, Some(("Test", name))).unwrap(),
         None => BTreeMap::new(),
     };
     let run = boss
@@ -951,7 +893,7 @@ async fn parallel_stage(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
         spanning: Spanning::default(),
         holds: Holds::default(),
     };
-    let passed = run_shared_stage(&r, &stage, &sandbox, &run.stages[0]).await;
+    let passed = run_all(&r, &pipeline).await;
     let mut started = vec![];
     while let Ok(event) = events.try_recv() {
         if let Event::TaskStarted { task, .. } = event
@@ -963,7 +905,7 @@ async fn parallel_stage(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
     (passed, started)
 }
 
-/// An earlier run of `parallel_stage` in which t7 failed.
+/// An earlier run of `parallel_tasks` in which t7 failed.
 fn t7_failed() -> Run {
     let names: Vec<String> = (0..40).map(|i| format!("t{i}")).collect();
     let tasks: Vec<(&str, TaskState)> = (names.iter())
@@ -973,31 +915,31 @@ fn t7_failed() -> Run {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_parallel_stage_starts_its_tasks_in_the_order_the_pipedef_defines_them() {
+async fn a_parallel_sandbox_starts_its_tasks_in_the_order_the_pipedef_defines_them() {
     let names: Vec<String> = (0..40).map(|i| format!("t{i}")).collect();
-    assert_eq!(parallel_stage(None).await, (true, names));
+    assert_eq!(parallel_tasks(None).await, (true, names));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn restarting_a_task_of_a_parallel_stage_runs_only_that_task() {
+async fn restarting_a_task_of_a_parallel_sandbox_runs_only_that_task() {
     let earlier = t7_failed();
     assert_eq!(
-        parallel_stage(Some((&earlier, "t7"))).await,
+        parallel_tasks(Some((&earlier, "t7"))).await,
         (true, vec!["t7".to_string()])
     );
-    // Only the task restarted runs. The sibling that failed before still fails the run, which
-    // counts carried-over results (see runs::tests::restarting_a_task_beside_a_failed_sibling_*).
+    // Only the task restarted runs. The one that failed before still fails the run, which counts
+    // carried-over results.
     assert_eq!(
-        parallel_stage(Some((&earlier, "t8"))).await,
-        (true, vec!["t8".to_string()])
+        parallel_tasks(Some((&earlier, "t8"))).await,
+        (false, vec!["t8".to_string()])
     );
 }
 
-/// The tasks of one stage in a pipeline Sandbox take turns on one slot of its worker: each takes it
-/// over from the one before, which ends only then, so no other task gets the worker in between. The
-/// last one ends once the sandbox has stopped, the end of the last stage that uses it.
+/// The tasks of a Sandbox take turns on one slot of its worker: each takes it over from the one
+/// before, which ends only then, so no other task gets the worker in between. The last one ends
+/// once the sandbox has stopped.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sandbox_s_tasks_in_a_stage_hand_their_slot_on() {
+async fn a_sandbox_s_tasks_hand_their_slot_on() {
     let url = quick_worker().await;
     let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
     let mut events = boss.events.subscribe();
@@ -1037,7 +979,7 @@ async fn a_sandbox_s_tasks_in_a_stage_hand_their_slot_on() {
         spanning: Spanning::default(),
         holds: Holds::default(),
     };
-    assert!(run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await);
+    assert!(run_all(&r, &pipeline).await);
     let name = |task| run.locate(task).map(|(_, name)| name.to_string()).unwrap();
     let mut seen = vec![];
     while let Ok(event) = events.try_recv() {
@@ -1065,17 +1007,9 @@ async fn test_counts_a_task_reports_are_kept_and_sent_live() {
     .await;
     let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
     let mut events = boss.events.subscribe();
-    let sandbox = Sandbox {
-        worker: Some(url),
-        labels: vec![],
-        image: None,
-        vm: None,
-        arch: None,
-        parallel: true,
-    };
     let stage = Stage {
         name: "Test".into(),
-        sandbox: Some(sandbox.clone()),
+        sandbox: None,
         tasks: vec![task("fts")],
     };
     let pipeline = Pipeline {
@@ -1094,7 +1028,7 @@ async fn test_counts_a_task_reports_are_kept_and_sent_live() {
         spanning: Spanning::default(),
         holds: Holds::default(),
     };
-    assert!(!run_shared_stage(&r, &stage, &sandbox, &run.stages[0]).await);
+    assert!(!run_all(&r, &pipeline).await);
     let tests = Tests {
         total: 1234,
         failed: 2,
@@ -1144,13 +1078,12 @@ async fn worker_hanging_once(hang: usize, calls: Arc<AtomicUsize>) -> String {
     url
 }
 
-/// A boss that knows the worker at `url`, and pipeline app: stage First (task once), then Second
-/// (task twice), both on that worker. With the pipeline, parsed.
-async fn two_stages_on(url: &str) -> (Shared, Pipeline, String) {
+/// A boss that knows the worker at `url`, and pipeline app: task once, then twice, which depends on
+/// it, both on that worker. With the pipeline, parsed.
+async fn two_tasks_on(url: &str) -> (Shared, Pipeline, String) {
     let source = format!(
-        "from bettertest import Stage, task\n\n\nclass First(Stage):\n    worker = \"{url}\"\n\n    \
-         @task()\n    def once():\n        pass\n\n\nclass Second(Stage):\n    worker = \"{url}\"\n\n    \
-         @task()\n    def twice():\n        pass\n"
+        "from bettertest import task\n\n\n@task(worker=\"{url}\")\ndef once():\n    pass\n\n\n\
+         @task(worker=\"{url}\", depends=[once])\ndef twice():\n    pass\n"
     );
     let file = std::env::temp_dir().join(format!("app-{}.py", Uuid::new_v4()));
     std::fs::write(&file, &source).expect("write pipedef");
@@ -1215,7 +1148,7 @@ fn assert_unstarted(boss: &Boss, task: Uuid) {
 async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     let calls = Arc::new(AtomicUsize::new(0));
     let url = worker_hanging_once(2, calls.clone()).await;
-    let (boss, pipeline, source) = two_stages_on(&url).await;
+    let (boss, pipeline, source) = two_tasks_on(&url).await;
     let mut events = boss.events.subscribe();
     let run = begin_run(
         &boss,
@@ -1226,7 +1159,7 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
         None,
     )
     .expect("run");
-    // Second.twice is running when the worker says it is stopping.
+    // twice is running when the worker says it is stopping.
     let running = async {
         loop {
             if let Ok(Event::Log { line, .. }) = events.recv().await
@@ -1242,7 +1175,7 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     boss.worker_stopping(&url);
     // The run goes on, and waits for the worker, down since it said so, until it is back: pending
     // again, its log saying only why, since waiting is no part of running.
-    let twice = run.stages[1].tasks[0].id;
+    let twice = run.stages[0].tasks[1].id;
     until_waiting(&boss, twice).await;
     let restarting = format!("{url} is restarting");
     let before = [
@@ -1254,14 +1187,14 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     let info = workers(&[(&url, &["x86"], 0, 1)])[&url].worker.info.clone();
     boss.change_worker(&url, |w| (w.info, w.problem) = (info, None));
     assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
-    // First.once ran once. Second.twice was cut short, and ran again.
+    // once ran once. twice was cut short, and ran again.
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     let mut after = before.to_vec();
     after.push("exit code 0".to_string());
     assert_eq!(log_text(&boss, twice), after);
     let kept = boss.db().run(run.id).expect("db").expect("run");
     assert_eq!(kept.state, RunState::Pass);
-    let states: Vec<TaskState> = kept.stages.iter().map(|s| s.tasks[0].state).collect();
+    let states: Vec<TaskState> = kept.tasks().map(|t| t.state).collect();
     assert_eq!(states, [Pass, Pass]);
 }
 
@@ -1269,13 +1202,13 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
 async fn a_run_the_previous_boss_left_going_goes_on_and_passes() {
     let calls = Arc::new(AtomicUsize::new(0));
     let url = worker_hanging_once(0, calls.clone()).await;
-    let (boss, pipeline, _) = two_stages_on(&url).await;
-    // As a boss that stopped while Second.twice ran left it.
+    let (boss, pipeline, _) = two_tasks_on(&url).await;
+    // As a boss that stopped while twice ran left it.
     let run = boss
         .db()
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .expect("run");
-    let (once, twice) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
+    let (once, twice) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
     {
         let db = boss.db();
         db.start_task(once, &url, 1).expect("start");
@@ -1291,7 +1224,7 @@ async fn a_run_the_previous_boss_left_going_goes_on_and_passes() {
         None,
     ));
     assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "only Second.twice ran");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "only twice ran");
     assert_eq!(
         log_text(&boss, twice),
         ["the boss restarted: running this again", "exit code 0"]
@@ -1299,24 +1232,24 @@ async fn a_run_the_previous_boss_left_going_goes_on_and_passes() {
     assert!(boss.db().running_runs().expect("db").is_empty());
 }
 
-/// A restart cut Second.twice short, as the boss dying leaves it (running) or as a restarting
+/// A restart cut twice short, as the boss dying leaves it (running) or as a restarting
 /// worker does (skipped once it had started), and the pipedef has changed since, so the run cannot
 /// go on. It fails, and so does the task the restart cut short, its log saying why: a failed run
 /// shows which task it failed at.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
     let url = worker_hanging_once(0, Arc::new(AtomicUsize::new(0))).await;
-    let (boss, pipeline, source) = two_stages_on(&url).await;
+    let (boss, pipeline, source) = two_tasks_on(&url).await;
     let Ok(Pipedef::File(file)) = boss.pipedef("app") else {
         panic!("app is a file");
     };
-    std::fs::write(&file, source.replace("Second", "Renamed")).expect("edit the pipedef");
+    std::fs::write(&file, source.replace("twice", "renamed")).expect("edit the pipedef");
     for cut_short in [TaskState::Running, Skipped] {
         let run = boss
             .db()
             .insert_run("app", &pipeline, None, &BTreeMap::new())
             .expect("run");
-        let (once, twice) = (run.stages[0].tasks[0].id, run.stages[1].tasks[0].id);
+        let (once, twice) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
         {
             let db = boss.db();
             db.start_task(once, &url, 1).expect("start");
@@ -1335,13 +1268,13 @@ async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
         ));
         assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
         let kept = boss.db().run(run.id).expect("db").expect("run");
-        let states: Vec<TaskState> = kept.stages.iter().map(|s| s.tasks[0].state).collect();
+        let states: Vec<TaskState> = kept.tasks().map(|t| t.state).collect();
         assert_eq!(states, [Pass, Fail], "cut short as {cut_short:?}");
         assert_eq!(
             log_text(&boss, twice),
             [
-                "the boss restarted, and the run cannot go on: its pipedef no longer has the stages \
-              and tasks it had"
+                "the boss restarted, and the run cannot go on: its pipedef no longer has the tasks \
+              it had"
             ]
         );
     }
@@ -1512,7 +1445,7 @@ async fn an_artifact_names_its_file_and_its_run() {
             .expect("served");
     assert_eq!(header(&served, "content-length").as_deref(), Some("3"));
 
-    let path = [name.as_str(), "latest", "Stage0", "task_0_0", "app.deb"].map(str::to_string);
+    let path = [name.as_str(), "latest", TASKS, "task_0_0", "app.deb"].map(str::to_string);
     let fetched = artifacts::get_pipeline_artifact(State(boss.clone()), AxumPath(path))
         .await
         .expect("fetch");
@@ -1538,7 +1471,7 @@ async fn an_artifact_names_its_file_and_its_run() {
     let address = listener.local_addr().expect("address");
     spawn(async move { axum::serve(listener, router).await });
     let url =
-        format!("http://{address}/api/pipeline/{name}/run/latest/artifact/Stage0/task_0_0/app.deb");
+        format!("http://{address}/api/pipeline/{name}/run/latest/artifact/tasks/task_0_0/app.deb");
     let served = reqwest::get(&url).await.expect("get");
     assert_eq!(served.status(), StatusCode::OK);
     assert_eq!(
@@ -1597,7 +1530,7 @@ async fn a_missing_artifact_lists_what_the_task_published() {
             &boss.db(),
             &run,
             RunNamed::ThisRun,
-            "Stage0",
+            TASKS,
             "task_0_0",
             "app.rpm",
         );
@@ -1605,7 +1538,7 @@ async fn a_missing_artifact_lists_what_the_task_published() {
     };
     assert_eq!(
         missing(),
-        "Stage0.task_0_0 published no artifact named 'app.rpm'. It published: nothing."
+        "task_0_0 published no artifact named 'app.rpm'. It published: nothing."
     );
     for name in ["app.deb", "app.tar"] {
         let artifact = Artifact {
@@ -1616,22 +1549,22 @@ async fn a_missing_artifact_lists_what_the_task_published() {
     }
     assert_eq!(
         missing(),
-        "Stage0.task_0_0 published no artifact named 'app.rpm'. It published: app.deb, app.tar."
+        "task_0_0 published no artifact named 'app.rpm'. It published: app.deb, app.tar."
     );
 }
 
-/// A pipedef of `stages` stages of `tasks` tasks each.
-fn big_pipedef(stages: usize, tasks: usize) -> String {
+/// A pipedef of `steps` times `tasks` tasks, those of each step depending on the first of the step
+/// before.
+fn big_pipedef(steps: usize, tasks: usize) -> String {
     let mut source = String::from(
-        "from bettertest import Labels, Stage, task\n\n\nclass Label(Labels):\n    x86 = \"x86\"\n",
+        "from bettertest import Labels, task\n\n\nclass Label(Labels):\n    x86 = \"x86\"\n",
     );
-    for s in 0..stages {
-        source.push_str(&format!(
-            "\n\nclass Stage{s}(Stage):\n    labels = (Label.x86,)\n"
-        ));
+    for s in 0..steps {
+        let depends = s.checked_sub(1).map(|before| format!("task_{before}_0"));
         for t in 0..tasks {
             source.push_str(&format!(
-                "\n    @task()\n    def task_{s}_{t}():\n        pass\n"
+                "\n\n@task(labels=[Label.x86], depends=[{}])\ndef task_{s}_{t}():\n    pass\n",
+                depends.as_deref().unwrap_or_default()
             ));
         }
     }
@@ -1714,7 +1647,7 @@ async fn a_live_stream_is_gzipped_only_when_the_browser_takes_gzip() {
     }
 }
 
-/// A page load of a big pipeline (10 stages of 20 tasks) with a long history (300 runs) answers
+/// A page load of a big pipeline (200 tasks) with a long history (300 runs) answers
 /// within 100 ms, in under 400 KB (its JSON is 1.4 MB): only the newest RECENT_RUNS runs come out of the db, in three
 /// queries; the pipedef, parsed once already as the boss does at startup, is not parsed again; and
 /// the 10 000 task runs of the snapshot go gzipped.
@@ -1756,9 +1689,8 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
         assert!(wire < 400_000, "the snapshot took {wire} bytes on the wire");
         let ids: Vec<Uuid> = snapshot.runs.iter().map(|run| run.id).collect();
         assert_eq!(ids, newest[..RECENT_RUNS], "the newest runs, newest first");
-        assert!(snapshot.runs.iter().all(|run| run.stages.len() == 10
-            && run.stages.iter().all(|stage| stage.tasks.len() == 20
-                && stage.tasks.iter().all(|task| task.state == TaskState::Pass))));
+        assert!(snapshot.runs.iter().all(|run| run.tasks().count() == 200
+            && run.tasks().all(|task| task.state == TaskState::Pass)));
     }
     std::fs::remove_file(&file).expect("remove pipedef");
     assert!(
@@ -1832,11 +1764,11 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         // its id, name, state, started, ended, carried_from and tests, in the snapshot's short
         // form, the id and times as differences (see shared's compact).
         let json: serde_json::Value = serde_json::from_str(&json).expect("json");
-        let task = &json["Snapshot"]["Pipeline"]["runs"][0][4][1][1][1];
+        let task = &json["Snapshot"]["Pipeline"]["runs"][0][4][0][1][2];
         let fields = serde_json::json!([1, "sort4", "pass", -1198, 1236, null, [1002, 0]]);
         assert_eq!(*task, fields);
         assert_eq!(snapshot.runs.len(), RECENT_RUNS);
-        let task = &snapshot.runs[0].stages[1].tasks[1519];
+        let task = &snapshot.runs[0].stages[0].tasks[1520];
         assert_eq!(task.runtime(0), Some(1234 + 1520));
         assert_eq!(task.tests.map(|t| t.total), Some(2520));
     }
@@ -1878,9 +1810,9 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
     use tokio_stream::StreamExt;
     let boss = boss(BTreeMap::new());
     let mut files = vec![];
-    for (name, stages) in [("first", 1), ("second", 2)] {
+    for (name, steps) in [("first", 1), ("second", 2)] {
         let file = std::env::temp_dir().join(format!("{name}-{}.py", Uuid::new_v4()));
-        std::fs::write(&file, big_pipedef(stages, 1)).expect("write pipedef");
+        std::fs::write(&file, big_pipedef(steps, 1)).expect("write pipedef");
         lock(&boss.pipedefs).insert(name.into(), Pipedef::File(file.clone()));
         files.push(file);
     }
@@ -1934,12 +1866,12 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
     }
     let names: Vec<&str> = snapshots.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["second", "first"]);
-    let stages = |s: &PipelineSnapshot| s.pipeline.as_ref().expect("parses").stages.len();
+    let tasks = |s: &PipelineSnapshot| s.pipeline.as_ref().expect("parses").stages[0].tasks.len();
     let runs = |s: &PipelineSnapshot| s.runs.iter().map(|run| run.id).collect::<Vec<_>>();
     let (second_snapshot, first_snapshot) = (&snapshots[0], &snapshots[1]);
-    assert_eq!((stages(first_snapshot), runs(first_snapshot)), (1, vec![]));
+    assert_eq!((tasks(first_snapshot), runs(first_snapshot)), (1, vec![]));
     assert_eq!(
-        (stages(second_snapshot), runs(second_snapshot)),
+        (tasks(second_snapshot), runs(second_snapshot)),
         (2, vec![old.id])
     );
     assert!(snapshots.iter().all(|s| s.pipelines == ["first", "second"]));
@@ -2226,7 +2158,7 @@ async fn saved_settings_delete_what_they_no_longer_keep() {
 async fn a_cancelled_run_skips_what_is_left_and_fails() {
     let calls = Arc::new(AtomicUsize::new(0));
     let url = worker_hanging_once(1, calls.clone()).await;
-    let (boss, pipeline, source) = two_stages_on(&url).await;
+    let (boss, pipeline, source) = two_tasks_on(&url).await;
     let mut events = boss.events.subscribe();
     let run = begin_run(
         &boss,
@@ -2255,13 +2187,9 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
     assert_eq!(cancel(run.id.to_string()).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    let states: Vec<TaskState> = kept.stages.iter().map(|s| s.tasks[0].state).collect();
+    let states: Vec<TaskState> = kept.tasks().map(|t| t.state).collect();
     assert_eq!(states, [Skipped, Skipped]);
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        1,
-        "Second.twice never started"
-    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "twice never started");
     let log = log_text(&boss, once);
     assert_eq!(log.first().map(String::as_str), Some("first try"));
     assert!(log.iter().any(|l| l == "cancelled"), "{log:?}");
@@ -2333,7 +2261,7 @@ async fn a_live_stream_lets_go_once_the_browser_leaves() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
     let url = quick_worker().await;
-    let (boss, pipeline, source) = two_stages_on(&format!("{url}/")).await;
+    let (boss, pipeline, source) = two_tasks_on(&format!("{url}/")).await;
     // The boss knows the worker by its url without the slash, as enrolling it leaves it.
     *lock(&boss.workers) = workers(&[(&url, &["x86"], 0, 1)]);
     let mut events = boss.events.subscribe();
@@ -2348,8 +2276,8 @@ async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
     .unwrap();
     assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    for stage in &kept.stages {
-        let (.., worker) = boss.db().task(stage.tasks[0].id).unwrap().unwrap();
+    for task in kept.tasks() {
+        let (.., worker) = boss.db().task(task.id).unwrap().unwrap();
         assert_eq!(worker, Some(url.clone()));
     }
     let urls: Vec<String> = boss.worker_list().into_iter().map(|w| w.url).collect();

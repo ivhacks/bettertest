@@ -1,11 +1,14 @@
 import random
 import time
 
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 
 class Label(Labels):
     x86 = "x86"
+
+
+X86 = [Label.x86]
 
 
 def take_a_while(name: str) -> None:
@@ -14,27 +17,24 @@ def take_a_while(name: str) -> None:
     time.sleep(delay)
 
 
-class Spread(Stage):
-    # The tasks of a stage run at the same time (as many as the worker takes: worker --tasks).
-    labels = (Label.x86,)
-
-    @task()
-    def first():
-        take_a_while("first")
-
-    @task()
-    def second():
-        take_a_while("second")
-
-    @task()
-    def third():
-        take_a_while("third")
+# These depend on nothing, so they run at the same time (as many as the worker takes:
+# worker --tasks).
+@task(labels=X86)
+def first():
+    take_a_while("first")
 
 
-class Then(Stage):
-    # A stage starts once every task of the one before it has passed.
-    labels = (Label.x86,)
+@task(labels=X86)
+def second():
+    take_a_while("second")
 
-    @task()
-    def last():
-        take_a_while("last")
+
+@task(labels=X86)
+def third():
+    take_a_while("third")
+
+
+# It starts once `first` and `second` have passed, whatever `third` is doing.
+@task(labels=X86, depends=[first, second])
+def last():
+    take_a_while("last")

@@ -170,7 +170,7 @@ async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them()
         spanning: Spanning::default(),
         holds: Holds::default(),
     };
-    let passed = run_parallel_stage(&r, &pipeline, 0, &stage, &run.stages[0]).await;
+    let passed = run_all(&r, &pipeline).await;
     assert!(!passed, "check has secrets the boss does not");
 
     let [upload, check] = [0, 1].map(|i| log_text(&boss, run.stages[0].tasks[i].id));

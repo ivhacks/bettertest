@@ -18,33 +18,32 @@ const LOCAL_WORKER: &str = "http://[::1]:7358";
 const PLAYWRIGHT: &str = include_str!("../../.bettertest/playwright.Dockerfile");
 
 /// An artifact image on the wire: a JSON object, beside a docker image name, which stays a string.
-const ARTIFACT_IMAGE: &str = r#""image":{"stage":"Build","task":"app_image","name":"app.tar"}"#;
+const ARTIFACT_IMAGE: &str = r#""image":{"stage":"tasks","task":"app_image","name":"app.tar"}"#;
 const NAME_IMAGE: &str = r#""image":"debian:trixie""#;
 
-const ARTIFACT_PIPEDEF: &str = r#"from bettertest import Artifact, Labels, Sandbox, Stage, task
+const ARTIFACT_PIPEDEF: &str = r#"from bettertest import Artifact, Labels, Sandbox, task
 
 
 class Label(Labels):
     x86 = "x86"
 
 
-class Build(Stage):
-    @task(labels=[Label.x86], image="debian:trixie")
-    def app_image():
-        pass
+@task(labels=[Label.x86], image="debian:trixie")
+def app_image():
+    pass
 
 
-BOX = Sandbox(labels=[Label.x86], image=Artifact(Build.app_image, "app.tar"))
+BOX = Sandbox(labels=[Label.x86], image=Artifact(app_image, "app.tar"))
 
 
-class Package(Stage):
-    @task(labels=[Label.x86], image=Artifact(Build.app_image, "app.tar"))
-    def boot():
-        pass
+@task(labels=[Label.x86], image=Artifact(app_image, "app.tar"))
+def boot():
+    pass
 
-    @task(sandbox=BOX)
-    def in_box():
-        pass
+
+@task(sandbox=BOX)
+def in_box():
+    pass
 "#;
 
 fn arch_label() -> &'static str {
@@ -125,19 +124,16 @@ fn pipedef_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bettertest-unified-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&dir).unwrap();
     let source = r#"
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 
 class Label(Labels):
     LABEL = "LABEL"
 
 
-class Hello(Stage):
-    labels = (Label.LABEL,)
-
-    @task()
-    def world():
-        print("hello, world")
+@task(labels=[Label.LABEL])
+def world():
+    print("hello, world")
 "#
     .replace("LABEL", arch_label());
     fs::write(dir.join("hello.py"), source).unwrap();
@@ -408,7 +404,7 @@ async fn unified_plus_one_worker_lists_both() {
     let _ = fs::remove_dir_all(pipedefs);
 }
 
-/// A pipedef whose second stage sleeps long enough to restart things under it, in a fresh
+/// A pipedef whose second task sleeps long enough to restart things under it, in a fresh
 /// directory.
 fn slow_pipedef_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bettertest-unified-{}", uuid::Uuid::new_v4()));
@@ -416,29 +412,23 @@ fn slow_pipedef_dir() -> PathBuf {
     let source = r#"
 import time
 
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 
 class Label(Labels):
     LABEL = "LABEL"
 
 
-class First(Stage):
-    labels = (Label.LABEL,)
-
-    @task()
-    def quick():
-        print("quick")
+@task(labels=[Label.LABEL])
+def quick():
+    print("quick")
 
 
-class Slow(Stage):
-    labels = (Label.LABEL,)
-
-    @task()
-    def sleepy():
-        print("sleeping")
-        time.sleep(10)
-        print("woke")
+@task(labels=[Label.LABEL], depends=[quick])
+def sleepy():
+    print("sleeping")
+    time.sleep(10)
+    print("woke")
 "#
     .replace("LABEL", arch_label());
     fs::write(dir.join("slow.py"), source).unwrap();
@@ -534,7 +524,7 @@ async fn runs_go_on_through_restarts_of_the_boss_and_the_worker() {
     workers_once(&boss, |w| w.iter().any(up_with_label)).await;
     let first = start_run(&boss, "slow").await;
     let second = start_run(&boss, "slow").await;
-    let sleepy = first.stages[1].tasks[0].id;
+    let sleepy = first.stages[0].tasks[1].id;
 
     until_printed(&boss, sleepy, "sleeping", 1).await;
     worker.restart();
@@ -572,7 +562,7 @@ async fn unified_restarted_mid_run_goes_on_and_passes() {
     let unified = Container::start(&network, "unified", &pipedefs, &["unified", "/pipedefs"]);
     workers_once(&unified, |w| w.iter().any(up_with_label)).await;
     let run = start_run(&unified, "slow").await;
-    let sleepy = run.stages[1].tasks[0].id;
+    let sleepy = run.stages[0].tasks[1].id;
     until_printed(&unified, sleepy, "sleeping", 1).await;
     let restarting = Instant::now();
     unified.restart();
@@ -828,21 +818,18 @@ async fn a_stopped_worker_leaves_no_process_behind() {
 import subprocess
 import time
 
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 
 class Label(Labels):
     LABEL = "LABEL"
 
 
-class T(Stage):
-    labels = (Label.LABEL,)
-
-    @task()
-    def sleepy():
-        subprocess.Popen(["sleep", "300"])
-        print("started")
-        time.sleep(300)
+@task(labels=[Label.LABEL])
+def sleepy():
+    subprocess.Popen(["sleep", "300"])
+    print("started")
+    time.sleep(300)
 "#
     .replace("LABEL", arch_label());
     fs::write(pipedefs.join("sleepy.py"), pipedef).unwrap();
@@ -851,7 +838,7 @@ class T(Stage):
     let script = r#"
         bettertest worker > /worker.log 2>&1 & worker=$!
         until grep -q listening /worker.log; do sleep 0.1; done
-        bettertest dispatch /pipedefs/sleepy.py --stage T --task sleepy \
+        bettertest dispatch /pipedefs/sleepy.py --task sleepy \
             --worker 'http://[::1]:7358' > /dispatch.log 2>&1 & dispatch=$!
         until grep -q started /dispatch.log; do sleep 0.1; done
         kill -TERM $worker

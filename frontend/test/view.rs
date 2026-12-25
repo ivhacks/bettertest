@@ -781,11 +781,11 @@ fn stages_after_a_failure_only_restart_the_run() {
     // restart is the one to press.
     assert_eq!(
         restart(0, 0),
-        group("<button>Task</button><button>Stage</button><button>Run</button>")
+        group("<button>Task</button><button>Run</button>")
     );
     assert_eq!(
         restart(1, 1),
-        group(r#"<button class="primary">Task</button><button>Stage</button><button>Run</button>"#)
+        group(r#"<button class="primary">Task</button><button>Run</button>"#)
     );
     // Deploy never ran.
     assert_eq!(restart(2, 0), group("<button>Run</button>"));
@@ -833,7 +833,7 @@ fn restart_task_runs_a_skipped_disabled_task() {
     ));
     assert_eq!(
         html,
-        r#"<span role="group" aria-label="Restart" class="restart">Restart<button class="primary">Task</button><button>Stage</button><button>Run</button></span>"#
+        r#"<span role="group" aria-label="Restart" class="restart">Restart<button class="primary">Task</button><button>Run</button></span>"#
     );
     // Check comes after a stage whose disabled task was skipped: Task and Stage still show.
     let html = to_html(&restart_buttons(
@@ -844,7 +844,7 @@ fn restart_task_runs_a_skipped_disabled_task() {
     ));
     assert_eq!(
         html,
-        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Stage</button><button>Run</button></span>"#
+        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Run</button></span>"#
     );
     // Restart Task started it and a cancel cut it short: the run did not leave it out, and its
     // Task button starts it again.
@@ -860,7 +860,7 @@ fn restart_task_runs_a_skipped_disabled_task() {
     ));
     assert_eq!(
         html,
-        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Stage</button><button>Run</button></span>"#
+        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Run</button></span>"#
     );
 }
 

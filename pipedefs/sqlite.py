@@ -1,9 +1,9 @@
 """SQLite's own TCL test suite, all of it: every script `testrunner.tcl full` runs, each one a task,
 so each shows as a cell of its own on the grid, with its own log.
 
-Build makes a docker image of SQLite's release source and the testfixture testrunner.tcl's default
-build makes (configure, make testfixture). Docker's layer cache makes that instant after the first
-run. Test runs every script in one container of that image, as many at once as the worker takes
+testfixture makes a docker image of SQLite's release source and the testfixture testrunner.tcl's
+default build makes (configure, make testfixture). Docker's layer cache makes that instant after the
+first run. Then every script runs in one container of that image, as many at once as the worker takes
 (worker --tasks N), each in a directory of its own with SQLITE_TMPDIR there, as testrunner.tcl does.
 A script passes when testfixture exits 0, as under testrunner.tcl, and says with tests() how many
 tests its summary line counts and how many of them failed, which the run's results add up. A
@@ -17,13 +17,14 @@ Debian 13 some scripts take a fifth longer.
 
 SCRIPTS is what `testfixture test/testrunner.tcl --explain full` lists for this release, in the order
 testrunner.tcl started them (its testrunner.db), which puts the scripts it marks slow first. The
-boss starts a stage's tasks in the order the pipedef defines them, so both run the same schedule.
+boss gives free slots to a run's tasks in the order the pipedef defines them, so both run the same
+schedule.
 """
 
 import re
 import subprocess
 
-from bettertest import Labels, Stage, run, task, tests
+from bettertest import Labels, Sandbox, run, task, tests
 
 
 class Label(Labels):
@@ -1571,22 +1572,17 @@ test/btree02.test
 """
 
 
-class Build(Stage):
-    labels = (Label.x86,)
-
-    @task()
-    def testfixture():
-        subprocess.run(
-            ["docker", "buildx", "build", "--load", "--tag", IMAGE, "-"],
-            input=DOCKERFILE.encode(),
-            check=True,
-        )
+@task(labels=[Label.x86])
+def testfixture():
+    subprocess.run(
+        ["docker", "buildx", "build", "--load", "--tag", IMAGE, "-"],
+        input=DOCKERFILE.encode(),
+        check=True,
+    )
 
 
-class Test(Stage):
-    labels = (Label.x86,)
-    image = IMAGE
-    parallel = True
+# Every script runs in this one container, as many at once as the worker takes.
+SQLITE = Sandbox(labels=[Label.x86], image=IMAGE, parallel=True)
 
 
 def script(path: str):
@@ -1620,4 +1616,5 @@ TIMEOUT = 20 * 60
 # One task per script, named after it: fts5aa for ext/fts5/test/fts5aa.test.
 for path in SCRIPTS.split():
     name = path.rsplit("/", 1)[-1].removesuffix(".test")
-    setattr(Test, name, task(timeout=TIMEOUT)(script(path)))
+    in_sqlite = task(sandbox=SQLITE, depends=[testfixture], timeout=TIMEOUT)
+    globals()[name] = in_sqlite(script(path))

@@ -14,7 +14,7 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
-STAGES = ["Build", "Package"]
+STAGES = [""]  # The one that holds every task goes unnamed.
 TASKS = ["app_image", "boot", "in_box"]
 
 
@@ -43,7 +43,7 @@ def main():
             if page.locator("body[data-failed]").count():
                 raise SystemExit(_failure(page, notes))
             try:
-                page.wait_for_selector(".grid .stage", timeout=30_000)
+                page.wait_for_selector(".grid .task", timeout=30_000)
             except Exception as error:
                 raise SystemExit(f"{error}\n{_failure(page, notes)}") from None
             body = page.locator("body").inner_text()

@@ -70,8 +70,9 @@ result back to the forge as a commit status.
 
 ```python
 import subprocess
+from pathlib import Path
 
-from bettertest import Labels, Stage, artifact, copy, get_artifact_this_run, run, task
+from bettertest import Labels, artifact, copy, depends, run, task
 
 
 class Label(Labels):
@@ -81,28 +82,22 @@ class Label(Labels):
 IMAGE = "debian:trixie"
 
 
-class Build(Stage):
-    # Each task gets its own container; the tasks of a stage run at the same time. The task's
-    # Python runs on the worker, in a checkout of the commit: copy() into the container what the
-    # commands there need. labels are what a worker must have; the boss picks one that has them.
-    labels = (Label.x86,)
-
-    @task(image=IMAGE, timeout=1800)
-    def package():
-        subprocess.run(["tar", "-czf", "../src.tgz", "."], check=True)
-        copy("../src.tgz", "/src.tgz")
-        run("mkdir /src && tar -xzf /src.tgz -C /src && cd /src && make dist")
-        artifact("/src/dist/app.tar", name="app.tar")
+# Each task gets its own container. Its Python runs on the worker, in a checkout of the commit:
+# copy() into the container what the commands there need. labels are what a worker must have; the
+# boss picks one that has them.
+@task(image=IMAGE, labels=[Label.x86], timeout=1800)
+def package():
+    subprocess.run(["tar", "-czf", "../src.tgz", "."], check=True)
+    copy("../src.tgz", "/src.tgz")
+    run("mkdir /src && tar -xzf /src.tgz -C /src && cd /src && make dist")
+    artifact("/src/dist/app.tar", name="app.tar")
 
 
-class Test(Stage):
-    # Stages run one at a time, top to bottom; a failed one skips the rest.
-    labels = (Label.x86,)
-
-    @task(image=IMAGE)
-    def smoke():
-        copy(get_artifact_this_run(Build.package, name="app.tar"), "/tmp/app.tar")
-        run("tar -xf /tmp/app.tar -C /opt && /opt/app/bin/app --version")
+# It starts once package has passed, and gets the file it published.
+@task(image=IMAGE, labels=[Label.x86])
+def smoke(app: Path = depends(package)):
+    copy(app, "/tmp/app.tar")
+    run("tar -xf /tmp/app.tar -C /opt && /opt/app/bin/app --version")
 ```
 
 For IDE support (completion, types, no red squiggles under `from bettertest import ...`), install
@@ -131,12 +126,14 @@ Editors find `.venv` at the repo root by themselves (Zed, VS Code, PyCharm); if 
 `.venv/bin/python` as its Python interpreter. On a worker nothing is installed: the binary carries
 the library.
 
-A stage is a step, not a group: put each task in the first stage after everything it needs, and
-it runs as soon as it can.
+Say what each task depends on, and nothing else: it starts as soon as all of that has passed, at the
+same time as everything else that can run. A failed task skips the tasks that depend on it, and no
+others. Where a task is in the file does not order it, except that what it depends on is defined
+above it.
 
-- `@task(needs=[Build.backend])`: a failed stage skips the stages below it, but a task that names
-  what it needs (tasks of earlier stages) still runs in its turn if all of that passed. A lint
-  failure in Build no longer hides the results of tests that only need the build.
+- `def smoke(app: Path = depends(package))`: it needs a file `package` publishes, and gets its path.
+  A task that publishes several says which: `depends(package, "app.tar")`.
+- `@task(depends=[migrate])`: it needs `migrate` to have passed, but no file of it.
 - `cache("cargo", key_files=["Cargo.lock"], path="/root/.cargo/registry")`, early in a task body,
   keeps that directory of the task's container on the worker for later tasks, keyed by the name
   and the key files' contents. Tasks with the same key share it at once, so use it for tools that
@@ -152,11 +149,11 @@ it runs as soon as it can.
 - A worker runs one task at a time, since it may have hardware on it that two tests at once would
   break. Plain compute takes more: `./bettertest worker --tasks 8`.
 
-A VM or container can outlive a stage. Declare it once, and tasks in several stages use it, each
-finding it as the stage before left it:
+A VM or container can outlive a task. Declare it once, and several tasks use it, each finding it as
+the one before left it:
 
 ```python
-from bettertest import Labels, Sandbox, Stage, reboot, run, task
+from bettertest import Labels, Sandbox, reboot, run, task
 
 
 class Label(Labels):
@@ -169,20 +166,20 @@ DEBIAN = Sandbox(
 )
 
 
-class Install(Stage):
-    @task(sandbox=DEBIAN)
-    def debian():
-        run("sudo apt-get install --yes /tmp/app.deb")
+@task(sandbox=DEBIAN)
+def install():
+    run("sudo apt-get install --yes /tmp/app.deb")
 
 
-class Reboot(Stage):
-    @task(sandbox=DEBIAN)
-    def debian():
-        reboot()
+@task(sandbox=DEBIAN, depends=[install])
+def restart():
+    reboot()
 ```
 
-A stage can also share one container among its tasks, for tasks so small that starting a
-container each would take longer: set `labels`, `image` and `parallel = True` on the stage.
+Its tasks take turns, and each has to depend on the one before it: sharing a sandbox does not order
+them. If the order does not matter, say so with `Sandbox(..., independent=True)`, or with
+`parallel=True` if they may also run at the same time, for tasks so small that starting a container
+each would take longer.
 
 `artifact()` publishes a directory too; the boss serves its files as they are, an HTML report
 included.
@@ -206,8 +203,7 @@ boss over HTTPS, or a browser on its own machine: browsers run the viewer's serv
 else.
 
 Secrets (API keys, tokens) live on the boss, on its Secrets page, which a logged-in admin sees.
-A task names the ones it needs, `@task(secrets=["API_KEY"])`, or a stage for all its tasks
-(`secrets = [...]` in its class), and gets only those: a read-only YAML file of its own,
+A task names the ones it needs, `@task(secrets=["API_KEY"])`, and gets only those: a read-only YAML file of its own,
 `NAME: "value"` a line, at `/run/secrets/<task id>.yaml` in its container or vm (on the worker,
 for a task with no sandbox), which `BETTERTEST_SECRETS` names and which goes once the task ends. Every line is JSON
 too, so a sandbox without PyYAML reads it with the standard library:
@@ -226,7 +222,7 @@ page) before the first run. On one machine that url is `http://[::1]:7358`. The 
 show it. `unified` gives its own worker's key to its boss by itself. The worker advertises `x86` or
 `arm` itself.
 
-`bettertest dispatch app.py --stage Build --task package --worker http://[::1]:7358` runs one task
+`bettertest dispatch app.py --task package --worker http://[::1]:7358` runs one task
 from your laptop, with no boss. It reads the worker's key from `--worker-key FILE`, a copy of the
 worker's `worker-key` (that file itself unless told otherwise). Dispatch has no pool. `--worker` picks for a task that only has
 labels, and overrides a worker url the pipedef names.
@@ -235,7 +231,7 @@ labels, and overrides a worker url the pipedef names.
 
 - **The grid:** one row per run and one column per task, with every pipeline as a tab. The red X
   before a running run's id cancels all of it.
-- **The task log:** live as it runs, with restart buttons for the run, the stage or the task, and
+- **The task log:** live as it runs, with restart buttons for the run or the task, and
   the trace of the task's failed Playwright test above it.
 - **Workers:** which ones are up, how busy, and what they are running.
 - **Settings:** how long to keep logs and artifacts, and whether the boss speaks HTTPS.

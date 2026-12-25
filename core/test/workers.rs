@@ -485,8 +485,10 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
             ..task("t")
         }],
     };
+    let mut build = stage("Build");
+    build.tasks[0].needs = vec![("Prepare".into(), "t".into())];
     let pipeline = Pipeline {
-        stages: vec![stage("Prepare"), stage("Build")],
+        stages: vec![stage("Prepare"), build],
         sandboxes: Default::default(),
     };
     let run = (boss.db())
@@ -500,10 +502,9 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         spanning: Spanning::default(),
         holds: Holds::default(),
     };
-    assert!(run_parallel_stage(&r, &pipeline, 0, &pipeline.stages[0], &run.stages[0]).await);
+    assert!(run_all(&r, &pipeline).await);
     until_holds(&holds, 1).await;
-    assert!(run_parallel_stage(&r, &pipeline, 1, &pipeline.stages[1], &run.stages[1]).await);
-    // One hold, from the first stage on, whatever the stages that use the worker.
+    // One hold, from the first task on, however many use the worker.
     assert_eq!(lock(&seen).last(), Some(&1));
     drop(r);
     until_holds(&holds, 0).await;
@@ -1007,7 +1008,7 @@ async fn set_up_on(boss: &Shared, url: &str, image: Option<&str>) -> (bool, Vec<
         holds: Holds::default(),
     };
     let started = std::time::Instant::now();
-    let ran = run_parallel_stage(&r, &pipeline, 0, &pipeline.stages[0], &run.stages[0]);
+    let ran = run_all(&r, &pipeline);
     let passed = timeout(client::QUIET * 3, ran)
         .await
         .expect("the task ended");

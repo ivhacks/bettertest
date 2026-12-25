@@ -345,7 +345,8 @@ pub fn grid(
                 <div class="run" role="columnheader"></div>
                 { for pipeline.stages.iter().map(|stage| html! {
                     <div class="stage" role="columnheader" style={format!("--tasks: {}; {}", stage.tasks.len(), stages.height().unwrap_or_default())}>
-                        <span style={stages.rotate()}>{ &stage.name }</span>
+                        // The stage every pipeline has goes unnamed: it says nothing.
+                        <span style={stages.rotate()}>{ if stage.name == TASKS { "" } else { &stage.name } }</span>
                     </div>
                 }) }
             </div>
@@ -407,7 +408,7 @@ pub fn run_row(run: &Run, packing: &RowPacking) -> String {
     for (s, stage) in run.stages.iter().enumerate() {
         for task_run in &stage.tasks {
             if task_run.state == TaskState::Fail {
-                failed.push(format!("{}.{}", stage.name, task_run.name));
+                failed.push(task_label(&stage.name, &task_run.name));
             }
         }
         if let RowPacking::Stages(packings) = packing {
@@ -873,7 +874,9 @@ pub fn task_crumbs(snapshot: &TaskSnapshot) -> Html {
         <>
             <a href={format!("/pipeline/{}", snapshot.run.pipeline)}>{ &snapshot.run.pipeline }</a>
             { run_crumb(&snapshot.run) }
-            <a href={stage_href(&snapshot.run, &snapshot.stage)}>{ &snapshot.stage }</a>
+            if snapshot.stage != TASKS {
+                <a href={stage_href(&snapshot.run, &snapshot.stage)}>{ &snapshot.stage }</a>
+            }
             <span>
                 { &snapshot.task.name }
                 if state != "pass" {
@@ -1089,14 +1092,11 @@ pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
 }
 
 /// The restart buttons for task `task` of `run` in `stage`, from the task page, under one label.
-/// Each restarts that much of the run, and every stage after it: `restart` gets the request's path.
+/// Task restarts it and every task that depends on it: `restart` gets the request's path.
 /// A failed task's own is the one to press, and so is a disabled one a normal run skipped: Restart
-/// Task is how it is run. A stage after one that failed never ran, so there is nothing to restart
-/// from it: only the whole run. A disabled task skipped in an earlier stage still lets the stages
-/// after it restart.
+/// Task is how it is run.
 pub fn restart_buttons(run: &Run, stage: &str, task: &TaskRun, restart: &Callback<String>) -> Html {
     let whole = format!("/api/restart/{}", run.id);
-    let from_stage = format!("{whole}/{stage}");
     let button = |url: String, label: &str, primary: bool| {
         let onclick = restart.reform(move |_| url.clone());
         html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
@@ -1108,8 +1108,7 @@ pub fn restart_buttons(run: &Run, stage: &str, task: &TaskRun, restart: &Callbac
         <span class="restart" role="group" aria-label="Restart">
             { "Restart" }
             if ran {
-                { button(format!("{from_stage}/{}", task.name), "Task", primary) }
-                { button(from_stage, "Stage", false) }
+                { button(format!("{whole}/{stage}/{}", task.name), "Task", primary) }
             }
             { button(whole, "Run", false) }
         </span>
@@ -1542,7 +1541,14 @@ fn worker_row(
     };
     let state = if worker.info.is_some() { "up" } else { "down" };
     let running = (worker.tasks.iter())
-        .map(|t| format!("{} {} {}.{}", t.pipeline, short_id(t.run), t.stage, t.task))
+        .map(|t| {
+            format!(
+                "{} {} {}",
+                t.pipeline,
+                short_id(t.run),
+                task_label(&t.stage, &t.task)
+            )
+        })
         .collect::<Vec<_>>();
     html! {
         <tr class={state}>

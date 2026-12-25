@@ -46,13 +46,17 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 mod artifacts;
+mod graph;
 mod runs;
+mod schedule;
 mod secrets;
 mod users;
 mod workers;
 
 use artifacts::*;
+use graph::*;
 use runs::*;
+use schedule::*;
 use secrets::*;
 use users::*;
 use workers::*;
@@ -366,6 +370,10 @@ fn router(boss: Shared) -> Router {
             get(get_run_artifact),
         )
         .route(
+            "/api/run/{id}/artifact/{stage}/{task}",
+            get(get_only_artifact),
+        )
+        .route(
             "/api/pipeline/{name}/run/{run}/artifact/{stage}/{task}/{artifact}",
             get(get_pipeline_artifact),
         )
@@ -622,19 +630,16 @@ mkdir -p "$bindir" "$HOME/bettertest"
 curl -fsSL "{origin}/dl/bettertest-{arch}" -o "$bindir/bettertest"
 chmod 755 "$bindir/bettertest"
 cat > "$HOME/bettertest/hello.py" << 'PY'
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 
 class Label(Labels):
     {label} = "{label}"
 
 
-class Hello(Stage):
-    labels = (Label.{label},)
-
-    @task()
-    def world():
-        print("hello, world")
+@task(labels=[Label.{label}])
+def hello():
+    print("hello, world")
 PY
 exec "$bindir/bettertest" unified "$HOME/bettertest/hello.py"
 "#

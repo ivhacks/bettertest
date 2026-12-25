@@ -8,24 +8,20 @@ use std::{path::PathBuf, process::ExitCode};
 const NOBODY: &str = "http://127.0.0.1:1";
 
 const PIPEDEF: &str = r#"
-from bettertest import Labels, Sandbox, Stage, task
+from bettertest import Labels, Sandbox, task
 
 class Label(Labels):
     x86 = "x86"
 
 SHARED = Sandbox(worker="http://127.0.0.1:1", image="debian:trixie")
 
-class Build(Stage):
-    labels = [Label.x86]
+@task(labels=[Label.x86])
+def by_labels():
+    pass
 
-    @task()
-    def by_labels():
-        pass
-
-class Install(Stage):
-    @task(sandbox=SHARED)
-    def in_shared():
-        pass
+@task(sandbox=SHARED)
+def in_shared():
+    pass
 "#;
 
 fn pipedef() -> PathBuf {
@@ -35,9 +31,9 @@ fn pipedef() -> PathBuf {
     path
 }
 
-async fn dispatch(stage: &str, task: &str, worker: Option<&str>) -> Result<ExitCode, String> {
+async fn dispatch(task: &str, worker: Option<&str>) -> Result<ExitCode, String> {
     let worker = worker.map(String::from);
-    (entry(&pipedef(), stage, task, worker, &key_file()).await).map_err(|e| e.to_string())
+    (entry(&pipedef(), task, worker, &key_file()).await).map_err(|e| e.to_string())
 }
 
 /// A file holding the key of the workers of the tests in this process (see worker::key).
@@ -50,7 +46,7 @@ fn key_file() -> PathBuf {
 #[tokio::test]
 async fn dispatch_needs_the_worker_s_key() {
     let missing = workdir::dir("").unwrap().join("no-such-key");
-    let ended = entry(&pipedef(), "Install", "in_shared", None, &missing).await;
+    let ended = entry(&pipedef(), "in_shared", None, &missing).await;
     let why = ended.map_err(|e| e.to_string()).unwrap_err();
     assert!(
         why.starts_with(&format!(
@@ -68,15 +64,13 @@ async fn dispatch_needs_the_worker_s_key() {
     );
 }
 
-/// A stage or task the pipedef lacks, and a task that picks its worker by labels with no
-/// --worker, are refused before any worker is called, saying which.
+/// A task the pipedef lacks, and one that picks its worker by labels with no --worker, are refused
+/// before any worker is called, saying which.
 #[tokio::test]
 async fn dispatch_refuses_what_it_cannot_run_saying_why() {
-    let no_stage = dispatch("Deploy", "by_labels", None).await;
-    assert_eq!(no_stage, Err(r#"pipedef has no stage "Deploy""#.into()));
-    let no_task = dispatch("Build", "nope", None).await;
-    assert_eq!(no_task, Err(r#"stage "Build" has no task "nope""#.into()));
-    let by_labels = dispatch("Build", "by_labels", None).await;
+    let no_task = dispatch("nope", None).await;
+    assert_eq!(no_task, Err(r#"pipedef has no task "nope""#.into()));
+    let by_labels = dispatch("by_labels", None).await;
     let refused = "this task picks its worker by labels: name one with --worker";
     assert_eq!(by_labels, Err(refused.into()));
 }
@@ -86,13 +80,10 @@ async fn dispatch_refuses_what_it_cannot_run_saying_why() {
 #[tokio::test]
 async fn a_worker_out_of_reach_fails_the_task() {
     assert_eq!(
-        dispatch("Build", "by_labels", Some(NOBODY)).await,
+        dispatch("by_labels", Some(NOBODY)).await,
         Ok(ExitCode::from(1))
     );
-    assert_eq!(
-        dispatch("Install", "in_shared", None).await,
-        Ok(ExitCode::from(1))
-    );
+    assert_eq!(dispatch("in_shared", None).await, Ok(ExitCode::from(1)));
 }
 
 /// A pipedef that cannot be read is named in the error, by dispatch and by parse: std's own said
@@ -106,7 +97,7 @@ async fn a_pipedef_that_cannot_be_read_is_named() {
         "could not read {}: No such file or directory (os error 2)",
         missing.display()
     );
-    let dispatched = entry(&missing, "Build", "by_labels", None, &key_file()).await;
+    let dispatched = entry(&missing, "by_labels", None, &key_file()).await;
     assert_eq!(dispatched.map_err(|e| e.to_string()), Err(said.clone()));
     let parsed = parse(&missing).await;
     assert_eq!(parsed.map_err(|e| e.to_string()), Err(said));

@@ -253,7 +253,7 @@ async fn container(
     let sha256 = tokio::task::spawn_blocking(move || sha256(&path))
         .await
         .map_err(text)?
-        .map_err(|e| format!("could not read artifact {name} of {stage}.{task}: {e}"))?;
+        .map_err(|e| format!("could not read {image}: {e}"))?;
     let from_boss = ImageFromBoss {
         sha256,
         port: boss.port,
@@ -268,8 +268,9 @@ async fn container(
 fn no_run(image: &ArtifactImage) -> String {
     let ArtifactImage { stage, task, name } = image;
     format!(
-        "the image is artifact {name} of {stage}.{task}, an earlier task of the run, and dispatch \
-         has no run: start a run of the pipeline instead"
+        "the image is artifact {name} of {}, another task of the run, and dispatch has no run: \
+         start a run of the pipeline instead",
+        bettertest_shared::task_label(stage, task)
     )
 }
 

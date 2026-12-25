@@ -1,4 +1,5 @@
 import enum
+import inspect
 import json
 import math
 import os
@@ -11,9 +12,10 @@ import tempfile
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 Arch = Literal["x86_64", "aarch64"]
+_Task = TypeVar("_Task", bound=Callable[..., None])
 
 
 class Labels(enum.Enum):
@@ -32,37 +34,59 @@ class Labels(enum.Enum):
 
 
 class Artifact:
-    """A `docker save` tarball that a task of an earlier stage published with artifact(), as the
-    image of a stage, a task or a Sandbox:
+    """A `docker save` tarball that another task published with artifact(), as the image of a task
+    or a Sandbox, which then depends on that task:
 
-        @task(image=Artifact(Build.app_image, "app.tar"))
+        @task(image=Artifact(build_image, "app.tar"))
 
     The worker fetches it from the boss and loads it, once for each content: a tarball rebuilt with
     other contents is loaded anew.
     """
 
-    def __init__(self, task: Callable[[], None], name: str):
+    def __init__(self, task: Callable[..., None], name: str):
         self.task = task
         self.name = name
 
 
+class _Dependency:
+    """What depends() leaves as a parameter's default, until the task runs."""
+
+    def __init__(self, task: Callable[..., None], name: str | None):
+        self.task = task
+        self.name = name
+
+
+def depends(task: Callable[..., None], name: str | None = None) -> Any:
+    """The default of a task's parameter: a file that `task` publishes with artifact(). The task starts once `task` has passed, and gets the file's path on the worker:
+
+        @task(image="alpine", labels=[Label.x86])
+        def test_app(app: Path = depends(build_app)):
+            copy(app, "/usr/local/bin/app")
+
+    `name` says which artifact, for a `task` that publishes several.
+    """
+    return _Dependency(task, name)
+
+
 class Sandbox:
-    """A container or VM that tasks in several stages share, declared once at the top of the
-    pipedef:
+    """A container or VM that several tasks share, declared once at the top of the pipedef:
 
         DEBIAN = Sandbox(
             labels=[Label.x86],
             vm="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2",
         )
 
-    Then `@task(sandbox=DEBIAN)` runs a task in it. The boss starts it when the first stage that
-    uses it comes up, and stops it once the last stage that uses it is over (or the run fails or is
-    cancelled), so what one stage does to it, the next one finds: install a package in one stage,
-    reboot in the next, check it in the one after. Tasks of one stage that share a sandbox run one
-    at a time, in the order they are defined; different sandboxes run at the same time. It takes a
-    `worker` url or `labels`, and an `image` or a `vm` (with `arch`, as in task()). The vm url is
-    the image's own, not the boss. An Artifact image comes from a stage before the first that uses
-    the Sandbox.
+    Then `@task(sandbox=DEBIAN)` runs a task in it. The boss starts it for the first task that uses
+    it, and stops it after the last, so what one task does to it, the next one finds: install a
+    package in one, reboot in the next, check it in a third. Its tasks take turns; different
+    sandboxes run at the same time. It takes a `worker` url or `labels`, and an `image` or a `vm`
+    (with `arch`, as in task()). The vm url is the image's own, not the boss.
+
+    A Sandbox only says where its tasks run. Their order comes from what they depend on, so each
+    has to depend on the one before it, or the pipedef does not parse. `independent=True` says that
+    tasks which do not depend on each other do not mind which goes first. `parallel=True` says they
+    do not mind running at the same time either: for small tasks, where starting a sandbox each
+    would take longer than the tasks.
     """
 
     def __init__(
@@ -72,6 +96,8 @@ class Sandbox:
         vm: str | None = None,
         arch: Arch | None = None,
         labels: Sequence[Labels] = (),
+        independent: bool = False,
+        parallel: bool = False,
     ):
         _one_place("a Sandbox", worker, labels, image, vm, arch)
         if image is None and vm is None:
@@ -85,6 +111,8 @@ class Sandbox:
         self.vm = vm
         self.arch = arch
         self.labels = labels
+        self.independent = independent or parallel
+        self.parallel = parallel
 
 
 # Where run() and copy() send things. The glue script sets this before calling a task:
@@ -101,9 +129,21 @@ _secrets_file: str | None = None
 
 # This task's files, set by the glue script. None while parsing.
 #   dir: the task's, with outputs/ (artifact() copies there, and the boss gets it all) and inputs/
-#   (where get_artifact() and get_artifact_this_run() save what they fetch).
+#   (where depends() and get_artifact() save what they fetch).
 #   boss, run: whose artifacts to fetch from where. None outside any run (dispatch).
 _files: dict | None = None
+
+# The pipedef's namespace, set by the glue script. A task is called what the pipedef calls it there.
+_pipedef: dict[str, Any] = {}
+
+# Every function @task marked, in the order the pipedef defines them.
+_declared: list[Callable[..., None]] = []
+
+# What the pipedef calls each of them, by id. See _name().
+_names: dict[int, list[str]] = {}
+
+# Runs, the db and the API still put tasks in stages. All of a pipeline's are in this one.
+_STAGE = "tasks"
 
 
 LATEST = "latest"
@@ -124,7 +164,7 @@ def _one_place(
     vm: str | None,
     arch: Arch | None,
 ) -> None:
-    """Refuses a task, a stage or a Sandbox that says two things about where it runs, or an arch
+    """Refuses a task or a Sandbox that says two things about where it runs, or an arch
     without a vm."""
     if image is not None and vm is not None:
         raise ValueError(f"{who} gets an image or a vm, not both")
@@ -142,42 +182,42 @@ def task(
     timeout: float | None = None,
     labels: Sequence[Labels] = (),
     sandbox: Sandbox | None = None,
-    needs: Sequence[Callable[[], None]] = (),
+    depends: Sequence[Callable[..., None]] = (),
     secrets: Sequence[str] = (),
     disabled: bool = False,
 ):
-    """Mark a Stage method as a task.
+    """Mark a function at the pipedef's top level as a task.
+
+    A task starts as soon as every task it depends on has passed: at once, when it depends on none.
+    If one of them fails, it is skipped. Nothing else orders tasks, where they are in the file least
+    of all. It depends on the tasks whose files its parameters ask for (see depends()), and on those
+    `depends` lists, whose files it does not need: the one that installed what it tests, say, in
+    the Sandbox they share.
 
     The task runs on `worker` (its url), or on whichever connected worker has every one of `labels`
     (see Labels). With labels and no url, the boss picks one of those at random. `image` gives the
     task its own docker container (an image name, the URL of a `docker save` tarball, or an Artifact
-    of an earlier stage), `vm` its own virtual machine (a URL to a qcow2 image, the image's own).
+    of another task), `vm` its own virtual machine (a URL to a qcow2 image, the image's own).
     run() executes commands inside it. With neither, the task body still runs on the
     worker, but run() is unavailable.
 
     `arch` is the vm's architecture: the worker's own when left out, which it runs at full speed
     (kvm), or another, which it emulates, slowly.
 
-    In a stage that declares a sandbox (see Stage), leave out worker, labels, image, vm and arch:
-    the task runs where the stage's sandbox does. `sandbox` runs it in a Sandbox that tasks of
-    other stages share too (see Sandbox), instead of all of those.
+    `sandbox` runs it in a Sandbox that other tasks share too (see Sandbox), instead of worker,
+    labels, image, vm and arch.
 
     `timeout` is how many seconds the task body may take. Once they are up, the task is killed,
     along with everything it started, and fails. Starting its sandbox does not count.
 
-    `needs` lists tasks of earlier stages, like Build.backend, that this task needs. It still runs
-    in its own stage, but once an earlier stage has failed it runs if every task it needs passed,
-    rather than being skipped with the rest. If any of them failed or was skipped, it is skipped.
-
-    `secrets` names secrets the boss keeps (its Secrets page) that the task gets, besides its
-    stage's (see Stage). Their values are in a read-only YAML file of the task's own, `NAME: "value"`
-    a line, under /run/secrets in its container or vm, or on the worker for a task without a
+    `secrets` names secrets the boss keeps (its Secrets page) that the task gets. Their values are
+    in a read-only YAML file of the task's own, `NAME: "value"` a line, under /run/secrets in its container or vm, or on the worker for a task without a
     sandbox; BETTERTEST_SECRETS names it for the task body and run()'s commands. The boss masks the
     values in the task's log. A secret the boss does not have fails the task, naming it.
 
-    `disabled` keeps the task out of a normal run: New Run, a webhook, a restart of the run or of
-    its stage. The boss skips it at once, without a worker, and the skip does not fail the stage
-    or the run. Restart Task on that task runs it, with its secrets, artifacts and logs.
+    `disabled` keeps the task out of a normal run: New Run, a webhook, a restart of the run. The
+    boss skips it at once, without a worker, and the skip does not fail the run. Restart Task on
+    that task runs it, with its secrets, artifacts and logs. Only disabled tasks may depend on it.
     """
     _one_place("a task", worker, labels, image, vm, arch)
     if sandbox is not None and (labels or (worker, image, vm, arch) != (None,) * 4):
@@ -197,7 +237,8 @@ def task(
     if not isinstance(disabled, bool):
         raise ValueError(f"disabled is True or False, not {disabled!r}")
 
-    def decorator(fn: Callable[[], None]):
+    def decorator(fn: _Task) -> _Task:
+        _declared.append(fn)
         fn.bettertest_task = {  # ty: ignore[missing-attribute]
             "worker": worker,
             "labels": labels,
@@ -206,54 +247,23 @@ def task(
             "arch": arch,
             "timeout": timeout,
             "sandbox": sandbox,
-            "needs": needs,
+            "depends": depends,
             "secrets": secrets,
             "disabled": disabled,
         }
-        return staticmethod(fn)
+        return fn
 
     return decorator
 
 
-class Stage:
-    """A step of the pipeline: every task that can run at that point.
-
-    Stages run one at a time, top to bottom, in the order they are defined. Once one fails, the
-    ones below it are skipped. A stage is not a group of related tasks: put each task in the
-    earliest stage after everything it needs, so that it runs as soon as it can.
-
-    By default a stage's tasks run at the same time, each in its own sandbox. Set `worker` (or
-    `labels`) and an `image` or `vm` on the stage instead, and its tasks share that one sandbox
-    and run one at a time, in order, so each task can build on what the one before it did. Set
-    `parallel = True` as well, and they share the sandbox but run at the same time: for small
-    tasks, where starting a sandbox each would take longer than the tasks. A `worker` or `labels`
-    without a sandbox is where the stage's tasks run unless they say otherwise. `secrets` names
-    secrets every task of the stage gets (see task()).
-    """
-
-    worker: str | None = None
-    labels: Sequence[Labels] = ()
-    image: str | Artifact | None = None
-    vm: str | None = None
-    arch: Arch | None = None
-    parallel: bool = False
-    secrets: Sequence[str] = ()
-
-
-def _sandbox_json(
-    who: str,
-    owner: "type[Stage] | Sandbox",
-    earlier: set[tuple[str, str]],
-    parallel: bool,
-) -> dict:
-    """A stage's own sandbox, or one of the pipeline's, as parse dumps it."""
+def _sandbox_json(who: str, sandbox: Sandbox) -> dict:
     return {
-        "worker": owner.worker,
-        "labels": _label_values(who, owner.labels),
-        "image": _image(who, owner.image, earlier),
-        "vm": owner.vm,
-        "arch": owner.arch,
-        "parallel": parallel,
+        "worker": sandbox.worker,
+        "labels": _label_values(who, sandbox.labels),
+        "image": _image(who, sandbox.image),
+        "vm": sandbox.vm,
+        "arch": sandbox.arch,
+        "parallel": sandbox.parallel,
     }
 
 
@@ -295,104 +305,66 @@ def dump_json(pipedef: dict[str, Any]) -> str:
         raise ValueError(
             f"a pipedef declares its labels in one Labels class, not in {names}"
         )
-    stages = []
-    # The tasks of the stages so far, which later tasks may need.
-    earlier: set[tuple[str, str]] = set()
-    for stage in Stage.__subclasses__():
-        name = stage.__name__
-        # Only Stage's own subclasses are stages: one of a stage would be left out, unseen.
-        children = stage.__subclasses__()
-        if children:
-            raise ValueError(
-                f"stage {children[0].__name__} subclasses stage {name}: a stage subclasses Stage"
-                " itself (share settings through a variable, like LABELS = [Label.x86])"
-            )
-        # Tasks run by the name: a stage defined again replaces the first.
-        if pipedef.get(name) is not stage:
-            continue
-        # A task may be called after; an `after = ...` attribute is an ordering scheme, refused.
-        if "after" in stage.__dict__ and not isinstance(
-            stage.__dict__["after"], staticmethod
-        ):
-            raise ValueError(
-                f"stage {name} sets `after`: stages run in the order they are defined instead"
-            )
-        shared = stage.image is not None or stage.vm is not None
-        stage_labels = _label_values(f"stage {name}", stage.labels)
-        stage_secrets = _secrets(f"stage {name}", stage.secrets)
-        _one_place(
-            f"stage {name}",
-            stage.worker,
-            stage_labels,
-            stage.image,
-            stage.vm,
-            stage.arch,
-        )
-        if shared and stage.worker is None and not stage_labels:
-            raise ValueError(
-                f"stage {name} has a sandbox, so it needs a worker or labels"
-            )
-        if stage.parallel and not shared:
-            raise ValueError(
-                f"stage {name} sets parallel, which is for tasks that share the stage's sandbox:"
-                " give the stage an image or a vm (the tasks of other stages run at the same"
-                " time anyway)"
-            )
-        sandbox = None
-        if shared:
-            sandbox = _sandbox_json(f"stage {name}", stage, earlier, stage.parallel)
-
-        tasks: list[dict[str, Any]] = []
-        for task_name, obj in stage.__dict__.items():
-            own = getattr(getattr(obj, "__func__", None), "bettertest_task", None)
-            if own is None:
-                continue
-            spanning = own["sandbox"]
-            places = ("worker", "labels", "image", "vm", "arch", "sandbox")
-            if shared and any(own[place] for place in places):
+    tasks: dict[str, dict[str, Any]] = {}
+    # By task, every task it depends on, directly or not.
+    behind: dict[str, set[str]] = {}
+    # The last task so far in each Sandbox whose tasks have to be in line.
+    last_in: dict[str | None, str] = {}
+    for fn in _declared:
+        name = _name(fn)
+        own = fn.bettertest_task  # ty: ignore[missing-attribute]
+        sandbox = own["sandbox"]
+        sandbox_name = sandbox_names.get(id(sandbox))
+        if sandbox is not None:
+            if sandbox_name is None:
                 raise ValueError(
-                    f"{name}.{task_name} runs in its stage's sandbox: use @task()"
+                    f"{name}: its Sandbox is not one the pipedef declares at its top level, like"
+                    " DEBIAN = Sandbox(...)"
                 )
-            sandbox_name = sandbox_names.get(id(spanning))
-            if spanning is not None:
-                if sandbox_name is None:
-                    raise ValueError(
-                        f"{name}.{task_name}: its Sandbox is not one the pipedef declares at its"
-                        " top level, like DEBIAN = Sandbox(...)"
-                    )
-                # Its image comes from a stage before the first that uses it, which starts it.
-                if sandbox_name not in used:
-                    who = f"Sandbox {sandbox_name}"
-                    used[sandbox_name] = _sandbox_json(who, spanning, earlier, False)
-            worker = own["worker"]
-            labels = _label_values(f"{name}.{task_name}", own["labels"])
-            if worker is None and not labels and spanning is None:
-                worker, labels = stage.worker, stage_labels
-                if worker is None and not labels:
-                    raise ValueError(f"{name}.{task_name} needs a worker or labels")
-            secrets = _secrets(f"{name}.{task_name}", own["secrets"])
-            tasks.append(
-                {
-                    "name": task_name,
-                    "worker": worker,
-                    "labels": labels,
-                    "image": _image(f"{name}.{task_name}", own["image"], earlier),
-                    "vm": own["vm"],
-                    "arch": own["arch"],
-                    "timeout": own["timeout"],
-                    "sandbox": sandbox_name,
-                    "needs": _needs(f"{name}.{task_name}", own["needs"], earlier),
-                    # The stage's first, each once.
-                    "secrets": list(dict.fromkeys([*stage_secrets, *secrets])),
-                    "disabled": own["disabled"],
-                }
-            )
-        earlier.update((name, t["name"]) for t in tasks)
-        stages.append({"name": name, "sandbox": sandbox, "tasks": tasks})
+            if sandbox_name not in used:
+                used[sandbox_name] = _sandbox_json(f"Sandbox {sandbox_name}", sandbox)
+        labels = _label_values(name, own["labels"])
+        if own["worker"] is None and not labels and sandbox is None:
+            raise ValueError(f"{name} needs a worker or labels")
+
+        needs = _needs(name, fn)
+        for needed in needs:
+            if needed not in tasks:
+                raise ValueError(
+                    f"{name} depends on {needed}, which is defined after it: move it above"
+                )
+            if tasks[needed]["disabled"] and not own["disabled"]:
+                raise ValueError(
+                    f"{name} depends on {needed}, which is disabled: disable {name} too"
+                )
+        behind[name] = set(needs).union(*(behind[needed] for needed in needs))
+        if sandbox is not None and not sandbox.independent:
+            before = last_in.get(sandbox_name)
+            if before is not None and before not in behind[name]:
+                raise ValueError(
+                    f"{name} and {before} share Sandbox {sandbox_name}, and neither depends on the"
+                    f" other: add depends=[{before}] to {name}, or independent=True to"
+                    f" {sandbox_name} if it does not matter which goes first"
+                )
+            last_in[sandbox_name] = name
+        tasks[name] = {
+            "name": name,
+            "worker": own["worker"],
+            "labels": labels,
+            "image": _image(name, own["image"]),
+            "vm": own["vm"],
+            "arch": own["arch"],
+            "timeout": own["timeout"],
+            "sandbox": sandbox_name,
+            "needs": [(_STAGE, needed) for needed in needs],
+            "secrets": list(dict.fromkeys(_secrets(name, own["secrets"]))),
+            "disabled": own["disabled"],
+        }
     unused = sorted(set(sandbox_names.values()) - set(used))
     if unused:
         raise ValueError(f"no task runs in Sandbox {', '.join(unused)}")
-    return json.dumps({"stages": stages, "sandboxes": used})
+    stage = {"name": _STAGE, "sandbox": None, "tasks": list(tasks.values())}
+    return json.dumps({"stages": [stage] if tasks else [], "sandboxes": used})
 
 
 # What a secret's name is: the boss checks the same rule.
@@ -419,40 +391,72 @@ def _listed(what: str, value: Iterable) -> tuple:
     return tuple(value)
 
 
-def _needs(
-    owner: str, needs: Sequence[Callable[[], None]], earlier: set[tuple[str, str]]
-) -> list[tuple[str, str]]:
-    """The stage and name of each task `owner` needs. Only tasks of earlier stages will do: the
-    stages run in the order they are defined."""
-    named = []
-    for needed in _listed(f"{owner}: needs", needs):
-        found = _earlier_task(needed, earlier)
-        if found is None:
+def _name(task: Any) -> str:
+    """What the pipedef calls `task`. The boss and the worker know a task by that name, so it has
+    to be one, and the task's alone."""
+    # Once for the whole pipedef: SQLite's has 1,520 tasks.
+    if not _names:
+        _names.update((id(declared), []) for declared in _declared)
+        for name, value in _pipedef.items():
+            if id(value) in _names:
+                _names[id(value)].append(name)
+    names = _names.get(id(task))
+    if names is None:
+        raise ValueError(f"{task!r} is not a task: mark it with @task(...)")
+    if len(names) == 1:
+        return names[0]
+    called = getattr(task, "__name__", repr(task))
+    if names:
+        raise ValueError(f"task {names[0]} is also called {names[1]}: give it one name")
+    raise ValueError(
+        f"task {called} is not at the pipedef's top level, or something defined after it has its"
+        " name: give each task a name of its own"
+    )
+
+
+def _dependencies(owner: str, fn: Callable[..., None]) -> dict[str, _Dependency]:
+    """The files task `fn`, called `owner`, asks for, by parameter."""
+    asked = {}
+    for name, parameter in inspect.signature(fn).parameters.items():
+        if parameter.kind is parameter.POSITIONAL_ONLY:
             raise ValueError(
-                f"{owner} needs {_qualname(needed)!r}: needs lists tasks of earlier stages, like"
-                " Build.backend"
+                f"{owner}: its parameter {name} is positional-only, and tasks get theirs by name:"
+                " leave out the /"
             )
-        named.append(found)
-    return named
+        if isinstance(parameter.default, _Dependency):
+            asked[name] = parameter.default
+        elif parameter.default is parameter.empty and parameter.kind not in (
+            parameter.VAR_POSITIONAL,
+            parameter.VAR_KEYWORD,
+        ):
+            raise ValueError(
+                f"{owner}: nothing says what its parameter {name} is: give it a default, like"
+                f" {name}: Path = depends(build)"
+            )
+    return asked
 
 
-def _image(
-    owner: str, image: str | Artifact | None, earlier: set[tuple[str, str]]
-) -> str | dict | None:
-    """`owner`'s image as parse dumps it: a name or url as it is, an Artifact as the stage, task
-    and name of a task of an earlier stage, which publishes it before `owner` starts."""
+def _needs(owner: str, fn: Callable[..., None]) -> list[str]:
+    """The tasks that task `fn`, called `owner`, depends on, each once: those it lists, those whose
+    files it asks for, and the one that publishes its image, or its Sandbox's."""
+    own = fn.bettertest_task  # ty: ignore[missing-attribute]
+    needs = list(_listed(f"{owner}: depends", own["depends"]))
+    for dependency in _dependencies(owner, fn).values():
+        if dependency.name is not None:
+            _artifact_name(owner, dependency.name)
+        needs.append(dependency.task)
+    images = [own["image"], own["sandbox"] and own["sandbox"].image]
+    needs += [image.task for image in images if isinstance(image, Artifact)]
+    return list(dict.fromkeys(_name(needed) for needed in needs))
+
+
+def _image(owner: str, image: str | Artifact | None) -> str | dict | None:
+    """`owner`'s image as parse dumps it: a name or url as it is, an Artifact as the task that
+    publishes it and its name."""
     if not isinstance(image, Artifact):
         return image
-    name = image.name
-    _artifact_name(owner, name)
-    found = _earlier_task(image.task, earlier)
-    if found is None:
-        raise ValueError(
-            f"{owner}'s image is artifact {name} of {_qualname(image.task)!r}: it comes from a"
-            " task of an earlier stage, like Build.image, which publishes it first"
-        )
-    stage, task_name = found
-    return {"stage": stage, "task": task_name, "name": name}
+    _artifact_name(owner, image.name)
+    return {"stage": _STAGE, "task": _name(image.task), "name": image.name}
 
 
 def _artifact_name(owner: str, name: Any) -> None:
@@ -466,28 +470,26 @@ def _artifact_name(owner: str, name: Any) -> None:
         raise ValueError(f"{owner}: {name} is the task page's, not an artifact")
 
 
-def _earlier_task(
-    task: Callable[[], None], earlier: set[tuple[str, str]]
-) -> tuple[str, str] | None:
-    """The stage and name of `task`, if it is a task of one of the `earlier` stages."""
-    # A task of the same stage, named bare in its class body, is still a staticmethod.
-    fn = getattr(task, "__func__", task)
-    stage, _, name = _qualname(fn).rpartition(".")
-    if not hasattr(fn, "bettertest_task") or (stage, name) not in earlier:
-        return None
-    return stage, name
+def _start(name: str) -> None:
+    """Runs task `name`, with the files it depends on."""
+    fn = _pipedef[name]
+    asked = _dependencies(name, fn).items()
+    fn(**{parameter: _depended_on(needed) for parameter, needed in asked})
 
 
-def _qualname(task: Any) -> str:
-    """`task` as Python names it, like Build.backend."""
-    return getattr(getattr(task, "__func__", task), "__qualname__", repr(task))
+def _depended_on(needed: _Dependency) -> Path:
+    """The file `needed` asks for, fetched from this run."""
+    task, name = _name(needed.task), needed.name
+    files = _task_files(
+        f"Can't get {f'artifact {name}' if name else 'the artifact'} of {task}"
+    )
+    url = f"{files['boss']}/api/run/{files['run']}/artifact/{_STAGE}/{task}"
+    return _fetch(files, url, ["this-run", task], name, None)
 
 
 def _sandbox() -> dict:
     if _target is None:
-        raise RuntimeError(
-            "this task has no sandbox: give it (or its stage) an image or a vm"
-        )
+        raise RuntimeError("this task has no sandbox: give it an image or a vm")
     return _target
 
 
@@ -730,7 +732,7 @@ def artifact(path: str | Path, *, name: str) -> None:
     """Publish a file or a directory this task made, like a build output, a screenshot or a test
     report, as `name`. Like run(), `path` is inside this task's container or vm, or on the worker
     when the task has neither. Once the task ends the boss keeps it, shows it on the task page,
-    and gives a file to later tasks that ask for it with get_artifact(). A directory is served as
+    and gives a file to tasks that ask for it with depends(). A directory is served as
     it is, each file at its path in it. Names are unique within a task.
     """
     _artifact_name("artifact()", name)
@@ -797,33 +799,20 @@ def playwright(report: str | Path) -> None:
     Path(_inside("playwright()")["dir"], "playwright").write_text(trace)
 
 
-def get_artifact_this_run(task: Callable[[], None], *, name: str) -> Path:
-    """Where artifact `name`, which `task` published earlier in this run, is on this worker. A path
-    to the file, not its contents: open it, or copy() it into the sandbox. `task` is a task of
-    this pipedef, like Build.packages, so the IDE checks it.
-    """
-    # "Render.frame" for a task defined in class Render.
-    qualname = _qualname(task)
-    stage, _, task_name = qualname.rpartition(".")
-    files = _task_files(f"Can't get artifact {name} of {qualname}")
-    url = f"{files['boss']}/api/run/{files['run']}/artifact"
-    return _fetch(files, url, ["this-run", stage, task_name, name], None)
-
-
-def get_artifact(*, pipeline: str, stage: str, task: str, name: str, run: str) -> Path:
-    """Where artifact `name` of task `stage.task` in a run of `pipeline` is on this worker: the
+def get_artifact(*, pipeline: str, task: str, name: str, run: str) -> Path:
+    """Where artifact `name` of task `task` in another run of `pipeline` is on this worker: the
     newest run in which the task passed and published it (run=LATEST), or a run picked by its
     id, like "6dfde7". Any pipeline, this one included. Earlier runs may have had other tasks, so
-    everything is named by strings; for this run, get_artifact_this_run() can check the task.
+    everything is named by strings. For a file of this run, use depends().
     """
-    what = f"{name} of {pipeline} {stage}.{task}"
+    what = f"{name} of {pipeline} {task}"
     files = _task_files(f"Can't get artifact {what}")
-    url = f"{files['boss']}/api/pipeline/{pipeline}/run/{run}/artifact"
-    return _fetch(files, url, [pipeline, run, stage, task, name], what)
+    url = f"{files['boss']}/api/pipeline/{pipeline}/run/{run}/artifact/{_STAGE}/{task}"
+    return _fetch(files, url, [pipeline, run, task], name, what)
 
 
 def _task_files(cant: str) -> dict:
-    files = _inside("get_artifact() or get_artifact_this_run()")
+    files = _inside("depends() or get_artifact()")
     if files["boss"] is None:
         raise LookupError(
             f"{cant}: this task runs alone, outside any run (dispatch), so there is no boss to"
@@ -832,24 +821,26 @@ def _task_files(cant: str) -> dict:
     return files
 
 
-def _fetch(files: dict, url: str, parts: list[str], announce: str | None) -> Path:
-    """Downloads `url` + /stage/task/name from the boss (`files` says where it is) into this task's
-    inputs, once. `parts` name the copy; `announce` says what it is, to log which run it came from.
-    """
-    for part in parts:
+def _fetch(
+    files: dict, url: str, source: list[str], name: str | None, announce: str | None
+) -> Path:
+    """Downloads artifact `name` of the task at `url`, or its only one, from the boss (`files` says
+    where it is) into this task's inputs, once. `source` names the directory it goes to; `announce`
+    says what it is, to log which run it came from."""
+    for part in [*source, name or "only"]:
         if not _ARTIFACT_NAME.fullmatch(part):
-            raise ValueError(
-                f"{part!r} is not a pipeline, run, stage, task or artifact name"
-            )
-    path = Path(files["dir"], "inputs", ".".join(parts))
-    if path.is_file():
-        return path
+            raise ValueError(f"{part!r} is not a pipeline, run, task or artifact name")
+    directory = Path(files["dir"], "inputs", ".".join(source))
+    if name is not None:
+        url = f"{url}/{name}"
+        if (directory / name).is_file():
+            return directory / name
     # Here, not at the top: most tasks never get here, and importing these takes 25 ms.
     import http.client
     import socket
     import ssl
 
-    parsed = urllib.parse.urlsplit("/".join([url, *parts[-3:]]))
+    parsed = urllib.parse.urlsplit(url)
     # Over HTTPS the boss's certificate is for a name DNS may not know, so this connects to the
     # address the boss called the worker from and checks the certificate against the name in the
     # url, with the machine's trust store.
@@ -873,6 +864,9 @@ def _fetch(files: dict, url: str, parts: list[str], announce: str | None) -> Pat
     if response.status != 200:
         # The boss says why it has no such file. Its message is the whole story.
         raise LookupError(response.read().decode())
+    # The boss says what a task's only artifact is called.
+    path = directory / (name or response.headers["bettertest-artifact"])
+    directory.mkdir(exist_ok=True)
     # The file appears under its name only once complete, so a half download is never used.
     partial = path.with_name(f".{path.name}.partial")
     with response, open(partial, "wb") as f:
@@ -909,23 +903,21 @@ def view(wide: bool = False):
     return decorator
 
 
-def _run_task(task: Callable[[], None]) -> tuple[str, str, dict]:
-    """The stage and name of `task`, a task of this pipedef like Check.version, and the run's
-    record of it."""
+def _run_task(task: Callable[..., None]) -> dict:
+    """The run's record of `task`, a task of this pipedef."""
     if _run is None:
         raise RuntimeError("only a view can read the run it is drawn for")
-    qualname = _qualname(task)
-    stage, _, name = qualname.rpartition(".")
-    for stage_run in _run["stages"]:
-        for task_run in stage_run["tasks"]:
-            if (stage_run["name"], task_run["name"]) == (stage, name):
-                return stage, name, task_run
-    raise LookupError(f"run {_run['id']} has no task {qualname}")
+    name = _name(task)
+    for stage in _run["stages"]:
+        for task_run in stage["tasks"]:
+            if task_run["name"] == name:
+                return task_run
+    raise LookupError(f"run {_run['id']} has no task {name}")
 
 
-def log(task: Callable[[], None]) -> str:
-    """The log of `task`, like Check.version, in the run the view is drawn for."""
-    _, _, task_run = _run_task(task)
+def log(task: Callable[..., None]) -> str:
+    """The log of `task` in the run the view is drawn for."""
+    task_run = _run_task(task)
     # To the boss, which answers on stdin: see glue.py.
     print(
         json.dumps({"log": task_run["id"]}),
@@ -935,13 +927,13 @@ def log(task: Callable[[], None]) -> str:
     return json.loads(sys.stdin.readline())
 
 
-def embed(task: Callable[[], None], *, name: str) -> dict:
+def embed(task: Callable[..., None], *, name: str) -> dict:
     """What a view returns to show HTML artifact `name` of `task`, like a test report, on the
     results page, in a frame of its own."""
-    stage, task_name, _ = _run_task(task)
+    task_name = _run_task(task)["name"]
     _artifact_name("embed()", name)
     return {
-        "page": f"/api/run/{_run['id'] if _run else ''}/artifact/{stage}/{task_name}/{name}"
+        "page": f"/api/run/{_run['id'] if _run else ''}/artifact/{_STAGE}/{task_name}/{name}"
     }
 
 

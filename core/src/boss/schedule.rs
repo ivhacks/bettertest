@@ -1,0 +1,274 @@
+// Runs a run's tasks: each as soon as every task it depends on has passed, all of them at the same
+// time but for the ones that take turns in a Sandbox they share.
+
+use super::*;
+
+/// The pipeline's sandboxes that are up, by name. The worker's restart looks for its own here.
+pub(super) type Spanning = Arc<Mutex<BTreeMap<String, Up>>>;
+
+/// A Sandbox that is up: where, and the last task that used it, whose log shows it stopping.
+#[derive(Clone)]
+pub(super) struct Up {
+    pub(super) worker: WorkerClient,
+    pub(super) target: client::Target,
+    pub(super) last: Uuid,
+}
+
+/// What the tasks of one Sandbox are at.
+#[derive(Default)]
+struct Lane {
+    // One of its tasks waits for a slot, and for the Sandbox itself, if it is not up yet.
+    claiming: bool,
+    // How many of its tasks run.
+    running: usize,
+    // It would not come up: none of its tasks can run.
+    broken: bool,
+}
+
+/// What one of the schedule's own tokio tasks came to. Pipeline tasks go by their place in it.
+enum Done {
+    /// A task without a Sandbox ended, and its end is recorded.
+    Ended(usize, TaskState),
+    /// A task got a slot beside its Sandbox, or did not.
+    Claimed(usize, Result<Up, Unclaimed>),
+    /// A task's body ended in its Sandbox. Its end is not recorded yet.
+    Ran(usize, TaskState),
+    /// A Sandbox stopped, and with it the end of its last task, if that was still to record, is.
+    Stopped(Option<(usize, TaskState)>),
+}
+
+pub(super) struct Schedule<'a> {
+    r: &'a Running,
+    pipeline: &'a Pipeline,
+    graph: Graph<'a>,
+    ids: Vec<Uuid>,
+    states: Vec<TaskState>,
+    lanes: BTreeMap<String, Lane>,
+    // Before the name of each Sandbox it starts, so none is taken for another schedule's.
+    prefix: String,
+    going: JoinSet<Done>,
+}
+
+impl<'a> Schedule<'a> {
+    /// A schedule of the tasks `states` has as pending, of `r`'s run of `pipeline`. The others
+    /// are as they ended. The run was created from this pipeline, so its tasks line up one to one.
+    pub(super) fn new(
+        r: &'a Running,
+        pipeline: &'a Pipeline,
+        states: Vec<TaskState>,
+        prefix: String,
+    ) -> Schedule<'a> {
+        Schedule {
+            r,
+            pipeline,
+            graph: Graph::new(pipeline),
+            ids: r.run.tasks().map(|task| task.id).collect(),
+            states,
+            lanes: BTreeMap::new(),
+            prefix,
+            going: JoinSet::new(),
+        }
+    }
+
+    /// Runs them all, and returns how each of the run's tasks ended.
+    pub(super) async fn run(mut self) -> Vec<TaskState> {
+        loop {
+            self.start().await;
+            match self.going.join_next().await {
+                Some(Ok(done)) => self.done(done).await,
+                // It panicked, which only a test build survives: whatever waits for it never runs.
+                Some(Err(e)) => eprintln!("run {}: {e}", self.r.run.id),
+                None => return self.states,
+            }
+        }
+    }
+
+    /// Starts every task that can start now, and skips every one that never will: something it
+    /// depends on did not pass, its Sandbox would not come up, or the run was cancelled.
+    async fn start(&mut self) {
+        let cancelled = self.r.is_cancelled();
+        // A broken Sandbox dooms its tasks, and they whatever depends on them.
+        loop {
+            let mut ended = false;
+            for (i, fate) in self.graph.fates(&self.states).into_iter().enumerate() {
+                let Some(fate) = fate else { continue };
+                let broken = (self.sandbox_of(i))
+                    .is_some_and(|name| self.lanes.get(name).is_some_and(|lane| lane.broken));
+                if cancelled || broken || fate == Fate::Doomed {
+                    self.r.skip(self.id(i)).await;
+                    self.set(i, TaskState::Skipped);
+                } else if fate == Fate::Ready {
+                    self.start_task(i).await;
+                }
+                ended |= self.states.get(i).is_some_and(|state| state.is_over());
+            }
+            if !ended {
+                break;
+            }
+        }
+        self.stop_unused();
+    }
+
+    /// Starts task `i`, which is ready, unless it has to wait for its turn in its Sandbox.
+    async fn start_task(&mut self, i: usize) {
+        let (r, id) = (self.r.clone(), self.id(i));
+        let Some(name) = self.sandbox_of(i) else {
+            let Some(task) = self.graph.tasks.get(i).map(|task| (*task).clone()) else {
+                return;
+            };
+            let stage = self.stage_of(i);
+            self.set(i, TaskState::Running);
+            self.going
+                .spawn(async move { Done::Ended(i, r.run_alone(id, &stage, &task).await) });
+            return;
+        };
+        let Some(sandbox) = self.pipeline.sandboxes.get(name) else {
+            let why = format!("the pipeline has no sandbox {name}");
+            self.r.refuse(id, why).await;
+            return self.set(i, self.r.outcome(false));
+        };
+        // One claim at a time, so slots go to the tasks in order, and only one starts the Sandbox.
+        let lane = self.lanes.entry(name.to_string()).or_default();
+        if lane.claiming || (lane.running > 0 && !sandbox.parallel) {
+            return;
+        }
+        lane.claiming = true;
+        self.set(i, TaskState::Running);
+        let (key, sandbox) = (self.key(name), sandbox.clone());
+        self.going
+            .spawn(async move { Done::Claimed(i, r.bring_up(id, &key, &sandbox).await) });
+    }
+
+    async fn done(&mut self, done: Done) {
+        match done {
+            Done::Ended(i, state) | Done::Stopped(Some((i, state))) => self.set(i, state),
+            Done::Stopped(None) => {}
+            Done::Claimed(i, claimed) => {
+                let Some(name) = self.sandbox_of(i) else {
+                    return;
+                };
+                let is_up = lock(&self.r.spanning).contains_key(&self.key(name));
+                let lane = self.lanes.entry(name.to_string()).or_default();
+                lane.claiming = false;
+                match claimed {
+                    Ok(up) => self.run_in(i, up),
+                    Err(why) => {
+                        lane.broken = !is_up;
+                        let state = self.r.unclaimed(self.id(i), why).await;
+                        self.set(i, state);
+                    }
+                }
+            }
+            Done::Ran(i, state) => self.ran(i, state).await,
+        }
+    }
+
+    /// Runs task `i` in its Sandbox, which is `up`, on the slot it has.
+    fn run_in(&mut self, i: usize, up: Up) {
+        let Some(task) = self.graph.tasks.get(i).map(|task| (*task).clone()) else {
+            return;
+        };
+        if let Some(name) = &task.sandbox {
+            self.lanes.entry(name.clone()).or_default().running += 1;
+        }
+        let (r, id, stage) = (self.r.clone(), self.id(i), self.stage_of(i));
+        self.going.spawn(async move {
+            let ran = r.run_task(id, &up.worker, &stage, &task, &up.target);
+            Done::Ran(i, ran.await)
+        });
+    }
+
+    /// Task `i` ended in its Sandbox, as `state`. Its slot goes to the next task there, if one is
+    /// ready to take its turn, before its end is recorded, so no other task gets the worker in
+    /// between. If no task is left to use the Sandbox, it stops first, for the same reason.
+    async fn ran(&mut self, i: usize, state: TaskState) {
+        let (id, Some(name)) = (self.id(i), self.sandbox_of(i)) else {
+            return;
+        };
+        let key = self.key(name);
+        let lane = self.lanes.entry(name.to_string()).or_default();
+        lane.running = lane.running.saturating_sub(1);
+        let idle = lane.running == 0 && !lane.claiming;
+        self.set(i, state);
+        let up = lock(&self.r.spanning).get_mut(&key).map(|up| {
+            up.last = id;
+            up.clone()
+        });
+        let Some(up) = up.filter(|_| idle) else {
+            return self.r.end(id, state).await;
+        };
+        let cancelled = self.r.is_cancelled();
+        // The tasks still to run in it.
+        let users: Vec<(usize, Fate)> = (self.graph.fates(&self.states).into_iter().enumerate())
+            .filter(|(j, _)| !cancelled && self.sandbox_of(*j) == Some(name))
+            .filter_map(|(j, fate)| Some((j, fate.filter(|fate| *fate != Fate::Doomed)?)))
+            .collect();
+        if users.is_empty() {
+            lock(&self.r.spanning).remove(&key);
+            // Nothing that depends on it starts before it is known to have stopped.
+            self.set(i, TaskState::Running);
+            let r = self.r.clone();
+            self.going.spawn(async move {
+                let ended = r.stop_sandbox(&up, Some(state)).await;
+                Done::Stopped(ended.map(|state| (i, state)))
+            });
+            return;
+        }
+        if let Some(&(next, _)) = users.iter().find(|(_, fate)| *fate == Fate::Ready) {
+            // Under the locks start_task_on needs, which ending the task before takes again.
+            {
+                let (db, mut workers) = (self.r.boss.db(), lock(&self.r.boss.workers));
+                let (run, next) = (&self.r.run, self.id(next));
+                (self.r.boss).start_task_on(&db, &mut workers, run, next, &up.worker.url);
+            }
+            self.set(next, TaskState::Running);
+            self.r.end(id, state).await;
+            return self.run_in(next, up);
+        }
+        self.r.end(id, state).await;
+    }
+
+    /// Stops every Sandbox that is up, with no task in it and none left that will use it: the ones
+    /// that would have were skipped.
+    fn stop_unused(&mut self) {
+        for (name, lane) in &self.lanes {
+            let used = |(i, state): (usize, &TaskState)| {
+                *state == TaskState::Pending && self.sandbox_of(i) == Some(name)
+            };
+            if lane.claiming || lane.running > 0 || self.states.iter().enumerate().any(used) {
+                continue;
+            }
+            if let Some(up) = lock(&self.r.spanning).remove(&self.key(name)) {
+                let r = self.r.clone();
+                self.going.spawn(async move {
+                    r.stop_sandbox(&up, None).await;
+                    Done::Stopped(None)
+                });
+            }
+        }
+    }
+
+    fn id(&self, i: usize) -> Uuid {
+        self.ids.get(i).copied().unwrap_or_default()
+    }
+
+    fn set(&mut self, i: usize, state: TaskState) {
+        if let Some(at) = self.states.get_mut(i) {
+            *at = state;
+        }
+    }
+
+    fn sandbox_of(&self, i: usize) -> Option<&'a str> {
+        let task: &'a Task = self.graph.tasks.get(i)?;
+        task.sandbox.as_deref()
+    }
+
+    fn stage_of(&self, i: usize) -> String {
+        let located = self.r.run.locate(self.id(i));
+        located.map(|(stage, _)| stage.into()).unwrap_or_default()
+    }
+
+    fn key(&self, sandbox: &str) -> String {
+        format!("{}{sandbox}", self.prefix)
+    }
+}

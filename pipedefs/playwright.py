@@ -6,7 +6,7 @@ The tests and their config are written into the container here; npm fetches @pla
 version of the image, whose browsers it drives.
 """
 
-from bettertest import Labels, Stage, playwright, run, task, tests
+from bettertest import Labels, playwright, run, task, tests
 
 
 class Label(Labels):
@@ -57,23 +57,22 @@ def write(path: str, text: str) -> None:
     run(f"cat > {path} <<'EOF'\n{text}\nEOF")
 
 
-class Test(Stage):
-    @task(image=IMAGE, labels=[Label.x86], timeout=600)
-    def browser():
-        run("mkdir -p /e2e/tests")
-        write("/e2e/playwright.config.js", CONFIG)
-        write("/e2e/tests/counter.spec.js", TESTS)
-        run(
-            "cd /e2e && npm init -y > /dev/null && npm install --no-audit --no-fund @playwright/test@1.65.1"
-        )
-        # Failing tests still leave a report, which is published before they fail the task.
-        run("cd /e2e && npx playwright test || true")
-        playwright("/e2e/playwright-report")
-        counts = run(
-            "cd /e2e && node -p \"const s = require('./results.json').stats;"
-            " [s.expected + s.unexpected + s.flaky, s.unexpected].join(' ')\""
-        )
-        total, failed = map(int, counts.split())
-        tests(total=total, failed=failed)
-        if failed:
-            raise SystemExit(f"{failed} of {total} browser tests failed")
+@task(image=IMAGE, labels=[Label.x86], timeout=600)
+def browser():
+    run("mkdir -p /e2e/tests")
+    write("/e2e/playwright.config.js", CONFIG)
+    write("/e2e/tests/counter.spec.js", TESTS)
+    run(
+        "cd /e2e && npm init -y > /dev/null && npm install --no-audit --no-fund @playwright/test@1.65.1"
+    )
+    # Failing tests still leave a report, which is published before they fail the task.
+    run("cd /e2e && npx playwright test || true")
+    playwright("/e2e/playwright-report")
+    counts = run(
+        "cd /e2e && node -p \"const s = require('./results.json').stats;"
+        " [s.expected + s.unexpected + s.flaky, s.unexpected].join(' ')\""
+    )
+    total, failed = map(int, counts.split())
+    tests(total=total, failed=failed)
+    if failed:
+        raise SystemExit(f"{failed} of {total} browser tests failed")
