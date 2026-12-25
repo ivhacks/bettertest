@@ -615,26 +615,6 @@ def _relay(out: int, err: int) -> bytes:
 GATHER = 0.02
 
 
-def tests(*, total: int, failed: int, failures: Sequence[str] = ()) -> None:
-    """Say how many tests this task ran, and how many of them failed. The run's page adds them up
-    over every task. `failures` names the tests that failed, as the log does: the task's page opens
-    its log at the first line naming one, and marks the first line naming each of the first ten."""
-    files = _inside("tests()")
-    # The boss takes whole numbers from 0, and a task that passed would fail at its end for
-    # anything else (a float of a test runner's summary, say), so refuse it here, where it is.
-    for count in (total, failed):
-        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-            raise ValueError(
-                f"tests(): total and failed are whole numbers from 0, not {count!r}"
-            )
-    failures = _listed("tests(): failures", failures)
-    for failure in failures:
-        if not isinstance(failure, str):
-            raise TypeError(f"tests(): failures are test names, not {failure!r}")
-    said = {"total": total, "failed": failed, "failures": list(failures[:10])}
-    Path(files["dir"], "tests").write_text(json.dumps(said))
-
-
 def _inside(what: str) -> dict:
     """This task's files (see _files), which `what` needs."""
     if _files is None:

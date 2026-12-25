@@ -915,12 +915,12 @@ class C(Stage):
 }
 
 #[tokio::test]
-async fn run_returns_what_the_command_printed_and_tests_reach_the_caller() {
+async fn run_returns_what_the_command_printed() {
     let url = worker(1).await;
     let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
-from bettertest import Stage, run, task, tests
+from bettertest import Stage, run, task
 
 
 class C(Stage):
@@ -928,7 +928,6 @@ class C(Stage):
     def commands():
         out = run('echo 2 errors; echo out of 9 tests')
         assert out == '2 errors\\nout of 9 tests\\n', repr(out)
-        tests(total=9, failed=2, failures=[f't-{n}' for n in range(12)])
 ";
     let log = run_in_container(&client, &url, &id, pipedef).await;
     client
@@ -937,11 +936,6 @@ class C(Stage):
         .await
         .unwrap();
     assert_eq!(events(&log, "exit"), ["0"], "{log}");
-    // The first ten names are kept.
-    let said = r#"{"total": 9, "failed": 2, "failures": ["t-0", "t-1", "t-2", "t-3", "t-4", "t-5", "t-6", "t-7", "t-8", "t-9"]}"#;
-    assert_eq!(events(&log, "tests"), [said]);
-    // Before exit, so the caller has the counts when it records how the task ended.
-    assert!(log.find("event: tests") < log.find("event: exit"));
 }
 
 /// cache() keeps a directory of the container for the next container on the worker whose key

@@ -1,7 +1,7 @@
 """The pipeline narrow.py checks the pages with: many stages, long names, and a stage with too many
 tasks to name. Every task runs on the worker of `bettertest unified`, without a sandbox."""
 
-from bettertest import Stage, artifact, task, tests
+from bettertest import Stage, artifact, task
 
 WORKER = "http://[::1]:7358"
 
@@ -33,11 +33,11 @@ class UnitTestsAcrossAllSupportedPlatforms(Stage):
 
     @task()
     def linux():
-        tests(total=1520, failed=0)
+        print("linux ok")
 
     @task()
     def windows():
-        tests(total=1490, failed=0)
+        print("windows ok")
 
 
 class Deploy(Stage):
@@ -54,7 +54,7 @@ class EveryScriptOfTheWholeSuite(Stage):
 
 def script(n: int):
     def test() -> None:
-        tests(total=n, failed=0)
+        print(f"script {n} ok")
 
     return test
 

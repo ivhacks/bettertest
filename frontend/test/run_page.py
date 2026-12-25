@@ -191,9 +191,6 @@ def body():
                             + 400
                             + 137_000 * ((s * 7 + t * 3) % 5) * (t % 2),
                             "carried_from": None,
-                            "tests": {"total": 10, "failed": 0}
-                            if task.endswith("loads")
-                            else None,
                         }
                         for t, task in enumerate(tasks)
                     ],
@@ -244,7 +241,6 @@ def task_run(task_id, name, state):
         "started": None if state == "pending" else 1_000,
         "ended": 2_000 if state == "pass" else None,
         "carried_from": None,
-        "tests": None,
     }
 
 
@@ -317,7 +313,6 @@ def waiting_task():
             }
         ],
         "artifacts": [],
-        "failures": [],
     }
 
 
@@ -875,10 +870,8 @@ def totals_stay_whole(scrollbars, base):
             found = page.evaluate(TOTALS)
             where = f"{width}px{' touch' if touch else ''}"
             texts = [t["text"] for t in found["totals"]]
-            # None of its tasks has said what its tests did, so no "0 of 0 tests failed" (the 12/8
-            # QA found it on a run of tasks that run no tests); running, it took no time yet. Then
-            # the run before it, to compare with.
-            before = ["Previous run 5e1f7e", "31 of 31 tasks passed", "0 of 10 tests failed", "took 9m 08s"]
+            # Running, it took no time yet. Then the run before it, to compare with.
+            before = ["Previous run 5e1f7e", "31 of 31 tasks passed", "took 9m 08s"]
             if texts != ["7 of 31 tasks passed", "1 running", "23 pending", *before]:
                 failures.append(
                     f"{where}: totals {texts}, so this checks the wrong run"
@@ -926,7 +919,7 @@ def only_failures_are_badges(browser, base):
     for text, color, ground in running:
         if (color, ground) != plain.get("passed"):
             failures.append(f"{text!r} is {color} on {ground}, passed {plain.get('passed')}")
-    if not badges or any(not s[0].endswith(("failed", "errored")) for s in badges):
+    if not badges or any(not s[0].endswith("failed") for s in badges):
         failures.append(f"the badges are {badges}")
     assert not failures, "\n".join(failures)
 
@@ -1404,7 +1397,6 @@ def finished_task():
                 "size": 912,
             },
         ],
-        "failures": [],
     }
 
 
@@ -1418,7 +1410,7 @@ def failed_task():
     run = running(UNDER_WAY, lambda s, t: "pass")
     run["state"] = "fail"
     task = run["stages"][4]["tasks"][2]
-    task.update(id=FAILED, state="fail", started=1_000, ended=1_060, tests={"total": 199, "failed": 2})
+    task.update(id=FAILED, state="fail", started=1_000, ended=1_060)
     passing = lambda part: "\n".join(f"select1-{part}.{n}... Ok" for n in range(150))
     failing = (
         "select1-1.4...\n! select1-1.4 expected: [12]\n! select1-1.4 got:      [11]\n"
@@ -1442,7 +1434,6 @@ def failed_task():
             {"stream": "bettertest", "line": "exit code 1"},
         ],
         "artifacts": [],
-        "failures": ["select1-1.4", "select1-1.5"],
     }
 
 
@@ -1454,9 +1445,9 @@ def failing_task():
     Then, as events: the line its tests make, its failures, its exit code and its end (see
     failing_events)."""
     body = failed_task()
-    body["task"].update(id=FAILING, state="running", ended=None, tests=None)
+    body["task"].update(id=FAILING, state="running", ended=None)
     body["run"]["state"] = "running"
-    body.update(lines=body["lines"][:3], failures=[])
+    body.update(lines=body["lines"][:3])
     return body
 
 
@@ -1465,78 +1456,13 @@ def failing_events():
     where = {"pipeline": body["run"]["pipeline"], "run": body["run"]["id"], "task": FAILING}
     line = lambda text: {"Event": {"Log": {"task": FAILING, "line": {"stream": "bettertest", "line": text}}}}
     events = [
-        line("199 tests, 2 failed"),
-        {"Event": {"TaskTests": {**where, "tests": {"total": 199, "failed": 2}, "failures": body["failures"]}}},
         line("exit code 1"),
         {"Event": {"TaskState": {**where, "state": "fail", "at": 1_060}}},
     ]
     return [json.dumps(event).encode() for event in events]
 
 
-# Where a failed task's log opened: the lines it marks, where the first is in the log's pane, and
-# whether the log's end shows.
-LOG_OPENED = """() => {
-    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
-    const pane = main.getBoundingClientRect();
-    const marked = [...main.querySelectorAll('.log .failure')];
-    const first = marked[0].getBoundingClientRect();
-    const blocks = main.querySelectorAll('.log > div > div');
-    return {
-        marked: marked.map(m => m.textContent),
-        top: first.top - pane.top,
-        width: first.width,
-        log: main.querySelector('.log').getBoundingClientRect().width,
-        ground: getComputedStyle(marked[0]).backgroundColor,
-        end: blocks[blocks.length - 1].getBoundingClientRect().top < pane.bottom,
-    };
-}"""
-
-
-def a_failed_tasks_log_opens_at_its_first_failure(engines, base):
-    """The 12/16 QA found select1's page opening at the log's end, its summary naming the failed
-    tests, their own lines 210 lines up, found with Ctrl+F. The first line naming each failed test
-    is marked, across the log, and the page opens with the first at the top."""
-    failures = []
-    for engine, browser in engines:
-        for width in [320, 1280]:
-            page = browser.new_page(viewport={"width": width, "height": 800})
-            settle(page, f"{base}/task/{FAILED}", ".log .failure")
-            got = page.evaluate(LOG_OPENED)
-            page.close()
-            where = f"{engine} at {width}px"
-            if got["marked"] != ["select1-1.4...", "select1-1.5..."]:
-                failures.append(f"{where}: the marked lines are {got['marked']}")
-            if abs(got["top"]) > 1:
-                failures.append(f"{where}: the first failure is {got['top']}px from the log's top")
-            if got["end"]:
-                failures.append(f"{where}: the log opened at its end")
-            if abs(got["width"] - got["log"]) > 1 or got["ground"] == "rgba(0, 0, 0, 0)":
-                failures.append(f"{where}: a marked line is {got['width']}px of {got['log']}px on {got['ground']}")
-    assert not failures, "\n".join(failures)
-
-
-def a_running_tasks_log_moves_to_its_first_failure(engines, base):
-    """Watched as it runs, select1's page goes to its first failure once its failures come, and
-    stays there as its last lines come: before each block of lines had a key, a line that came
-    moved the others, and the log went back to its end."""
-    failures = []
-    for engine, browser in engines:
-        for width in [320, 1280]:
-            page = browser.new_page(viewport={"width": width, "height": 800})
-            settle(page, f"{base}/task/{FAILING}", ".log")
-            # The page's own text, so "fail" shows only once it failed.
-            page.wait_for_function("() => document.querySelector('.page:not([hidden]) header .state.fail')")
-            page.wait_for_timeout(300)
-            got = page.evaluate(LOG_OPENED)
-            page.close()
-            where = f"{engine} at {width}px"
-            if got["marked"] != ["select1-1.4...", "select1-1.5..."] or abs(got["top"]) > 1 or got["end"]:
-                failures.append(f"{where}: the log stands at {got}")
-    assert not failures, "\n".join(failures)
-
-
 LONG_FAILED = "f1a15ed0-0000-4000-8000-000000000006"
-LONG_FAILING = "f1a15ed0-0000-4000-8000-000000000007"
 LONG_RUNNING = "f1a15ed0-0000-4000-8000-000000000008"
 
 
@@ -1553,55 +1479,20 @@ def long_log(task):
     return body
 
 
-def running_long_log(task, failures):
+def running_long_log(task):
     body = long_log(task)
-    body["task"].update(state="running", ended=None, tests=None)
+    body["task"].update(state="running", ended=None)
     body["run"]["state"] = "running"
-    body["failures"] = failures
     return body
 
 
-def long_log_events(task, failures, lines):
-    """What a running long log hears: its failures, if any, then `lines` new lines, one an event."""
-    body = failed_task()
-    where = {"pipeline": body["run"]["pipeline"], "run": body["run"]["id"], "task": task}
-    events = []
-    if failures:
-        events.append({"Event": {"TaskTests": {**where, "tests": {"total": 199, "failed": 2}, "failures": failures}}})
-    for n in range(lines):
-        events.append({"Event": {"Log": {"task": task, "line": {"stream": "stdout", "line": f"new line {n}"}}}})
+def long_log_events(task, lines):
+    """What a running long log hears: `lines` new lines, one an event."""
+    events = [
+        {"Event": {"Log": {"task": task, "line": {"stream": "stdout", "line": f"new line {n}"}}}}
+        for n in range(lines)
+    ]
     return [json.dumps(event).encode() for event in events]
-
-
-# Each chunk of the log: whether the browser may skip it out of sight. Those holding a failure's
-# mark it never skips.
-CHUNKS = """() => [...document.querySelector('.page:not([hidden]) .log').children].map(
-    c => getComputedStyle(c).contentVisibility)"""
-
-
-def a_long_logs_first_failure_opens_in_sight(engines, base):
-    """Chunks out of sight are not laid out (content-visibility: auto) and stand at a guess of
-    their height until drawn, but for those holding a failure, so a log of 2,000 blocks opens with
-    its first failure, in its third chunk, at the top: finished, and running as its failures come,
-    then more lines."""
-    failures = []
-    for engine, browser in engines:
-        for width in [320, 1280]:
-            for task, ready in [(LONG_FAILED, ".log .failure"), (LONG_FAILING, ".log")]:
-                page = browser.new_page(viewport={"width": width, "height": 800})
-                settle(page, f"{base}/task/{task}", ready)
-                if task == LONG_FAILING:
-                    page.wait_for_function("() => [...document.querySelectorAll('.log div')].some(b => b.textContent === 'new line 4')")
-                    page.wait_for_timeout(500)
-                chunks = page.evaluate(CHUNKS)
-                got = page.evaluate(LOG_OPENED)
-                page.close()
-                where = f"{engine} {task[-1]} at {width}px"
-                if chunks != ["auto", "auto", "visible", "auto", "auto", "visible", "auto", "auto"]:
-                    failures.append(f"{where}: the chunks are {chunks}")
-                if got["marked"] != ["select1-1.4...", "select1-1.5..."] or abs(got["top"]) > 1 or got["end"]:
-                    failures.append(f"{where}: the log stands at {got}")
-    assert not failures, "\n".join(failures)
 
 
 def newest(n):
@@ -1656,7 +1547,7 @@ SHORT_RUNNING = "f1a15ed0-0000-4000-8000-000000000009"
 
 def short_running_log():
     """A running task's log of 20 blocks, which its pane holds with room to spare."""
-    body = running_long_log(SHORT_RUNNING, [])
+    body = running_long_log(SHORT_RUNNING)
     body["lines"] = body["lines"][:20]
     return body
 
@@ -1686,8 +1577,7 @@ LONG_PASSED = "f1a15ed0-0000-4000-8000-00000000000a"
 def long_passed_log():
     """A task that passed after 2,000 blocks of log and named no failures: it opens at its end."""
     body = long_log(LONG_PASSED)
-    body["task"].update(state="pass", tests=None)
-    body["failures"] = []
+    body["task"].update(state="pass")
     return body
 
 
@@ -2694,7 +2584,6 @@ def cut_short_task():
             {"stream": "bettertest", "line": "cancelled: master @ b81c6f4 replaced it"},
         ],
         "artifacts": [],
-        "failures": [],
     }
 
 
@@ -2761,7 +2650,7 @@ def figures_stand_under_their_headings(browser, base):
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     settle(page, f"{base}/pipeline/selftest?run={RUN}", ".results td.number")
     columns = page.evaluate(FIGURE_EDGES)
-    if [heading for heading, _, _ in columns] != ["Took", "Tests", "Failed"]:
+    if [heading for heading, _, _ in columns] != ["Took"]:
         failures.append(f"the columns with figures are {columns}")
     for heading, edge, figures in columns:
         if any(abs(figure - edge) > 1 for figure in figures):
@@ -2807,14 +2696,11 @@ def main():
     shell.TASKS[FAILED] = shell.snapshot(failed_task())
     shell.TASKS[FAILING] = shell.snapshot(failing_task())
     shell.TASK_EVENTS[FAILING] = failing_events()
-    failed_tests = ["select1-1.4", "select1-1.5"]
     shell.TASKS[LONG_FAILED] = shell.snapshot(long_log(LONG_FAILED))
-    shell.TASKS[LONG_FAILING] = shell.snapshot(running_long_log(LONG_FAILING, []))
-    shell.TASK_EVENTS[LONG_FAILING] = long_log_events(LONG_FAILING, failed_tests, 5)
-    shell.TASKS[LONG_RUNNING] = shell.snapshot(running_long_log(LONG_RUNNING, []))
-    shell.TASK_EVENTS[LONG_RUNNING] = long_log_events(LONG_RUNNING, [], 15)
+    shell.TASKS[LONG_RUNNING] = shell.snapshot(running_long_log(LONG_RUNNING))
+    shell.TASK_EVENTS[LONG_RUNNING] = long_log_events(LONG_RUNNING, 15)
     shell.TASKS[SHORT_RUNNING] = shell.snapshot(short_running_log())
-    shell.TASK_EVENTS[SHORT_RUNNING] = long_log_events(SHORT_RUNNING, [], 25)
+    shell.TASK_EVENTS[SHORT_RUNNING] = long_log_events(SHORT_RUNNING, 25)
     shell.TASKS[LONG_PASSED] = shell.snapshot(long_passed_log())
     shell.TASKS[PLAYWRIGHT] = shell.snapshot(playwright_task(PLAYWRIGHT, PLAYWRIGHT_TRACE))
     shell.TASKS[PUBLISHED] = shell.snapshot(playwright_task(PUBLISHED, None))
@@ -2882,9 +2768,6 @@ def main():
                 (hidden_task_names_are_a_tap_away, browser),
                 (a_tasks_time_reads_as_its_own, browser),
                 (missing_tasks_say_so, browser),
-                (a_failed_tasks_log_opens_at_its_first_failure, engines),
-                (a_running_tasks_log_moves_to_its_first_failure, engines),
-                (a_long_logs_first_failure_opens_in_sight, engines),
                 (a_long_log_follows_its_end_until_scrolled_up, engines),
                 (a_short_log_follows_its_end_as_it_outgrows_its_pane, engines),
                 (a_log_scrolled_up_stays_there_as_its_tab_hides, engines),

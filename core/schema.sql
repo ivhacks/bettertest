@@ -34,11 +34,6 @@ CREATE TABLE IF NOT EXISTS task_runs (
     -- A restart carries over the tasks it does not run again: the copy keeps the state, worker and
     -- times, and points at the task run that really ran, whose log and artifacts it shows.
     carried_from     TEXT,
-    -- How many tests it ran and how many failed, if it said with tests().
-    tests            INTEGER,
-    tests_failed     INTEGER,
-    -- The tests it failed, a name a line, if it named them with tests().
-    failures         TEXT,
     -- Out of a normal run, as the pipedef that started this run had it.
     disabled         INTEGER NOT NULL DEFAULT 0,
     -- When retention deleted its log and its artifacts, so its page can say why they are gone.
