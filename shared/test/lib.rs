@@ -17,7 +17,6 @@ fn run(n: u128) -> Run {
                 started: None,
                 ended: None,
                 carried_from: None,
-                tests: None,
                 disabled: false,
             }],
         }],
@@ -101,49 +100,6 @@ fn a_run_takes_only_events_about_itself() {
     assert_eq!(one.state, RunState::Pass);
 }
 
-#[test]
-fn test_counts_land_on_their_task() {
-    let tests = Tests {
-        total: 1234,
-        failed: 2,
-    };
-    let event = Event::TaskTests {
-        pipeline: "app".into(),
-        run: Uuid::from_u128(1),
-        task: Uuid::from_u128(101),
-        tests,
-        failures: vec!["select1-1.4".into()],
-    };
-    assert_eq!(event.run(), Some(("app", Uuid::from_u128(1))));
-    let mut snapshot = PipelineSnapshot {
-        name: "app".into(),
-        pipelines: vec!["app".into()],
-        pipeline: Err("not needed".into()),
-        runs: vec![Arc::new(run(2)), Arc::new(run(1))],
-    };
-    snapshot.apply(&event);
-    assert_eq!(snapshot.runs[1].stages[0].tasks[0].tests, Some(tests));
-    assert_eq!(snapshot.runs[0].stages[0].tasks[0].tests, None);
-    let mut snapshot = TaskSnapshot {
-        now: 0,
-        run: run(1),
-        carried_from: None,
-        log_deleted: None,
-        artifacts_deleted: None,
-        stage: "Test".into(),
-        task: run(1).stages[0].tasks[0].clone(),
-        worker: None,
-        lines: vec![],
-        artifacts: vec![],
-        failures: vec![],
-        playwright_trace: None,
-    };
-    snapshot.apply(event);
-    assert_eq!(snapshot.failures, ["select1-1.4"]);
-    assert_eq!(snapshot.task.tests, Some(tests));
-    assert_eq!(snapshot.run.stages[0].tasks[0].tests, Some(tests));
-}
-
 /// A task's page opens the Playwright trace its task named once it comes, and not another task's.
 #[test]
 fn a_task_s_playwright_trace_comes_to_its_page() {
@@ -158,7 +114,6 @@ fn a_task_s_playwright_trace_comes_to_its_page() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
-        failures: vec![],
         playwright_trace: None,
     };
     let trace = "data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip".to_string();
@@ -192,7 +147,6 @@ fn a_task_s_page_follows_one_try_of_it() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
-        failures: vec![],
         playwright_trace: None,
     };
     let task = snapshot.task.id;
@@ -303,10 +257,6 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         started: Some(5),
         ended: Some(9),
         carried_from: Some(Uuid::from_u128(77)),
-        tests: Some(Tests {
-            total: 3,
-            failed: 0,
-        }),
         ..run(1).stages[0].tasks[0].clone()
     };
     let rewound = Event::TaskState {
@@ -342,7 +292,6 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
             name: "app.deb".into(),
             size: 3,
         }],
-        failures: vec!["select1-1.4".into()],
         playwright_trace: Some("data/f002d325073bf33078459d2b8bf5f2c4b0a846b4.zip".into()),
     };
     task.apply(rewound);
@@ -365,7 +314,6 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         worker: None,
         lines: vec![again],
         artifacts: vec![],
-        failures: vec![],
         playwright_trace: None,
     };
     assert_eq!(task, fresh);
@@ -419,7 +367,6 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
         worker: None,
         lines: vec![],
         artifacts: vec![],
-        failures: vec![],
         playwright_trace: None,
     };
     let line = |text: &str| LogLine {
@@ -532,7 +479,6 @@ fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
         started,
         ended,
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     // Ids counting up from one random id, as the boss makes them, and ids that do not; times
@@ -540,10 +486,6 @@ fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
     let base = u128::MAX - 2;
     let mut odd = task(7, Some(u64::MAX), Some(0));
     odd.carried_from = Some(Uuid::from_u128(base));
-    odd.tests = Some(Tests {
-        total: 1520,
-        failed: 3,
-    });
     odd.disabled = true;
     let many = (0..30).map(|i| {
         task(
@@ -873,20 +815,6 @@ fn an_event_names_the_run_and_the_task_it_is_about() {
                 task,
                 state: TaskState::Pass,
                 at: 2,
-            },
-            Some(("app", run_id)),
-            Some(task),
-        ),
-        (
-            Event::TaskTests {
-                pipeline: pipeline(),
-                run: run_id,
-                task,
-                tests: Tests {
-                    total: 1,
-                    failed: 0,
-                },
-                failures: vec![],
             },
             Some(("app", run_id)),
             Some(task),

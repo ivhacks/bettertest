@@ -124,7 +124,6 @@ def task_run(task_id, name):
         "started": 1_000,
         "ended": 2_500,
         "carried_from": None,
-        "tests": None,
     }
 
 
@@ -179,7 +178,6 @@ def task_body(task_id, name, pipeline):
         "task": task_run(task_id, name),
         "lines": [{"stream": "stdout", "line": "shell-nav-marker"}],
         "artifacts": [],
-        "failures": [],
         "playwright_trace": None,
     }
 
@@ -214,9 +212,8 @@ def wire(run):
         for t in stage["tasks"]:
             n = uuid.UUID(t["id"]).int
             step, last = (n - last) % (1 << 128), n
-            tests = t.get("tests") and [t["tests"]["total"], t["tests"]["failed"]]
             started, ended = time(t.get("started")), time(t.get("ended"))
-            row = [step, t["name"], t["state"], started, ended, t.get("carried_from"), tests]
+            row = [step, t["name"], t["state"], started, ended, t.get("carried_from")]
             # A disabled task ends with true; an enabled one leaves that out (shared's compact).
             if t.get("disabled"):
                 row.append(True)
@@ -238,7 +235,7 @@ def log_table(x, name, lines):
 VIEWS = json.dumps(
     [
         {
-            "name": "tests_by_task",
+            "name": "tasks_by_state",
             "wide": False,
             "figure": {
                 "data": [{"type": "pie", "labels": ["unit", "smoke", "e2e"], "values": [12, 1, 3]}]
@@ -250,7 +247,7 @@ VIEWS = json.dumps(
             "figure": {"data": [{"type": "bar", "x": ["unit", "e2e"], "y": [0.6, 4.0]}]},
         },
         {
-            "name": "tests_passed",
+            "name": "tasks_passed",
             "wide": False,
             "figure": {
                 "data": [
@@ -1234,9 +1231,9 @@ def test_views_draw_and_only_they_load_plotly(browser, base):
         )
         MEASUREMENTS["views"] = drawn
         assert drawn["captions"] == [
-            "tests by task",
+            "tasks by state",
             "seconds per task",
-            "tests passed",
+            "tasks passed",
             "logs",
             "report",
         ], drawn

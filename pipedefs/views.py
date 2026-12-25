@@ -12,7 +12,6 @@ from bettertest import (
     log,
     run,
     task,
-    tests,
     view,
 )
 
@@ -136,7 +135,6 @@ class Test(Stage):
             raise SystemExit("unittest stopped before running the tests")
         ran = int(summary.group(1))
         failed = sum(int(n) for n in re.findall(r"(?:failures|errors)=(\d+)", out))
-        tests(total=ran, failed=failed)
         if failed:
             raise SystemExit(f"{failed} of {ran} unit tests failed")
 
@@ -150,7 +148,6 @@ class Test(Stage):
             text=True,
         )
         print(f"python3 app.pyz 'Smoke Test!' -> {slug.stdout.strip()!r}")
-        tests(total=1, failed=int(slug.stdout.strip() != "smoke-test"))
         assert slug.stdout.strip() == "smoke-test", slug
 
     @task(image=PLAYWRIGHT, timeout=600)
@@ -173,7 +170,6 @@ class Test(Stage):
         artifact("/e2e/playwright-report/index.html", name="playwright-report.html")
         stats = "const s = require('/e2e/results.json').stats; [s.expected + s.unexpected + s.flaky, s.unexpected].join(' ')"
         total, failed = map(int, run(f'node -p "{stats}"').split())
-        tests(total=total, failed=failed)
         if failed:
             raise SystemExit(f"{failed} of {total} browser tests failed")
 
@@ -188,12 +184,14 @@ def tasks(run):
 
 
 @view()
-def tests_by_task(run):
-    counted = [(name, t["tests"]["total"]) for name, t in tasks(run) if t["tests"]]
+def tasks_by_state(run):
+    states = {}
+    for _, t in tasks(run):
+        states[t["state"]] = states.get(t["state"], 0) + 1
     pie = {
         "type": "pie",
-        "labels": [name for name, _ in counted],
-        "values": [total for _, total in counted],
+        "labels": list(states.keys()),
+        "values": list(states.values()),
         "hole": 0.55,
         "sort": False,
         "textinfo": "label+value",
@@ -219,10 +217,10 @@ def seconds_per_task(run):
 
 
 @view()
-def tests_passed(run):
-    counts = [t["tests"] for _, t in tasks(run) if t["tests"]]
-    total = sum(c["total"] for c in counts)
-    passed = total - sum(c["failed"] for c in counts)
+def tasks_passed(run):
+    all_tasks = [t for _, t in tasks(run)]
+    total = len(all_tasks)
+    passed = sum(1 for t in all_tasks if t["state"] == "pass")
     number = {
         "type": "indicator",
         "mode": "number",

@@ -150,10 +150,6 @@ fn a_run() -> Run {
         started: Some(1_000),
         ended: Some(3_500),
         carried_from,
-        tests: Some(Tests {
-            total: 12,
-            failed: 1,
-        }),
         disabled: false,
     };
     Run {
@@ -195,8 +191,7 @@ class Test(Stage):
 @view()
 def passed(run):
     print("so may a view")
-    tests = [t["tests"] for s in run["stages"] for t in s["tasks"]]
-    passed = sum(t["total"] - t["failed"] for t in tests)
+    passed = sum(1 for s in run["stages"] for t in s["tasks"] if t["state"] == "pass")
     return {"data": [{"type": "indicator", "value": passed}]}
 
 # Nothing to chart: it shows nothing at all, rather than empty axes.
@@ -240,7 +235,7 @@ def broken(run):
     let views: serde_json::Value = serde_json::from_str(&views).expect("json");
     assert_eq!(
         views[0],
-        serde_json::json!({"name": "passed", "wide": false, "figure": {"data": [{"type": "indicator", "value": 22}]}})
+        serde_json::json!({"name": "passed", "wide": false, "figure": {"data": [{"type": "indicator", "value": 2}]}})
     );
     // A view asks by the task's own id, carried over or not: the db answers a carried task with
     // the log of the task that really ran.
@@ -1083,7 +1078,6 @@ def say(call):
         said.append(None)
     except Exception as e:
         said.append(f"{type(e).__name__}: {e}")
-say(lambda: library.tests(total=1, failed=0))
 say(lambda: library.artifact("app.deb", name="app.deb"))
 say(lambda: library.playwright("report"))
 say(lambda: library.get_artifact_this_run(Build.packages, name="app.deb"))
@@ -1117,8 +1111,7 @@ print(json.dumps([said, library.embed(Build.packages, name="report.html")]))
         said,
         serde_json::json!([
             [
-                "RuntimeError: only a task can call tests()",
-                "RuntimeError: only a task can call artifact() or playwright()",
+                    "RuntimeError: only a task can call artifact() or playwright()",
                 "RuntimeError: only a task can call artifact() or playwright()",
                 "RuntimeError: only a task can call get_artifact() or get_artifact_this_run()",
                 "RuntimeError: only a task can call get_artifact() or get_artifact_this_run()",
@@ -1297,7 +1290,7 @@ fn a_list_of_one_given_alone_does_not_parse() {
 /// given as one string, rather than taking its letters for names (cache("cargo",
 /// key_files="Cargo.lock") read files C, a, r, g...).
 #[test]
-fn tests_and_cache_refuse_what_they_cannot_use() {
+fn cache_refuses_what_it_cannot_use() {
     let said = library_says(
         r#"
 task = tempfile.mkdtemp()
@@ -1311,31 +1304,14 @@ def say(call):
         said.append(None)
     except Exception as e:
         said.append(f"{type(e).__name__}: {e}")
-say(lambda: library.tests(total=12.0, failed=0))
-say(lambda: library.tests(total=12, failed=-1))
-say(lambda: library.tests(total=True, failed=0))
-say(lambda: library.tests(total="12", failed=0))
-say(lambda: library.tests(total=12, failed=1, failures="select1-1.4"))
-say(lambda: library.tests(total=12, failed=1, failures=[4]))
-say(lambda: library.tests(total=12, failed=1, failures=("select1-1.4",)))
-said.append(json.loads(pathlib.Path(task, "tests").read_text()))
 say(lambda: library.cache("cargo", key_files="Cargo.lock", path="/root/.cargo"))
 print(json.dumps(said))
 "#,
     );
     let said: Value = serde_json::from_str(&said).unwrap();
-    let counts = "ValueError: tests(): total and failed are whole numbers from 0, not";
     assert_eq!(
         said,
         serde_json::json!([
-            format!("{counts} 12.0"),
-            format!("{counts} -1"),
-            format!("{counts} True"),
-            format!("{counts} '12'"),
-            "TypeError: tests(): failures is a list, not 'select1-1.4': ['select1-1.4'] for one",
-            "TypeError: tests(): failures are test names, not 4",
-            null,
-            {"total": 12, "failed": 1, "failures": ["select1-1.4"]},
             "TypeError: cache(): key_files is a list, not 'Cargo.lock': ['Cargo.lock'] for one",
         ])
     );

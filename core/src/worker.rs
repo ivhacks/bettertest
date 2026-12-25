@@ -1129,12 +1129,9 @@ async fn start_task(
                 return;
             }
         }
-        // What the task said of its tests with tests(), as one line of json, and of the test its
-        // page opens with playwright().
-        for said in ["tests", "playwright"] {
-            if let Ok(data) = fs::read_to_string(files.dir.join(said)) {
-                let _ = tx.send((said, data)).await;
-            }
+        // The Playwright trace the task's page opens with playwright().
+        if let Ok(data) = fs::read_to_string(files.dir.join("playwright")) {
+            let _ = tx.send(("playwright", data)).await;
         }
         let _ = tx.send(("exit", code.to_string())).await;
         // Dropping `files` removes them, so wait until the caller has what it wants.

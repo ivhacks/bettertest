@@ -79,7 +79,6 @@ fn run(states: &[(&str, &[(&str, TaskState)])]) -> Run {
                         started: None,
                         ended: None,
                         carried_from: None,
-                        tests: None,
                         disabled: false,
                     })
                     .collect(),
@@ -1056,70 +1055,6 @@ async fn a_sandbox_s_tasks_in_a_stage_hand_their_slot_on() {
     assert!(lock(&r.spanning).is_empty(), "the sandbox stopped");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_counts_a_task_reports_are_kept_and_sent_live() {
-    let url = worker_saying(concat!(
-        "event: tests\ndata: {\"total\": 1234, \"failed\": 2, \"failures\": [\"fts3-1.2\"]}\n\n",
-        "event: exit\ndata: 1\n\n",
-    ))
-    .await;
-    let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
-    let mut events = boss.events.subscribe();
-    let sandbox = Sandbox {
-        worker: Some(url),
-        labels: vec![],
-        image: None,
-        vm: None,
-        arch: None,
-        parallel: true,
-    };
-    let stage = Stage {
-        name: "Test".into(),
-        sandbox: Some(sandbox.clone()),
-        tasks: vec![task("fts")],
-    };
-    let pipeline = Pipeline {
-        stages: vec![stage.clone()],
-        sandboxes: Default::default(),
-    };
-    let run = boss
-        .db()
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
-    let r = Running {
-        boss: boss.clone(),
-        run: Arc::new(run.clone()),
-        source: "".into(),
-        cancelled: watch::channel(None).1,
-        spanning: Spanning::default(),
-        holds: Holds::default(),
-    };
-    assert!(!run_shared_stage(&r, &stage, &sandbox, &run.stages[0]).await);
-    let tests = Tests {
-        total: 1234,
-        failed: 2,
-    };
-    let fts = run.stages[0].tasks[0].id;
-    let mut sent = vec![];
-    while let Ok(event) = events.try_recv() {
-        if let Event::TaskTests {
-            task,
-            tests,
-            failures,
-            ..
-        } = event
-        {
-            sent.push((task, tests, failures));
-        }
-    }
-    let failures = vec!["fts3-1.2".to_string()];
-    assert_eq!(sent, [(fts, tests, failures.clone())]);
-    assert_eq!(boss.db().failures(fts).unwrap(), failures);
-    let kept = boss.db().run(run.id).unwrap().unwrap();
-    assert_eq!(kept.stages[0].tasks[0].tests, Some(tests));
-    assert_eq!(kept.stages[0].tasks[0].state, Fail);
-}
-
 /// A worker whose `hang`th start-task (counting from 1) prints "first try" and then never ends.
 /// The rest exit 0 at once. `calls` counts them all.
 async fn worker_hanging_once(hang: usize, calls: Arc<AtomicUsize>) -> String {
@@ -1798,11 +1733,6 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
             let at = start + i * 600_000 + t as u64 * 37;
             db.start_task(task.id, "http://worker-17.example.com:7358", at)
                 .expect("start");
-            let tests = Tests {
-                total: 1000 + t as u64,
-                failed: 0,
-            };
-            db.set_tests(task.id, tests, &[]).expect("tests");
             db.set_task_state(task.id, TaskState::Pass, at + 1234 + t as u64)
                 .expect("pass");
         }
@@ -1829,16 +1759,15 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
             "the snapshot took {wire} bytes on the wire"
         );
         // What the page shows of a task: its cell, its tooltip, and its row in the run's results:
-        // its id, name, state, started, ended, carried_from and tests, in the snapshot's short
+        // its id, name, state, started, ended and carried_from, in the snapshot's short
         // form, the id and times as differences (see shared's compact).
         let json: serde_json::Value = serde_json::from_str(&json).expect("json");
         let task = &json["Snapshot"]["Pipeline"]["runs"][0][4][1][1][1];
-        let fields = serde_json::json!([1, "sort4", "pass", -1198, 1236, null, [1002, 0]]);
+        let fields = serde_json::json!([1, "sort4", "pass", -1198, 1236, null]);
         assert_eq!(*task, fields);
         assert_eq!(snapshot.runs.len(), RECENT_RUNS);
         let task = &snapshot.runs[0].stages[1].tasks[1519];
         assert_eq!(task.runtime(0), Some(1234 + 1520));
-        assert_eq!(task.tests.map(|t| t.total), Some(2520));
     }
     std::fs::remove_file(&file).expect("remove pipedef");
     // The quickest of a few against the quickest reference, each taken just before a snapshot, so

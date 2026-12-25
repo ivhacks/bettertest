@@ -2,7 +2,7 @@
 // reach what it keeps private.
 
 use super::*;
-use bettertest_shared::{Artifact, Run, Task, Tests};
+use bettertest_shared::{Artifact, Run, Task};
 use std::{
     io::{Read, Write},
     path::PathBuf,
@@ -45,7 +45,6 @@ fn events_with_comments_several_data_lines_and_no_name() {
 struct Memo {
     lines: Vec<String>,
     wait: bool,
-    tests: Vec<(Tests, Vec<String>)>,
     run: Run,
     cancel: tokio::sync::watch::Sender<Option<String>>,
 }
@@ -60,10 +59,6 @@ impl TaskIo for Memo {
     }
 
     fn saved(&mut self, _: Artifact) {}
-
-    fn tests(&mut self, tests: Tests, failures: Vec<String>) {
-        self.tests.push((tests, failures));
-    }
 
     // A task of a run, when the test plays the boss: the boss waits on a busy worker.
     fn boss(&self) -> Option<FromBoss<'_>> {
@@ -81,7 +76,6 @@ fn memo(wait: bool) -> Memo {
     Memo {
         lines: vec![],
         wait,
-        tests: vec![],
         run: Run {
             id: uuid::Uuid::new_v4(),
             pipeline: "p".to_string(),
@@ -349,31 +343,6 @@ async fn an_event_s_lines_are_one_entry_of_the_log() {
     assert_eq!(
         io.lines,
         ["test 1... Ok\ntest 2... Ok", "warning", "exit code 0"]
-    );
-}
-
-#[tokio::test]
-async fn test_counts_are_logged_and_kept() {
-    let (url, _) = serve(vec![http_reply(
-        "200 OK",
-        "event: stdout\ndata: 2 errors out of 1234 tests\n\nevent: tests\ndata: {\"total\":1234,\"failed\":2,\"failures\":[\"a-1\",\"b-2\"]}\n\nevent: exit\ndata: 1\n\n",
-    )]);
-    let mut io = memo(false);
-    let passed = run_task(&worker_at(&url), "", "T", &task(), &Target::None, &mut io).await;
-    assert!(!passed);
-    assert_eq!(
-        io.tests,
-        [(
-            Tests {
-                total: 1234,
-                failed: 2
-            },
-            vec!["a-1".to_string(), "b-2".to_string()]
-        )]
-    );
-    assert_eq!(
-        io.lines[..2],
-        ["2 errors out of 1234 tests", "1234 tests, 2 failed"]
     );
 }
 
@@ -669,7 +638,6 @@ async fn a_stream_that_breaks_the_protocol_fails_the_task() {
     for (stream, said) in [
         ("event: exit\ndata: zero\n\n", "bad exit code \"zero\""),
         ("event: exit\ndata: \n\n", "bad exit code \"\""),
-        ("event: tests\ndata: {\"total\": 1}\n\n", "bad tests"),
         (
             "event: playwright\ndata: ../../etc\n\n",
             "bad Playwright trace \"../../etc\"",

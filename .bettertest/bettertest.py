@@ -41,7 +41,6 @@ from bettertest import (
     reboot,
     run,
     task,
-    tests,
     view,
 )
 
@@ -551,7 +550,6 @@ def page_timings(mode: str) -> None:
     out = run(f"chmod +x /bettertest && python3 /speed.py /bettertest {mode} || true")
     timings = TIMING.findall(out)
     over = [what for what, ms, limit in timings if int(ms) > int(limit)]
-    tests(total=len(timings), failed=len(over), failures=over)
     if not timings:
         raise SystemExit("speed.py measured nothing")
     if over:

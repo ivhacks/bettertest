@@ -889,16 +889,15 @@ fn run_href(run: &Run) -> String {
     format!("/pipeline/{}?run={}", run.pipeline, run.id)
 }
 
-/// What the tasks of a run came to: how many of them passed, failed and so on, how many tests they
-/// ran and how long the run took, beside the same of the run `before` it, then each stage, one that
-/// opens and closes, its tasks failures first and the slowest next. Each stage is there to link to
-/// (`stage_href`): the grid's packed stages lead there. A task that failed without failing a test
-/// errored: it crashed, timed out, or never said what its tests did.
+/// What the tasks of a run came to: how many of them passed, failed and so on, and how long the
+/// run took, beside the same of the run `before` it, then each stage, one that opens and closes,
+/// its tasks failures first and the slowest next. Each stage is there to link to (`stage_href`):
+/// the grid's packed stages lead there.
 /// Cancel Run heads a running run's: the header has no room for it at 320px.
 pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views: Html) -> Html {
     let of = |o: &str| run.tasks().filter(|task| outcome(task) == o).count();
     // Passed tasks lead, as how far the run got; the rest say what needs a look.
-    let others = ["failed", "errored", "running", "pending", "cancelled", "skipped"].map(|o| {
+    let others = ["failed", "running", "pending", "cancelled", "skipped"].map(|o| {
         let n = of(o) as u64;
         html! { if n > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", count(n)) }</span> } }
     });
@@ -921,23 +920,20 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
     }
 }
 
-/// A task's outcome in the results: one that failed a test failed, one that failed otherwise
-/// errored.
+/// A task's outcome in the results.
 fn outcome(task: &TaskRun) -> &'static str {
-    match (task.state, task.tests) {
-        (TaskState::Fail, Some(tests)) if tests.failed > 0 => "failed",
-        (TaskState::Fail, _) => "errored",
-        (TaskState::Pass, _) => "passed",
+    match task.state {
+        TaskState::Fail => "failed",
+        TaskState::Pass => "passed",
         _ => state_name(task),
     }
 }
 
 /// One stage of a run's results, open until closed: its name and a link to it, how many of its
-/// tasks passed and failed, then its tasks, failures first, those that failed a test before those
-/// that errored, then the slowest first.
+/// tasks passed and failed, then its tasks, failures first, then the slowest first.
 fn stage_results(run: &Run, stage: &StageRun) -> Html {
     let mut tasks: Vec<&TaskRun> = stage.tasks.iter().collect();
-    tasks.sort_by_key(|t| (t.state, outcome(t) == "errored", std::cmp::Reverse(took(t))));
+    tasks.sort_by_key(|t| (t.state, std::cmp::Reverse(took(t))));
     let passed = tasks.iter().filter(|t| t.state == TaskState::Pass).count();
     let failed = tasks.iter().filter(|t| t.state == TaskState::Fail).count();
     let rows = tasks.iter().map(|task| {
@@ -946,8 +942,6 @@ fn stage_results(run: &Run, stage: &StageRun) -> Html {
                 <td><span class={classes!("state", outcome(task))}>{ outcome(task) }</span></td>
                 <td><a href={format!("/task/{}", task.id)}>{ &task.name }</a></td>
                 <td class="number" data-label="took">{ for took(task).map(duration) }</td>
-                <td class="number" data-label="tests">{ for task.tests.map(|t| count(t.total)) }</td>
-                <td class="number" data-label="failed">{ for task.tests.map(|t| count(t.failed)) }</td>
             </tr>
         }
     });
@@ -963,17 +957,16 @@ fn stage_results(run: &Run, stage: &StageRun) -> Html {
                 }
             </summary>
             <table class="results">
-                { head(&["", "Task", "Took", "Tests", "Failed"]) }
+                { head(&["", "Task", "Took"]) }
                 <tbody>{ for rows }</tbody>
             </table>
         </details>
     }
 }
 
-/// What a run came to: `lead`, whether it was cancelled, how many of its tasks passed, `others`, how
-/// many of the tests they ran failed and, once it is over, how long it took ("took 4m 59s"): from
-/// the first of its tasks starting to the last ending. Tasks a restart carried over ran before the
-/// run did.
+/// What a run came to: `lead`, whether it was cancelled, how many of its tasks passed, `others`,
+/// and, once it is over, how long it took ("took 4m 59s"): from the first of its tasks starting to
+/// the last ending. Tasks a restart carried over ran before the run did.
 fn totals(run: &Run, lead: Html, others: Html) -> Html {
     // A cancel cuts the tasks running short. With none running, it leaves a failed run with no
     // failed task, which a failure always has.
@@ -981,8 +974,6 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
         && (run.tasks().any(|task| state_name(task) == "cancelled")
             || run.tasks().all(|task| task.state != TaskState::Fail));
     let passed = run.tasks().filter(|task| task.state == TaskState::Pass);
-    let tests = run.tasks().filter_map(|task| task.tests);
-    let (failed, total) = tests.fold((0, 0), |(f, t), tests| (f + tests.failed, t + tests.total));
     let ran = || run.tasks().filter(|task| task.carried_from.is_none());
     let started = ran().filter_map(|task| task.started).min();
     let ended = ran().filter_map(|task| task.ended).max();
@@ -997,7 +988,6 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
             }
             { tally(passed.count() as u64, run.tasks().count() as u64, "task", "passed") }
             { others }
-            { tally(failed, total, "test", "failed") }
             if let Some((started, ended)) = took {
                 <span>{ "took " }{ duration(ended.saturating_sub(started)) }</span>
             }
@@ -1681,50 +1671,15 @@ fn size(bytes: u64) -> String {
     shown
 }
 
-/// A chunk of a task's log (see pages/task.rs). The first line naming each of `unseen`, the tests
-/// the task failed that no earlier chunk names, is marked: the page opens there. Each block of
-/// lines has a key, its place in the chunk, so one that comes is added after the others and moves
-/// none of them: a reader scrolled up to a failure stays there.
-pub fn log_lines(lines: &[LogLine], unseen: &[String]) -> Html {
-    let mut unseen: Vec<&str> = unseen.iter().map(String::as_str).collect();
+/// A chunk of a task's log (see pages/task.rs). Each block of lines has a key, its place in the
+/// chunk, so one that comes is added after the others and moves none of them: a reader scrolled up
+/// stays there.
+pub fn log_lines(lines: &[LogLine]) -> Html {
     html! {
         { for lines.iter().enumerate().map(|(i, l)| html! {
-            <div key={i} class={l.stream.as_str()}>{ marked(&l.line, &mut unseen) }</div>
+            <div key={i} class={l.stream.as_str()}>{ &l.line }</div>
         }) }
     }
-}
-
-/// Those of `unseen` that no line of `lines` names, as `log_lines` finds them: a chunk after
-/// `lines` marks only those.
-pub fn unseen_after(lines: &[LogLine], unseen: &[String]) -> Vec<String> {
-    let named =
-        |name: &str| (lines.iter()).any(|l| l.line.split('\n').any(|line| line.contains(name)));
-    (unseen.iter())
-        .filter(|name| !named(name))
-        .cloned()
-        .collect()
-}
-
-/// `text`, its first line naming any of `unseen` marked as a failure, as is the first line naming
-/// any of those left, and so on. The names it finds are no longer unseen.
-fn marked(text: &str, unseen: &mut Vec<&str>) -> Html {
-    if !unseen.iter().any(|name| text.contains(name)) {
-        return html! { <>{ text }</> };
-    }
-    let lines: Vec<(bool, &str)> = (text.split('\n'))
-        .map(|line| {
-            let before = unseen.len();
-            unseen.retain(|name| !line.contains(name));
-            (unseen.len() < before, line)
-        })
-        .collect();
-    // A marked line is a block (see style.css), which breaks the lines around it. Those between
-    // marked lines stay together.
-    let pieces = lines.chunk_by(|a, b| !a.0 && !b.0).map(|chunk| match chunk {
-        [(true, line)] => html! { <span class="failure">{ *line }</span> },
-        _ => html! { <>{ chunk.iter().map(|(_, line)| *line).collect::<Vec<_>>().join("\n") }</> },
-    });
-    html! { <>{ for pieces }</> }
 }
 
 #[cfg(test)]

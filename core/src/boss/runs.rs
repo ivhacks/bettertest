@@ -1416,19 +1416,6 @@ impl client::TaskIo for BossTask<'_> {
         Ok(found)
     }
 
-    fn tests(&mut self, tests: Tests, failures: Vec<String>) {
-        self.r.boss.record_or_log(self.id, "test counts", |db| {
-            db.set_tests(self.id, tests, &failures)?;
-            Ok(Event::TaskTests {
-                pipeline: self.r.run.pipeline.clone(),
-                run: self.r.run.id,
-                task: self.id,
-                tests,
-                failures,
-            })
-        });
-    }
-
     fn playwright_trace(&mut self, trace: String) {
         let task = self.id;
         self.r.boss.record_or_log(task, "Playwright trace", |db| {
@@ -1599,7 +1586,6 @@ pub(super) async fn task_events(
             worker,
             lines: db.log(ran)?,
             artifacts: db.artifacts(ran)?,
-            failures: db.failures(ran)?,
             playwright_trace: db.playwright_trace(ran)?,
         }])
     };

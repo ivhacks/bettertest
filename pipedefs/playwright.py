@@ -6,7 +6,7 @@ The tests and their config are written into the container here; npm fetches @pla
 version of the image, whose browsers it drives.
 """
 
-from bettertest import Labels, Stage, playwright, run, task, tests
+from bettertest import Labels, Stage, playwright, run, task
 
 
 class Label(Labels):
@@ -74,6 +74,5 @@ class Test(Stage):
             " [s.expected + s.unexpected + s.flaky, s.unexpected].join(' ')\""
         )
         total, failed = map(int, counts.split())
-        tests(total=total, failed=failed)
         if failed:
             raise SystemExit(f"{failed} of {total} browser tests failed")

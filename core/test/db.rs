@@ -73,13 +73,6 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         .unwrap();
     let id = run.stages[0].tasks[0].id;
     db.start_task(id, "http://worker:7358", START).unwrap();
-    let failures = ["t-1.2".to_string(), "t-3".to_string()];
-    let tests = Tests {
-        total: 3,
-        failed: 1,
-    };
-    db.set_tests(id, tests, &failures).unwrap();
-    assert_eq!(db.failures(id).unwrap(), failures);
     let artifact = Artifact {
         name: "app.deb".into(),
         size: 7,
@@ -101,14 +94,9 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         started: None,
         ended: None,
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     assert_eq!(*task, fresh);
-    assert!(
-        db.failures(id).unwrap().is_empty(),
-        "its failures go with its counts"
-    );
     assert_eq!(
         db.task(id).unwrap().unwrap().2,
         None,
@@ -360,40 +348,6 @@ fn settings_default_to_keeping_everything() {
 }
 
 #[test]
-fn test_counts_stay_with_their_task_and_carry_over() {
-    let db = db();
-    let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            sandbox: None,
-            tasks: vec![task("quick"), task("fts")],
-        }],
-        sandboxes: Default::default(),
-    };
-    let run = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
-    let quick = run.stages[0].tasks[0].id;
-    let tests = Tests {
-        total: 1_031_284,
-        failed: 3,
-    };
-    db.set_tests(quick, tests, &[]).unwrap();
-    let run = db.run(run.id).unwrap().unwrap();
-    assert_eq!(run.stages[0].tasks[0].tests, Some(tests));
-    assert_eq!(run.stages[0].tasks[1].tests, None);
-    let carried = BTreeMap::from([(
-        ("Test".to_string(), "quick".to_string()),
-        run.stages[0].tasks[0].clone(),
-    )]);
-    let restart = db.insert_run("app", &pipeline, None, &carried).unwrap();
-    let restart = db.run(restart.id).unwrap().unwrap();
-    assert_eq!(restart.stages[0].tasks[0].carried_from, Some(quick));
-    assert_eq!(restart.stages[0].tasks[0].tests, Some(tests));
-    assert_eq!(restart.stages[0].tasks[1].tests, None);
-}
-
-#[test]
 fn each_user_comes_with_their_own_certificates_and_passkeys() {
     let db = db();
     let ada = db.add_user("ada", Role::Admin, "hash").unwrap();
@@ -558,9 +512,9 @@ fn a_task_run_again_is_retention_s_to_deal_with_again() {
 }
 
 #[test]
-fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
+fn a_db_the_0_2_0_release_made_opens_with_its_runs() {
     // The 0.2.0 packages keep their db in /var/tmp/bettertest through an upgrade, made with the
-    // schema that release shipped: it predates tests().
+    // schema that release shipped.
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(include_str!("schema-0.2.0.sql"))
         .unwrap();
@@ -591,8 +545,8 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
     assert_eq!(old.len(), 1);
     let select1 = &old[0].stages[0].tasks[0];
     assert_eq!(
-        (select1.name.as_str(), select1.state, select1.tests),
-        ("select1", TaskState::Pass, None)
+        (select1.name.as_str(), select1.state),
+        ("select1", TaskState::Pass)
     );
 
     let pipeline = Pipeline {
@@ -607,16 +561,8 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
         .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
         .unwrap();
     let id = run.stages[0].tasks[0].id;
-    let tests = Tests {
-        total: 1234,
-        failed: 0,
-    };
-    db.set_tests(id, tests, &["select1-1.4".to_string()])
-        .unwrap();
-    assert_eq!(db.failures(id).unwrap(), ["select1-1.4"]);
     let runs = db.runs("sqlite", 50).unwrap();
     assert_eq!(runs.len(), 2);
-    assert_eq!(runs[0].stages[0].tasks[0].tests, Some(tests));
     // It packs the logs of tasks that end, a table 0.2.0 had not.
     let line = LogLine {
         stream: LogStream::Stdout,
@@ -635,6 +581,35 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs_and_takes_test_counts() {
     db.set_secret("API_KEY", "k3y").unwrap();
     assert_eq!(db.secret_names().unwrap(), ["API_KEY"]);
     assert_eq!(db.logged_out().unwrap(), Role::Admin);
+}
+
+#[test]
+fn a_db_with_legacy_test_columns_opens_and_runs_cleanly() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE task_runs ADD tests INTEGER;
+         ALTER TABLE task_runs ADD tests_failed INTEGER;
+         ALTER TABLE task_runs ADD failures TEXT;",
+    )
+    .unwrap();
+    let db = prepare(conn).unwrap();
+    let pipeline = Pipeline {
+        stages: vec![Stage {
+            name: "Check".into(),
+            sandbox: None,
+            tasks: vec![task("lint")],
+        }],
+        sandboxes: Default::default(),
+    };
+    let run = db
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .unwrap();
+    let id = run.stages[0].tasks[0].id;
+    db.set_task_state(id, TaskState::Pass, 1000).unwrap();
+    db.rewind_task(id).unwrap();
+    let loaded = db.run(run.id).unwrap().unwrap();
+    assert_eq!(loaded.stages[0].tasks[0].state, TaskState::Pending);
 }
 
 /// The trace a task's page opens in its Playwright report goes with its artifacts: when retention

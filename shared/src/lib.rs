@@ -138,19 +138,10 @@ pub struct TaskRun {
     pub ended: Option<u64>,
     // In a restart, a task it did not start again: the task run whose result it carries over.
     pub carried_from: Option<Uuid>,
-    // What the task said of its tests with tests(). None if it said nothing.
-    pub tests: Option<Tests>,
     // This run leaves it out, skipped without a worker: disabled in the pipedef that started the
     // run, unless Restart Task started it. Kept on the run so a later pipedef cannot rewrite history.
     #[serde(default)]
     pub disabled: bool,
-}
-
-/// How many tests a task ran, and how many of them failed.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Tests {
-    pub total: u64,
-    pub failed: u64,
 }
 
 impl TaskRun {
@@ -201,7 +192,6 @@ impl TaskRun {
                     self.ended = Some(*at);
                 }
             }
-            Event::TaskTests { tests, .. } => self.tests = Some(*tests),
             _ => {}
         }
     }
@@ -347,20 +337,18 @@ mod compact {
         started: Option<i64>,
         ended: Option<i64>,
         carried_from: Option<Uuid>,
-        tests: Option<(u64, u64)>,
         disabled: bool,
     }
 
     impl<S: serde::Serialize> serde::Serialize for Task<S> {
         fn serialize<Ser: Serializer>(&self, to: Ser) -> Result<Ser::Ok, Ser::Error> {
-            let mut seq = to.serialize_seq(Some(if self.disabled { 8 } else { 7 }))?;
+            let mut seq = to.serialize_seq(Some(if self.disabled { 7 } else { 6 }))?;
             seq.serialize_element(&self.id)?;
             seq.serialize_element(&self.name)?;
             seq.serialize_element(&self.state)?;
             seq.serialize_element(&self.started)?;
             seq.serialize_element(&self.ended)?;
             seq.serialize_element(&self.carried_from)?;
-            seq.serialize_element(&self.tests)?;
             if self.disabled {
                 seq.serialize_element(&true)?;
             }
@@ -392,7 +380,6 @@ mod compact {
                 started: seq.next_element()?.ok_or_else(|| missing(3))?,
                 ended: seq.next_element()?.ok_or_else(|| missing(4))?,
                 carried_from: seq.next_element()?.ok_or_else(|| missing(5))?,
-                tests: seq.next_element()?.ok_or_else(|| missing(6))?,
                 disabled: seq.next_element()?.unwrap_or(false),
             })
         }
@@ -417,7 +404,6 @@ mod compact {
                         started: time(t.started),
                         ended: time(t.ended),
                         carried_from: t.carried_from,
-                        tests: t.tests.map(|tests| (tests.total, tests.failed)),
                         disabled: t.disabled,
                     }
                 });
@@ -456,7 +442,6 @@ mod compact {
                             started: time(task.started),
                             ended: time(task.ended),
                             carried_from: task.carried_from,
-                            tests: task.tests.map(|(total, failed)| Tests { total, failed }),
                             disabled: task.disabled,
                         }
                     });
@@ -494,8 +479,6 @@ pub struct TaskSnapshot {
     pub worker: Option<String>,
     pub lines: Vec<LogLine>,
     pub artifacts: Vec<Artifact>,
-    // The tests it failed, as it named them with tests().
-    pub failures: Vec<String>,
     // The trace the page opens in the Playwright report the task kept, by its path in the report,
     // or '' for the report itself (the test had no trace).
     pub playwright_trace: Option<String>,
@@ -758,13 +741,6 @@ pub enum Event {
         run: Uuid,
         state: RunState,
     },
-    TaskTests {
-        pipeline: String,
-        run: Uuid,
-        task: Uuid,
-        tests: Tests,
-        failures: Vec<String>,
-    },
     Log {
         task: Uuid,
         line: LogLine,
@@ -793,7 +769,6 @@ impl Event {
             Event::RunStarted(run) => Some((&run.pipeline, run.id)),
             Event::TaskStarted { pipeline, run, .. }
             | Event::TaskState { pipeline, run, .. }
-            | Event::TaskTests { pipeline, run, .. }
             | Event::RunFinished { pipeline, run, .. } => Some((pipeline, *run)),
             _ => None,
         }
@@ -804,7 +779,6 @@ impl Event {
         match self {
             Event::TaskStarted { task, .. }
             | Event::TaskState { task, .. }
-            | Event::TaskTests { task, .. }
             | Event::Log { task, .. }
             | Event::Artifact { task, .. }
             | Event::PlaywrightTrace { task, .. } => Some(*task),
@@ -904,7 +878,6 @@ impl TaskSnapshot {
         match event {
             Event::Log { line, .. } => self.lines.push(line),
             Event::Artifact { artifact, .. } => self.artifacts.push(artifact),
-            Event::TaskTests { failures, .. } => self.failures = failures,
             Event::PlaywrightTrace { trace, .. } => self.playwright_trace = Some(trace),
             Event::TaskStarted { worker, .. } => self.worker = Some(worker),
             // Put back to pending: its artifacts are gone, and a carried task's log was another's.
@@ -914,7 +887,6 @@ impl TaskSnapshot {
             } => {
                 self.worker = None;
                 self.artifacts.clear();
-                self.failures.clear();
                 self.playwright_trace = None;
                 if self.carried_from.take().is_some() {
                     self.lines.clear();
