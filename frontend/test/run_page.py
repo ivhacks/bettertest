@@ -1861,7 +1861,7 @@ def task_page_fits_a_phone(browser, base):
             settle(page, f"{base}/task/{FINISHED}", ".artifacts")
             where = f"{width}px{' touch' if touch else ''}"
             buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
-            if buttons != ["Task", "Stage", "Run"]:
+            if buttons != ["Task", "Run"]:
                 failures.append(f"{where}: restart buttons {buttons}")
             # One line under their label, each a finger tall on a phone (the 12/7 QA found them
             # 30-35px, crowded, Restart Run wrapping onto a line of its own).
