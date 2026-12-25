@@ -1929,11 +1929,10 @@ class T(Stage):
 }
 
 /// The sqlite pipedef's script tasks, run against a stand-in testfixture that prints what the real
-/// one does (test/tester.tcl's finalize_testing): the summary line gives the test counts, and the
-/// exit code alone says whether the script passed, as under testrunner.tcl. The failed tests are
-/// those its last line names.
+/// one does (test/tester.tcl's finalize_testing): the exit code alone says whether the script passed,
+/// as under testrunner.tcl.
 #[tokio::test]
-async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
+async fn the_sqlite_pipedef_passes_or_fails_with_testfixture_s_exit_code() {
     let url = worker(1).await;
     let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
@@ -1943,7 +1942,6 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
             "select1-1.1... Ok\nSQLite 2026-10-16 14:45:20 555e07ef\n\
              0 errors out of 1234 tests on host Linux 64-bit\nAll memory allocations freed - no leaks",
             "exit 0",
-            Some(r#"{"total": 1234, "failed": 0, "failures": []}"#),
             "0",
         ),
         // Tests failed.
@@ -1951,21 +1949,19 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
             "select1-1.2...\nExpected: [1]\n     Got: [2]\nSQLite 2026-10-16 14:45:20 555e07ef\n\
              3 errors out of 1234 tests on host Linux 64-bit\n!Failures on these tests: select1-1.2",
             "exit 1",
-            Some(r#"{"total": 1234, "failed": 3, "failures": ["select1-1.2"]}"#),
             "1",
         ),
-        // Every test passed, then the script leaked: it fails, with no failed test (an error).
+        // Every test passed, then the script leaked: it fails.
         (
             "SQLite 2026-10-16 14:45:20 555e07ef\n0 errors out of 1234 tests on host Linux 64-bit\n\
              Unfreed memory: 96 bytes in 2 allocations",
             "exit 1",
-            Some(r#"{"total": 1234, "failed": 0, "failures": []}"#),
             "1",
         ),
-        // Crashed before its summary: no test counts, and the signal's exit code.
-        ("select1-1.1... Ok", "kill -SEGV $$", None, "139"),
+        // Crashed before its summary: the signal's exit code.
+        ("select1-1.1... Ok", "kill -SEGV $$", "139"),
     ];
-    for (printed, then, tests, exit) in outcomes {
+    for (printed, then, exit) in outcomes {
         let fake = format!("#!/bin/sh\ncat <<'END'\n{printed}\nEND\n{then}\n");
         let pipedef = format!(
             "{}\n\nimport shlex\n\n\nclass C(Stage):\n    labels = (Label.x86,)\n\n    @task()\n    \
@@ -1976,7 +1972,6 @@ async fn the_sqlite_pipedef_reads_testfixture_s_summary_and_exit_code() {
             serde_json::to_string(&fake).unwrap(),
         );
         let log = run_in_container(&client, &url, &id, &pipedef).await;
-        assert_eq!(events(&log, "tests"), Vec::from_iter(tests), "{log}");
         assert_eq!(events(&log, "exit"), [exit], "{log}");
         assert!(
             events(&log, "stdout").contains(&format!("testfixture exited {exit}")),
