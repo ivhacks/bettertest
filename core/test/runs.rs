@@ -2175,7 +2175,6 @@ async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
     let stage = Stage {
         name: "Test".into(),
-        sandbox: None,
         tasks: vec![
             task("plain"),
             Task {
@@ -2975,7 +2974,6 @@ async fn a_big_stage_starts_its_tasks_without_copying_the_stage_for_each() {
     let boss = boss(BTreeMap::new());
     let stage = Stage {
         name: "Test".into(),
-        sandbox: None,
         tasks: (0..2000).map(|i| task(&format!("t{i}"))).collect(),
     };
     let pipeline = Pipeline {

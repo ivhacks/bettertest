@@ -478,7 +478,6 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
     connected(&boss, &url);
     let stage = |name: &str| Stage {
         name: name.into(),
-        sandbox: None,
         tasks: vec![Task {
             worker: Some(url.clone()),
             labels: vec![],
@@ -831,7 +830,6 @@ async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
-            sandbox: None,
             tasks: vec![task("t")],
         }],
         sandboxes: Default::default(),
@@ -986,7 +984,6 @@ async fn set_up_on(boss: &Shared, url: &str, image: Option<&str>) -> (bool, Vec<
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Build".into(),
-            sandbox: None,
             tasks: vec![Task {
                 worker: Some(url.into()),
                 labels: vec![],

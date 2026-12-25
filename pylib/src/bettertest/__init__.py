@@ -379,7 +379,7 @@ def dump_json(pipedef: dict[str, Any]) -> str:
     unused = sorted(set(sandbox_names.values()) - set(used))
     if unused:
         raise ValueError(f"no task runs in Sandbox {', '.join(unused)}")
-    stage = {"name": _STAGE, "sandbox": None, "tasks": list(tasks.values())}
+    stage = {"name": _STAGE, "tasks": list(tasks.values())}
     return json.dumps({"stages": [stage] if tasks else [], "sandboxes": used})
 
 

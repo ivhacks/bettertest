@@ -424,7 +424,6 @@ fn a_pipedef_names_its_workers() {
         stages: vec![
             Stage {
                 name: "Build".into(),
-                sandbox: None,
                 tasks: vec![
                     task("a", Some("http://b:7358")),
                     task("b", None),
@@ -433,8 +432,6 @@ fn a_pipedef_names_its_workers() {
             },
             Stage {
                 name: "Deploy".into(),
-                sandbox: Some(sandbox(Some("http://a:7358"))),
-                // As parse gives it: the stage's worker.
                 tasks: vec![task("d", Some("http://a:7358"))],
             },
         ],

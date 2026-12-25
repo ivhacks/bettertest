@@ -28,7 +28,6 @@ fn pipeline(tasks: &[(&str, &str, &[&str])]) -> Pipeline {
     Pipeline {
         stages: vec![Stage {
             name: TASKS.into(),
-            sandbox: None,
             tasks: tasks.collect(),
         }],
         sandboxes: BTreeMap::new(),
@@ -41,7 +40,8 @@ fn again(pipeline: &Pipeline, asked: &str) -> Vec<String> {
     let marks = graph.tasks.iter().map(|task| task.name == asked).collect();
     let again = graph.runs_again(marks);
     (graph.tasks.iter().zip(again))
-        .filter_map(|(task, again)| again.then(|| task.name.clone()))
+        .filter(|(_, again)| *again)
+        .map(|(task, _)| task.name.clone())
         .collect()
 }
 

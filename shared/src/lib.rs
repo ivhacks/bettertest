@@ -79,8 +79,6 @@ impl Arch {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
     pub name: String,
-    // Always None: tasks share the pipeline's sandboxes, not a stage's. It goes with the stages.
-    pub sandbox: Option<Sandbox>,
     pub tasks: Vec<Task>,
 }
 
@@ -153,8 +151,7 @@ impl TaskRun {
         }
     }
 
-    /// Whether its result lets the stage, and the stages after it, count as done: it passed, or
-    /// the run left it out.
+    /// Whether its result lets what depends on it go: it passed, or the run left it out.
     pub fn settled(&self) -> bool {
         self.state == TaskState::Pass || (self.disabled && self.state == TaskState::Skipped)
     }

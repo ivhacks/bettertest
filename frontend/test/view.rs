@@ -56,12 +56,10 @@ fn pipeline() -> Pipeline {
         stages: vec![
             Stage {
                 name: "Build".into(),
-                sandbox: None,
                 tasks: vec![task("compile")],
             },
             Stage {
                 name: "Test".into(),
-                sandbox: None,
                 tasks: vec![task("unit"), task("e2e")],
             },
         ],
@@ -144,7 +142,6 @@ fn a_run_draws_the_pipedef_it_ran() {
     let master = Pipeline {
         stages: vec![Stage {
             name: "Soundscrape".into(),
-            sandbox: None,
             tasks: vec![task("python_a"), task("python_b"), task("shared")],
         }],
         sandboxes: Default::default(),
@@ -571,7 +568,6 @@ fn task_page_runtime_takes_the_color_of_the_task_state() {
         started,
         ended,
         carried_from: None,
-        tests: None,
         disabled: false,
     };
     let runtime = |task: &TaskRun| {

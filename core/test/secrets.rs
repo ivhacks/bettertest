@@ -149,7 +149,6 @@ async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them()
     };
     let stage = Stage {
         name: "Deploy".into(),
-        sandbox: None,
         tasks: vec![
             declaring("upload", &["API_KEY", "PEM", "EMPTY"]),
             declaring("check", &["API_KEY", "MISSING", "GONE"]),

@@ -228,7 +228,7 @@ def broken(run):
 /// results show no views then, rather than a traceback; parsing it still says why it is broken.
 #[test]
 fn a_pipedef_that_no_longer_loads_has_no_views() {
-    let source = "from bettertest import Stage, gone_from_the_library\n";
+    let source = "from bettertest import task, gone_from_the_library\n";
     let views = run(ask("views", source, Some(&a_run()), |_| Ok(String::new())));
     assert_eq!(views, Ok("[]".to_string()));
     let err = run(parse(source)).expect_err("broken");
@@ -466,7 +466,6 @@ def first():
         .map(|s| (&*s.name, s.tasks.iter().map(|t| &*t.name).collect()))
         .collect();
     assert_eq!(stages, [(TASKS, vec!["second", "first"])]);
-    assert_eq!(pipeline.stages[0].sandbox, None);
 
     let pipeline = run(parse("import bettertest\n")).expect("parses");
     assert_eq!(pipeline.stages, []);
@@ -1531,10 +1530,8 @@ fn a_list_of_one_given_alone_does_not_parse() {
     }
 }
 
-/// tests() refuses counts the boss cannot take when it is called, in the task, rather than the
-/// task failing at its end ("bad tests") after it passed; and failures, or cache()'s key files,
-/// given as one string, rather than taking its letters for names (cache("cargo",
-/// key_files="Cargo.lock") read files C, a, r, g...).
+/// cache()'s key files, given as one string, rather than taking its letters for names
+/// (cache("cargo", key_files="Cargo.lock") read files C, a, r, g...).
 #[test]
 fn cache_refuses_what_it_cannot_use() {
     let said = library_says(

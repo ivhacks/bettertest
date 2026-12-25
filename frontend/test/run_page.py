@@ -1406,7 +1406,7 @@ FAILED = "f1a15ed0-0000-4000-8000-000000000002"
 def failed_task():
     """A script of SQLite's tests that failed two of them, as select1 does once its expected results
     are wrong: the failures come a screen into its log, a screen of passing tests after them, then
-    the summary naming them, which the pipedef gave tests() as well."""
+    the summary naming them."""
     run = running(UNDER_WAY, lambda s, t: "pass")
     run["state"] = "fail"
     task = run["stages"][4]["tasks"][2]

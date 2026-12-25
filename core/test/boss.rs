@@ -49,7 +49,6 @@ fn task_after(name: &str, needs: &[(&str, &str)]) -> Task {
 fn pipeline() -> Pipeline {
     let stage = |name: &str, tasks: Vec<Task>| Stage {
         name: name.into(),
-        sandbox: None,
         tasks,
     };
     let in_box = |task: Task| Task {
@@ -871,7 +870,6 @@ async fn parallel_tasks(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
-            sandbox: None,
             tasks: (0..40).map(in_box).collect(),
         }],
         sandboxes: [("box".to_string(), sandbox)].into(),
@@ -959,7 +957,6 @@ async fn a_sandbox_s_tasks_hand_their_slot_on() {
     };
     let stage = Stage {
         name: "Test".into(),
-        sandbox: None,
         tasks: vec![in_box("a"), in_box("b"), in_box("c")],
     };
     let pipeline = Pipeline {
@@ -1228,7 +1225,6 @@ fn one_task() -> Pipeline {
     Pipeline {
         stages: vec![Stage {
             name: "Build".into(),
-            sandbox: None,
             tasks: vec![task("compile")],
         }],
         sandboxes: Default::default(),
