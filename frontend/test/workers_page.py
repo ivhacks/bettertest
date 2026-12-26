@@ -44,7 +44,6 @@ def worker(url, hostname, arch, memory, disk, since, tasks=0, capacity=8, sweep=
                 "id": f"00000000-0000-0000-0000-{n:012x}",
                 "pipeline": "bettertest",
                 "run": "6dfde700-0000-0000-0000-000000000001",
-                "stage": "Build",
                 "task": f"packages_{n}",
             }
             for n in range(tasks)

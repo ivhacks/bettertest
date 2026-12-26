@@ -101,14 +101,10 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
     Some(match segments.as_slice() {
         [""] => view::notice("no pipelines"),
         ["pipeline", name] => {
-            // `?run=<id>`: the results to show instead of the grid; `#stage-<name>`, the stage of
-            // them to open and show.
-            let (rest, fragment) = url.split_once('#').unwrap_or((url, ""));
-            let run = rest.split_once("?run=").map(|(_, run)| run.to_string());
-            let stage = view::linked_stage(fragment)
-                .and_then(|stage| js_sys::decode_uri_component(stage).ok())
-                .map(String::from);
-            html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {stage} {shown} {live} /> }
+            // `?run=<id>`: the results to show instead of the grid.
+            let url = url.split('#').next().unwrap_or(url);
+            let run = url.split_once("?run=").map(|(_, run)| run.to_string());
+            html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} {live} /> }
         }
         ["task", id] => html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> },
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },
@@ -468,16 +464,13 @@ fn fade_released_buttons() {
     .forget();
 }
 
-/// What the URL names (a pipeline or task, `?run=` and `#stage-`), and whether the page is in sight.
+/// What the URL names (a pipeline or task, and `?run=`), and whether the page is in sight.
 #[derive(Properties, PartialEq)]
 pub struct PageProps {
     #[prop_or_default]
     pub id: String,
     #[prop_or_default]
     pub run: Option<String>,
-    // The stage of the run's results to open and show.
-    #[prop_or_default]
-    pub stage: Option<String>,
     pub shown: bool,
     // Whether to follow the tab's stream: while the tab is in sight.
     #[prop_or_default]

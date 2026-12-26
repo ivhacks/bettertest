@@ -61,21 +61,17 @@ def run(run_id, state, off, hold):
         "pipeline": "disabled",
         "state": state,
         "commit": None,
-        "stages": [
-            {"name": "Build", "tasks": [off]},
-            {"name": "Check", "tasks": [hold]},
-        ],
+        "tasks": [off, hold],
     }
 
 
-def snapshot(run, stage, task, lines):
+def snapshot(run, task, lines):
     return {
         "now": 10_000,
         "run": run,
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "stage": stage,
         "task": task,
         "worker": None,
         "lines": lines,
@@ -88,7 +84,7 @@ def snapshot(run, stage, task, lines):
 def skipped_off():
     off = task_run(OFF, "off", "skipped", disabled=True)
     hold = task_run(HOLD, "hold", "running")
-    return snapshot(run(FIRST, "running", off, hold), "Build", off, [])
+    return snapshot(run(FIRST, "running", off, hold), off, [])
 
 
 def running_hold():
@@ -96,7 +92,6 @@ def running_hold():
     hold = task_run(HOLD, "hold", "running")
     return snapshot(
         run(FIRST, "running", off, hold),
-        "Check",
         hold,
         [{"stream": "stdout", "line": "holding"}],
     )
@@ -108,7 +103,6 @@ def kicked_off():
     hold = task_run(KICKED_HOLD, "hold", "pending")
     return snapshot(
         run(SECOND, "running", off, hold),
-        "Build",
         off,
         [{"stream": "stdout", "line": "starting off"}],
     )
@@ -120,7 +114,6 @@ def cancelled_off():
     hold = task_run("d15ab1ed-0000-4000-8000-000000000042", "hold", "skipped")
     return snapshot(
         run(STOPPED, "fail", off, hold),
-        "Build",
         off,
         [{"stream": "stdout", "line": "starting off"}],
     )
@@ -131,7 +124,6 @@ def skipped_hold():
     hold = task_run(SKIPPED, "hold", "skipped")
     return snapshot(
         run(DONE, "fail", off, hold),
-        "Check",
         hold,
         [],
     )
@@ -142,7 +134,6 @@ def ran_off():
     hold = task_run("d15ab1ed-0000-4000-8000-000000000022", "hold", "pass")
     return snapshot(
         run(DONE, "pass", off, hold),
-        "Build",
         off,
         [{"stream": "stdout", "line": "ran off"}],
     )
@@ -257,7 +248,7 @@ def a_cancelled_kicked_task_starts_again(browser, base):
         route.fulfill(
             status=200,
             content_type="application/json",
-            body=json.dumps(kicked_run()),
+            body=json.dumps(shell.staged(kicked_run())),
         )
 
     page.route("**/api/restart/**", restart)
@@ -270,7 +261,7 @@ def a_cancelled_kicked_task_starts_again(browser, base):
         failures.append(f"restart buttons {buttons}")
     page.locator(f"{SHOWN} header .restart button", has_text="Task").click()
     page.wait_for_url(f"**/task/{KICKED}")
-    if asked != [f"{base}/api/restart/{STOPPED}/Build/off"]:
+    if asked != [f"{base}/api/restart/{STOPPED}/tasks/off"]:
         failures.append(f"Task asked {asked}")
     page.close()
     assert not failures, "\n".join(failures)

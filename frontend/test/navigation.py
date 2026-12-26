@@ -432,14 +432,13 @@ def test_the_login_page_sends_someone_logged_in_on(browser, base, device):
 
 
 def test_logging_in_comes_back_to_the_run_it_was_sent(browser, base, device):
-    """A link to a stage of a run's results, on a boss that lets nobody in without logging in, comes
-    back to that run and that stage once logged in, not to the grid of its pipeline nor the top of
-    the results."""
+    """A link to a run's results, on a boss that lets nobody in without logging in, comes back to that
+    run once logged in, not to the grid of its pipeline."""
     context = browser.new_context(**device)
     page = context.new_page()
     logged_in = shell.ME
     try:
-        results = f"/pipeline/app?run={shell.RUN}#stage-Test"
+        results = f"/pipeline/app?run={shell.RUN}"
         shell.ME = b'{"name":"logged out","role":"none","logged_in":false}'
         page.goto(base + results)
         page.wait_for_url(base + "/login?next=" + results, timeout=10_000)
@@ -450,7 +449,6 @@ def test_logging_in_comes_back_to_the_run_it_was_sent(browser, base, device):
         page.click("form.login button.primary")
         page.wait_for_url(base + results, timeout=10_000)
         page.wait_for_selector(".results")
-        assert page.evaluate("location.hash") == "#stage-Test"
     finally:
         shell.ME = logged_in
         context.close()

@@ -127,9 +127,10 @@ def task_run(task_id, name):
     }
 
 
-def pipeline_body(name, task_name, task_id):
-    task = {
-        "name": task_name,
+def pipedef_task(name):
+    """A task as a pipedef declares it."""
+    return {
+        "name": name,
         "labels": ["x86"],
         "image": None,
         "vm": None,
@@ -139,24 +140,27 @@ def pipeline_body(name, task_name, task_id):
         "needs": [],
         "secrets": [],
     }
+
+
+def pipeline_of(name, tasks, runs, pipelines=None):
+    """A pipeline as a snapshot has it: its pipedef's tasks, by name, and its runs."""
+    return {
+        "name": name,
+        "pipelines": pipelines or [name],
+        "pipeline": {"Ok": {"tasks": [pipedef_task(task) for task in tasks], "sandboxes": {}}},
+        "runs": runs,
+    }
+
+
+def pipeline_body(name, task_name, task_id):
     run = {
         "id": RUN,
         "pipeline": name,
         "state": "pass",
         "commit": None,
-        "stages": [{"name": "Test", "tasks": [task_run(task_id, task_name)]}],
+        "tasks": [task_run(task_id, task_name)],
     }
-    return {
-        "name": name,
-        "pipelines": ["app", "docs"],
-        "pipeline": {
-            "Ok": {
-                "stages": [{"name": "Test", "sandbox": None, "tasks": [task]}],
-                "sandboxes": {},
-            }
-        },
-        "runs": [run],
-    }
+    return pipeline_of(name, [task_name], [run], ["app", "docs"])
 
 
 def task_body(task_id, name, pipeline):
@@ -165,7 +169,7 @@ def task_body(task_id, name, pipeline):
         "pipeline": pipeline,
         "state": "pass",
         "commit": None,
-        "stages": [{"name": "Test", "tasks": [task_run(task_id, name)]}],
+        "tasks": [task_run(task_id, name)],
     }
     return {
         "now": 10_000,
@@ -173,7 +177,6 @@ def task_body(task_id, name, pipeline):
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "stage": "Test",
         "task": task_run(task_id, name),
         "lines": [{"stream": "stdout", "line": "shell-nav-marker"}],
         "artifacts": [],
@@ -181,8 +184,22 @@ def task_body(task_id, name, pipeline):
     }
 
 
+def staged(body):
+    """`body` with the tasks of its pipedef and runs in the one stage the messages still have."""
+    if isinstance(body, list):
+        return [staged(value) for value in body]
+    if not isinstance(body, dict):
+        return body
+    body = {key: staged(value) for key, value in body.items()}
+    if "sandboxes" in body or "commit" in body:
+        body["stages"] = [{"name": "tasks", "sandbox": None, "tasks": body.pop("tasks")}]
+    if "task" in body:
+        body["stage"] = "tasks"
+    return body
+
+
 def snapshot(body):
-    return json.dumps({"Snapshot": body}).encode()
+    return json.dumps({"Snapshot": staged(body)}).encode()
 
 
 def part(kind, body):
@@ -190,7 +207,7 @@ def part(kind, body):
     sends them."""
     if kind == "Pipeline":
         body = {**body, "runs": [wire(run) for run in body["runs"]]}
-    return json.dumps({"Snapshot": {kind: body}}).encode()
+    return json.dumps({"Snapshot": {kind: staged(body)}}).encode()
 
 
 def wire(run):
@@ -205,20 +222,17 @@ def wire(run):
         t, at = t - at, t
         return t
 
-    stages = []
-    for stage in run["stages"]:
-        tasks = []
-        for t in stage["tasks"]:
-            n = uuid.UUID(t["id"]).int
-            step, last = (n - last) % (1 << 128), n
-            started, ended = time(t.get("started")), time(t.get("ended"))
-            row = [step, t["name"], t["state"], started, ended, t.get("carried_from")]
-            # A disabled task ends with true; an enabled one leaves that out (shared's compact).
-            if t.get("disabled"):
-                row.append(True)
-            tasks.append(row)
-        stages.append([stage["name"], tasks])
-    return [run["id"], run["pipeline"], run["state"], run["commit"], stages]
+    tasks = []
+    for t in run["tasks"]:
+        n = uuid.UUID(t["id"]).int
+        step, last = (n - last) % (1 << 128), n
+        started, ended = time(t.get("started")), time(t.get("ended"))
+        row = [step, t["name"], t["state"], started, ended, t.get("carried_from")]
+        # A disabled task ends with true; an enabled one leaves that out (shared's compact).
+        if t.get("disabled"):
+            row.append(True)
+        tasks.append(row)
+    return [run["id"], run["pipeline"], run["state"], run["commit"], [["tasks", tasks]]]
 
 
 def log_table(x, name, lines):

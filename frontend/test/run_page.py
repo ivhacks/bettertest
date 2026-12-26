@@ -1,25 +1,19 @@
-"""A pipeline shaped like bettertest's own (five stages of 4 to 10 tasks, a long branch name, three
+"""A pipeline shaped like bettertest's own (31 tasks, a long branch name, three
 timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 
 - at a phone's width, whatever pointer the browser reports, in Chromium and WebKit, and with a
-  desktop's scrollbar lane, each stage's cell stands in a column 44px or wider, takes a tap
-  anywhere in the row's 44px and its column, and opens its task, or, where the five do not fit
-  across (320px with a desktop's scrollbar lane), one cell a run takes it and opens the run's
-  results; the run's id opens its results;
-- tilted stage names rise from where their stage starts, half a line clear of each other across,
-  none past the grid's edge or over the line above; pipeline_page.py's 41 stages show no names;
+  desktop's scrollbar lane, each run is one cell, its worst task's, which takes a tap anywhere in the
+  row's 44px and opens that task; the run's id opens its results;
 - a run's path in the header (its id: the tab names the pipeline) keeps to one line at 320 and
   390px, beside the commit, with no state label and no New Run, running or not, the header as tall
-  at both; a passed task's path (pipeline, run, stage, task: the commit is a fact) keeps to one
-  line at 390, two at 320, no crumb broken across lines; a running run's page offers Cancel Run,
+  at both; a passed task's path (pipeline, run, task: the commit is a fact) keeps to one
+  line at 390, two at 320 at most, no crumb broken across lines; a running run's page offers Cancel Run,
   labelled, at the head of its results, in the same place at every width, and its task page in
   the header;
 - no "/" between crumbs starts or ends a line on a task's page, at any width, and none comes before
   the first crumb, on a run's page or a task's, even unseen (the 12/19 QA's "/ 5e1f7e");
 - every page has one main, to a screen reader and on screen: a run's results hide the grid behind
   them from both (the 12/19 QA found an empty second main);
-- a stage's link (#) in a run's results stays on its name's line at 320 and 390px, a finger's
-  size, and a pointer's at 1280 (the 12/19 QA found it on a line of its own at 320px);
 - only a failure is a badge: a running run's "1 running" and its running task read like "passed";
 - a run's totals each stay on one line, whole, and its page never scrolls sideways, at 320 and 390
   with the scrollbars a desktop browser draws (Playwright hides them by default) and on a phone;
@@ -48,15 +42,14 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - a task's state is a word of its own after its name in the path: "build_image pending", at every
   width, in Chromium and WebKit (the 12/20 QA read "build_imagepending");
 - every task's row of the results lays out alike: its outcome and name on one line, how long it
-  took below, under its stage's heading;
+  took below;
 - views leave no gap: each row of them fills the width, a lone view included;
 - a finished task's page (worker, time, three restart buttons, artifacts, notes and a log line
   longer than any phone) fits: nothing past the window's edge or cut off, nothing scrolls sideways;
-- on a phone each stage is one cell, standing in its own column: the task most in need of a look
-  (the 12/11 QA found task cells 7 to 9px wide); a failed one stands the row's full height and
-  takes a tap 44px across, or its column's width where that is more (the 12/6 QA found a thin red
-  sliver), and the run names the task that failed under its row (the 12/7 QA could not tell which
-  it was); with a mouse at 1280, where the cell's tooltip names it, the row says nothing more;
+- on a phone a failed run's cell stands the row's full height and takes a tap 44px across (the 12/6
+  QA found a thin red sliver), and the run names the task that failed under its row (the 12/7 QA
+  could not tell which it was); with a mouse at 1280, where the cell's tooltip names it, the row says
+  nothing more;
 - New Run sits beside the header's icons at 320 and 390px, with no mark beside them; the icons are
   labelled 44px squares in the same place on every page;
 - New Run starts the page's part of the header at every width, at the left edge on a phone (the
@@ -111,45 +104,18 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-import pipeline_page
 import shell
 
 RUN = "5e1f7e57-0000-4000-8000-000000000001"
-STAGES = [
-    (
-        "Prepare",
-        ["build_image", "playwright_image", "made_on_worker", "made_in_container"],
-    ),
-    ("Build", ["packages", "arm_binary", "debian", "fedora", "arm"]),
-    (
-        "Install",
-        [
-            "debian",
-            "fedora",
-            "arm",
-            "intern",
-            "artifacts_arrive",
-            "latest_artifact",
-            "pinned_artifact",
-            "artifact_mistakes",
-        ],
-    ),
-    ("Reboot", ["debian", "fedora", "arm", "made_later"]),
-    (
-        "Check",
-        [
-            "debian_services",
-            "debian_web_ui",
-            "debian_tests_run",
-            "fedora_services",
-            "fedora_web_ui",
-            "fedora_tests_run",
-            "arm_rebooted",
-            "cold_loads",
-            "tab_switch",
-            "navigation",
-        ],
-    ),
+TASKS = [
+    "build_image", "playwright_image", "made_on_worker", "made_in_container",
+    "packages", "arm_binary", "debian_boot", "fedora_boot", "arm_boot",
+    "debian_install", "fedora_install", "arm_install", "intern",
+    "artifacts_arrive", "latest_artifact", "pinned_artifact", "artifact_mistakes",
+    "debian_reboot", "fedora_reboot", "arm_reboot", "made_later",
+    "debian_services", "debian_web_ui", "debian_tests_run",
+    "fedora_services", "fedora_web_ui", "fedora_tests_run",
+    "arm_rebooted", "cold_loads", "tab_switch", "navigation",
 ]
 # Two running runs as the 12/3 QA met them: one just started, all pending, whose task page broke
 # its path with a "/" left at a line's end; one under way, whose totals were squeezed.
@@ -163,78 +129,27 @@ SHOWN = ".page:not([hidden])"
 
 
 def body():
-    spec = {
-        "labels": ["x86"],
-        "image": None,
-        "vm": None,
-        "arch": None,
-        "timeout": None,
-        "sandbox": None,
-        "needs": [],
-        "secrets": [],
-    }
-    stages = [
-        {"name": stage, "sandbox": None, "tasks": [{"name": t, **spec} for t in tasks]}
-        for stage, tasks in STAGES
-    ]
     runs = []
     for number in range(3):
-        ran = []
-        for s, (stage, tasks) in enumerate(STAGES):
-            ran.append(
-                {
-                    "name": stage,
-                    "tasks": [
-                        {
-                            "id": f"5e1f7e57-{number:04x}-4000-8{s:03x}-{t:012x}",
-                            "name": task,
-                            "state": "pass",
-                            "started": 1_000,
-                            # From a fraction of a second to minutes: "took 9m 10s" is wider than "took 0.4s".
-                            "ended": 1_000
-                            + 400
-                            + 137_000 * ((s * 7 + t * 3) % 5) * (t % 2),
-                            "carried_from": None,
-                        }
-                        for t, task in enumerate(tasks)
-                    ],
-                }
-            )
-        runs.append(
-            {
-                "id": RUN[:-1] + str(number + 1),
-                "pipeline": "selftest",
-                "state": "pass",
-                "commit": {
-                    "sha": "546b9673f9e122c0bd843f3dbe6f7cb971f87080",
-                    "branch": "race-1128-wip",
-                },
-                "stages": ran,
-            }
-        )
+        run = running(RUN[:-1] + str(number + 1), lambda t: "pass")
+        run.update(state="pass", commit={"sha": "546b9673f9e122c0bd843f3dbe6f7cb971f87080", "branch": "race-1128-wip"})
+        for t, task in enumerate(run["tasks"]):
+            # From a fraction of a second to minutes: "took 9m 10s" is wider than "took 0.4s".
+            task.update(id=f"5e1f7e57-{number:04x}-4000-8000-{t:012x}", ended=1_400 + 137_000 * (t * 3 % 5) * (t % 2))
+        runs.append(run)
     failed = runs[2]
     failed["state"] = "fail"
-    for s, stage in enumerate(failed["stages"]):
-        for task in stage["tasks"]:
-            if (s, task["name"]) == (2, "intern"):
-                task["state"] = "fail"
-            elif s > 2:
-                task.update(state="skipped", worker=None, started=None, ended=None)
-    runs[:0] = [running(STARTED, lambda s, t: "pending"), running(UNDER_WAY, under_way)]
-    return {
-        "name": "selftest",
-        "pipelines": ["selftest", "app"],
-        "pipeline": {"Ok": {"stages": stages, "sandboxes": {}}},
-        "runs": runs,
-    }
+    failed["tasks"][TASKS.index("intern")]["state"] = "fail"
+    # What reboots and what comes after never ran.
+    for task in failed["tasks"][TASKS.index("debian_reboot"):]:
+        task.update(state="skipped", started=None, ended=None)
+    runs[:0] = [running(STARTED, lambda t: "pending"), running(UNDER_WAY, under_way)]
+    return shell.pipeline_of("selftest", TASKS, runs, ["selftest", "app"])
 
 
-def under_way(s, t):
-    """Prepare and three of Build passed, Build's fourth is running, the rest wait: 7 pass, 1
-    running, 23 pending, as 75d7a9 stood."""
-    if s == 0 or (s == 1 and t < 3):
-        return "pass"
-    return "running" if (s, t) == (1, 3) else "pending"
+def under_way(t):
+    """7 tasks passed, the next is running, 23 wait, as 75d7a9 stood."""
+    return "pass" if t < 7 else "running" if t == 7 else "pending"
 
 
 def task_run(task_id, name, state):
@@ -249,21 +164,9 @@ def task_run(task_id, name, state):
 
 
 def running(run_id, state):
-    stages = [
-        {
-            "name": stage,
-            "tasks": [
-                task_run(
-                    WAITING
-                    if (run_id, s, t) == (STARTED, 0, 0)
-                    else f"{run_id[:8]}-0000-4000-8{s:03x}-{t:012x}",
-                    task,
-                    state(s, t),
-                )
-                for t, task in enumerate(tasks)
-            ],
-        }
-        for s, (stage, tasks) in enumerate(STAGES)
+    tasks = [
+        task_run(WAITING if (run_id, t) == (STARTED, 0) else f"{run_id[:8]}-0000-4000-8000-{t:012x}", task, state(t))
+        for t, task in enumerate(TASKS)
     ]
     return {
         "id": run_id,
@@ -273,7 +176,7 @@ def running(run_id, state):
             "sha": "16f5794a2b3c4d5e6f708192a3b4c5d6e7f80912",
             "branch": "master",
         },
-        "stages": stages,
+        "tasks": tasks,
     }
 
 
@@ -281,18 +184,14 @@ CANCELLED = "70e64799-13e8-417d-9591-22f6c86bd3cc"
 
 
 def cancelled():
-    """bettertest's own run 70e647 as the 12/16 QA met it: Prepare passed, then the run was
-    cancelled 27s into Build.packages, which shows as cancelled with its time; the 26 tasks that
-    never ran show as skipped, without one."""
+    """bettertest's own run 70e647 as the 12/16 QA met it: the first four tasks passed, then the run
+    was cancelled 27s into packages, which shows as cancelled with its time; the 26 tasks that never
+    ran show as skipped, without one."""
     pipeline = body()
     run = pipeline["runs"][2]
-    for s, stage in enumerate(run["stages"]):
-        for task in stage["tasks"]:
-            task.update(state="skipped", started=None, ended=None, tests=None)
-            if s == 0:
-                task.update(state="pass", started=1_000, ended=2_000)
-            if (s, task["name"]) == (1, "packages"):
-                task.update(started=1_000, ended=28_000)
+    for task in run["tasks"][4:]:
+        task.update(state="skipped", started=None, ended=None)
+    run["tasks"][4].update(started=1_000, ended=28_000)
     # A cancelled run is over, and did not pass.
     run.update(id=CANCELLED, state="fail")
     pipeline.update(name="cancelled", runs=[run])
@@ -301,15 +200,14 @@ def cancelled():
 
 def waiting_task():
     """The started run's first task, waiting for a worker, as its page loads it."""
-    run = running(STARTED, lambda s, t: "pending")
+    run = running(STARTED, lambda t: "pending")
     return {
         "now": 10_000,
         "run": run,
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "stage": "Prepare",
-        "task": run["stages"][0]["tasks"][0],
+        "task": run["tasks"][0],
         "lines": [
             {
                 "stream": "bettertest",
@@ -365,39 +263,30 @@ def settle(page, url, ready):
     page.wait_for_timeout(500)
 
 
-# Each row at a phone's width: for every cell shown (one a stage, its `most`, or one for the run,
-# `whole`), its column, whether its own link takes the taps, and how many whole pixels down its
-# middle and across its middle a tap lands on that link; and how wide the grid is.
+# Each row at a phone's width: for every cell shown, its column, and how many whole pixels down its
+# middle and across its middle a tap lands on its link; and where the row's id is.
 ROW_TAPS = """() => [...document.querySelectorAll('.grid > :not(.head) > .run')].map(th => {
-    const row = th.parentElement;
     const hit = (x, y) => document.elementFromPoint(x, y)?.closest('a');
-    const cells = [...row.querySelectorAll('.cell')].filter(cell => cell.getClientRects().length);
-    const taps = cells.filter(cell => cell.matches('a')).map(cell => {
-        const link = cell;
+    const cells = [...th.parentElement.querySelectorAll('.cell')].filter(cell => cell.getClientRects().length);
+    const taps = cells.map(cell => {
         const box = cell.getBoundingClientRect();
         const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
         let down = 0, across = 0;
-        for (let v = Math.floor(box.top) - 30; v < box.bottom + 30; v++) down += hit(x, v) === link;
-        for (let h = Math.floor(box.left) - 30; h < box.right + 30; h++) across += hit(h, y) === link;
-        return {column: box.width, own: down > 0, down, across, at: [x, y], href: link.getAttribute('href'),
+        for (let v = Math.floor(box.top) - 30; v < box.bottom + 30; v++) down += hit(x, v) === cell;
+        for (let h = Math.floor(box.left) - 30; h < box.right + 30; h++) across += hit(h, y) === cell;
+        return {column: box.width, down, across, at: [x, y], href: cell.getAttribute('href'),
                 fail: cell.matches('.fail')};
     });
     const id = th.getBoundingClientRect();
-    return {run: th.querySelector('a').textContent, href: th.querySelector('a').getAttribute('href'),
-            shown: cells.length, whole: cells.filter(cell => cell.matches('.whole > *')).length, taps,
-            id: [id.left + id.width / 2, id.top + 22], grid: document.querySelector('.grid').clientWidth};
+    return {run: th.querySelector('a').textContent, taps, id: [id.left + id.width / 2, id.top + 22]};
 })"""
 
 
 def cells_take_a_finger_at_a_phones_width(engines, base):
-    """The 12/8 QA found a phone's cells 8 to 12px wide, too narrow to aim a finger at, so a row
-    took the taps and opened its run; the 12/11 QA found the cells links only 32px tall, and the
-    12/12 QA cells 39px wide at 320px, and the 12/12 verification of the fix for that, 41 stages
-    wrapping onto nine lines a run. Whatever the pointer, in Chromium and WebKit, every cell stands
-    in a column 44px or wider, takes a tap anywhere in the row's 44px height and its column's
-    width, and opens its task. Where the five stages do not fit across, a finger each past the
-    run's id (320px with a desktop's scrollbar lane), each run is one cell instead, which opens its
-    results; a phone, with no lane, fits them. The run's id opens its results."""
+    """The 12/8 QA found a phone's cells 8 to 12px wide, too narrow to aim a finger at, and the 12/11
+    QA their links only 32px tall. Whatever the pointer, in Chromium and WebKit, each run is one cell,
+    which takes a tap anywhere in the row's 44px height and its own width, and opens its task. The
+    run's id opens its results."""
     failures = []
     for name, engine in engines:
         for width in PHONES:
@@ -413,19 +302,9 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
                 rows = page.evaluate(ROW_TAPS)
                 if len(rows) != 5:
                     failures.append(f"{where}: {len(rows)} rows")
-                fits = rows and rows[0]["grid"] >= 57 + 46 * len(STAGES)
-                if touch and name != "chromium with scrollbars" and not fits:
-                    failures.append(f"{where}: a phone's grid is {rows[0]['grid']}px wide")
                 for row in rows:
-                    shown = (row["shown"], row["whole"])
-                    if shown != ((len(STAGES), 0) if fits else (1, 1)):
-                        failures.append(
-                            f"{where}: row {row['run']} shows {row['shown']} cells, {row['whole']} for the run"
-                        )
-                    if not fits and row["taps"][0]["href"] != row["href"]:
-                        failures.append(
-                            f"{where}: row {row['run']}'s cell opens {row['taps'][0]['href']}"
-                        )
+                    if len(row["taps"]) != 1:
+                        failures.append(f"{where}: row {row['run']} shows {len(row['taps'])} cells")
                     for tap in row["taps"]:
                         if tap["column"] < FINGER:
                             failures.append(
@@ -461,61 +340,6 @@ def cells_take_a_finger_at_a_phones_width(engines, base):
                 elif not page.locator(".results a[href^='/task/']").count():
                     failures.append(f"{where}: the run's results link no task")
                 context.close()
-    assert not failures, "\n".join(failures)
-
-
-# Each tilted stage name shown: how far its own left edge is from its stage's, before the rotation,
-# how far apart it and the next one are across their slope, against its line, and how far it
-# reaches past the grid's right edge and above its own line of names.
-STAGE_NAMES = """() => [...document.querySelectorAll('.grid .stage')].filter(stage => stage.checkVisibility()).map((stage, i, all) => {
-    const name = stage.querySelector('span');
-    const angle = Math.asin(-new DOMMatrix(getComputedStyle(name).transform).b);
-    const [box, shown] = [stage.getBoundingClientRect(), name.getBoundingClientRect()];
-    const next = all[i + 1]?.getBoundingClientRect();
-    const across = next && next.top === box.top ? (next.left - box.left) * Math.sin(angle) : null;
-    return {name: name.textContent, offset: name.offsetLeft, angle: angle * 180 / Math.PI, across, line: name.offsetHeight,
-            past: shown.right - document.querySelector('.grid').getBoundingClientRect().right, above: box.top - shown.top};
-})"""
-
-
-def stage_names_rise_from_their_stage(browser, base):
-    """On a phone bettertest's own five stages' names tilt, none past the grid's edge or over the
-    line above it. The 41 stages of pipeline_page.py's pipeline do not fit across, so their names
-    give way, with the stages' cells, to one cell a run: the 12/12 verification of #94 found 1,330px
-    of their names, tilted on nine lines, before the first run at 320px."""
-    failures = []
-    for width, path in [(w, p) for w in PHONES for p in ["selftest", "many_stages"]]:
-        context = browser.new_context(
-            viewport={"width": width, "height": 800}, is_mobile=True, has_touch=True
-        )
-        page = context.new_page()
-        settle(page, f"{base}/pipeline/{path}", ".grid .run a")
-        names = page.evaluate(STAGE_NAMES)
-        if len(names) != {"selftest": len(STAGES), "many_stages": 0}[path]:
-            failures.append(f"{width}px: {len(names)} of {path}'s names show")
-        names = [n for n in names if n["angle"] > 0]
-        if width == 320 and path == "selftest" and not names:
-            failures.append("320px: selftest's names lie flat, so this checks nothing")
-        for name in names:
-            where = f"{width}px {name['name']}"
-            if name["past"] > 0.5 or name["above"] > 0.5:
-                failures.append(
-                    f"{where}: {name['past']:.1f}px past the grid's edge, {name['above']:.1f}px over the line above"
-                )
-            if name["offset"] != 0:
-                failures.append(
-                    f"{where}: rises {name['offset']}px from where its stage starts"
-                )
-            # Upright, they are as far apart as their stages allow.
-            if (
-                name["across"] is not None
-                and name["across"] < 1.5 * name["line"] - 0.5
-                and name["angle"] < 89.9
-            ):
-                failures.append(
-                    f"{where}: {name['across']:.1f}px from the next across, its line is {name['line']}px"
-                )
-        context.close()
     assert not failures, "\n".join(failures)
 
 
@@ -723,7 +547,7 @@ def paths_start_with_their_first_crumb(engines, base):
     """The 12/19 QA found "/" before the run's id in its header: every crumb had a "/" before it,
     and clipping hid the first one's from the eye but not from a screen reader, which read "/
     5e1f7e". A run's path and a task's start with their first crumb, with a "/" between each two."""
-    pages = [(f"/pipeline/selftest?run={RUN}", ".results", 1), (f"/task/{FINISHED}", ".artifacts", 4)]
+    pages = [(f"/pipeline/selftest?run={RUN}", ".results", 1), (f"/task/{FINISHED}", ".artifacts", 3)]
     failures = []
     for name, engine in engines:
         for width in PHONES + [1280]:
@@ -781,59 +605,6 @@ def one_main_a_page(engines, base):
         page.wait_for_selector(f"{SHOWN} .results")
         check(page, f"{name} a run's results from the grid")
         page.close()
-    assert not failures, "\n".join(failures)
-
-
-# Each stage heading of a run's results: whether its link (#) sits on its name's line, after it,
-# how big it is, and whether a tap at its middle lands on it; then how far main scrolls sideways.
-STAGE_LINKS = """() => {
-    const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
-    const links = [...main.querySelectorAll('.part summary')].map(summary => {
-        summary.scrollIntoView({block: 'center'});
-        const name = summary.querySelector('h2').getBoundingClientRect();
-        const link = summary.querySelector('.anchor');
-        const box = link.getBoundingClientRect();
-        const middle = name.top + name.height / 2;
-        return {
-            stage: summary.querySelector('h2').textContent, width: box.width, height: box.height,
-            beside: box.top < middle && middle < box.bottom && box.left >= name.right,
-            hit: document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest('a') === link,
-        };
-    });
-    return {links, sideways: main.scrollWidth - main.clientWidth};
-}"""
-
-
-def stage_links_stay_by_their_names(engines, base):
-    """The 12/19 QA found a stage's link (#) on a line of its own at 320px, below the tally. It
-    follows the stage's name on its line, a failure's badge or not, at 320 and 390px, by touch or
-    not, with a desktop's scrollbars too, taking a finger (44px square) there and a pointer (24px)
-    at 1280, and nothing scrolls sideways."""
-    runs = [RUN, f"{RUN[:-1]}3"]
-    failures = []
-    for name, engine in engines:
-        for width in PHONES + [1280]:
-            for touch in (False, True) if width in PHONES else (False,):
-                context = engine.new_context(
-                    viewport={"width": width, "height": 800}, is_mobile=touch, has_touch=touch
-                )
-                page = context.new_page()
-                least = FINGER if width in PHONES else 24
-                for run in runs:
-                    settle(page, f"{base}/pipeline/selftest?run={run}", ".results")
-                    where = f"{name} {width}px{' touch' if touch else ''} {run[:6]}"
-                    got = page.evaluate(STAGE_LINKS)
-                    if len(got["links"]) != len(STAGES):
-                        failures.append(f"{where}: {len(got['links'])} stage headings")
-                    for link in got["links"]:
-                        if not link["beside"] or not link["hit"]:
-                            failures.append(f"{where}: {link['stage']}'s # {link}")
-                        if min(link["width"], link["height"]) < least:
-                            failures.append(f"{where}: {link['stage']}'s # is {link['width']}x{link['height']}px")
-                    if got["sideways"] > 0:
-                        failures.append(f"{where}: main scrolls {got['sideways']}px sideways")
-                    failures += [f"{where}: {m}" for m in page.evaluate(MISFITS)]
-                context.close()
     assert not failures, "\n".join(failures)
 
 
@@ -1144,7 +915,7 @@ def history_run(n, state="pass"):
         "pipeline": "history",
         "state": state,
         "commit": None,
-        "stages": [{"name": "tasks", "tasks": [task]}],
+        "tasks": [task],
     }
 
 
@@ -1156,7 +927,7 @@ def history():
 
 def older_runs():
     """The streams of the runs that need one: 5, whose task ends while its page is open, and 11."""
-    task = history_run(5)["stages"][0]["tasks"][0]["id"]
+    task = history_run(5)["tasks"][0]["id"]
     about = {"pipeline": "history", "run": history_id(5)}
     events = [
         {"TaskState": {**about, "task": task, "state": "pass", "at": 2_000}},
@@ -1236,9 +1007,8 @@ def task_rows_lay_out_alike(browser, base):
         page = browser.new_page(viewport={"width": width, "height": 800})
         settle(page, f"{base}/pipeline/selftest?run={RUN}", ".results")
         rows = page.evaluate(ROWS)
-        tasks = sum(len(tasks) for _, tasks in STAGES)
-        if len(rows) != tasks:
-            failures.append(f"{width}px: {len(rows)} rows for {tasks} tasks")
+        if len(rows) != len(TASKS):
+            failures.append(f"{width}px: {len(rows)} rows for {len(TASKS)} tasks")
         for row in rows:
             if row["tookTop"] < row["nameBottom"] - 1 or abs(row["tookLeft"]) > 1:
                 failures.append(
@@ -1276,7 +1046,7 @@ def task_names_stay_whole(engines, base):
             settle(page, f"{base}/pipeline/selftest?run={RUN}", ".results")
             got = page.evaluate(NAMES)
             where = f"{name} {width}px"
-            if len(got["names"]) != sum(len(tasks) for _, tasks in STAGES):
+            if len(got["names"]) != len(TASKS):
                 failures.append(f"{where}: {len(got['names'])} names")
             for task in got["names"]:
                 if task["lines"] != 1:
@@ -1421,12 +1191,12 @@ FINISHED = "f1a15ed0-0000-4000-8000-000000000001"
 
 
 def finished_task():
-    """A task of a run that is over, as bettertest's own Install.artifact_mistakes ends up: carried
+    """A task of a run that is over, as bettertest's own artifact_mistakes ends up: carried
     over from an earlier run, on a worker with a long host name, three artifacts, and a log with a
     path too long for any phone. Its page has all three restart buttons."""
-    run = running(UNDER_WAY, lambda s, t: "pass")
+    run = running(UNDER_WAY, lambda t: "pass")
     run["state"] = "pass"
-    task = run["stages"][2]["tasks"][7]
+    task = run["tasks"][TASKS.index("artifact_mistakes")]
     task.update(
         id=FINISHED,
         started=1_000,
@@ -1445,7 +1215,6 @@ def finished_task():
         "carried_from": RUN,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "stage": "Install",
         "task": task,
         "worker": "http://ci-worker-03.lab.example.com:7358",
         "lines": [
@@ -1461,7 +1230,7 @@ def finished_task():
                 "stream": "stderr",
                 "line": "LookupError: " + "no_such_artifact_" * 12 + "here",
             },
-            # As real-live's Reboot.fedora failed on 12/7, and one with no space in 1280px.
+            # As real-live's fedora_reboot failed on 12/7, and one with no space in 1280px.
             {
                 "stream": "stderr",
                 "line": "RuntimeError: http://127.0.0.1:7358/vm/dc2a50f3683b4ff3a892996de40c6ba5/reboot"
@@ -1489,9 +1258,9 @@ def failed_task():
     """A script of SQLite's tests that failed two of them, as select1 does once its expected results
     are wrong: the failures come a screen into its log, a screen of passing tests after them, then
     the summary naming them."""
-    run = running(UNDER_WAY, lambda s, t: "pass")
+    run = running(UNDER_WAY, lambda t: "pass")
     run["state"] = "fail"
-    task = run["stages"][4]["tasks"][2]
+    task = run["tasks"][TASKS.index("debian_tests_run")]
     task.update(id=FAILED, state="fail", started=1_000, ended=1_060)
     passing = lambda part: "\n".join(f"select1-{part}.{n}... Ok" for n in range(150))
     failing = (
@@ -1505,7 +1274,6 @@ def failed_task():
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "stage": "Check",
         "task": task,
         "worker": "http://[::1]:7358",
         "lines": [
@@ -1864,7 +1632,7 @@ def task_page_fits_a_phone(browser, base):
 # The failed cell: its column, the color's box, how tall the color of the cells around it stands,
 # and how many whole pixels across the middle of the row a tap lands on it.
 FAILED_CELL = """() => {
-    // A phone shows one cell a stage, or one a run.
+    // A phone shows one cell a run.
     const shown = [...document.querySelectorAll('.grid .cell')].filter(c => c.getClientRects().length);
     const cell = shown.find(c => c.matches('.fail'));
     const a = cell;
@@ -1908,7 +1676,7 @@ def failures_stand_out_on_a_phone(browser, base):
                 )
             if cell["across"] < FINGER - 1:
                 failures.append(f"{where}: a tap lands on it {cell['across']}px across")
-            if cell["named"] != "Install.intern" or not cell["red"]:
+            if cell["named"] != "intern" or not cell["red"]:
                 failures.append(f"{where}: the run does not name what failed, in red")
             elif not -0.5 < cell["below"] < 1:
                 failures.append(f"{where}: the name is not right under the row")
@@ -2101,7 +1869,7 @@ WORKERS_TABLE = """() => {
         room: table.parentElement.clientWidth,
     };
 }"""
-RUNNING = "bettertest 5e1f7e Build.packages"
+RUNNING = "bettertest 5e1f7e packages"
 HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
 # On a phone, what each worker shows, whole, by its cell's place: its name, memory, uptime; or,
 # down, its name, why and since when.
@@ -2391,7 +2159,6 @@ WORKERS = {
                     "id": FINISHED,
                     "pipeline": "bettertest",
                     "run": RUN,
-                    "stage": "Build",
                     "task": "packages",
                 },
             ],
@@ -2618,27 +2385,25 @@ def users_form_only_for_admins(browser, base):
     assert not failures, "\n".join(failures)
 
 
-# Every cell that has a page: its link's name, and where it goes.
-CELL_LINKS = """() => [...document.querySelectorAll('.grid a:not(.whole) > .cell')].map(a => ({
+# Every cell shown: its link's name, and where it goes.
+CELL_LINKS = """() => [...document.querySelectorAll('.grid .most')].map(a => ({
     name: a.title, href: a.getAttribute('href'), column: a.getBoundingClientRect().width,
 }))"""
 
 
 def hidden_task_names_are_a_tap_away(browser, base):
-    """At 320 and 390 the stages are too narrow to name their tasks. Each cell still names its task
-    (the link's title, its accessible name) and links the task's page, which shows the name."""
+    """At 320 and 390 a run is one cell, too narrow to name its task. It still names it (the link's title, its accessible name) and links the task's page, which shows the name."""
     failures = []
     for width in PHONES:
         page = browser.new_page(viewport={"width": width, "height": 800})
         settle(page, f"{base}/pipeline/selftest", ".grid a.cell")
         if page.locator(".grid .task span:visible").count():
             failures.append(f"{width}px: task names show, so this checks nothing")
-        tasks = [t for _, names in STAGES for t in names]
         for link in page.evaluate(CELL_LINKS):
             name = link["name"].split(":")[0]
-            if name not in tasks or not link["href"].startswith("/task/"):
+            if name not in TASKS or not link["href"].startswith("/task/"):
                 failures.append(f"{width}px: {link}")
-        failed = page.locator(".grid :not(.whole) > a.cell.fail")
+        failed = page.locator(".grid a.cell.fail")
         if not failed.get_attribute("title").startswith("intern: fail in "):
             failures.append(
                 f"{width}px: the failed cell is {failed.get_attribute('title')!r}"
@@ -2648,17 +2413,16 @@ def hidden_task_names_are_a_tap_away(browser, base):
 
 
 def cut_short_task():
-    """Build.packages of the cancelled run, as its page loads it: it ran 27s, then the cancel cut it
+    """packages of the cancelled run, as its page loads it: it ran 27s, then the cancel cut it
     short, and its log says so."""
     run = cancelled()["runs"][0]
-    task = run["stages"][1]["tasks"][0]
+    task = run["tasks"][4]
     return {
         "now": 30_000,
         "run": run,
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "stage": "Build",
         "task": task,
         "worker": "http://127.0.0.1:7358",
         "lines": [
@@ -2678,7 +2442,7 @@ GRID_CELLS = """() => [...document.querySelector('.grid > :not(.head) .run').par
 
 
 def a_cut_short_task_says_cancelled(engines, base):
-    """Run 072b6a was cancelled 5m 36s into Build.packages. Its results called that task cancelled,
+    """Run 072b6a was cancelled 5m 36s into packages. Its results called that task cancelled,
     but its own page said "skipped", and its cell on the grid was no link, so its log, which says
     why it stopped, was out of reach from there (the 12/17 QA). It is cancelled everywhere, and its
     cell opens it; a task that never ran is still skipped, and no link."""
@@ -2693,7 +2457,7 @@ def a_cut_short_task_says_cancelled(engines, base):
             page.close()
         page = browser.new_page(viewport={"width": 1280, "height": 800})
         settle(page, f"{base}/pipeline/cancelled", ".grid a.cell")
-        # Build.packages's cell, then the one of the tasks after it.
+        # packages's cell, then the one of the tasks after it.
         cells = page.evaluate(GRID_CELLS)
         at = next((n for n, cell in enumerate(cells) if cell[2].startswith("packages: ")), len(cells) - 2)
         packages = cells[at]
@@ -2770,7 +2534,6 @@ def pages_load_without_complaints(engines, base):
 def main():
     shell.require_fresh_dist()
     shell.PIPELINES["selftest"] = shell.part("Pipeline", body())
-    shell.PIPELINES["many_stages"] = shell.part("Pipeline", pipeline_page.body())
     shell.PIPELINES["cancelled"] = shell.part("Pipeline", cancelled())
     shell.PIPELINES["history"] = shell.part("Pipeline", history())
     shell.OLDER.update(older_runs())
@@ -2812,16 +2575,11 @@ def main():
                     cells_take_a_finger_at_a_phones_width,
                     engines + [("chromium with scrollbars", scrollbars)],
                 ),
-                (stage_names_rise_from_their_stage, browser),
                 (paths_keep_to_a_line, browser),
                 (running_runs_offer_cancel, browser),
                 (separators_never_dangle, browser),
                 (paths_start_with_their_first_crumb, engines),
                 (one_main_a_page, engines),
-                (
-                    stage_links_stay_by_their_names,
-                    engines + [("chromium with scrollbars", scrollbars)],
-                ),
                 (totals_stay_whole, scrollbars),
                 (only_failures_are_badges, browser),
                 (grid_scrollbar_keeps_its_own_lane, scrollbars),
