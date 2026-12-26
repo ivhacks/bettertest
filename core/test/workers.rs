@@ -109,7 +109,6 @@ async fn following_a_worker_says_why_it_ended() {
         Some(&url),
         &[],
         now(),
-        &[],
         &BTreeSet::new(),
     );
     assert!(matches!(picked, Ok(None)));
@@ -304,26 +303,18 @@ async fn a_worker_s_memory_and_disk_reach_the_boss_and_a_sweeping_one_gets_no_ta
         Some(&url),
         &[],
         now(),
-        &[],
         &BTreeSet::new(),
     );
     assert!(matches!(named, Ok(None)));
     let labels = ["x86".to_string()];
-    let any = pick_worker(
-        &lock(&boss.workers),
-        None,
-        &labels,
-        now(),
-        &[],
-        &BTreeSet::new(),
-    );
+    let any = pick_worker(&lock(&boss.workers), None, &labels, now(), &BTreeSet::new());
     assert!(matches!(any, Ok(None)));
     // Waiting to sweep, it takes the tasks of the runs that hold it, and no other run's.
     if let Some(Watched { worker, .. }) = lock(&boss.workers).get_mut(&url) {
         worker.stats.as_mut().unwrap().sweep = SweepState::Waiting;
     }
     let holding = BTreeSet::from([url.clone()]);
-    let picked = |held| pick_worker(&lock(&boss.workers), None, &labels, now(), &[], held);
+    let picked = |held| pick_worker(&lock(&boss.workers), None, &labels, now(), held);
     assert!(matches!(picked(&holding), Ok(Some(w)) if w == url));
     assert!(matches!(picked(&BTreeSet::new()), Ok(None)));
 
@@ -672,14 +663,7 @@ async fn an_updating_worker_gets_no_task() {
     let pick = |up_on: Option<&str>| {
         let labels = ["x86".to_string()];
         let labels: &[String] = if up_on.is_some() { &[] } else { &labels };
-        pick_worker(
-            &lock(&boss.workers),
-            up_on,
-            labels,
-            now(),
-            &[],
-            &BTreeSet::new(),
-        )
+        pick_worker(&lock(&boss.workers), up_on, labels, now(), &BTreeSet::new())
     };
     assert!(matches!(pick(Some(&rig)), Ok(None)));
     assert!(matches!(pick(None), Ok(None)));
@@ -743,41 +727,6 @@ async fn an_updating_worker_gets_no_task() {
     assert!(lock(&arm_sent).is_empty());
     assert!(!worker(&boss, &arm).updating);
     fs::remove_dir_all(&boss.dl).unwrap();
-}
-
-/// A worker waiting to sweep takes only the tasks of the runs that hold it, so an older run's task
-/// waiting for it, whose run holds it not, does not keep it from a run that does: that run would
-/// wait for the older one, the sweep for that run, and the older one for the sweep, forever. A task
-/// of an older run that holds it too still goes first.
-#[test]
-fn a_worker_waiting_to_sweep_is_kept_only_for_runs_it_takes() {
-    let boss = boss(BTreeMap::new());
-    let url = "http://rig:7358";
-    connected(&boss, url);
-    let stats = WorkerStats {
-        sweep: SweepState::Waiting,
-        ..WorkerStats::default()
-    };
-    lock(&boss.workers).get_mut(url).unwrap().worker.stats = Some(stats);
-    let labels = ["x86".to_string()];
-    let holding = BTreeSet::from([url.to_string()]);
-    let older = |held: &BTreeSet<String>| Wants {
-        worker: None,
-        labels: labels.to_vec(),
-        held: held.clone(),
-    };
-    let picked = |older: &Wants| {
-        pick_worker(
-            &lock(&boss.workers),
-            None,
-            &labels,
-            now(),
-            &[older],
-            &holding,
-        )
-    };
-    assert!(matches!(picked(&older(&BTreeSet::new())), Ok(Some(w)) if w == url));
-    assert!(matches!(picked(&older(&holding)), Ok(None)));
 }
 
 /// A caller who hangs up on an update leaves the worker updating only until the worker answers:
