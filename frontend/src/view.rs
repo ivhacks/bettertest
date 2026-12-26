@@ -866,7 +866,7 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
         let state = task_run.map_or("pending", |t| t.state.as_str());
         let carried = task_run.is_some_and(|t| t.carried_from.is_some());
         let id = task_run.map(|t| t.id);
-        let show_name = nodes[task_node[i]].tasks.len() <= 4 || nodes[task_node[i]].group.is_none();
+        let show_name = nodes[task_node[i]].group.is_none();
 
         if let Some(id) = id {
             let _ = write!(
