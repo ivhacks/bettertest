@@ -160,11 +160,10 @@ def made_here(text: str, name: str = "made.txt") -> None:
 
 def docker_build(tag: str, file: str, context: str, saved: str) -> None:
     """Builds the image, on the worker itself (docker's layer cache makes this instant unless the
-    Dockerfile changed), and publishes it as `saved`, a `docker save` tarball."""
-    subprocess.run(
-        ["docker", "buildx", "build", "--load", "--tag", tag, "--file", file, context],
-        check=True,
-    )
+    Dockerfile changed), and publishes it as `saved`, a `docker save` tarball: without provenance,
+    which holds the time of the build, the same one until the image changes."""
+    build = ["docker", "buildx", "build", "--load", "--provenance=false"]
+    subprocess.run([*build, "--tag", tag, "--file", file, context], check=True)
     subprocess.run(["docker", "save", tag, "-o", saved], check=True)
     artifact(saved, name=saved)
 
