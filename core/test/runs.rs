@@ -2714,6 +2714,265 @@ def hold():
     fs::remove_file(&file).unwrap();
 }
 
+/// Two tasks nobody disabled, one of them in a Sandbox, and three that are: off, in the same Sandbox,
+/// base, and child, which depends on base.
+const PLAYABLE: &str = "from bettertest import Labels, Sandbox, task
+
+
+class Label(Labels):
+    x86 = \"x86\"
+
+BOX = Sandbox(labels=[Label.x86], image=\"debian\", parallel=True)
+
+
+@task(labels=[Label.x86])
+def ok(): pass
+
+@task(sandbox=BOX)
+def hold(): pass
+
+@task(sandbox=BOX, disabled=True)
+def off(): pass
+
+@task(labels=[Label.x86], disabled=True)
+def base(): pass
+
+@task(labels=[Label.x86], disabled=True, depends=[base])
+def child(): pass
+";
+// Their places in it.
+const HOLD: usize = 1;
+const OFF: usize = 2;
+const BASE: usize = 3;
+const CHILD: usize = 4;
+
+/// A run of PLAYABLE, on a stand-in worker whose tasks named in `held` print "started" and end only
+/// once they are out of it. The others pass at once.
+struct Playing {
+    boss: Shared,
+    url: String,
+    held: Arc<Mutex<BTreeSet<&'static str>>>,
+    // What the worker was asked, in order.
+    calls: Calls,
+    events: broadcast::Receiver<Event>,
+    run: Run,
+    file: PathBuf,
+}
+
+impl Playing {
+    /// The run has started, and has skipped its disabled tasks. It is over, unless `held` has one of
+    /// its tasks.
+    async fn new(held: &[&'static str]) -> Playing {
+        let held = Arc::new(Mutex::new(held.iter().copied().collect::<BTreeSet<_>>()));
+        let calls = Calls::default();
+        let url = holding_worker(held.clone(), calls.clone()).await;
+        let boss = boss(workers(&[(&url, &["x86"], 0, 8)]));
+        let file = pipedef_file(&boss, "app", PLAYABLE);
+        let mut events = boss.events.subscribe();
+        let run = start(&boss, "app").await;
+        if lock(&held).contains("hold") {
+            until_logged(&mut events, run.tasks[HOLD].id, "started").await;
+        } else {
+            assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
+        }
+        Playing {
+            boss,
+            url,
+            held,
+            calls,
+            events,
+            run,
+            file,
+        }
+    }
+
+    async fn play(&self, task: usize) -> Result<Run, Failure> {
+        let id = AxumPath(self.run.tasks[task].id.to_string());
+        let started = start_disabled(State(self.boss.clone()), id).await;
+        started.map(|Json(run)| run)
+    }
+
+    /// Plays `task`, which `held` has, and waits until it runs.
+    async fn play_held(&mut self, task: usize) {
+        let run = self.play(task).await.unwrap();
+        assert_eq!(run.id, self.run.id, "Play started another run");
+        until_logged(&mut self.events, self.run.tasks[task].id, "started").await;
+    }
+
+    fn release(&self, task: &str) {
+        assert!(lock(&self.held).remove(task));
+    }
+
+    async fn ends(&mut self) -> RunState {
+        finished(&mut self.events, self.run.id).await
+    }
+
+    /// The run as the db has it: its state, and its tasks'.
+    fn now(&self) -> (RunState, Vec<TaskState>) {
+        let run = self.boss.db().run(self.run.id).unwrap().unwrap();
+        (run.state, run.tasks.iter().map(|t| t.state).collect())
+    }
+
+    /// How often the worker was asked to run `task`.
+    fn ran(&self, task: &str) -> usize {
+        let calls = lock(&self.calls);
+        calls.iter().filter(|call| call.starts_with(task)).count()
+    }
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+async fn holding_worker(held: Arc<Mutex<BTreeSet<&'static str>>>, calls: Calls) -> String {
+    let (starts, stops) = (calls.clone(), calls.clone());
+    let started = Arc::new(AtomicUsize::new(0));
+    let start_container = move || async move {
+        let id = format!("c{}", started.fetch_add(1, Ordering::SeqCst) + 1);
+        lock(&starts).push(format!("start {id}"));
+        Json(json!({ "id": id }))
+    };
+    let start_task = move |mut form: Multipart| async move {
+        let (mut task, mut target) = (String::new(), String::new());
+        while let Some(field) = form.next_field().await.unwrap() {
+            match field.name() {
+                Some("task") => task = field.text().await.unwrap(),
+                Some("target") => target = field.text().await.unwrap(),
+                _ => {}
+            }
+        }
+        lock(&calls).push(format!("{task} in {target}"));
+        let line = Ok::<_, Infallible>("event: stdout\ndata: started\n\n");
+        let exit = tokio_stream::StreamExt::then(tokio_stream::once(()), move |()| {
+            let (held, task) = (held.clone(), task.clone());
+            async move {
+                while lock(&held).contains(task.as_str()) {
+                    sleep(Duration::from_millis(5)).await;
+                }
+                Ok("event: exit\ndata: 0\n\n")
+            }
+        });
+        let body = tokio_stream::StreamExt::chain(tokio_stream::once(line), exit);
+        (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            Body::from_stream(body),
+        )
+    };
+    let stop = move |AxumPath(id): AxumPath<String>| async move {
+        lock(&stops).push(format!("stop {id}"));
+        StatusCode::NO_CONTENT
+    };
+    let app = Router::new()
+        .route("/start-container", post(start_container))
+        .route("/start-task", post(start_task))
+        .route("/container/{id}", axum::routing::delete(stop));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// The worker restarts while a task Play started runs beside the rest of its run: what the restart
+/// cut short all runs again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_played_beside_its_run_runs_again_after_its_worker_restarted() {
+    let mut p = Playing::new(&["hold", "base"]).await;
+    p.play_held(BASE).await;
+    p.boss.worker_stopping(&p.url);
+    until_waiting(&p.boss, p.run.tasks[BASE].id).await;
+    until_waiting(&p.boss, p.run.tasks[HOLD].id).await;
+    p.release("base");
+    p.release("hold");
+    let info = workers(&[(&p.url, &["x86"], 0, 8)])[&p.url]
+        .worker
+        .info
+        .clone();
+    p.boss
+        .change_worker(&p.url, |w| (w.info, w.problem) = (info, None));
+    assert_eq!(p.ends().await, RunState::Pass);
+    assert_eq!(p.now().1, [Pass, Pass, Skipped, Pass, Skipped]);
+    assert_eq!((p.ran("ok"), p.ran("hold"), p.ran("base")), (1, 2, 2));
+}
+
+/// The boss restarts while a task Play started in a finished run is running: the next boss goes on
+/// with that run, and runs that task again, and nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_played_task_runs_again_after_the_boss_restarted() {
+    let mut p = Playing::new(&["base"]).await;
+    p.play_held(BASE).await;
+    // The next boss has the db. The one before says nothing more to it.
+    let next = boss(workers(&[(&p.url, &["x86"], 0, 8)]));
+    std::mem::swap(&mut *next.db(), &mut *p.boss.db());
+    lock(&next.pipedefs).insert("app".into(), Pipedef::File(p.file.clone()));
+    p.boss = next;
+    p.events = p.boss.events.subscribe();
+    p.release("base");
+    assert_eq!(p.boss.db().running_runs().unwrap(), [p.run.id]);
+    let why = "the boss restarted".to_string();
+    spawn(resume(p.boss.clone(), p.run.id, why, None));
+    assert_eq!(p.ends().await, RunState::Pass);
+    assert_eq!(p.now().1, [Pass, Pass, Skipped, Pass, Skipped]);
+    assert_eq!((p.ran("ok"), p.ran("hold"), p.ran("base")), (1, 1, 2));
+}
+
+/// Cancelling a finished run Play started a task in cuts that task short, and the run failed. It is
+/// a cancelled task like any other: Play does not start it, Restart Task does.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_run_ends_the_task_play_started_in_it() {
+    let mut p = Playing::new(&["base"]).await;
+    p.play_held(BASE).await;
+    assert_eq!(cancel(&p.boss, p.run.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(p.ends().await, RunState::Fail);
+    assert_eq!(p.now().1, [Pass, Pass, Skipped, Skipped, Skipped]);
+    let refused = conflict("base is not a skipped disabled task");
+    assert_eq!(p.play(BASE).await.unwrap_err(), refused);
+    p.release("base");
+    let again = AxumPath(format!("{}/base", p.run.id));
+    let Json(again) = restart(State(p.boss.clone()), again, HeaderMap::new())
+        .await
+        .unwrap();
+    assert_eq!(finished(&mut p.events, again.id).await, RunState::Pass);
+}
+
+/// Two tasks played in one finished run run at the same time, and the run ends with the last of
+/// them. Each is played once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_ends_with_the_last_task_played_in_it() {
+    let mut p = Playing::new(&["base", "off"]).await;
+    p.play_held(BASE).await;
+    let refused = conflict("base is not a skipped disabled task");
+    assert_eq!(p.play(BASE).await.unwrap_err(), refused);
+    p.play_held(OFF).await;
+    p.release("base");
+    assert_eq!(until_ended(&mut p.events, p.run.tasks[BASE].id).await, Pass);
+    assert_eq!(p.now().0, RunState::Running);
+    p.release("off");
+    assert_eq!(p.ends().await, RunState::Pass);
+    assert_eq!(p.now().1, [Pass, Pass, Pass, Pass, Skipped]);
+    assert!(lock(&p.boss.going).is_empty());
+}
+
+/// A task that depends on one Play started stays left out, and does not fail the run. Play starts it
+/// once the one it depends on has passed.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_depends_on_a_played_task_waits_for_its_own_play() {
+    let mut p = Playing::new(&["base"]).await;
+    let not_yet = conflict("child depends on base, which has not passed");
+    assert_eq!(p.play(CHILD).await.unwrap_err(), not_yet);
+    p.play_held(BASE).await;
+    assert_eq!(p.play(CHILD).await.unwrap_err(), not_yet);
+    p.release("base");
+    assert_eq!(p.ends().await, RunState::Pass);
+    assert_eq!(p.now().1, [Pass, Pass, Skipped, Pass, Skipped]);
+    lock(&p.held).insert("child");
+    p.play_held(CHILD).await;
+    p.release("child");
+    assert_eq!(p.ends().await, RunState::Pass);
+    assert_eq!(p.now().1, [Pass, Pass, Skipped, Pass, Pass]);
+}
+
 /// Disabled tasks, one depending on the other, are skipped, and fail no run.
 #[tokio::test(flavor = "multi_thread")]
 async fn disabled_tasks_that_depend_on_each_other_do_not_fail_the_run() {
