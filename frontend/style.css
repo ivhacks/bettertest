@@ -992,7 +992,9 @@ code {
         width: 10%;
     }
 
+    /* Its least, with its share of the rest, leaves 24px of a task's link after "waiting to sweep". */
     .workers td.tasks {
+        min-width: 100px;
         width: 60%;
     }
 }

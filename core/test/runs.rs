@@ -2775,7 +2775,9 @@ impl Playing {
         let mut events = boss.events.subscribe();
         let run = start(&boss, "app").await;
         if lock(&held).contains("hold") {
-            until_logged(&mut events, run.tasks[HOLD].id, "started").await;
+            assert_eq!(until_ended(&mut events, run.tasks[0].id).await, Pass);
+            let asked = || lock(&calls).iter().any(|call| call.starts_with("hold"));
+            wait_until("hold to run", asked).await;
         } else {
             assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
         }
@@ -2805,6 +2807,26 @@ impl Playing {
 
     fn release(&self, task: &str) {
         assert!(lock(&self.held).remove(task));
+    }
+
+    /// The worker, which said it was stopping, is up again.
+    fn worker_comes_back(&self) {
+        let known = workers(&[(&self.url, &["x86"], 0, 8)]);
+        let info = known[&self.url].worker.info.clone();
+        self.boss
+            .change_worker(&self.url, |w| (w.info, w.problem) = (info, None));
+    }
+
+    /// Another boss has the db, and goes on with the run. The one before says nothing more to it.
+    fn boss_restarts(&mut self) {
+        let next = boss(workers(&[(&self.url, &["x86"], 0, 8)]));
+        std::mem::swap(&mut *next.db(), &mut *self.boss.db());
+        lock(&next.pipedefs).insert("app".into(), Pipedef::File(self.file.clone()));
+        self.boss = next;
+        self.events = self.boss.events.subscribe();
+        assert_eq!(self.boss.db().running_runs().unwrap(), [self.run.id]);
+        let why = "the boss restarted".to_string();
+        spawn(resume(self.boss.clone(), self.run.id, why, None));
     }
 
     async fn ends(&mut self) -> RunState {
@@ -2885,15 +2907,9 @@ async fn a_played_task_runs_again_after_its_worker_restarted() {
     let mut p = Playing::new(&["base"]).await;
     p.play_held(BASE).await;
     p.boss.worker_stopping(&p.url);
-    let cut_short = until_ended(&mut p.events, p.run.tasks[BASE].id).await;
-    assert_eq!(cut_short, Skipped);
+    until_waiting(&p.boss, p.run.tasks[BASE].id).await;
     p.release("base");
-    let info = workers(&[(&p.url, &["x86"], 0, 8)])[&p.url]
-        .worker
-        .info
-        .clone();
-    p.boss
-        .change_worker(&p.url, |w| (w.info, w.problem) = (info, None));
+    p.worker_comes_back();
     assert_eq!(p.ends().await, RunState::Pass);
     assert_eq!(p.now().1, [Pass, Pass, Skipped, Pass, Skipped]);
     assert_eq!((p.ran("ok"), p.ran("hold"), p.ran("base")), (1, 1, 2));
@@ -2909,12 +2925,7 @@ async fn a_task_played_beside_its_run_runs_again_after_its_worker_restarted() {
     until_waiting(&p.boss, p.run.tasks[HOLD].id).await;
     p.release("base");
     p.release("hold");
-    let info = workers(&[(&p.url, &["x86"], 0, 8)])[&p.url]
-        .worker
-        .info
-        .clone();
-    p.boss
-        .change_worker(&p.url, |w| (w.info, w.problem) = (info, None));
+    p.worker_comes_back();
     assert_eq!(p.ends().await, RunState::Pass);
     assert_eq!(p.now().1, [Pass, Pass, Skipped, Pass, Skipped]);
     assert_eq!((p.ran("ok"), p.ran("hold"), p.ran("base")), (1, 2, 2));
@@ -2926,19 +2937,83 @@ async fn a_task_played_beside_its_run_runs_again_after_its_worker_restarted() {
 async fn a_played_task_runs_again_after_the_boss_restarted() {
     let mut p = Playing::new(&["base"]).await;
     p.play_held(BASE).await;
-    // The next boss has the db. The one before says nothing more to it.
-    let next = boss(workers(&[(&p.url, &["x86"], 0, 8)]));
-    std::mem::swap(&mut *next.db(), &mut *p.boss.db());
-    lock(&next.pipedefs).insert("app".into(), Pipedef::File(p.file.clone()));
-    p.boss = next;
-    p.events = p.boss.events.subscribe();
+    p.boss_restarts();
     p.release("base");
-    assert_eq!(p.boss.db().running_runs().unwrap(), [p.run.id]);
-    let why = "the boss restarted".to_string();
-    spawn(resume(p.boss.clone(), p.run.id, why, None));
     assert_eq!(p.ends().await, RunState::Pass);
     assert_eq!(p.now().1, [Pass, Pass, Skipped, Pass, Skipped]);
     assert_eq!((p.ran("ok"), p.ran("hold"), p.ran("base")), (1, 1, 2));
+}
+
+/// The worker, or the boss, restarts while a task Play started in a cancelled run is running: that
+/// task runs again, and what the cancel ended stays as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_runs_nothing_again_that_a_cancel_ended() {
+    for restarting in ["worker", "boss"] {
+        let mut p = Playing::new(&["hold", "base"]).await;
+        assert_eq!(cancel(&p.boss, p.run.id).await, Ok(StatusCode::NO_CONTENT));
+        assert_eq!(p.ends().await, RunState::Fail);
+        p.play_held(BASE).await;
+        if restarting == "worker" {
+            p.boss.worker_stopping(&p.url);
+            p.worker_comes_back();
+        } else {
+            p.boss_restarts();
+        }
+        p.release("base");
+        p.release("hold");
+        assert_eq!(p.ends().await, RunState::Fail);
+        let ran = (p.ran("ok"), p.ran("hold"), p.ran("base"));
+        assert_eq!(ran, (1, 1, 2), "the {restarting} restarted");
+        assert_eq!(p.now().1, [Pass, Skipped, Skipped, Pass, Skipped]);
+    }
+}
+
+/// The same in a run one of whose tasks failed: the run has failed, so it does not go on, and the
+/// played task fails, its log saying why. Restart Task runs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_fails_the_task_played_in_a_failed_run() {
+    for restarting in ["worker", "boss"] {
+        let mut p = Playing::new(&["base"]).await;
+        {
+            let db = p.boss.db();
+            db.set_task_state(p.run.tasks[HOLD].id, Fail, 1).unwrap();
+            db.set_run_state(p.run.id, RunState::Fail).unwrap();
+        }
+        p.play_held(BASE).await;
+        let who = if restarting == "worker" {
+            p.boss.worker_stopping(&p.url);
+            format!("{} is restarting", p.url)
+        } else {
+            p.boss_restarts();
+            "the boss restarted".to_string()
+        };
+        assert_eq!(p.ends().await, RunState::Fail);
+        assert_eq!(p.now().1, [Pass, Fail, Skipped, Fail, Skipped]);
+        let why = format!("{who}, and the run cannot go on: a task failed");
+        let log = log_text(&p.boss, p.run.tasks[BASE].id);
+        assert_eq!(log.last(), Some(&why));
+        p.worker_comes_back();
+        p.release("base");
+        let again = AxumPath(format!("{}/base", p.run.id));
+        let again = restart(State(p.boss.clone()), again, HeaderMap::new()).await;
+        let Json(again) = again.unwrap();
+        // It carries over the task that failed.
+        assert_eq!(finished(&mut p.events, again.id).await, RunState::Fail);
+        let again = p.boss.db().run(again.id).unwrap().unwrap();
+        assert_eq!(again.tasks[BASE].state, Pass);
+    }
+}
+
+/// A run cancelled while it goes on after a worker's restart ends with nothing left under way: what
+/// the restart cut short is cancelled too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_cancelled_as_its_worker_restarts_leaves_no_task_running() {
+    let mut p = Playing::new(&["hold"]).await;
+    p.boss.worker_stopping(&p.url);
+    assert_eq!(cancel(&p.boss, p.run.id).await, Ok(StatusCode::NO_CONTENT));
+    assert_eq!(p.ends().await, RunState::Fail);
+    assert_eq!(p.now().1, [Pass, Skipped, Skipped, Skipped, Skipped]);
+    assert_eq!(p.ran("hold"), 1);
 }
 
 /// Cancelling a finished run Play started a task in cuts that task short, and the run failed. It is

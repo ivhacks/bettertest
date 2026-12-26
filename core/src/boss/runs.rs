@@ -6,7 +6,8 @@ pub(super) struct Going {
     pub(super) run: Arc<Run>,
     // Set to the reason to cancel the run.
     pub(super) cancel: watch::Sender<Option<String>>,
-    // Cancelled because a worker it uses is restarting: once stopped, it resumes (see resume).
+    // Cancelled because a worker it uses is restarting: once stopped, it resumes (see resume), so
+    // its tasks that did not end are not recorded as skipped.
     pub(super) interrupted: bool,
     pub(super) spanning: Spanning,
     // To its schedule: the disabled tasks Play starts, by their place in the run. Closed while it
@@ -249,7 +250,7 @@ fn go(
 }
 
 /// Goes on with run `id` after `why` (a restart of the boss, or of a worker it uses) cut it
-/// short, keeping its id. Every task that has not passed runs again, with those that built up a
+/// short, keeping its id. Every task that has not ended runs again, with those that built up a
 /// Sandbox they need, gone with the restart, and all that depend on these (see resume_from). The
 /// tasks that run again keep their logs, which say why. A run whose pipedef no longer lines up
 /// with it cannot go on, and fails. `link` is where people see the pipeline, for the forge, if known.
@@ -284,19 +285,18 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
         cancelled
     };
     if let Some(reason) = cancelled {
-        // What the restart cut short, and what was still to come, the cancel ends.
-        for task in &run.tasks {
-            if matches!(task.state, TaskState::Running | TaskState::Pending) {
-                boss.set_task_state(&run, task.id, TaskState::Skipped).await;
-            }
-        }
-        return finish(&boss, &run, Some(&reason), false, link.as_deref()).await;
+        return finish(&boss, &run, Some(&reason), link.as_deref()).await;
     }
     let (source, pipeline, again) = match loaded {
         Ok(loaded) => loaded,
         Err(e) => {
-            let why = format!("{why}, and the run cannot go on: {e}");
-            return end_run(&boss, &run, &why, link.as_deref()).await;
+            // What the restart cut short fails, so a failed run shows where it failed.
+            let cut_short = |task: &&TaskRun| task.state == TaskState::Running;
+            for task in run.tasks.iter().filter(cut_short) {
+                boss.log(task.id, format!("{why}, and the run cannot go on: {e}"));
+                boss.set_task_state(&run, task.id, TaskState::Fail).await;
+            }
+            return finish(&boss, &run, None, link.as_deref()).await;
         }
     };
     for (ran, _) in run.tasks.iter().zip(again).filter(|(_, again)| *again) {
@@ -315,17 +315,14 @@ fn lines_up(run: &Run, pipeline: &Pipeline) -> bool {
     ran.eq(pipeline.tasks.iter().map(|t| &t.name))
 }
 
-/// Which tasks of an interrupted run run again, by their place in it: those that have not passed,
-/// and what goes with them (see Graph::runs_again). None once a task has failed, or every one has
-/// passed: then the run is over.
+/// Which tasks of an interrupted run run again, by their place in it: those that have not ended,
+/// and what goes with them (see Graph::runs_again). None once a task has failed: so has the run.
 pub(super) fn resume_from(run: &Run, pipeline: &Pipeline) -> Option<Vec<bool>> {
-    if run.tasks.iter().any(|t| t.state == TaskState::Fail)
-        || run.tasks.iter().all(TaskRun::settled)
-    {
+    if run.tasks.iter().any(|t| t.state == TaskState::Fail) {
         return None;
     }
-    let unsettled = run.tasks.iter().map(|ran| !ran.settled()).collect();
-    Some(Graph::new(pipeline).runs_again(unsettled))
+    let unended = run.tasks.iter().map(|t| !t.state.is_over()).collect();
+    Some(Graph::new(pipeline).runs_again(unended))
 }
 
 /// Puts `task` of `run` back to pending, to run again: its artifacts go, its log stays and says
@@ -356,28 +353,17 @@ fn put_back(db: &Db, run: &Run, id: Uuid) -> rusqlite::Result<Event> {
     })
 }
 
-/// Ends `run`, which will not go on. A task the restart cut short fails, its log saying `why`, so
-/// a failed run shows where it failed; the tasks still to come are skipped. The run passed if every
-/// task did, or the run left it out.
-async fn end_run(boss: &Boss, run: &Run, why: &str, link: Option<&str>) {
-    for task in &run.tasks {
-        // Started here, and neither passed nor failed: running, or skipped once a worker restarted.
-        let cut_short = matches!(task.state, TaskState::Running | TaskState::Skipped)
-            && task.started.is_some()
-            && task.carried_from.is_none();
-        if cut_short {
-            boss.log(task.id, why.to_string());
-            boss.set_task_state(run, task.id, TaskState::Fail).await;
-        } else if task.state == TaskState::Pending {
+/// Records that `run` is over, cancelled for `reason` or not, and tells the forge. Its tasks that
+/// have not ended never will, and are skipped. It passed if every task did, or the run left it out.
+async fn finish(boss: &Boss, run: &Run, reason: Option<&str>, link: Option<&str>) {
+    // As the db has them: `run` is as it was when it started.
+    let ended = boss.db().run(run.id).ok().flatten();
+    for task in ended.iter().flat_map(|run| &run.tasks) {
+        if !task.state.is_over() {
             boss.set_task_state(run, task.id, TaskState::Skipped).await;
         }
     }
-    let passed = run.tasks.iter().all(TaskRun::settled);
-    finish(boss, run, None, passed, link).await;
-}
-
-/// Records that `run` is over, cancelled for `reason` or else passed or failed, and tells the forge.
-async fn finish(boss: &Boss, run: &Run, reason: Option<&str>, passed: bool, link: Option<&str>) {
+    let passed = ended.is_some_and(|run| run.tasks.iter().all(TaskRun::settled));
     let (state, status, said) = match reason {
         Some(reason) => (RunState::Fail, "warning", reason),
         None if passed => (RunState::Pass, "success", "passed"),
@@ -745,10 +731,7 @@ async fn execute_run(
         ));
         return;
     }
-    // As the db has them: this run is as it was when it started.
-    let ended = boss.db().run(run.id).ok().flatten();
-    let passed = ended.is_some_and(|run| run.tasks.iter().all(TaskRun::settled));
-    finish(boss, run, reason.as_deref(), passed, link.as_deref()).await;
+    finish(boss, run, reason.as_deref(), link.as_deref()).await;
 }
 
 /// What every task of a run needs to run: the boss, the run, the pipedef's source, the run's
@@ -851,29 +834,25 @@ impl Running {
         Ok(up)
     }
 
-    /// Stops sandbox `up`, then ends its last task as it `ended` (None: it is recorded already, and
-    /// stays as it ended), so no other task gets that task's slot while the sandbox still stops.
-    /// Returns how that task ended. A sandbox that will not stop is leaking worker resources, so the
-    /// task, whose log says why, fails if it passed. In a cancelled run it is skipped instead, like
-    /// the rest: a worker that is restarting cannot stop anything, and takes its sandboxes with it.
-    pub(super) async fn stop_sandbox(
-        &self,
-        up: &Up,
-        ended: Option<TaskState>,
-    ) -> Option<TaskState> {
-        let stopped = match client::stop_sandbox(&up.worker, &up.target).await {
-            Ok(()) => true,
-            Err(e) => {
-                self.boss.log(up.last, e);
-                false
-            }
-        };
-        let state = match ended? {
-            TaskState::Pass if !stopped => self.outcome(false),
+    /// Stops sandbox `up`, and returns whether it did. Its last task's log says why it did not.
+    pub(super) async fn stop_sandbox(&self, up: &Up) -> bool {
+        let stopped = client::stop_sandbox(&up.worker, &up.target).await;
+        stopped.map_err(|e| self.boss.log(up.last, e)).is_ok()
+    }
+
+    /// Stops sandbox `up`, then ends its last task as it `ended`, so no other task gets that task's
+    /// slot while the sandbox still stops. Returns how that task ended. A sandbox that will not stop
+    /// is leaking worker resources, so the task fails if it passed. In a cancelled run it is skipped
+    /// instead, like the rest: a worker that is restarting cannot stop anything, and takes its
+    /// sandboxes with it.
+    pub(super) async fn end_last(&self, up: &Up, ended: TaskState) -> TaskState {
+        let stopped = self.stop_sandbox(up).await;
+        let state = match ended {
+            TaskState::Pass => self.outcome(stopped),
             ended => ended,
         };
         self.end(up.last, state).await;
-        Some(state)
+        state
     }
 
     /// Runs task `id`'s body on `worker` in `target`. Its outcome, for the caller to record.

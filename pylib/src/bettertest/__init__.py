@@ -239,7 +239,7 @@ def task(
             f"timeout is a finite number of seconds above 0, not {timeout!r}"
         )
     if not isinstance(disabled, bool):
-        raise ValueError(f"disabled is True or False, not {disabled!r}")
+        raise TypeError(f"disabled is True or False, not {disabled!r}")
 
     def decorator(fn: _Task) -> _Task:
         _declared.append(fn)
@@ -837,17 +837,16 @@ def _fetch(
         if (directory / name).is_file():
             return directory / name
     kept = _kept(files, url, name)
-    lock = None
-    if kept is not None:
-        # One download per artifact at a time on this worker: tasks on its other slots wait here,
-        # and then find it. The lock goes when the file closes, even if the task dies.
-        import fcntl
+    if kept is None:
+        return _download(files, url, directory, name, announce, None)
+    import fcntl
 
-        kept.parent.parent.mkdir(exist_ok=True)
-        lock = open(kept.parent.parent / f".{kept.parent.name}.lock", "a")
+    # One download per artifact at a time on this worker: tasks on its other slots wait here, and
+    # then find it. The lock goes when the file closes, even if the task dies.
+    kept.parent.parent.mkdir(exist_ok=True)
+    with open(kept.parent.parent / f".{kept.parent.name}.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         kept = _kept(files, url, name)
-    try:
         if kept is not None and kept.is_file():
             # Another task on this worker fetched it already: copied, so what this task writes to
             # its copy stays its own.
@@ -856,9 +855,6 @@ def _fetch(
             os.utime(kept.parent)
             return directory / kept.name
         return _download(files, url, directory, name, announce, kept)
-    finally:
-        if lock is not None:
-            lock.close()
 
 
 # The run views are drawn for. Set by the glue script; None outside views.

@@ -141,7 +141,7 @@ impl TaskRun {
         }
     }
 
-    /// Whether its result lets what depends on it go: it passed, or the run left it out.
+    /// Whether its run can pass: it passed, or the run left it out.
     pub fn settled(&self) -> bool {
         self.state == TaskState::Pass || self.left_out()
     }

@@ -177,15 +177,16 @@ fn an_interrupted_run_goes_on_with_what_has_not_passed() {
         ("smoke", Pending),
     ]);
     assert_eq!(resume_from(&interrupted, &pipeline()), from_e2e);
-    // Cut short, its tasks were skipped: the same.
-    let interrupted = run(&[
+    // What a cancel skipped has ended, and stays so.
+    let cancelled = run(&[
         ("compile", Pass),
-        ("unit", Pass),
+        ("unit", Running),
         ("e2e", Skipped),
         ("push", Skipped),
         ("smoke", Skipped),
     ]);
-    assert_eq!(resume_from(&interrupted, &pipeline()), from_e2e);
+    let unit = Some(vec![false, true, false, true, true]);
+    assert_eq!(resume_from(&cancelled, &pipeline()), unit);
     // A failed task failed the run, restart or not. Every task passed: nothing is left to run.
     let failed = run(&[
         ("compile", Pass),
@@ -202,7 +203,8 @@ fn an_interrupted_run_goes_on_with_what_has_not_passed() {
         ("push", Pass),
         ("smoke", Pass),
     ]);
-    assert_eq!(resume_from(&passed, &pipeline()), None);
+    let nothing = Some(vec![false; 5]);
+    assert_eq!(resume_from(&passed, &pipeline()), nothing);
     // A task the run left out, and skipped, does not keep the run from being over.
     let mut passed = run(&[
         ("compile", Skipped),
@@ -212,7 +214,7 @@ fn an_interrupted_run_goes_on_with_what_has_not_passed() {
         ("smoke", Pass),
     ]);
     passed.tasks[0].disabled = true;
-    assert_eq!(resume_from(&passed, &pipeline()), None);
+    assert_eq!(resume_from(&passed, &pipeline()), nothing);
     // smoke needs the Sandbox as push left it, gone with the restart: push runs again.
     let interrupted = run(&[
         ("compile", Pass),
@@ -1148,10 +1150,9 @@ async fn a_run_the_previous_boss_left_going_goes_on_and_passes() {
     assert!(boss.db().running_runs().expect("db").is_empty());
 }
 
-/// A restart cut twice short, as the boss dying leaves it (running) or as a restarting
-/// worker does (skipped once it had started), and the pipedef has changed since, so the run cannot
-/// go on. It fails, and so does the task the restart cut short, its log saying why: a failed run
-/// shows which task it failed at.
+/// A restart cut twice short, and the pipedef has changed since, so the run cannot go on. It fails,
+/// and so does the task the restart cut short, its log saying why: a failed run shows which task it
+/// failed at. One a cancel had ended before stays cancelled.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
     let url = worker_hanging_once(0, Arc::new(AtomicUsize::new(0))).await;
@@ -1160,40 +1161,35 @@ async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
         panic!("app is a file");
     };
     std::fs::write(&file, source.replace("twice", "renamed")).expect("edit the pipedef");
-    for cut_short in [TaskState::Running, Skipped] {
-        let run = boss
-            .db()
-            .insert_run("app", &pipeline, None, &BTreeMap::new())
-            .expect("run");
-        let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
-        {
-            let db = boss.db();
-            db.start_task(once, &url, 1).expect("start");
-            db.set_task_state(once, Pass, 2).expect("pass");
-            db.start_task(twice, &url, 3).expect("start");
-            if cut_short == Skipped {
-                db.set_task_state(twice, Skipped, 4).expect("skip");
-            }
-        }
-        let mut events = boss.events.subscribe();
-        spawn(resume(
-            boss.clone(),
-            run.id,
-            "the boss restarted".into(),
-            None,
-        ));
-        assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
-        let kept = boss.db().run(run.id).expect("db").expect("run");
-        let states: Vec<TaskState> = kept.tasks.iter().map(|t| t.state).collect();
-        assert_eq!(states, [Pass, Fail], "cut short as {cut_short:?}");
-        assert_eq!(
-            log_text(&boss, twice),
-            [
-                "the boss restarted, and the run cannot go on: its pipedef no longer has the tasks \
-              it had"
-            ]
-        );
+    let run = boss
+        .db()
+        .insert_run("app", &pipeline, None, &BTreeMap::new())
+        .expect("run");
+    let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
+    {
+        let db = boss.db();
+        db.start_task(once, &url, 1).expect("start");
+        db.set_task_state(once, Skipped, 2).expect("cancel");
+        db.start_task(twice, &url, 3).expect("start");
     }
+    let mut events = boss.events.subscribe();
+    spawn(resume(
+        boss.clone(),
+        run.id,
+        "the boss restarted".into(),
+        None,
+    ));
+    assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
+    let kept = boss.db().run(run.id).expect("db").expect("run");
+    let states: Vec<TaskState> = kept.tasks.iter().map(|t| t.state).collect();
+    assert_eq!(states, [Skipped, Fail]);
+    assert!(log_text(&boss, once).is_empty());
+    assert_eq!(
+        log_text(&boss, twice),
+        [
+            "the boss restarted, and the run cannot go on: its pipedef no longer has the tasks it had"
+        ]
+    );
 }
 
 /// A pipeline of one task, compile, that needs label x86.

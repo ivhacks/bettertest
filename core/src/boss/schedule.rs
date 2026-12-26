@@ -27,14 +27,15 @@ struct Lane {
 
 /// What one of the schedule's own tokio tasks came to. Pipeline tasks go by their place in it.
 enum Done {
-    /// A task without a Sandbox ended, and its end is recorded.
+    /// A task ended, and its end is recorded: one without a Sandbox, or the last in one, which has
+    /// stopped.
     Ended(usize, TaskState),
     /// A task got a slot beside its Sandbox, or did not.
     Claimed(usize, Result<Up, Unclaimed>),
     /// A task's body ended in its Sandbox. Its end is not recorded yet.
     Ran(usize, TaskState),
-    /// A Sandbox stopped, and with it the end of its last task, if that was still to record, is.
-    Stopped(Option<(usize, TaskState)>),
+    /// A Sandbox stopped whose last task had ended before.
+    Stopped,
 }
 
 pub(super) struct Schedule<'a> {
@@ -165,8 +166,8 @@ impl<'a> Schedule<'a> {
 
     async fn done(&mut self, done: Done) {
         match done {
-            Done::Ended(i, state) | Done::Stopped(Some((i, state))) => self.set(i, state),
-            Done::Stopped(None) => {}
+            Done::Ended(i, state) => self.set(i, state),
+            Done::Stopped => {}
             Done::Claimed(i, claimed) => {
                 let Some(name) = self.sandbox_of(i) else {
                     return;
@@ -231,10 +232,8 @@ impl<'a> Schedule<'a> {
             // Nothing that depends on it starts before it is known to have stopped.
             self.set(i, TaskState::Running);
             let r = self.r.clone();
-            self.going.spawn(async move {
-                let ended = r.stop_sandbox(&up, Some(state)).await;
-                Done::Stopped(ended.map(|state| (i, state)))
-            });
+            self.going
+                .spawn(async move { Done::Ended(i, r.end_last(&up, state).await) });
             return;
         }
         if let Some(&(next, _)) = users.iter().find(|(_, fate)| *fate == Fate::Ready) {
@@ -264,8 +263,8 @@ impl<'a> Schedule<'a> {
             if let Some(up) = lock(&self.r.spanning).remove(name) {
                 let r = self.r.clone();
                 self.going.spawn(async move {
-                    r.stop_sandbox(&up, None).await;
-                    Done::Stopped(None)
+                    r.stop_sandbox(&up).await;
+                    Done::Stopped
                 });
             }
         }

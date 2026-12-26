@@ -17,7 +17,7 @@ impl Running {
         labels: &[String],
     ) -> Result<WorkerClient, Unclaimed> {
         // A cancelled run starts nothing more, though a slot be free: its cancel freed some.
-        if self.cancelled.borrow().is_some() {
+        if self.is_cancelled() {
             return Err(Unclaimed::Cancelled);
         }
         let (boss, run) = (&*self.boss, &self.run);
@@ -33,7 +33,6 @@ impl Running {
                 key,
                 Waiter {
                     run: run.clone(),
-                    task,
                     worker: up_on.map(str::to_string),
                     labels: labels.to_vec(),
                     holds: self.holds.clone(),
@@ -232,7 +231,7 @@ impl Boss {
                             let _ = waiter.tx.send(Err(Unclaimed::Refused(why)));
                             continue;
                         };
-                        self.start_task_on(db, workers, &waiter.run, waiter.task, &url);
+                        self.start_task_on(db, workers, &waiter.run, key.1, &url);
                         held_added |= hold_worker(&waiter.holds, &worker);
                         let _ = waiter.tx.send(Ok(worker));
                     }
@@ -372,10 +371,9 @@ pub(super) enum Unclaimed {
     Refused(String),
 }
 
-/// A queued task waiting in Boss::waiting for a matching worker with a free slot.
+/// What a task waiting in Boss::waiting for a matching worker with a free slot needs.
 pub(super) struct Waiter {
     run: Arc<Run>,
-    task: Uuid,
     worker: Option<String>,
     labels: Vec<String>,
     holds: Holds,
