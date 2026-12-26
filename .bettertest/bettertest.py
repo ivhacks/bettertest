@@ -124,7 +124,6 @@ def git_auth(url: str) -> tuple[str, list[str]]:
     return public, ["-c", f"http.extraHeader=Authorization: Basic {basic}"]
 
 
-@group("Source", "#6e7781")
 @task(labels=X86)
 def clone():
     """Fetches the commit this run tests from its repo, and publishes its files as source.tar."""
@@ -184,168 +183,147 @@ def this_run() -> str:
 
 # The images, the packages and the arm binary.
 
+with group("Build", "#da8b45"):
 
-@group("Build", "#da8b45")
-@task(labels=X86)
-def build_image(source: Path = depends(clone, SOURCE)):
-    unpack(source)
-    docker_build("bettertest-build", ".bettertest/build.Dockerfile", ".", BUILD_IMAGE)
+    @task(labels=X86)
+    def build_image(source: Path = depends(clone, SOURCE)):
+        unpack(source)
+        docker_build("bettertest-build", ".bettertest/build.Dockerfile", ".", BUILD_IMAGE)
 
+    @task(labels=X86)
+    def playwright_image(source: Path = depends(clone, SOURCE)):
+        unpack(source)
+        docker_build(
+            "bettertest-playwright", ".bettertest/playwright.Dockerfile", ".bettertest", PLAYWRIGHT_IMAGE
+        )
 
-@group("Build", "#da8b45")
-@task(labels=X86)
-def playwright_image(source: Path = depends(clone, SOURCE)):
-    unpack(source)
-    docker_build(
-        "bettertest-playwright", ".bettertest/playwright.Dockerfile", ".bettertest", PLAYWRIGHT_IMAGE
-    )
+    # Chromium timing the pages, in the image playwright_image built. One container, so its
+    # measurements take turns rather than slow each other down, against one boss that
+    # frontend/test/speed.py starts there.
+    PAGES = Sandbox(labels=X86, image=Artifact(playwright_image, PLAYWRIGHT_IMAGE), independent=True)
 
+    @task(labels=X86, image=Artifact(build_image, BUILD_IMAGE))
+    def packages(source: Path = depends(clone, SOURCE)):
+        unpack(source)
+        binary = build_binary("x86_64")
+        run("cd /src && ./deb.sh && ./rpm.sh")
+        run("cp /src/target/debian/bettertest_*.deb /bettertest.deb")
+        run("cp /src/target/rpm/bettertest-*.rpm /bettertest.rpm")
+        artifact("/bettertest.deb", name="bettertest.deb")
+        artifact("/bettertest.rpm", name="bettertest.rpm")
+        artifact(binary, name="bettertest")
 
-# Chromium timing the pages, in the image playwright_image built. One container, so its
-# measurements take turns rather than slow each other down, against one boss that
-# frontend/test/speed.py starts there.
-PAGES = Sandbox(labels=X86, image=Artifact(playwright_image, PLAYWRIGHT_IMAGE), independent=True)
-
-
-@group("Build", "#da8b45")
-@task(labels=X86, image=Artifact(build_image, BUILD_IMAGE))
-def packages(source: Path = depends(clone, SOURCE)):
-    unpack(source)
-    binary = build_binary("x86_64")
-    run("cd /src && ./deb.sh && ./rpm.sh")
-    run("cp /src/target/debian/bettertest_*.deb /bettertest.deb")
-    run("cp /src/target/rpm/bettertest-*.rpm /bettertest.rpm")
-    artifact("/bettertest.deb", name="bettertest.deb")
-    artifact("/bettertest.rpm", name="bettertest.rpm")
-    artifact(binary, name="bettertest")
-
-
-@group("Build", "#da8b45")
-@task(labels=X86, image=Artifact(build_image, BUILD_IMAGE))
-def arm_binary(source: Path = depends(clone, SOURCE)):
-    unpack(source)
-    # Cross-built on the x86 worker, as release.sh builds it. arm_runs runs it on the arm vm.
-    artifact(build_binary("aarch64"), name="bettertest")
+    @task(labels=X86, image=Artifact(build_image, BUILD_IMAGE))
+    def arm_binary(source: Path = depends(clone, SOURCE)):
+        unpack(source)
+        # Cross-built on the x86 worker, as release.sh builds it. arm_runs runs it on the arm vm.
+        artifact(build_binary("aarch64"), name="bettertest")
 
 
 # Artifacts: made on the worker, in a container and in a vm, and asked for in every way.
 
+with group("Artifacts", "#8b949e"):
 
-@group("Artifacts", "#8b949e")
-@task(labels=X86)
-def made_on_worker():
-    made_here("made on the worker\n")
+    @task(labels=X86)
+    def made_on_worker():
+        made_here("made on the worker\n")
 
+    @task(labels=X86, image=IMAGE)
+    def made_in_container():
+        run("echo 'made in a container' > /tmp/made.txt")
+        artifact("/tmp/made.txt", name="made.txt")
 
-@group("Artifacts", "#8b949e")
-@task(labels=X86, image=IMAGE)
-def made_in_container():
-    run("echo 'made in a container' > /tmp/made.txt")
-    artifact("/tmp/made.txt", name="made.txt")
+    @task(sandbox=DEBIAN)
+    def made_in_vm():
+        run("echo 'made in a vm' > /tmp/made.txt")
+        artifact("/tmp/made.txt", name="made.txt")
 
+    @task(labels=X86)
+    def artifacts_arrive(
+        worker: Path = depends(made_on_worker),
+        container: Path = depends(made_in_container, "made.txt"),
+        vm: Path = depends(made_in_vm),
+    ):
+        assert worker.read_text() == "made on the worker\n"
+        assert container.read_text() == "made in a container\n"
+        assert vm.read_text() == "made in a vm\n"
 
-@group("Artifacts", "#8b949e")
-@task(sandbox=DEBIAN)
-def made_in_vm():
-    run("echo 'made in a vm' > /tmp/made.txt")
-    artifact("/tmp/made.txt", name="made.txt")
+    @task(labels=X86, depends=[made_on_worker])
+    def latest_artifact():
+        # made_on_worker passed in this run, so this run is the newest that has it.
+        assert ask().read_text() == "made on the worker\n"
 
+    @task(labels=X86, depends=[made_in_vm])
+    def pinned_artifact():
+        # A real pipedef pins an id copied from the run grid. Only a test reaches inside for its own
+        # run's.
+        for run_id in [this_run()[:6], this_run()]:
+            made = ask(task="made_in_vm", run=run_id)
+            assert made.read_text() == "made in a vm\n", run_id
 
-@group("Artifacts", "#8b949e")
-@task(labels=X86)
-def artifacts_arrive(
-    worker: Path = depends(made_on_worker),
-    container: Path = depends(made_in_container, "made.txt"),
-    vm: Path = depends(made_in_vm),
-):
-    assert worker.read_text() == "made on the worker\n"
-    assert container.read_text() == "made in a container\n"
-    assert vm.read_text() == "made in a vm\n"
-
-
-@group("Artifacts", "#8b949e")
-@task(labels=X86, depends=[made_on_worker])
-def latest_artifact():
-    # made_on_worker passed in this run, so this run is the newest that has it.
-    assert ask().read_text() == "made on the worker\n"
-
-
-@group("Artifacts", "#8b949e")
-@task(labels=X86, depends=[made_in_vm])
-def pinned_artifact():
-    # A real pipedef pins an id copied from the run grid. Only a test reaches inside for its own
-    # run's.
-    for run_id in [this_run()[:6], this_run()]:
-        made = ask(task="made_in_vm", run=run_id)
-        assert made.read_text() == "made in a vm\n", run_id
-
-
-@group("Artifacts", "#8b949e")
-@task(labels=X86, depends=[made_on_worker])
-def artifact_mistakes():
-    # Asking for an artifact that is not there must fail with a message that says why.
-    in_run = f"in run {this_run()[:6]} of bettertest"
-    cases = [
-        (
-            lambda: ask(pipeline="nope"),
+    @task(labels=X86, depends=[made_on_worker])
+    def artifact_mistakes():
+        # Asking for an artifact that is not there must fail with a message that says why.
+        in_run = f"in run {this_run()[:6]} of bettertest"
+        cases = [
             (
-                "Can't get artifact made.txt of nope made_on_worker: there is no pipeline named"
-                " 'nope'."
+                lambda: ask(pipeline="nope"),
+                (
+                    "Can't get artifact made.txt of nope made_on_worker: there is no pipeline named"
+                    " 'nope'."
+                ),
             ),
-        ),
-        (
-            lambda: ask(run="xyz"),
             (
-                "Can't get artifact made.txt of bettertest made_on_worker: 'xyz' is not a run id."
-                " Use LATEST, or a run's id like 6dfde7."
+                lambda: ask(run="xyz"),
+                (
+                    "Can't get artifact made.txt of bettertest made_on_worker: 'xyz' is not a run id."
+                    " Use LATEST, or a run's id like 6dfde7."
+                ),
             ),
-        ),
-        (
-            lambda: ask(run="0" * 32),
             (
-                "Can't get artifact made.txt of bettertest made_on_worker: bettertest has no run"
-                f" {'0' * 32}."
+                lambda: ask(run="0" * 32),
+                (
+                    "Can't get artifact made.txt of bettertest made_on_worker: bettertest has no run"
+                    f" {'0' * 32}."
+                ),
             ),
-        ),
-        (
-            lambda: ask(task="nope"),
             (
-                "Can't get artifact made.txt of bettertest nope: no run of bettertest has nope"
-                " passing with an artifact named 'made.txt'."
+                lambda: ask(task="nope"),
+                (
+                    "Can't get artifact made.txt of bettertest nope: no run of bettertest has nope"
+                    " passing with an artifact named 'made.txt'."
+                ),
             ),
-        ),
-        (
-            lambda: ask(task="made_later", name="note.txt", run=this_run()),
             (
-                "Can't get artifact note.txt of made_later because made_later hasn't run yet"
-                f" {in_run}."
+                lambda: ask(task="made_later", name="note.txt", run=this_run()),
+                (
+                    "Can't get artifact note.txt of made_later because made_later hasn't run yet"
+                    f" {in_run}."
+                ),
             ),
-        ),
-        (
-            lambda: ask(name="mdae.txt", run=this_run()),
             (
-                f"made_on_worker published no artifact named 'mdae.txt' {in_run}. It published:"
-                " made.txt."
+                lambda: ask(name="mdae.txt", run=this_run()),
+                (
+                    f"made_on_worker published no artifact named 'mdae.txt' {in_run}. It published:"
+                    " made.txt."
+                ),
             ),
-        ),
-    ]
-    for fetch, expected in cases:
-        try:
-            fetch()
-        except LookupError as e:
-            print(e)
-            assert str(e) == expected, f"expected: {expected}"
-        else:
-            raise AssertionError(
-                f"got an artifact that is not there, expected: {expected}"
-            )
+        ]
+        for fetch, expected in cases:
+            try:
+                fetch()
+            except LookupError as e:
+                print(e)
+                assert str(e) == expected, f"expected: {expected}"
+            else:
+                raise AssertionError(
+                    f"got an artifact that is not there, expected: {expected}"
+                )
 
-
-@group("Artifacts", "#8b949e")
-@task(labels=X86, depends=[artifact_mistakes])
-def made_later():
-    # artifact_mistakes asked for this before it existed.
-    made_here("too late\n", "note.txt")
+    @task(labels=X86, depends=[artifact_mistakes])
+    def made_later():
+        # artifact_mistakes asked for this before it existed.
+        made_here("too late\n", "note.txt")
 
 
 INTERN_MACHINE = """set -ex
@@ -439,80 +417,70 @@ assert run["state"] == "pass", run["state"]
     )
 
 
-def checks(sandbox: Sandbox, rebooted, group_name: str, group_color: str) -> tuple:
+def checks(sandbox: Sandbox, rebooted) -> tuple:
     """The checks of one distro, as tasks in its vm: services, web ui, tests run. After it
-    `rebooted`: the packages must come back up by themselves."""
+    `rebooted`: the packages must come back up by themselves. Must be called inside a
+    `with group(...)` block."""
     made = (check_services_running, check_web_ui_visible, check_tests_run)
     in_vm = task(sandbox=sandbox, depends=[rebooted])
-    grp = group(group_name, group_color)
-    return tuple(grp(in_vm(lambda check=check: check())) for check in made)
+    return tuple(in_vm(lambda check=check: check()) for check in made)
 
 
 # Debian: the .deb installs, and its services come back after a reboot.
 
+with group("Debian", "#a371f7"):
 
-@group("Debian", "#a371f7")
-@task(sandbox=DEBIAN)
-def install_debian(deb: Path = depends(packages, "bettertest.deb")):
-    copy(deb, "/tmp/bettertest.deb")
-    run(
-        "sudo DEBIAN_FRONTEND=noninteractive"
-        " apt-get install --yes --no-install-recommends /tmp/bettertest.deb"
-    )
+    @task(sandbox=DEBIAN)
+    def install_debian(deb: Path = depends(packages, "bettertest.deb")):
+        copy(deb, "/tmp/bettertest.deb")
+        run(
+            "sudo DEBIAN_FRONTEND=noninteractive"
+            " apt-get install --yes --no-install-recommends /tmp/bettertest.deb"
+        )
 
+    @task(sandbox=DEBIAN, depends=[install_debian])
+    def reboot_debian():
+        reboot()
 
-@group("Debian", "#a371f7")
-@task(sandbox=DEBIAN, depends=[install_debian])
-def reboot_debian():
-    reboot()
-
-
-debian_services, debian_web_ui, debian_tests_run = checks(DEBIAN, reboot_debian, "Debian", "#a371f7")
+    debian_services, debian_web_ui, debian_tests_run = checks(DEBIAN, reboot_debian)
 
 
 # Fedora: the same with the .rpm, and SELinux.
 
+with group("Fedora", "#3fb950"):
 
-@group("Fedora", "#3fb950")
-@task(sandbox=FEDORA)
-def boot_fedora():
-    # While the packages build.
-    run("cat /etc/fedora-release")
+    @task(sandbox=FEDORA)
+    def boot_fedora():
+        # While the packages build.
+        run("cat /etc/fedora-release")
 
+    @task(sandbox=FEDORA)
+    def install_fedora(rpm: Path = depends(packages, "bettertest.rpm")):
+        copy(rpm, "/tmp/bettertest.rpm")
+        # Everything it requires is already on the image, so no repository needs to be reached.
+        run(
+            "sudo dnf install --assumeyes --disablerepo='*' --setopt=install_weak_deps=False"
+            " /tmp/bettertest.rpm"
+        )
 
-@group("Fedora", "#3fb950")
-@task(sandbox=FEDORA)
-def install_fedora(rpm: Path = depends(packages, "bettertest.rpm")):
-    copy(rpm, "/tmp/bettertest.rpm")
-    # Everything it requires is already on the image, so no repository needs to be reached.
-    run(
-        "sudo dnf install --assumeyes --disablerepo='*' --setopt=install_weak_deps=False"
-        " /tmp/bettertest.rpm"
-    )
+    @task(sandbox=FEDORA, depends=[install_fedora])
+    def reboot_fedora():
+        reboot()
 
+    fedora_services, fedora_web_ui, fedora_tests_run = checks(FEDORA, reboot_fedora)
 
-@group("Fedora", "#3fb950")
-@task(sandbox=FEDORA, depends=[install_fedora])
-def reboot_fedora():
-    reboot()
-
-
-fedora_services, fedora_web_ui, fedora_tests_run = checks(FEDORA, reboot_fedora, "Fedora", "#3fb950")
-
-
-# It restarts the worker, so the checks that it came back by itself go first.
-@group("Fedora", "#3fb950")
-@task(sandbox=FEDORA, depends=[fedora_services, fedora_web_ui, fedora_tests_run])
-def fedora_worker_upgrade(
-    binary: Path = depends(packages, "bettertest"),
-    source: Path = depends(clone, SOURCE),
-):
-    unpack(source)
-    # Upgrading bettertest-worker via deploy.sh --worker under SELinux enforcing must label
-    # the binary for systemd (bin_t, never user_tmp_t) so the service restarts cleanly.
-    copy(binary, "/tmp/bettertest.upgrade")
-    copy("deploy.sh", "/tmp/deploy.sh")
-    run("""set -ex
+    # It restarts the worker, so the checks that it came back by itself go first.
+    @task(sandbox=FEDORA, depends=[fedora_services, fedora_web_ui, fedora_tests_run])
+    def fedora_worker_upgrade(
+        binary: Path = depends(packages, "bettertest"),
+        source: Path = depends(clone, SOURCE),
+    ):
+        unpack(source)
+        # Upgrading bettertest-worker via deploy.sh --worker under SELinux enforcing must label
+        # the binary for systemd (bin_t, never user_tmp_t) so the service restarts cleanly.
+        copy(binary, "/tmp/bettertest.upgrade")
+        copy("deploy.sh", "/tmp/deploy.sh")
+        run("""set -ex
 test "$(getenforce)" = Enforcing
 chmod +x /tmp/deploy.sh
 ssh-keygen -q -t ed25519 -N '' -f /tmp/deploy_key
@@ -526,14 +494,12 @@ systemctl is-active bettertest-worker
 ! (sudo ausearch -m avc -ts recent 2>/dev/null | grep -q bettertest)
 """)
 
-
-@group("Fedora", "#3fb950")
-@task(sandbox=FEDORA)
-def fedora_selinux_startup_warning(binary: Path = depends(packages, "bettertest")):
-    # A binary labeled user_tmp_t, as one moved in from /tmp is, warns at startup that systemd
-    # cannot execute it; one labeled bin_t, and --version, say nothing.
-    copy(binary, "/tmp/bettertest.selinux")
-    run("""set -ex
+    @task(sandbox=FEDORA)
+    def fedora_selinux_startup_warning(binary: Path = depends(packages, "bettertest")):
+        # A binary labeled user_tmp_t, as one moved in from /tmp is, warns at startup that systemd
+        # cannot execute it; one labeled bin_t, and --version, say nothing.
+        copy(binary, "/tmp/bettertest.selinux")
+        run("""set -ex
 test "$(getenforce)" = Enforcing
 chmod +x /tmp/bettertest.selinux
 ls -Z /tmp/bettertest.selinux | grep -q ':user_tmp_t:'
@@ -549,64 +515,60 @@ timeout 3 /tmp/bettertest.bin_t worker --worker-port 7399 2>/tmp/quiet.log || tr
 
 # Arm: a vm of another architecture, and the binary cross-built for it.
 
+with group("Arm", "#f78166"):
 
-@group("Arm", "#f78166")
-@task(sandbox=ARM)
-def boot_arm():
-    # While the binary builds.
-    run('uname -a && test "$(uname -m)" = aarch64')
+    @task(sandbox=ARM)
+    def boot_arm():
+        # While the binary builds.
+        run('uname -a && test "$(uname -m)" = aarch64')
 
+    @task(sandbox=ARM, depends=[boot_arm])
+    def arm_runs(binary: Path = depends(arm_binary), source: Path = depends(clone, SOURCE)):
+        unpack(source)
+        # Both ways: a file from the worker in, and one from the vm out, as an artifact.
+        Path("there.txt").write_text("from the worker\n")
+        copy("there.txt", "/tmp/there.txt")
+        run(
+            "test \"$(cat /tmp/there.txt)\" = 'from the worker' && echo 'from arm' > /tmp/back.txt"
+        )
+        artifact("/tmp/back.txt", name="back.txt")
+        # parse runs its embedded python library.
+        copy(binary, "/tmp/bettertest")
+        copy("pipedefs/helloworld.py", "/tmp/helloworld.py")
+        run("chmod +x /tmp/bettertest && /tmp/bettertest parse /tmp/helloworld.py")
+        # Not /tmp: Debian empties it on boot. arm_rebooted compares it with the boot after reboot_arm.
+        run("cat /proc/sys/kernel/random/boot_id > ~/before")
 
-@group("Arm", "#f78166")
-@task(sandbox=ARM, depends=[boot_arm])
-def arm_runs(binary: Path = depends(arm_binary), source: Path = depends(clone, SOURCE)):
-    unpack(source)
-    # Both ways: a file from the worker in, and one from the vm out, as an artifact.
-    Path("there.txt").write_text("from the worker\n")
-    copy("there.txt", "/tmp/there.txt")
-    run(
-        "test \"$(cat /tmp/there.txt)\" = 'from the worker' && echo 'from arm' > /tmp/back.txt"
-    )
-    artifact("/tmp/back.txt", name="back.txt")
-    # parse runs its embedded python library.
-    copy(binary, "/tmp/bettertest")
-    copy("pipedefs/helloworld.py", "/tmp/helloworld.py")
-    run("chmod +x /tmp/bettertest && /tmp/bettertest parse /tmp/helloworld.py")
-    # Not /tmp: Debian empties it on boot. arm_rebooted compares it with the boot after reboot_arm.
-    run("cat /proc/sys/kernel/random/boot_id > ~/before")
+    @task(sandbox=ARM, depends=[arm_runs])
+    def reboot_arm():
+        reboot()
 
-
-@group("Arm", "#f78166")
-@task(sandbox=ARM, depends=[arm_runs])
-def reboot_arm():
-    reboot()
-
-
-@group("Arm", "#f78166")
-@task(sandbox=ARM, depends=[reboot_arm])
-def arm_rebooted():
-    run(
-        'test -s ~/before && test "$(cat ~/before)" != "$(cat /proc/sys/kernel/random/boot_id)"'
-    )
+    @task(sandbox=ARM, depends=[reboot_arm])
+    def arm_rebooted():
+        run(
+            'test -s ~/before && test "$(cat ~/before)" != "$(cat /proc/sys/kernel/random/boot_id)"'
+        )
 
 
 # It passes in about two minutes. Its inner run waits for its end, so a hang fails it here.
-@group("Intern", "#d2a8ff")
-@task(labels=X86, vm=DEBIAN_IMAGE, timeout=900)
-def intern(
-    binary: Path = depends(packages, "bettertest"),
-    source: Path = depends(clone, SOURCE),
-):
-    unpack(source)
-    # The intern test (AGENTS.md): a machine as its distro ships it, an account without sudo
-    # that may use kvm, and nothing but the binary and a pipedef whose task runs in a vm.
-    copy(binary, "/tmp/bettertest")
-    copy("pipedefs/vm.py", "/tmp/vm.py")
-    run(INTERN_MACHINE)
-    run(INTERN_STARTS)
-    check_tests_run("vm")
-    run("cat /tmp/intern.log")
-    run(TOOLS_ARE_STATIC)
+
+with group("Intern", "#d2a8ff"):
+
+    @task(labels=X86, vm=DEBIAN_IMAGE, timeout=900)
+    def intern(
+        binary: Path = depends(packages, "bettertest"),
+        source: Path = depends(clone, SOURCE),
+    ):
+        unpack(source)
+        # The intern test (AGENTS.md): a machine as its distro ships it, an account without sudo
+        # that may use kvm, and nothing but the binary and a pipedef whose task runs in a vm.
+        copy(binary, "/tmp/bettertest")
+        copy("pipedefs/vm.py", "/tmp/vm.py")
+        run(INTERN_MACHINE)
+        run(INTERN_STARTS)
+        check_tests_run("vm")
+        run("cat /tmp/intern.log")
+        run(TOOLS_ARE_STATIC)
 
 
 # How fast the pages are, in Chromium.
@@ -614,35 +576,31 @@ def intern(
 # frontend/test/speed.py prints one of these per timing.
 TIMING = re.compile(r"^(.+): (\d+) ms, limit (\d+) ms$", re.MULTILINE)
 
+with group("Pages", "#79c0ff"):
 
-@group("Pages", "#79c0ff")
-@task(sandbox=PAGES)
-def cold_loads(
-    binary: Path = depends(packages, "bettertest"),
-    source: Path = depends(clone, SOURCE),
-):
-    unpack(source)
-    page_timings("cold", binary)
+    @task(sandbox=PAGES)
+    def cold_loads(
+        binary: Path = depends(packages, "bettertest"),
+        source: Path = depends(clone, SOURCE),
+    ):
+        unpack(source)
+        page_timings("cold", binary)
 
+    @task(sandbox=PAGES)
+    def tab_switch(
+        binary: Path = depends(packages, "bettertest"),
+        source: Path = depends(clone, SOURCE),
+    ):
+        unpack(source)
+        page_timings("tabs", binary)
 
-@group("Pages", "#79c0ff")
-@task(sandbox=PAGES)
-def tab_switch(
-    binary: Path = depends(packages, "bettertest"),
-    source: Path = depends(clone, SOURCE),
-):
-    unpack(source)
-    page_timings("tabs", binary)
-
-
-@group("Pages", "#79c0ff")
-@task(sandbox=PAGES)
-def navigation(
-    binary: Path = depends(packages, "bettertest"),
-    source: Path = depends(clone, SOURCE),
-):
-    unpack(source)
-    page_timings("navigation", binary)
+    @task(sandbox=PAGES)
+    def navigation(
+        binary: Path = depends(packages, "bettertest"),
+        source: Path = depends(clone, SOURCE),
+    ):
+        unpack(source)
+        page_timings("navigation", binary)
 
 
 def page_timings(mode: str, binary: Path) -> None:

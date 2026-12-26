@@ -160,25 +160,6 @@ fn tiles(from: usize, to: usize, rows: usize, tasks: usize) -> Vec<[usize; 4]> {
     rects
 }
 
-/// Which of a packed run's `tasks` tasks the pointer is over, `across` (0 to 1) of the way across
-/// it: a position among them, its whole part the task, its fraction how far past it, so a popup
-/// following it moves smoothly. Across a column of tiles the pointer moves from its top task, at the
-/// column's left, to its bottom one, at its right, so moving right always goes on to later tasks.
-/// A summary counts its tasks in the order it draws them.
-pub fn scrub(across: f64, tasks: usize, packing: Packing) -> f64 {
-    let across = across.clamp(0.0, 1.0);
-    let Packing::Tiles(rows) = packing else {
-        return across * tasks as f64;
-    };
-    let rows = rows as usize;
-    let columns = tasks.div_ceil(rows);
-    let at = across * columns as f64;
-    let column = (at as usize).min(columns.saturating_sub(1));
-    let first = column * rows;
-    let here = tasks.saturating_sub(first).min(rows);
-    first as f64 + (at - column as f64) * here as f64
-}
-
 /// How the task names lie.
 #[derive(Clone, Copy, Default)]
 pub struct Tilt {
@@ -433,13 +414,6 @@ fn counts(tasks: &[&TaskRun]) -> Vec<String> {
 /// The most of a task's name the popup shows. Longer, it is cut short there: no test is named
 /// that long but by accident.
 const LONGEST_NAME: usize = 96;
-/// The popup over a packed run of `tasks` tasks, across a window `wide` px: how wide each of them is,
-/// side by side, the window shared among them, but never under 24px (then they slide along under the
-/// pointer). A run packs once its tasks are narrower than that, so each has room for its name
-/// upright and no more.
-pub fn chip_width(wide: f64, tasks: usize) -> f64 {
-    (wide / tasks.max(1) as f64).max(TARGET)
-}
 
 /// Which side of a run's row the popup over it goes: the one with more of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -457,49 +431,6 @@ pub fn side(top: f64, bottom: f64, high: f64) -> Side {
     }
 }
 
-/// How long the popup's tasks take to close a gap to where the pointer asks, to 1/e of it, in ms.
-const GLIDE_MS: f64 = 60.0;
-
-/// Where the popup's tasks are drawn, `ms` after they were drawn at `shown`, gliding toward
-/// `target`: a gap closes by the same share each moment, quickly and never past it, and once under
-/// half a pixel it closes. Where motion is reduced, they go there at once.
-pub fn glide(shown: f64, target: f64, ms: f64, reduced: bool) -> f64 {
-    let gap = (target - shown) * (-ms.max(0.0) / GLIDE_MS).exp();
-    if reduced || gap.abs() < 0.5 {
-        target
-    } else {
-        target - gap
-    }
-}
-
-/// How far a wheel's line goes, in px, for a wheel that counts in lines (Firefox's, three a notch).
-const WHEEL_LINE: f64 = 32.0;
-
-/// How far a turn of the wheel over the popup moves its tasks along, in px, later tasks for more:
-/// the axis it moved more along (down, or right on a trackpad, is forward), its `delta_x` and
-/// `delta_y` counted in `mode` (WheelEvent's pixels, lines or pages, a page `page` px).
-pub fn wheel(delta_x: f64, delta_y: f64, mode: u32, page: f64) -> f64 {
-    let delta = if delta_x.abs() > delta_y.abs() {
-        delta_x
-    } else {
-        delta_y
-    };
-    let unit = match mode {
-        1 => WHEEL_LINE,
-        2 => page,
-        _ => 1.0,
-    };
-    let px = delta * unit;
-    if px.is_finite() { px } else { 0.0 }
-}
-
-/// Where the popup's track of tasks goes from `target` once the wheel moves it `forward` px on, as
-/// far as its ends: 0, its start, and `least`, where its end meets the window's right edge.
-pub fn wheeled(target: f64, forward: f64, least: f64) -> f64 {
-    // min: never above 0, nor NaN, either of which would make clamp panic.
-    (target - forward).clamp(least.min(0.0), 0.0)
-}
-
 /// The tasks of packed run `run` in the order the popup shows them, and the pointer goes through
 /// them (see `scrub`): the run's, or a summary's, by state.
 pub fn popup_tasks(run: &Run, packing: Packing) -> Vec<&TaskRun> {
@@ -510,38 +441,28 @@ pub fn popup_tasks(run: &Run, packing: Packing) -> Vec<&TaskRun> {
     tasks
 }
 
-/// The popup over a packed run, as HTML: how many of its `tasks` (see `popup_tasks`) are in each
-/// state, then the tasks `shown` of them, each a link to its task `width` px wide, placed by
-/// where it is among them on a track that slides along under the pointer. Each shows its name inside
-/// it, in its state's color; the last is wider by `--tail`, the rest of the
-/// window where they all fit.
-/// A task with no page (skipped, unless it is disabled) is the same place, opening nothing.
-pub fn popup(tasks: &[&TaskRun], width: f64, shown: std::ops::Range<usize>) -> String {
+/// The popup over a packed run or a graph group, as HTML: how many of its `tasks` are in each
+/// state, then each task as a row in a vertical scrollable list, a link to its task page in its
+/// state's color.
+/// A task with no page (skipped, unless it is disabled) is the same row, opening nothing.
+pub fn popup(tasks: &[&TaskRun]) -> String {
     let mut html = String::from(r#"<p class="counts">"#);
     for counted in counts(tasks) {
         let _ = write!(html, "<span>{counted}</span>");
     }
-    html.push_str(r#"</p><div class="strip"><div class="track">"#);
-    let each = decimal(width, 3);
-    for (t, task_run) in tasks.iter().enumerate().take(shown.end).skip(shown.start) {
+    html.push_str(r#"</p><div class="strip">"#);
+    for task_run in tasks.iter() {
         let name = &task_run.name;
         let state = state_name(task_run);
         let carried = carried_class(task_run);
-        let left = decimal(t as f64 * width, 3);
-        let wide = if t + 1 == tasks.len() {
-            format!("calc({each}px + var(--tail, 0px))")
-        } else {
-            format!("{each}px")
-        };
-        let class =
-            format!(r#"class="chip {state}{carried}" style="left: {left}px; width: {wide}""#);
+        let classes = format!("chip {state}{carried}");
         let (tag, title) = match cell_link(task_run) {
             Some((href, title)) => {
-                let _ = write!(html, r#"<a {class} href="{href}" draggable="false""#);
+                let _ = write!(html, r#"<a class="{classes}" href="{href}""#);
                 ("a", title)
             }
             None => {
-                let _ = write!(html, "<span {class}");
+                let _ = write!(html, r#"<span class="{classes}""#);
                 ("span", name.clone())
             }
         };
@@ -550,13 +471,6 @@ pub fn popup(tasks: &[&TaskRun], width: f64, shown: std::ops::Range<usize>) -> S
         html.push_str(r#""><span>"#);
         escape(&mut html, &short_name(name));
         let _ = write!(html, "</span></{tag}>");
-    }
-    html.push_str("</div>");
-    // The longest name, unseen, so the popup is as tall as it, wherever along the row it is.
-    if let Some(longest) = tasks.iter().max_by_key(|t| t.name.chars().count()) {
-        html.push_str(r#"<span class="measure">"#);
-        escape(&mut html, &short_name(&longest.name));
-        html.push_str("</span>");
     }
     html.push_str("</div>");
     html
@@ -927,48 +841,11 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
         decimal(vh, 1),
     );
 
-    // Group legends below the SVG: each group's tasks as a vertical scroller.
-    let mut seen_groups: Vec<String> = Vec::new();
-    for node in &nodes {
-        if let Some(g) = &node.group
-            && !seen_groups.contains(g)
-        {
-            seen_groups.push(g.clone());
-        }
-    }
-    let group_sections = seen_groups.iter().map(|group_name| {
-        let color = pipeline
-            .groups
-            .get(group_name)
-            .map(String::as_str)
-            .unwrap_or("#666666");
-        let group_tasks: Vec<&TaskRun> = pipeline
-            .tasks
-            .iter()
-            .filter(|t| t.group.as_deref() == Some(group_name))
-            .filter_map(|t| run.task(&t.name))
-            .collect();
-        let scroller = task_scroller(&group_tasks);
-        html! {
-            <details class="graph-group">
-                <summary style={format!("border-color: {color}")}>
-                    <span class="group-dot" style={format!("background: {color}")}></span>
-                    { group_name }
-                    <span class="group-count">{ group_tasks.len() }</span>
-                </summary>
-                { scroller }
-            </details>
-        }
-    });
-
     html! {
         <div class="graph-view">
             <svg viewBox={viewbox} xmlns="http://www.w3.org/2000/svg">
                 { Html::from_html_unchecked(svg.into()) }
             </svg>
-            <div class="graph-groups">
-                { for group_sections }
-            </div>
         </div>
     }
 }
@@ -1007,31 +884,14 @@ fn graph_task_positions(
     positions
 }
 
-/// A vertical task scroller: a column of task chips, each a link to its task page, in its state's
-/// color. Used for graph group clicks and reusable anywhere a vertical list of tasks is shown.
-pub fn task_scroller(tasks: &[&TaskRun]) -> Html {
-    if tasks.is_empty() {
-        return html! {};
-    }
-    let items = tasks.iter().map(|task| {
-        let state = state_name(task);
-        let carried = carried_class(task);
-        let name = short_name(&task.name);
-        let classes = format!("chip {state}{carried}");
-        match cell_link(task) {
-            Some((href, title)) => html! {
-                <a class={classes} href={href} title={title}><span>{ name }</span></a>
-            },
-            None => html! {
-                <span class={classes} title={task.name.clone()}><span>{ name }</span></span>
-            },
-        }
-    });
-    html! {
-        <div class="task-scroller">
-            { for items }
-        </div>
-    }
+/// The tasks of a group in a pipeline's run, for the popup over its bar.
+pub fn group_tasks<'a>(pipeline: &'a Pipeline, run: &'a Run, group: &str) -> Vec<&'a TaskRun> {
+    pipeline
+        .tasks
+        .iter()
+        .filter(|t| t.group.as_deref() == Some(group))
+        .filter_map(|t| run.task(&t.name))
+        .collect()
 }
 
 /// What the tasks of a run came to: how many of them passed, failed and so on, and how long the

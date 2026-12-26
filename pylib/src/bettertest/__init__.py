@@ -153,8 +153,14 @@ _declared: list[Callable[..., None]] = []
 # What the pipedef calls each of them, by id. See _name().
 _names: dict[int, list[str]] = {}
 
-# Groups declared with @group, by name: their hex color.
+# Groups declared with `with group(name, color):`, by name: their hex color.
 _groups: dict[str, str] = {}
+
+# The group a @task is in right now (set by the group context manager, None outside one).
+_current_group: str | None = None
+
+# Which group each declared task belongs to, by id(fn).
+_task_groups: dict[int, str] = {}
 
 _HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}){1,2}")
 
@@ -167,37 +173,50 @@ def _normalize_hex(color: str) -> str:
     return color
 
 
-def group(name: str, color: str):
-    """Mark a task as belonging to a named group with a hex color, shown as a colored box in the
-    run page's graph view. Tasks in the same group are drawn together.
+class group:
+    """Group tasks together in the run page's graph view. Used as a context manager:
 
-        @group("unit", "#3b82f6")
-        @task(image="python:3.13", labels=[Label.x86])
-        def test_unit():
-            run("pytest tests/unit")
+        with group("unit", "#3b82f6"):
+            @task(image="python:3.13", labels=[Label.x86])
+            def test_a():
+                run("pytest tests/a")
 
-    Stacks with @task in either order. The color is #RGB or #RRGGBB. Every use of the same group
-    name must give the same color.
+            @task(image="python:3.13", labels=[Label.x86])
+            def test_b():
+                run("pytest tests/b")
+
+    Every @task inside the `with` block belongs to the group. The color is #RGB or #RRGGBB.
+    Groups cannot be nested, and each name may only be used once per pipedef.
     """
-    if not isinstance(name, str) or not name:
-        raise ValueError("group name must be a non-empty string")
-    if not isinstance(color, str) or not _HEX_COLOR.fullmatch(color):
-        raise ValueError(
-            f"group {name!r}: color must be #RGB or #RRGGBB, not {color!r}"
-        )
-    color = _normalize_hex(color)
-    if name in _groups and _groups[name] != color:
-        raise ValueError(
-            f"group {name!r} was already declared with color {_groups[name]},"
-            f" not {color}"
-        )
-    _groups[name] = color
 
-    def decorator(fn: _Task) -> _Task:
-        fn.bettertest_group = name  # ty: ignore[missing-attribute]
-        return fn
+    def __init__(self, name: str, color: str):
+        if not isinstance(name, str) or not name:
+            raise ValueError("group name must be a non-empty string")
+        if not isinstance(color, str) or not _HEX_COLOR.fullmatch(color):
+            raise ValueError(
+                f"group {name!r}: color must be #RGB or #RRGGBB, not {color!r}"
+            )
+        self._name = name
+        self._color = _normalize_hex(color)
 
-    return decorator
+    def __enter__(self):
+        global _current_group
+        if _current_group is not None:
+            raise ValueError(
+                f"cannot nest group {self._name!r} inside group {_current_group!r}"
+            )
+        if self._name in _groups:
+            raise ValueError(
+                f"group {self._name!r} was already used earlier in this pipedef"
+            )
+        _groups[self._name] = self._color
+        _current_group = self._name
+        return self
+
+    def __exit__(self, *exc):
+        global _current_group
+        _current_group = None
+        return False
 
 
 LATEST = "latest"
@@ -289,6 +308,8 @@ def task(
 
     def decorator(fn: _Task) -> _Task:
         _declared.append(fn)
+        if _current_group is not None:
+            _task_groups[id(fn)] = _current_group
         fn.bettertest_task = {  # ty: ignore[missing-attribute]
             "labels": labels,
             "image": image,
@@ -395,7 +416,7 @@ def dump_json() -> str:
                     f" {sandbox_name} if it does not matter which goes first"
                 )
             last_in[sandbox_name] = name
-        task_group = getattr(fn, "bettertest_group", None)
+        task_group = _task_groups.get(id(fn))
         task_dict: dict[str, Any] = {
             "name": name,
             "labels": labels,

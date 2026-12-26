@@ -494,9 +494,9 @@ main {
     }
 }
 
-/* Over a packed run, its tasks side by side across the whole window, flush against its row on
-   the side with more room (see Popup in pipeline.rs): each a link, edge to edge with the next, its
-   name in its state's color and inside it, upright. Its counts are on the far side. */
+/* Over a packed run or a graph group bar, its tasks stacked vertically in a scrollable list,
+   flush against the target on the side with more room (see Popup in pipeline.rs): each a row,
+   its name in its state's color. Counts are on the far side. */
 .popup {
     position: fixed;
     left: 0;
@@ -535,63 +535,34 @@ main {
 }
 
 .popup .strip {
-    position: relative;
-    flex: 0 1 calc(var(--longest, 36px) + 12px);
-    min-height: 24px;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 0;
 }
 
-.popup .track {
-    position: absolute;
-    inset: 0;
-}
-
-/* No ground of its own but when lit up. Its name is in its state's color, muted when disabled, with as
-   much of the text's color (--ink, --lit when lit up) as keeps it 4.5:1 to its ground (see below). */
+/* Each task in the popup: a row in its state's color, the name inside it. */
 .chip {
     --fill: var(--muted);
     --ink: 100%;
     --lit: 75%;
-    position: absolute;
-    top: 0;
-    bottom: 0;
+    display: block;
+    padding: 4px 12px;
     color: color-mix(in srgb, var(--fill) var(--ink), var(--text));
     text-decoration: none;
-}
-
-/* Its name, upright in the middle of its place, turned about its corner by the row. It takes no
-   pointer: the place it stands in does. */
-.chip span,
-.popup .measure {
-    position: absolute;
     white-space: nowrap;
-    pointer-events: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .chip span {
-    left: calc(50% + 12px);
+    pointer-events: none;
 }
 
-.below .chip span {
-    top: 6px;
-    transform-origin: 0 0;
-    transform: rotate(90deg);
-}
-
-.above .chip span {
-    bottom: 6px;
-    transform-origin: 0 100%;
-    transform: rotate(-90deg);
-}
-
-.popup .measure {
-    visibility: hidden;
-}
-
-/* The one the pointer is over along the row lights up too, until the pointer is in the popup: a
-   wash of the text's color, its name a little nearer the text's so it still reads on it. */
 a.chip:hover,
-a.chip:focus-visible,
-.popup:not(:hover) .chip.at {
+a.chip:focus-visible {
     --ink: var(--lit);
     outline: none;
     background: color-mix(in srgb, var(--text) 12%, transparent);
@@ -872,7 +843,7 @@ input:focus {
    edges between them. The SVG scales to the container's width. */
 .graph-view {
     width: 100%;
-    overflow-x: auto;
+    overflow: hidden;
     margin-bottom: 16px;
 }
 
@@ -900,6 +871,10 @@ input:focus {
 .graph-view .group-bar {
     opacity: 0.3;
     cursor: pointer;
+    transition: opacity 0.15s;
+}
+.graph-view .group-bar:hover {
+    opacity: 0.6;
 }
 
 .graph-view .group-label {
@@ -914,12 +889,11 @@ input:focus {
     stroke-width: 1;
 }
 
-.graph-view .dot.passed { fill: var(--pass); }
-.graph-view .dot.failed { fill: var(--fail); }
+.graph-view .dot.pass { fill: var(--pass); }
+.graph-view .dot.fail { fill: var(--fail); }
 .graph-view .dot.running { fill: var(--running); animation: pulse 1.5s ease-in-out infinite; }
 .graph-view .dot.pending { fill: var(--pending); }
 .graph-view .dot.skipped { fill: var(--skipped); }
-.graph-view .dot.cancelled { fill: var(--skipped); }
 .graph-view .dot.carried { opacity: 0.4; }
 
 .graph-view .dot-label {
@@ -928,63 +902,6 @@ input:focus {
     text-anchor: middle;
 }
 
-.graph-groups {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 8px;
-}
-
-.graph-group {
-    flex: 0 1 auto;
-    min-width: 120px;
-    max-width: 240px;
-}
-
-.graph-group summary {
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-    border-left: 3px solid;
-    font: 500 13px var(--font);
-    list-style: none;
-}
-
-.graph-group summary::-webkit-details-marker { display: none; }
-
-.graph-group .group-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    flex-shrink: 0;
-}
-
-.graph-group .group-count {
-    color: var(--muted);
-    font: 400 11px var(--mono);
-    margin-left: auto;
-}
-
-.task-scroller {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    max-height: 300px;
-    overflow-y: auto;
-}
-
-.task-scroller .chip {
-    display: block;
-    padding: 4px 8px;
-    border-radius: 2px;
-    text-decoration: none;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
 
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
    below, each row is a block of labelled values instead, so no text is cut off; a worker is one
