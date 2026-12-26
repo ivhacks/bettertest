@@ -567,7 +567,7 @@ fn run_href(run: &Run) -> String {
 
 // --- Graph view: a DAG of task dots, grouped in colored boxes, on the run results page ---
 
-/// A node in the graph: either a single ungrouped task or all tasks of one group at one layer.
+/// A node in the graph: either a single ungrouped task or all tasks of one group.
 struct GraphNode {
     /// Tasks in this node, by index into Pipeline::tasks.
     tasks: Vec<usize>,
@@ -588,33 +588,26 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
     if pipeline.tasks.is_empty() {
         return html! {};
     }
-    let layers = pipeline.layers();
-    let num_layers = layers.iter().copied().max().unwrap_or(0) + 1;
 
-    // Build graph nodes: group tasks by (layer, group_name). Ungrouped tasks are each their own
-    // node. Within each layer, groups come in the order of their first task (pipedef order).
+    // One super-node per group (keyed by name, not by layer), one per ungrouped task.
     let mut nodes: Vec<GraphNode> = Vec::new();
-    // Key: (layer, group_name) -> index into nodes
-    let mut group_nodes: std::collections::BTreeMap<(usize, String), usize> =
+    let mut group_idx: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
-    // Map from task index to node index.
     let mut task_node: Vec<usize> = vec![0; pipeline.tasks.len()];
 
     for (i, task) in pipeline.tasks.iter().enumerate() {
-        let layer = layers[i];
         match &task.group {
             Some(g) => {
-                let key = (layer, g.clone());
-                if let Some(&ni) = group_nodes.get(&key) {
+                if let Some(&ni) = group_idx.get(g) {
                     nodes[ni].tasks.push(i);
                     task_node[i] = ni;
                 } else {
                     let ni = nodes.len();
-                    group_nodes.insert(key, ni);
+                    group_idx.insert(g.clone(), ni);
                     nodes.push(GraphNode {
                         tasks: vec![i],
                         group: Some(g.clone()),
-                        layer,
+                        layer: 0,
                         x: 0.0,
                         y: 0.0,
                         w: 0.0,
@@ -628,7 +621,7 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
                 nodes.push(GraphNode {
                     tasks: vec![i],
                     group: None,
-                    layer,
+                    layer: 0,
                     x: 0.0,
                     y: 0.0,
                     w: 0.0,
@@ -639,7 +632,45 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
         }
     }
 
-    // Layout constants
+    // Super-node DAG: edges between distinct super-nodes.
+    let num_nodes = nodes.len();
+    let mut node_deps: Vec<std::collections::BTreeSet<usize>> =
+        vec![std::collections::BTreeSet::new(); num_nodes];
+    for (i, task) in pipeline.tasks.iter().enumerate() {
+        let ni = task_node[i];
+        for dep_name in &task.needs {
+            if let Some(di) = pipeline.tasks.iter().position(|t| t.name == *dep_name) {
+                let dep_ni = task_node[di];
+                if dep_ni != ni {
+                    node_deps[ni].insert(dep_ni);
+                }
+            }
+        }
+    }
+
+    // Layers via longest path from roots in the super-node DAG.
+    let mut node_layer = vec![0usize; num_nodes];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for ni in 0..num_nodes {
+            let want = node_deps[ni]
+                .iter()
+                .map(|&di| node_layer[di] + 1)
+                .max()
+                .unwrap_or(0);
+            if want != node_layer[ni] {
+                node_layer[ni] = want;
+                changed = true;
+            }
+        }
+    }
+    for (ni, node) in nodes.iter_mut().enumerate() {
+        node.layer = node_layer[ni];
+    }
+    let num_layers = node_layer.iter().copied().max().unwrap_or(0) + 1;
+
+    // Layout constants.
     let dot_r: f64 = 6.0;
     let dot_spacing: f64 = 18.0;
     let group_pad: f64 = 10.0;
@@ -647,39 +678,38 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
     let node_gap: f64 = 24.0;
     let label_height: f64 = 14.0;
     let rect_height: f64 = 10.0;
+    let label_above: f64 = label_height + 4.0;
 
-    // Compute node sizes
+    // Compute node sizes, including label above and bar below for groups.
     for node in &mut nodes {
         let n = node.tasks.len();
         if n == 1 && node.group.is_none() {
             node.w = dot_r * 2.0 + 4.0;
             node.h = dot_r * 2.0 + label_height + 4.0;
         } else {
-            // Grid layout for grouped tasks: aim for roughly square
             let cols = (n as f64).sqrt().ceil() as usize;
             let rows = n.div_ceil(cols);
+            let dots_h = (rows as f64 * dot_spacing).max(dot_spacing) + group_pad * 2.0;
             node.w = (cols as f64 * dot_spacing).max(dot_spacing) + group_pad * 2.0;
-            node.h = (rows as f64 * dot_spacing).max(dot_spacing) + group_pad * 2.0 + rect_height;
+            node.h = label_above + dots_h + 2.0 + rect_height;
         }
     }
 
-    // Assign positions: layer by layer, left to right
-    // Collect nodes per layer, in pipedef order
+    // Collect nodes per layer, in pipedef order.
     let mut layer_nodes: Vec<Vec<usize>> = vec![vec![]; num_layers];
     for (ni, node) in nodes.iter().enumerate() {
         layer_nodes[node.layer].push(ni);
     }
 
-    let mut layer_x: f64 = 30.0;
+    // Layout: left to right, each column top-aligned at y=0.
+    let mut layer_x: f64 = 0.0;
     for nis in &layer_nodes {
         if nis.is_empty() {
             continue;
         }
         let max_w = nis.iter().map(|&ni| nodes[ni].w).fold(0.0, f64::max);
-        let total_h: f64 = nis.iter().map(|&ni| nodes[ni].h).sum::<f64>()
-            + (nis.len().saturating_sub(1)) as f64 * node_gap;
         let cx = layer_x + max_w / 2.0;
-        let mut y = -total_h / 2.0;
+        let mut y = 0.0;
         for &ni in nis {
             let node = &mut nodes[ni];
             node.x = cx;
@@ -689,35 +719,56 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
         layer_x += max_w + layer_gap;
     }
 
-    // Compute viewBox
-    let min_x = nodes
+    // Center shorter columns vertically around the tallest.
+    let max_col_bottom: f64 = layer_nodes
+        .iter()
+        .filter_map(|nis| nis.last().map(|&ni| nodes[ni].y + nodes[ni].h / 2.0))
+        .fold(0.0, f64::max);
+    for nis in &layer_nodes {
+        if nis.is_empty() {
+            continue;
+        }
+        let last = *nis.last().unwrap();
+        let col_bottom = nodes[last].y + nodes[last].h / 2.0;
+        let shift = (max_col_bottom - col_bottom) / 2.0;
+        for &ni in nis {
+            nodes[ni].y += shift;
+        }
+    }
+
+    // Shift all coordinates positive with padding, then set viewBox to 0 0 W H.
+    let pad: f64 = 20.0;
+    let raw_min_x = nodes
         .iter()
         .map(|n| n.x - n.w / 2.0)
-        .fold(f64::INFINITY, f64::min)
-        - 20.0;
-    let max_x = nodes
-        .iter()
-        .map(|n| n.x + n.w / 2.0)
-        .fold(f64::NEG_INFINITY, f64::max)
-        + 20.0;
-    let min_y = nodes
+        .fold(f64::INFINITY, f64::min);
+    let raw_min_y = nodes
         .iter()
         .map(|n| n.y - n.h / 2.0)
-        .fold(f64::INFINITY, f64::min)
-        - 20.0;
-    let max_y = nodes
+        .fold(f64::INFINITY, f64::min);
+    let shift_x = pad - raw_min_x;
+    let shift_y = pad - raw_min_y;
+    for node in &mut nodes {
+        node.x += shift_x;
+        node.y += shift_y;
+    }
+    let vw = nodes
+        .iter()
+        .map(|n| n.x + n.w / 2.0)
+        .fold(0.0_f64, f64::max)
+        + pad;
+    let vh = nodes
         .iter()
         .map(|n| n.y + n.h / 2.0)
-        .fold(f64::NEG_INFINITY, f64::max)
-        + 20.0;
-    let vw = max_x - min_x;
-    let vh = max_y - min_y;
+        .fold(0.0_f64, f64::max)
+        + pad;
 
-    // Build the SVG as a string for efficiency (many elements)
+    // Build the SVG as a string for efficiency (many elements).
     let mut svg = String::new();
 
-    // Edges: for each task, draw a line from each dependency to it
-    let task_positions = graph_task_positions(&nodes, &pipeline.tasks, dot_spacing, group_pad);
+    // Edges: cubic bezier from each dependency to the task that needs it.
+    let task_positions =
+        graph_task_positions(&nodes, &pipeline.tasks, dot_spacing, group_pad, label_above);
 
     for (i, task) in pipeline.tasks.iter().enumerate() {
         let (tx, ty) = task_positions[i];
@@ -740,7 +791,7 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
         }
     }
 
-    // Group boxes and colored rectangles
+    // Group boxes, colored bars and labels.
     for node in &nodes {
         if let Some(group_name) = &node.group {
             let color = pipeline
@@ -749,41 +800,66 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
                 .map(String::as_str)
                 .unwrap_or("#666666");
             let bx = node.x - node.w / 2.0;
-            let by = node.y - node.h / 2.0;
-            let box_h = node.h - rect_height;
+            let box_top = node.y - node.h / 2.0 + label_above;
+            let dots_h = node.h - label_above - 2.0 - rect_height;
+            // Dashed group box around the dots.
             let _ = write!(
                 svg,
-                r#"<rect x="{}" y="{}" width="{}" height="{}" rx="4" class="group-box" style="stroke:{}"/>"#,
+                r#"<rect x="{}" y="{}" width="{}" height="{}" rx="4" class="group-box" style="stroke:{}">"#,
                 decimal(bx, 1),
-                decimal(by, 1),
+                decimal(box_top, 1),
                 decimal(node.w, 1),
-                decimal(box_h, 1),
-                color,
+                decimal(dots_h, 1),
+                color
             );
-            // Colored rectangle under the box (clickable to open scroller)
+            svg.push_str("</rect>");
+            // Colored bar under the box, clickable to open the popup.
+            let bar_y = box_top + dots_h + 2.0;
+            let bar_h = rect_height;
+            let bar_w = node.w.max(24.0);
+            let bar_x = node.x - bar_w / 2.0;
+            svg.push_str(r#"<rect x=""#);
+            svg.push_str(&decimal(bar_x, 1));
+            svg.push_str(r#"" y=""#);
+            svg.push_str(&decimal(bar_y, 1));
+            svg.push_str(r#"" width=""#);
+            svg.push_str(&decimal(bar_w, 1));
+            svg.push_str(r#"" height=""#);
+            svg.push_str(&decimal(bar_h, 1));
+            svg.push_str(r#"" rx="2" class="group-bar" style="fill:"#);
+            svg.push_str(color);
+            svg.push_str(r#"" data-group=""#);
+            escape(&mut svg, group_name);
+            svg.push_str(r#"" role="button" tabindex="0" aria-label="Group: "#);
+            escape(&mut svg, group_name);
+            svg.push_str(r#""/>"#);
+            // Transparent hit-area overlay, at least 24x24.
+            let hit_h = bar_h.max(24.0);
+            let hit_y = bar_y + bar_h / 2.0 - hit_h / 2.0;
             let _ = write!(
                 svg,
-                r#"<rect x="{}" y="{}" width="{}" height="{}" rx="2" class="group-bar" style="fill:{}" data-group="{}"/>"#,
-                decimal(bx, 1),
-                decimal(by + box_h + 2.0, 1),
-                decimal(node.w, 1),
-                decimal(rect_height - 2.0, 1),
-                color,
-                group_name,
+                r#"<rect x="{}" y="{}" width="{}" height="{}" class="group-bar" style="fill:transparent" data-group=""#,
+                decimal(bar_x, 1),
+                decimal(hit_y, 1),
+                decimal(bar_w, 1),
+                decimal(hit_h, 1)
             );
-            // Group label
+            escape(&mut svg, group_name);
+            svg.push_str(r#"" role="button" tabindex="-1" aria-hidden="true"/>"#);
+            // Label above the box.
             let _ = write!(
                 svg,
-                r#"<text x="{}" y="{}" class="group-label" style="fill:{}">{}</text>"#,
+                r#"<text x="{}" y="{}" class="group-label" style="fill:{}">"#,
                 decimal(node.x, 1),
-                decimal(by - 4.0, 1),
-                color,
-                group_name,
+                decimal(box_top - 4.0, 1),
+                color
             );
+            escape(&mut svg, group_name);
+            svg.push_str("</text>");
         }
     }
 
-    // Task dots
+    // Task dots.
     for (i, task_def) in pipeline.tasks.iter().enumerate() {
         let (cx, cy) = task_positions[i];
         let task_run = run.task(&task_def.name);
@@ -792,54 +868,49 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
         let id = task_run.map(|t| t.id);
         let show_name = nodes[task_node[i]].tasks.len() <= 4 || nodes[task_node[i]].group.is_none();
 
-        // Dot
         if let Some(id) = id {
             let _ = write!(
                 svg,
-                r#"<a href="/task/{}"><circle cx="{}" cy="{}" r="{}" class="dot {}{}" data-task="{}"><title>{}: {}</title></circle></a>"#,
+                r#"<a href="/task/{}"><circle cx="{}" cy="{}" r="{}" class="dot {}{}" data-task=""#,
                 id,
                 decimal(cx, 1),
                 decimal(cy, 1),
                 decimal(dot_r, 1),
                 state,
-                if carried { " carried" } else { "" },
-                task_def.name,
-                task_def.name,
-                state,
+                if carried { " carried" } else { "" }
             );
+            escape(&mut svg, &task_def.name);
+            svg.push_str(r#""><title>"#);
+            escape(&mut svg, &task_def.name);
+            let _ = write!(svg, ": {}</title></circle></a>", state);
         } else {
             let _ = write!(
                 svg,
-                r#"<circle cx="{}" cy="{}" r="{}" class="dot {}" data-task="{}"><title>{}: {}</title></circle>"#,
+                r#"<circle cx="{}" cy="{}" r="{}" class="dot {}" data-task=""#,
                 decimal(cx, 1),
                 decimal(cy, 1),
                 decimal(dot_r, 1),
-                state,
-                task_def.name,
-                task_def.name,
-                state,
+                state
             );
+            escape(&mut svg, &task_def.name);
+            svg.push_str(r#""><title>"#);
+            escape(&mut svg, &task_def.name);
+            let _ = write!(svg, ": {}</title></circle>", state);
         }
 
-        // Name label for standalone or small-group tasks
         if show_name {
             let _ = write!(
                 svg,
-                r#"<text x="{}" y="{}" class="dot-label">{}</text>"#,
+                r#"<text x="{}" y="{}" class="dot-label">"#,
                 decimal(cx, 1),
-                decimal(cy + dot_r + 12.0, 1),
-                task_def.name,
+                decimal(cy + dot_r + 12.0, 1)
             );
+            escape(&mut svg, &task_def.name);
+            svg.push_str("</text>");
         }
     }
 
-    let viewbox = format!(
-        "{} {} {} {}",
-        decimal(min_x, 1),
-        decimal(min_y, 1),
-        decimal(vw, 1),
-        decimal(vh, 1),
-    );
+    let viewbox = format!("0 0 {} {}", decimal(vw, 1), decimal(vh, 1),);
 
     html! {
         <div class="graph-view">
@@ -856,6 +927,7 @@ fn graph_task_positions(
     tasks: &[Task],
     dot_spacing: f64,
     group_pad: f64,
+    label_above: f64,
 ) -> Vec<(f64, f64)> {
     let mut positions = vec![(0.0, 0.0); tasks.len()];
 
@@ -866,11 +938,11 @@ fn graph_task_positions(
         } else {
             let cols = (n as f64).sqrt().ceil() as usize;
             let rows = n.div_ceil(cols);
+            let dots_h = (rows as f64 * dot_spacing).max(dot_spacing) + group_pad * 2.0;
+            let box_top = node.y - node.h / 2.0 + label_above;
             let grid_w = (cols as f64 - 1.0) * dot_spacing;
-            let grid_h = (rows as f64 - 1.0) * dot_spacing;
             let start_x = node.x - grid_w / 2.0;
-            let start_y = node.y - node.h / 2.0 + group_pad + grid_h / 2.0
-                - (rows as f64 - 1.0) * dot_spacing / 2.0;
+            let start_y = box_top + dots_h / 2.0 - (rows as f64 - 1.0) * dot_spacing / 2.0;
             for (idx, &ti) in node.tasks.iter().enumerate() {
                 let col = idx % cols;
                 let row = idx / cols;

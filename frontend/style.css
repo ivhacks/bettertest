@@ -852,7 +852,7 @@ input:focus {
     width: 100%;
     height: auto;
     min-height: 80px;
-    max-height: 400px;
+    max-height: 460px;
 }
 
 .graph-view .edge {
