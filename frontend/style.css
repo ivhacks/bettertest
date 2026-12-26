@@ -505,6 +505,7 @@ main {
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    box-sizing: border-box;
     border-block: 1px solid var(--line);
     background: var(--surface);
     color: var(--muted);
@@ -539,8 +540,6 @@ main {
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: 4px 0;
 }
 
 /* Each task in the popup: a row in its state's color, the name inside it. */
@@ -549,12 +548,13 @@ main {
     --ink: 100%;
     --lit: 75%;
     display: block;
+    flex: none;
+    box-sizing: border-box;
+    min-height: 24px;
     padding: 4px 12px;
     color: color-mix(in srgb, var(--fill) var(--ink), var(--text));
     text-decoration: none;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
 }
 
 .chip span {

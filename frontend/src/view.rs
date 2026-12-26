@@ -516,6 +516,13 @@ fn escape(html: &mut String, text: &str) {
     }
 }
 
+fn safe_color(color: &str) -> &str {
+    let valid = color.starts_with('#')
+        && (color.len() == 7 || color.len() == 4)
+        && color[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if valid { color } else { "#666666" }
+}
+
 /// A run in the header's path. On its own page that is the whole path: the tab names its pipeline,
 /// as on the grid.
 pub fn run_crumb(run: &Run) -> Html {
@@ -585,7 +592,7 @@ struct GraphNode {
 /// The graph view of a run's tasks as an SVG DAG: groups as colored boxes, tasks as status-colored
 /// dots, edges following dependencies left to right. Deterministic layout from the pipedef alone.
 pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
-    if pipeline.tasks.is_empty() {
+    if pipeline.tasks.is_empty() || pipeline.groups.is_empty() {
         return html! {};
     }
 
@@ -794,11 +801,13 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
     // Group boxes, colored bars and labels.
     for node in &nodes {
         if let Some(group_name) = &node.group {
-            let color = pipeline
-                .groups
-                .get(group_name)
-                .map(String::as_str)
-                .unwrap_or("#666666");
+            let color = safe_color(
+                pipeline
+                    .groups
+                    .get(group_name)
+                    .map(String::as_str)
+                    .unwrap_or("#666666"),
+            );
             let bx = node.x - node.w / 2.0;
             let box_top = node.y - node.h / 2.0 + label_above;
             let dots_h = node.h - label_above - 2.0 - rect_height;

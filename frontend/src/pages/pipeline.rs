@@ -641,7 +641,10 @@ impl Popup {
         let Some(element) = self.node.cast::<HtmlElement>() else {
             return;
         };
-        element.set_inner_html(html);
+        // Right-clicked again on the run it already shows, the same tasks stay, as they are.
+        if !*self.open.borrow() || element.inner_html() != html {
+            element.set_inner_html(html);
+        }
         let high = (window().inner_height().ok())
             .and_then(|h| h.as_f64())
             .unwrap_or_default();
