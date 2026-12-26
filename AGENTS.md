@@ -285,12 +285,12 @@ A pipeline that lives in a git repo is tied to commits. Every run records the co
 - A deleted branch has nothing left to merge: its deletion cancels the unfinished runs of the repo's pipelines on that branch the same way ("cancelled: its branch was deleted"). Forgejo and Gitea say so only with a delete event (`X-GitHub-Event: delete`, which all three forges send, `ref_type` `branch`, the ref `refs/heads/x` from Forgejo and `x` from Gitea), so their webhook needs delete events as well as pushes; GitHub sends a push to all zeros as well. A deleted tag cancels nothing.
 - Anyone with `write` can cancel a running run the same way, with Cancel Run at the head of the run's results or in a task page's header (`POST /api/cancel-run/{run}`): running tasks are hung up on, and so killed, every task still to come is skipped without starting (a slot the cancel frees starts nothing more), and a sandbox still starting stops being waited for (the worker finishes starting it, and it is stopped as soon as it is up).
 - The forge's branch protection makes `bettertest/<pipeline>` a required check, so a PR cannot merge until its newest commit is green.
-- Workers need neither git nor the repo's credentials: they get `git archive` of the commit from the boss.
+- The boss sends workers no source, only the pipedef and, in `start-task`, the commit and the repo's url with its credentials. So a worker needs git only where a task clones (on the worker itself, or in the task's image), and reaches the forge from there.
 - The python library is the boss's, whatever the commit: a pipedef at an old commit runs against today's API.
 
 ### Restarts
 
-A finished run can be restarted whole, or one task of it (`POST /api/restart/{run}[/{task}]`, buttons on the task page). Restart Task of a disabled task a normal run skipped is allowed while the run is still going. Play on its page instead starts that task in place, in its own run (`POST /api/start-task/{task}`), whether or not the run is still going: the task runs there, no longer left out, and the run ends once its other tasks and that one have. A restart is a new run at the same commit, with the pipedef as that commit has it (a pipedef file is read as it is now).
+A finished run can be restarted whole, or one task of it (`POST /api/restart/{run}[/{task}]`, buttons on the task page). Restart Task of a disabled task a normal run skipped is allowed while the run is still going. Play on its page instead starts that task in place, in its own run (`POST /api/start-task/{task}`), whether or not the run is still going: the task goes to the run's one schedule, no longer left out, like any task of it: it shares a Sandbox that is up, a restart runs it again, and the run ends once its other tasks and that one have. A run that was over is running again, and gets a schedule again, as one a restart cut short does; its other tasks keep their results. A restart is a new run at the same commit, with the pipedef as that commit has it (a pipedef file is read as it is now).
 - Restarting task T runs T again, and every task that depends on it, directly or not, since they build on what changed. A Sandbox lived only as long as the earlier run, so of a task that runs again in one, the tasks it depends on there run again too, to build it up as it was (`Graph::runs_again`).
 - Every other task is carried over, with whatever result it had, rather than run again; one that never ran, or that the pipedef gained since, runs.
 - What T depends on must have passed: otherwise there is nothing to build on, and the API answers 409, naming the task to restart instead.
@@ -485,6 +485,9 @@ Boss :7357 (`--boss-port`)
                                           the rest; returns the new run (409 while the run runs, unless this
                                           is Restart Task of a disabled task a normal run skipped, or if a
                                           task it depends on did not pass)
+  POST /api/start-task/{task}             Play: runs a disabled task a normal run skipped, in its own run;
+                                          returns the run (409 if it is no such task, a task it depends on
+                                          has not passed, or it builds on others in its Sandbox)
   PUT  /api/settings                      {"artifact_days": 30, "log_days": null}, null keeping forever;
                                           applies them at once, returns {"logs": n, "artifacts": n}
                                           that it deleted
