@@ -22,7 +22,6 @@ mod worker_tests;
 fn task(name: &str) -> Task {
     Task {
         name: name.into(),
-        worker: None,
         labels: vec!["x86".into()],
         image: None,
         vm: None,
@@ -57,7 +56,6 @@ fn pipeline() -> Pipeline {
         ..task
     };
     let sandbox = Sandbox {
-        worker: None,
         labels: vec!["x86".into()],
         image: Some(Image::Name("debian".into())),
         vm: None,
@@ -300,9 +298,9 @@ fn picked(up: &BTreeMap<String, Watched>, labels: &[&str]) -> String {
     picked_on(up, None, labels)
 }
 
-fn picked_on(up: &BTreeMap<String, Watched>, named: Option<&str>, labels: &[&str]) -> String {
+fn picked_on(up: &BTreeMap<String, Watched>, up_on: Option<&str>, labels: &[&str]) -> String {
     let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
-    match pick_worker(up, named, &labels, now(), &[], &BTreeSet::new()) {
+    match pick_worker(up, up_on, &labels, now(), &[], &BTreeSet::new()) {
         Ok(Some(url)) => url,
         Ok(None) => "busy".to_string(),
         Err(why) => format!("none: {why}"),
@@ -455,25 +453,12 @@ fn a_sandbox_stays_on_the_worker_that_already_has_it() {
 }
 
 #[test]
-fn a_named_worker_url_is_the_one_that_runs() {
-    // Another x86 worker is free. The pipedef named this url, so the task runs there.
-    let up = workers(&[
-        ("http://a", &["x86"], 0, 2),
-        ("http://pinned", &["arm"], 0, 1),
-    ]);
-    assert_eq!(picked_on(&up, Some("http://pinned"), &[]), "http://pinned");
-    let up = workers(&[("http://pinned", &["x86"], 1, 1)]);
-    assert_eq!(picked_on(&up, Some("http://pinned"), &[]), "busy");
-}
-
-/// A pipedef may give a worker's url with a slash after it. It is the same worker, and the boss
-/// calls it at the url it knows, not at `http://pinned//start-task`.
-#[test]
-fn a_named_worker_url_with_a_slash_after_it_is_that_worker() {
-    let up = workers(&[("http://pinned", &["x86"], 0, 1)]);
-    assert_eq!(picked_on(&up, Some("http://pinned/"), &[]), "http://pinned");
-    let up = workers(&[("http://pinned", &["x86"], 1, 1)]);
-    assert_eq!(picked_on(&up, Some("http://pinned//"), &[]), "busy");
+fn the_worker_a_sandbox_is_up_on_is_the_one_that_runs() {
+    // Another x86 worker is free. The task's Sandbox is up on this one, so the task runs there.
+    let up = workers(&[("http://a", &["x86"], 0, 2), ("http://rig", &["arm"], 0, 1)]);
+    assert_eq!(picked_on(&up, Some("http://rig"), &[]), "http://rig");
+    let up = workers(&[("http://rig", &["x86"], 1, 1)]);
+    assert_eq!(picked_on(&up, Some("http://rig"), &[]), "busy");
 }
 
 #[test]
@@ -855,8 +840,7 @@ async fn parallel_tasks(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
     let boss = boss(workers(&[(&url, &["x86"], 0, 2)]));
     let mut events = boss.events.subscribe();
     let sandbox = Sandbox {
-        worker: Some(url),
-        labels: vec![],
+        labels: vec!["x86".into()],
         image: None,
         vm: None,
         arch: None,
@@ -941,8 +925,7 @@ async fn a_sandbox_s_tasks_hand_their_slot_on() {
     let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
     let mut events = boss.events.subscribe();
     let sandbox = Sandbox {
-        worker: Some(url),
-        labels: vec![],
+        labels: vec!["x86".into()],
         image: None,
         vm: None,
         arch: None,
@@ -1018,15 +1001,14 @@ async fn worker_hanging_once(hang: usize, calls: Arc<AtomicUsize>) -> String {
     url
 }
 
-/// A boss that knows the worker at `url`, and pipeline app: task once, then twice, which depends on
-/// it, both on that worker. With the pipeline, parsed.
+/// A boss that knows the worker at `url`, of label x86, and pipeline app: task once, then twice,
+/// which depends on it, both asking for x86. With the pipeline, parsed.
 async fn two_tasks_on(url: &str) -> (Shared, Pipeline, String) {
-    let source = format!(
-        "from bettertest import task\n\n\n@task(worker=\"{url}\")\ndef once():\n    pass\n\n\n\
-         @task(worker=\"{url}\", depends=[once])\ndef twice():\n    pass\n"
-    );
+    let source = "from bettertest import Labels, task\n\n\nclass Label(Labels):\n    \
+                  x86 = \"x86\"\n\n\n@task(labels=[Label.x86])\ndef once():\n    pass\n\n\n\
+                  @task(labels=[Label.x86], depends=[once])\ndef twice():\n    pass\n";
     let file = std::env::temp_dir().join(format!("app-{}.py", Uuid::new_v4()));
-    std::fs::write(&file, &source).expect("write pipedef");
+    std::fs::write(&file, source).expect("write pipedef");
     let boss = boss(workers(&[(url, &["x86"], 0, 1)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file));
     let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
@@ -2249,34 +2231,6 @@ async fn a_live_stream_lets_go_once_the_browser_leaves() {
         };
         timeout(Duration::from_secs(2), gone).await.expect("let go");
     }
-}
-
-/// A run of a pipedef that names its worker with a slash after the url passes on that worker, which
-/// shows on the workers page as the one url, with no second row for the slash.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pipedef_naming_its_worker_with_a_slash_after_it_runs_there() {
-    let url = quick_worker().await;
-    let (boss, pipeline, source) = two_tasks_on(&format!("{url}/")).await;
-    // The boss knows the worker by its url without the slash, as enrolling it leaves it.
-    *lock(&boss.workers) = workers(&[(&url, &["x86"], 0, 1)]);
-    let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
-    assert_eq!(finished(&mut events, run.id).await, RunState::Pass);
-    let kept = boss.db().run(run.id).unwrap().unwrap();
-    for task in kept.tasks() {
-        let (.., worker) = boss.db().task(task.id).unwrap().unwrap();
-        assert_eq!(worker, Some(url.clone()));
-    }
-    let urls: Vec<String> = boss.worker_list().into_iter().map(|w| w.url).collect();
-    assert_eq!(urls, [url]);
 }
 
 /// The settings page warns from 30 days before the certificate runs out, by the days it has left

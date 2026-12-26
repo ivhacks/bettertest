@@ -55,8 +55,8 @@ async fn sandbox_worker(exits: Vec<i32>, stop: StatusCode) -> (String, Calls) {
     (url, calls)
 }
 
-/// Runs `source`, a pipedef whose WORKER is the worker at `url`, to its end. The run as the db has
-/// it then.
+/// Runs `source`, a pipedef whose tasks ask for label x86, on the worker at `url`, which has it, to
+/// its end. The run as the db has it then.
 async fn run_to_end(url: &str, source: &str) -> (Shared, Run) {
     run_to_end_on(url, 4, source).await
 }
@@ -64,15 +64,14 @@ async fn run_to_end(url: &str, source: &str) -> (Shared, Run) {
 /// run_to_end, on a worker that takes `capacity` tasks at once.
 async fn run_to_end_on(url: &str, capacity: u32, source: &str) -> (Shared, Run) {
     let boss = boss(workers(&[(url, &["x86"], 0, capacity)]));
-    let run = run_with(&boss, url, source).await;
+    let run = run_with(&boss, source).await;
     (boss, run)
 }
 
 /// run_to_end, by `boss`.
-async fn run_with(boss: &Shared, url: &str, source: &str) -> Run {
-    let source = source.replace("WORKER", url);
+async fn run_with(boss: &Shared, source: &str) -> Run {
     let file = std::env::temp_dir().join(format!("sandboxes-{}.py", Uuid::new_v4()));
-    fs::write(&file, &source).unwrap();
+    fs::write(&file, source).unwrap();
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
     let (source, pipeline) = runs::load_pipeline(boss, "app", None)
         .await
@@ -107,9 +106,13 @@ fn named(states: &[(&str, TaskState)]) -> Vec<(String, TaskState)> {
     states.iter().map(|(n, s)| (n.to_string(), *s)).collect()
 }
 
-const SHARED: &str = "from bettertest import Sandbox, task
+const SHARED: &str = "from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox(worker=\"WORKER\", image=\"debian\", independent=True)
+
+class Label(Labels):
+    x86 = \"x86\"
+
+BOX = Sandbox(labels=[Label.x86], image=\"debian\", independent=True)
 
 
 @task(sandbox=BOX)
@@ -220,7 +223,7 @@ async fn cancelling_a_shared_sandbox_s_task_skips_the_rest() {
     spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let file = std::env::temp_dir().join(format!("cancel-shared-{}.py", Uuid::new_v4()));
-    fs::write(&file, SHARED.replace("WORKER", &url)).unwrap();
+    fs::write(&file, SHARED).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
     let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
@@ -303,9 +306,13 @@ async fn a_shared_sandbox_that_will_not_stop_fails_its_last_task() {
     assert!(check.contains(&said), "{check:?}");
 }
 
-const SPANNING: &str = "from bettertest import Sandbox, task
+const SPANNING: &str = "from bettertest import Labels, Sandbox, task
 
-DEBIAN = Sandbox(worker=\"WORKER\", image=\"debian\")
+
+class Label(Labels):
+    x86 = \"x86\"
+
+DEBIAN = Sandbox(labels=[Label.x86], image=\"debian\")
 
 
 @task(sandbox=DEBIAN)
@@ -360,9 +367,13 @@ async fn a_failed_run_still_stops_a_pipeline_sandbox() {
     assert_eq!(calls.iter().filter(|c| c.starts_with("stop")).count(), 1);
 }
 
-const NEEDS: &str = "from bettertest import Sandbox, task
+const NEEDS: &str = "from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox(worker=\"WORKER\", image=\"debian\")
+
+class Label(Labels):
+    x86 = \"x86\"
+
+BOX = Sandbox(labels=[Label.x86], image=\"debian\")
 
 
 @task(sandbox=BOX)
@@ -375,12 +386,12 @@ def fmt():
     pass
 
 
-@task(worker=\"WORKER\", depends=[fmt])
+@task(labels=[Label.x86], depends=[fmt])
 def release():
     pass
 
 
-@task(worker=\"WORKER\", depends=[backend, fmt])
+@task(labels=[Label.x86], depends=[backend, fmt])
 def lint():
     pass
 ";
@@ -573,15 +584,26 @@ fn pipelines_changed(changes: &mut tokio::sync::broadcast::Receiver<Event>) {
     }
 }
 
+/// Pipeline app of a repo: one task, unit, which asks for label x86.
+const UNIT: &str = "from bettertest import Labels, task
+
+
+class Label(Labels):
+    x86 = \"x86\"
+
+
+@task(labels=[Label.x86])
+def unit():
+    pass
+";
+
 /// A fetch that finds a new pipeline, or a pipedef changed, ends the browser tabs' streams, which
 /// open again to a snapshot of the pipelines as they are now. One that changes neither does not.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
     use tokio_stream::StreamExt;
     let forge = Forge::new().await;
-    let app =
-        "from bettertest import task\n\n\n@task(worker=\"http://w\")\ndef unit():\n    pass\n";
-    forge.commit(&[(".bettertest/app.py", app)]);
+    forge.commit(&[(".bettertest/app.py", UNIT)]);
     let mut owned = Arc::into_inner(boss(BTreeMap::new())).unwrap();
     owned.repos = vec![Arc::new(Repo::new(&forge.url).unwrap())];
     let boss = Arc::new(owned);
@@ -596,11 +618,10 @@ async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
 
     forge.commit(&[("README", "nothing a page shows")]);
     boss.fetch(&boss.repos[0]).await;
-    // The pipedef names http://w, which is not there: that worker's event is not a pipeline change.
     while let Ok(event) = changes.try_recv() {
         assert_ne!(event, Event::PipelinesChanged);
     }
-    forge.commit(&[(".bettertest/docs.py", app)]);
+    forge.commit(&[(".bettertest/docs.py", UNIT)]);
     boss.fetch(&boss.repos[0]).await;
     pipelines_changed(&mut changes);
     assert_eq!(boss.pipelines(), ["app", "docs"]);
@@ -608,11 +629,11 @@ async fn a_fetch_that_changes_the_pipelines_has_the_tabs_start_over() {
         while tab.next().await.is_some() {}
     });
     ended.await.expect("the tab's stream ends");
-    forge.commit(&[(".bettertest/docs.py", &app.replace("unit", "lint"))]);
+    forge.commit(&[(".bettertest/docs.py", &UNIT.replace("unit", "lint"))]);
     boss.fetch(&boss.repos[0]).await;
     pipelines_changed(&mut changes);
     // Only a comment changed: the page shows the same pipeline.
-    let commented = format!("# docs\n{}", app.replace("unit", "lint"));
+    let commented = format!("# docs\n{}", UNIT.replace("unit", "lint"));
     forge.commit(&[(".bettertest/docs.py", &commented)]);
     boss.fetch(&boss.repos[0]).await;
     while let Ok(event) = changes.try_recv() {
@@ -636,11 +657,8 @@ async fn a_push_runs_its_commit_and_a_newer_one_replaces_it() {
     let forge = Forge::new().await;
     let calls = Arc::new(AtomicUsize::new(0));
     let worker = worker_hanging_once(1, calls.clone()).await;
-    let app = format!(
-        "from bettertest import task\n\n\n@task(worker=\"{worker}\")\ndef unit():\n    pass\n"
-    );
     let first = forge.commit(&[
-        (".bettertest/app.py", &app),
+        (".bettertest/app.py", UNIT),
         (".bettertest/broken.py", "this is not python("),
         ("README", "one"),
     ]);
@@ -788,10 +806,7 @@ async fn worker_hanging() -> String {
 async fn a_deleted_branch_s_runs_are_cancelled() {
     let forge = Forge::new().await;
     let worker = worker_hanging().await;
-    let app = format!(
-        "from bettertest import task\n\n\n@task(worker=\"{worker}\")\ndef unit():\n    pass\n"
-    );
-    let sha = forge.commit(&[(".bettertest/app.py", &app)]);
+    let sha = forge.commit(&[(".bettertest/app.py", UNIT)]);
     let mut owned = Arc::into_inner(boss(workers(&[(&worker, &["x86"], 0, 8)]))).unwrap();
     owned.repos = vec![Arc::new(Repo::new(&forge.url).unwrap())];
     let boss = Arc::new(owned);
@@ -896,10 +911,14 @@ async fn worker_publishing(published: String) -> String {
     url
 }
 
-const ONE_TASK: &str = "from bettertest import task
+const ONE_TASK: &str = "from bettertest import Labels, task
 
 
-@task(worker=\"WORKER\")
+class Label(Labels):
+    x86 = \"x86\"
+
+
+@task(labels=[Label.x86])
 def packages():
     pass
 ";
@@ -994,7 +1013,7 @@ async fn a_task_that_ends_on_a_full_disk_is_recorded_once_there_is_room() {
     let app = Router::new().route("/start-task", post(start_task));
     spawn(async move { axum::serve(listener, app).await.unwrap() });
     let started = std::time::Instant::now();
-    let run = run_with(&boss, &url, ONE_TASK).await;
+    let run = run_with(&boss, ONE_TASK).await;
     assert!(started.elapsed() >= Duration::from_millis(2000));
     assert_eq!(run.state, RunState::Fail);
     let task = &run.stages[0].tasks[0];
@@ -1185,9 +1204,10 @@ async fn a_task_s_timeout_counts_only_once_it_has_started() {
     spawn(async move { axum::serve(listener, app).await.unwrap() });
     // It takes one task at a time, and runs one.
     let boss = boss(workers(&[(&url, &["x86"], 1, 1)]));
-    let source = "from bettertest import task\n\n\n@task(worker=\"WORKER\", timeout=0.5)\n\
+    let source = "from bettertest import Labels, task\n\n\nclass Label(Labels):\n    \
+                  x86 = \"x86\"\n\n\n@task(labels=[Label.x86], timeout=0.5)\n\
                   def slow():\n    pass\n";
-    let file = pipedef_file(&boss, "app", &url, source);
+    let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let run = start(&boss, "app").await;
     let slow = run.stages[0].tasks[0].id;
@@ -1254,7 +1274,7 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
     let up = Arc::new(Notify::new());
     let (url, calls) = slow_sandbox_worker(up.clone()).await;
     let file = std::env::temp_dir().join(format!("starting-{}.py", Uuid::new_v4()));
-    fs::write(&file, SHARED.replace("WORKER", &url)).unwrap();
+    fs::write(&file, SHARED).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
     let (source, pipeline) = runs::load_pipeline(&boss, "app", None)
@@ -1405,21 +1425,24 @@ async fn a_run_whose_pipeline_is_gone_after_a_restart_fails_saying_so() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_carried_over_task_s_plain_log_is_the_one_that_ran() {
     let (url, _) = sandbox_worker(vec![0, 0, 0], StatusCode::NO_CONTENT).await;
-    let source = "from bettertest import task
+    let source = "from bettertest import Labels, task
 
 
-@task(worker=\"WORKER\")
+class Label(Labels):
+    x86 = \"x86\"
+
+
+@task(labels=[Label.x86])
 def compile():
     pass
 
 
-@task(worker=\"WORKER\", depends=[compile])
+@task(labels=[Label.x86], depends=[compile])
 def unit():
     pass
-"
-    .replace("WORKER", &url);
+";
     let file = std::env::temp_dir().join(format!("carried-{}.py", Uuid::new_v4()));
-    fs::write(&file, &source).unwrap();
+    fs::write(&file, source).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
     let mut events = boss.events.subscribe();
@@ -1510,12 +1533,16 @@ async fn forgetting_the_worker_a_task_waits_for_fails_the_task() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_boss_restart_mid_parallel_sandbox_runs_only_what_had_not_passed() {
     let (url, calls) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
-    let source = "from bettertest import Sandbox, task
-
-SQLITE = Sandbox(worker=\"WORKER\", image=\"bettertest-sqlite\", parallel=True)
+    let source = "from bettertest import Labels, Sandbox, task
 
 
-@task(worker=\"WORKER\")
+class Label(Labels):
+    x86 = \"x86\"
+
+SQLITE = Sandbox(labels=[Label.x86], image=\"bettertest-sqlite\", parallel=True)
+
+
+@task(labels=[Label.x86])
 def testfixture():
     pass
 
@@ -1538,10 +1565,9 @@ def wal3():
 @task(sandbox=SQLITE, depends=[testfixture])
 def btree02():
     pass
-"
-    .replace("WORKER", &url);
+";
     let file = std::env::temp_dir().join(format!("sqlite-{}.py", Uuid::new_v4()));
-    fs::write(&file, &source).unwrap();
+    fs::write(&file, source).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 8)]));
     lock(&boss.pipedefs).insert("sqlite".into(), Pipedef::File(file.clone()));
     let (_, pipeline) = runs::load_pipeline(&boss, "sqlite", None)
@@ -1624,12 +1650,11 @@ async fn a_resumed_run_leaves_a_sandbox_whose_tasks_passed_alone() {
     let source = format!(
         "{SHARED}
 
-@task(worker=\"WORKER\", image=\"debian\", depends=[push, smoke, check])
+@task(labels=[Label.x86], image=\"debian\", depends=[push, smoke, check])
 def unit():
     pass
 "
-    )
-    .replace("WORKER", &url);
+    );
     let file = std::env::temp_dir().join(format!("resume-{}.py", Uuid::new_v4()));
     fs::write(&file, &source).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
@@ -1676,21 +1701,24 @@ def unit():
 #[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_run_leaves_what_it_carried_over_alone() {
     let (url, _) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
-    let source = "from bettertest import task
+    let source = "from bettertest import Labels, task
 
 
-@task(worker=\"WORKER\")
+class Label(Labels):
+    x86 = \"x86\"
+
+
+@task(labels=[Label.x86])
 def a():
     pass
 
 
-@task(worker=\"WORKER\")
+@task(labels=[Label.x86])
 def b():
     pass
-"
-    .replace("WORKER", &url);
+";
     let file = std::env::temp_dir().join(format!("carried-resume-{}.py", Uuid::new_v4()));
-    fs::write(&file, &source).unwrap();
+    fs::write(&file, source).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
     let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
@@ -1738,21 +1766,24 @@ def b():
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_resumed_once_every_task_had_ended_passes_beside_a_disabled_task() {
     let (url, calls) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
-    let source = "from bettertest import task
+    let source = "from bettertest import Labels, task
 
 
-@task(worker=\"WORKER\")
+class Label(Labels):
+    x86 = \"x86\"
+
+
+@task(labels=[Label.x86])
 def compile():
     pass
 
 
-@task(worker=\"WORKER\", disabled=True)
+@task(labels=[Label.x86], disabled=True)
 def lint():
     pass
-"
-    .replace("WORKER", &url);
+";
     let file = std::env::temp_dir().join(format!("all-ended-{}.py", Uuid::new_v4()));
-    fs::write(&file, &source).unwrap();
+    fs::write(&file, source).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
     let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
@@ -1793,9 +1824,13 @@ def lint():
 #[tokio::test(flavor = "multi_thread")]
 async fn restarting_a_task_beside_a_failed_sibling_in_a_parallel_sandbox_still_fails() {
     let (url, calls) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
-    let source = "from bettertest import Sandbox, task
+    let source = "from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox(worker=\"WORKER\", image=\"debian\", parallel=True)
+
+class Label(Labels):
+    x86 = \"x86\"
+
+BOX = Sandbox(labels=[Label.x86], image=\"debian\", parallel=True)
 
 
 @task(sandbox=BOX)
@@ -1806,10 +1841,9 @@ def bad():
 @task(sandbox=BOX)
 def good():
     pass
-"
-    .replace("WORKER", &url);
+";
     let file = std::env::temp_dir().join(format!("restart-{}.py", Uuid::new_v4()));
-    fs::write(&file, &source).unwrap();
+    fs::write(&file, source).unwrap();
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
     lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
     let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
@@ -1891,9 +1925,10 @@ async fn a_cancelled_run_starts_no_more_of_its_tasks() {
     spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let tasks = ["hang", "a", "b", "c", "d", "e"];
-    let mut source = format!(
-        "from bettertest import Sandbox, task\n\n\
-         BOX = Sandbox(worker=\"{url}\", image=\"debian\", parallel=True)\n"
+    let mut source = String::from(
+        "from bettertest import Labels, Sandbox, task\n\n\nclass Label(Labels):\n    \
+         x86 = \"x86\"\n\n\n\
+         BOX = Sandbox(labels=[Label.x86], image=\"debian\", parallel=True)\n",
     );
     for name in tasks {
         source += &format!("\n@task(sandbox=BOX)\ndef {name}():\n    pass\n");
@@ -1982,19 +2017,23 @@ async fn image_worker(publish: bool) -> (String, Arc<Mutex<Vec<Value>>>) {
     (url, asked)
 }
 
-const ARTIFACT_IMAGES: &str = "from bettertest import Artifact, Sandbox, task
+const ARTIFACT_IMAGES: &str = "from bettertest import Artifact, Labels, Sandbox, task
 
 
-@task(worker=\"WORKER\")
+class Label(Labels):
+    x86 = \"x86\"
+
+
+@task(labels=[Label.x86])
 def app_image():
     pass
 
 
-BOX = Sandbox(worker=\"WORKER\", image=Artifact(app_image, \"app.tar\"))
-TOGETHER = Sandbox(worker=\"WORKER\", image=Artifact(app_image, name=\"app.tar\"), parallel=True)
+BOX = Sandbox(labels=[Label.x86], image=Artifact(app_image, \"app.tar\"))
+TOGETHER = Sandbox(labels=[Label.x86], image=Artifact(app_image, name=\"app.tar\"), parallel=True)
 
 
-@task(worker=\"WORKER\", image=Artifact(app_image, \"app.tar\"))
+@task(labels=[Label.x86], image=Artifact(app_image, \"app.tar\"))
 def own():
     pass
 
@@ -2067,11 +2106,11 @@ async fn an_artifact_image_that_was_never_published_fails_the_task_saying_why() 
     }
 }
 
-/// Makes pipeline `name` of `boss` a pipedef file of `source`, WORKER in it replaced by `url`.
-/// Returns the file, for the test to remove.
-fn pipedef_file(boss: &Boss, name: &str, url: &str, source: &str) -> PathBuf {
+/// Makes pipeline `name` of `boss` a pipedef file of `source`. Returns the file, for the test to
+/// remove.
+fn pipedef_file(boss: &Boss, name: &str, source: &str) -> PathBuf {
     let file = std::env::temp_dir().join(format!("{name}-{}.py", Uuid::new_v4()));
-    fs::write(&file, source.replace("WORKER", url)).unwrap();
+    fs::write(&file, source).unwrap();
     lock(&boss.pipedefs).insert(name.into(), Pipedef::File(file.clone()));
     file
 }
@@ -2129,25 +2168,33 @@ async fn a_parallel_stage_keeps_its_slot_until_its_sandbox_has_stopped() {
     spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
-    let together = "from bettertest import Sandbox, task
+    let together = "from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox(worker=\"WORKER\", image=\"debian\", parallel=True)
+
+class Label(Labels):
+    x86 = \"x86\"
+
+BOX = Sandbox(labels=[Label.x86], image=\"debian\", parallel=True)
 
 
 @task(sandbox=BOX)
 def a():
     pass
 ";
-    let alone = "from bettertest import task
+    let alone = "from bettertest import Labels, task
 
 
-@task(worker=\"WORKER\")
+class Label(Labels):
+    x86 = \"x86\"
+
+
+@task(labels=[Label.x86])
 def b():
     pass
 ";
     let files = [
-        pipedef_file(&boss, "app", &url, together),
-        pipedef_file(&boss, "other", &url, alone),
+        pipedef_file(&boss, "app", together),
+        pipedef_file(&boss, "other", alone),
     ];
     let (mut events, mut waits) = (boss.events.subscribe(), boss.events.subscribe());
     let first = start(&boss, "app").await;
@@ -2211,9 +2258,13 @@ async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
     );
 }
 
-const PARALLEL: &str = "from bettertest import Sandbox, task
+const PARALLEL: &str = "from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox(worker=\"WORKER\", image=\"debian\", parallel=True)
+
+class Label(Labels):
+    x86 = \"x86\"
+
+BOX = Sandbox(labels=[Label.x86], image=\"debian\", parallel=True)
 
 
 @task(sandbox=BOX)
@@ -2440,15 +2491,19 @@ async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_boss_restart_runs_a_started_disabled_task_again() {
     let (url, calls) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
-    let source = "from bettertest import task
+    let source = "from bettertest import Labels, task
 
 
-@task(worker=\"WORKER\", disabled=True)
+class Label(Labels):
+    x86 = \"x86\"
+
+
+@task(labels=[Label.x86], disabled=True)
 def off():
     pass
 ";
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
-    let file = pipedef_file(&boss, "app", &url, source);
+    let file = pipedef_file(&boss, "app", source);
     let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
         .await
         .unwrap()
@@ -2486,15 +2541,19 @@ def off():
 #[tokio::test(flavor = "multi_thread")]
 async fn a_started_disabled_task_that_was_cancelled_starts_again() {
     let url = worker_hanging().await;
-    let source = "from bettertest import task
+    let source = "from bettertest import Labels, task
 
 
-@task(worker=\"WORKER\", disabled=True)
+class Label(Labels):
+    x86 = \"x86\"
+
+
+@task(labels=[Label.x86], disabled=True)
 def off():
     pass
 ";
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
-    let file = pipedef_file(&boss, "app", &url, source);
+    let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let first = start(&boss, "app").await;
     assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
@@ -2568,7 +2627,7 @@ def hold():
 "#;
     // A slot for hold of each run, and one for off.
     let boss = boss(workers(&[(&url, &["x86"], 0, 3)]));
-    let file = pipedef_file(&boss, "app", &url, source);
+    let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let first = start(&boss, "app").await;
     let off = first.stages[0].tasks[0].id;
@@ -2656,7 +2715,7 @@ def hold():
     pass
 "#;
     let boss = boss(workers(&[(&url, &["x86"], 0, 2)]));
-    let file = pipedef_file(&boss, "app", &url, source);
+    let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let first = start(&boss, "app").await;
     let off = first.stages[0].tasks[0].id;
@@ -2734,9 +2793,13 @@ def ok():
 #[tokio::test(flavor = "multi_thread")]
 async fn play_refuses_a_task_that_would_lack_what_it_depends_on() {
     let (url, _) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
-    let source = "from bettertest import Sandbox, task
+    let source = "from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox(worker=\"WORKER\", image=\"debian\")
+
+class Label(Labels):
+    x86 = \"x86\"
+
+BOX = Sandbox(labels=[Label.x86], image=\"debian\")
 
 
 @task(sandbox=BOX)
@@ -2749,13 +2812,13 @@ def inspect():
     pass
 
 
-@task(worker=\"WORKER\", depends=[inspect], disabled=True)
+@task(labels=[Label.x86], depends=[inspect], disabled=True)
 def report():
     pass
 ";
     let (boss, run) = run_to_end(&url, source).await;
     // run_to_end removed the pipedef, which Play reads again.
-    let file = pipedef_file(&boss, "app", &url, source);
+    let file = pipedef_file(&boss, "app", source);
     assert_eq!(run.state, RunState::Pass);
     let play = |task: usize| {
         let id = run.stages[0].tasks[task].id.to_string();
@@ -2800,9 +2863,13 @@ async fn a_disabled_task_in_a_shared_sandbox_is_skipped_and_its_siblings_run() {
 async fn a_disabled_task_does_not_start_a_pipeline_sandbox() {
     let (url, calls) = sandbox_worker(vec![0], StatusCode::NO_CONTENT).await;
     let source = r#"
-from bettertest import Sandbox, task
+from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox(worker="WORKER", image="debian", independent=True)
+
+class Label(Labels):
+    x86 = "x86"
+
+BOX = Sandbox(labels=[Label.x86], image="debian", independent=True)
 
 @task(sandbox=BOX, disabled=True)
 def prepare():
@@ -2882,9 +2949,13 @@ async fn a_parallel_sandbox_whose_last_task_never_started_leaves_the_others_as_t
     let release = Arc::new(Notify::new());
     let url = worker_holding("a", release.clone()).await;
     let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
-    let source = "from bettertest import Sandbox, task
+    let source = "from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox(worker=\"WORKER\", image=\"debian\", parallel=True)
+
+class Label(Labels):
+    x86 = \"x86\"
+
+BOX = Sandbox(labels=[Label.x86], image=\"debian\", parallel=True)
 
 
 @task(sandbox=BOX)
@@ -2896,7 +2967,7 @@ def a():
 def b():
     pass
 ";
-    let file = pipedef_file(&boss, "app", &url, source);
+    let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let run = start(&boss, "app").await;
     let (a, b) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
@@ -2924,9 +2995,13 @@ async fn a_pipeline_sandbox_that_will_not_stop_leaves_its_last_task_as_it_ended(
     let release = Arc::new(Notify::new());
     let url = worker_holding("setup", release.clone()).await;
     let boss = boss(workers(&[(&url, &["x86"], 0, 1)]));
-    let source = "from bettertest import Sandbox, task
+    let source = "from bettertest import Labels, Sandbox, task
 
-DEBIAN = Sandbox(worker=\"WORKER\", image=\"debian\")
+
+class Label(Labels):
+    x86 = \"x86\"
+
+DEBIAN = Sandbox(labels=[Label.x86], image=\"debian\")
 
 
 @task(sandbox=DEBIAN)
@@ -2934,7 +3009,7 @@ def setup():
     pass
 
 
-@task(worker=\"WORKER\", depends=[setup])
+@task(labels=[Label.x86], depends=[setup])
 def between():
     pass
 
@@ -2943,7 +3018,7 @@ def between():
 def verify():
     pass
 ";
-    let file = pipedef_file(&boss, "app", &url, source);
+    let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let run = start(&boss, "app").await;
     let [setup, between, verify] = [0, 1, 2].map(|task| run.stages[0].tasks[task].id);
@@ -3032,7 +3107,7 @@ async fn a_task_that_failed_stays_failed_when_its_run_is_cancelled_while_its_san
     let url = format!("http://{}", listener.local_addr().unwrap());
     spawn(async move { axum::serve(listener, app).await.unwrap() });
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
-    let file = pipedef_file(&boss, "app", &url, SHARED);
+    let file = pipedef_file(&boss, "app", SHARED);
     let mut events = boss.events.subscribe();
     let run = start(&boss, "app").await;
     let stopping = async {
@@ -3274,7 +3349,7 @@ async fn saturates_all_workers_across_different_capacities() {
     assert!(lock(&boss.waiting).is_empty());
 }
 
-/// Older queued tasks waiting on a full pinned worker must not head-of-line block newer tasks that
+/// Older queued tasks waiting on the one worker with their label, which is full, must not head-of-line block newer tasks that
 /// can run on other free workers with matching labels.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_head_of_line_blocking_across_heterogeneous_labels() {
@@ -3282,18 +3357,17 @@ async fn no_head_of_line_blocking_across_heterogeneous_labels() {
     let arm_b = GatedWorker::start().await;
     let x86 = GatedWorker::start().await;
     let boss = boss(workers(&[
-        (&arm_a.url, &["arm"], 0, 2),
+        (&arm_a.url, &["arm", "rig"], 0, 2),
         (&arm_b.url, &["arm"], 0, 1),
         (&x86.url, &["x86"], 0, 4),
     ]));
 
-    // Run 1 (older): 4 tasks pinned to arm_a (capacity 2), leaving 2 older tasks queued.
-    let mut src1 = String::from("from bettertest import task\n\n");
+    // Run 1 (older): 4 tasks that only arm_a (capacity 2) has the label for, leaving 2 queued.
+    let mut src1 = String::from(
+        "from bettertest import Labels, task\n\nclass L(Labels):\n    rig = \"rig\"\n\n",
+    );
     for i in 0..4 {
-        src1.push_str(&format!(
-            "@task(worker=\"{}\")\ndef pinned_{i}(): pass\n\n",
-            arm_a.url
-        ));
+        src1.push_str(&format!("@task(labels=[L.rig])\ndef rig_{i}(): pass\n\n"));
     }
     let pipe1 = pipedef::parse(&src1).await.unwrap();
     let mut events = boss.events.subscribe();
@@ -3322,7 +3396,7 @@ async fn no_head_of_line_blocking_across_heterogeneous_labels() {
         arm_a.active() == 2 && arm_b.active() == 1 && x86.active() == 4
     })
     .await;
-    // 2 pinned + 1 arm + 1 x86 still queued.
+    // 2 rig + 1 arm + 1 x86 still queued.
     assert_eq!(lock(&boss.waiting).len(), 4);
 
     // Release everything in waves until both runs complete.

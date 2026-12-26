@@ -129,14 +129,6 @@ pub(super) async fn events(
         let pipeline = shown_pipeline(&boss, name)
             .await
             .unwrap_or_else(|(_, why)| Err(why));
-        // Showing it enrolls the workers it names.
-        if let Ok(pipeline) = &pipeline {
-            for url in pipeline.workers() {
-                if let Err(e) = boss.enroll(url, None) {
-                    eprintln!("could not add worker {url}: {e}");
-                }
-            }
-        }
         parsed.push((name.clone(), pipeline.map(Arc::new)));
     }
     parsed.sort_by_key(|(name, _)| Some(name) != first.first.as_ref());
@@ -206,11 +198,6 @@ pub(super) fn begin_run(
     carried: &BTreeMap<(String, String), TaskRun>,
     link: Option<String>,
 ) -> Result<Run, Failure> {
-    for url in pipeline.workers() {
-        if let Err(e) = boss.enroll(url, None) {
-            eprintln!("could not add worker {url}: {e}");
-        }
-    }
     let run = boss
         .record(|db| {
             let run = db.insert_run(name, &pipeline, commit, carried)?;
@@ -946,7 +933,7 @@ impl Running {
     /// Runs task `id`, which shares no Sandbox, in one of its own if it asks for one, and returns
     /// how it ended.
     pub(super) async fn run_alone(&self, id: Uuid, stage: &str, task: &Task) -> TaskState {
-        let worker = match self.claim(id, task.worker.as_deref(), &task.labels).await {
+        let worker = match self.claim(id, None, &task.labels).await {
             Ok(worker) => worker,
             Err(why) => return self.unclaimed(id, why).await,
         };
@@ -959,7 +946,7 @@ impl Running {
         state
     }
 
-    /// Sandbox `name` for task `id`, on a slot of the worker it is up on, or of one `sandbox` names
+    /// Sandbox `name` for task `id`, on a slot of the worker it is up on, or of one with its labels,
     /// where it is started (that shows in the task's log).
     pub(super) async fn bring_up(
         &self,
@@ -972,8 +959,7 @@ impl Running {
             up.worker = self.claim(id, Some(&up.worker.url), &[]).await?;
             return Ok(up);
         }
-        let named = sandbox.worker.as_deref();
-        let worker = self.claim(id, named, &sandbox.labels).await?;
+        let worker = self.claim(id, None, &sandbox.labels).await?;
         // The token lets the worker fetch an image that is an artifact of the run.
         let io = &mut BossTask::new(self, id);
         let started = client::start_sandbox(&worker, sandbox, io).await;

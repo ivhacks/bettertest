@@ -317,9 +317,9 @@ fn a_worker_takes_labels_and_a_task_count_of_one_or_more() {
     assert!(Command::try_parse_from(["bettertest", "worker", "--tasks", "0"]).is_err());
 }
 
-/// Dispatch needs a task, and takes a worker's url; parse needs a pipedef.
+/// Dispatch needs a task and a worker's url; parse needs a pipedef.
 #[test]
-fn dispatch_needs_a_task() {
+fn dispatch_needs_a_task_and_a_worker() {
     let flags = [
         "bettertest",
         "dispatch",
@@ -340,10 +340,12 @@ fn dispatch_needs_a_task() {
     };
     assert_eq!(pipedef, PathBuf::from("app.py"));
     assert_eq!(task, "unit");
-    assert_eq!(worker.as_deref(), Some("http://w:7358"));
+    assert_eq!(worker, "http://w:7358");
     // The key of a worker on this machine, unless told otherwise.
     assert_eq!(worker_key, PathBuf::from("/var/tmp/bettertest/worker-key"));
-    assert!(Command::try_parse_from(["bettertest", "dispatch", "app.py"]).is_err());
+    assert!(Command::try_parse_from(&flags[..5]).is_err(), "no worker");
+    let no_task = [&flags[..3], &flags[5..]].concat();
+    assert!(Command::try_parse_from(no_task).is_err(), "no task");
     assert!(Command::try_parse_from(["bettertest", "parse"]).is_err());
 }
 

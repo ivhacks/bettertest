@@ -70,10 +70,10 @@ enum Command {
         #[arg(short, long)]
         task: String,
 
-        /// The worker's url, for a task that picks its worker by labels. Overrides the one the
-        /// pipedef names.
+        /// The worker's url (http://worker-host:7358): dispatch has no workers to pick from by the
+        /// task's labels.
         #[arg(short, long)]
-        worker: Option<String>,
+        worker: String,
 
         /// A file holding the worker's key, a copy of /var/tmp/bettertest/worker-key on its
         /// machine. That file itself, unless told otherwise: a worker on this machine.
@@ -87,8 +87,8 @@ enum Command {
     },
     /// Boss and worker in one process: bettertest on one machine.
     ///
-    /// Enrolls that worker at http://[::1]:<worker port>, so a pipedef that only names labels has
-    /// this machine to run on.
+    /// Enrolls that worker at http://[::1]:<worker port>, so tasks have this machine to
+    /// run on.
     Unified {
         #[command(flatten)]
         boss: BossArgs,
@@ -196,7 +196,7 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
             task,
             worker,
             worker_key,
-        } => return dispatch::entry(&pipedef, &task, worker, &worker_key).await,
+        } => return dispatch::entry(&pipedef, &task, &worker, &worker_key).await,
         Command::Parse { pipedef } => dispatch::parse(&pipedef).await?,
         Command::Unified { boss, worker_port } => {
             // Plain HTTP even when the boss speaks HTTPS. The worker has no certificate; the boss

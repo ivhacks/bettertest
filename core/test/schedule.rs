@@ -52,7 +52,7 @@ async fn timed(slots: u32, source: &str) -> (Run, Vec<String>) {
     let url = timed_worker().await;
     let boss = boss(workers(&[(&url, &["x86"], 0, slots)]));
     let mut events = boss.events.subscribe();
-    let run = run_with(&boss, &url, source).await;
+    let run = run_with(&boss, source).await;
     let seen = seen(&mut events, &run);
     (run, seen)
 }
@@ -61,9 +61,13 @@ async fn timed(slots: u32, source: &str) -> (Run, Vec<String>) {
 /// builds, which no order of stages allows without holding something else up.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_starts_as_soon_as_what_it_depends_on_has_passed() {
-    let source = "from bettertest import task
+    let source = "from bettertest import Labels, task
 
-on = dict(worker=\"WORKER\")
+
+class Label(Labels):
+    x86 = \"x86\"
+
+on = dict(labels=[Label.x86])
 
 @task(**on)
 def hello_500(): pass
@@ -99,9 +103,13 @@ def together_100(): pass
 /// A failure skips what depends on it, however far down, and nothing else.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failure_skips_only_what_depends_on_it() {
-    let source = "from bettertest import task
+    let source = "from bettertest import Labels, task
 
-on = dict(worker=\"WORKER\")
+
+class Label(Labels):
+    x86 = \"x86\"
+
+on = dict(labels=[Label.x86])
 
 @task(**on)
 def bad_10(): pass
@@ -126,11 +134,15 @@ def other(): pass
     assert!(at(&seen, "grandchild skipped") < at(&seen, "good_100 pass"));
 }
 
-const IN_LINE: &str = "from bettertest import Sandbox, task
+const IN_LINE: &str = "from bettertest import Labels, Sandbox, task
 
-VM = Sandbox(worker=\"WORKER\", image=\"debian\")
 
-@task(worker=\"WORKER\")
+class Label(Labels):
+    x86 = \"x86\"
+
+VM = Sandbox(labels=[Label.x86], image=\"debian\")
+
+@task(labels=[Label.x86])
 def package(): pass
 
 @task(sandbox=VM)
@@ -142,7 +154,7 @@ def install(): pass
 @task(sandbox=VM, depends=[install])
 def check(): pass
 
-@task(worker=\"WORKER\", depends=[check])
+@task(labels=[Label.x86], depends=[check])
 def report(): pass
 ";
 
@@ -219,9 +231,13 @@ async fn a_sandbox_that_will_not_start_skips_its_other_tasks() {
     spawn(async move { axum::serve(listener, app).await.unwrap() });
     for how in ["independent=True", "parallel=True"] {
         let source = format!(
-            "from bettertest import Sandbox, task
+            "from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox(worker=\"WORKER\", image=\"nope\", {how})
+
+class Label(Labels):
+    x86 = \"x86\"
+
+BOX = Sandbox(labels=[Label.x86], image=\"nope\", {how})
 
 @task(sandbox=BOX)
 def a(): pass

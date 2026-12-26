@@ -94,7 +94,6 @@ fn memo(wait: bool) -> Memo {
 fn task() -> Task {
     Task {
         name: "noop".to_string(),
-        worker: None,
         labels: vec![],
         image: None,
         vm: None,
@@ -445,18 +444,20 @@ async fn dispatch_runs_a_task_of_a_pipeline_sandbox_in_one() {
         http_reply("200 OK", ""),
     ]);
     let source = r#"
-from bettertest import Sandbox, run, task
+from bettertest import Labels, Sandbox, run, task
 
-DEBIAN = Sandbox(worker="WORKER", image="debian:trixie")
+class Label(Labels):
+    x86 = "x86"
+
+DEBIAN = Sandbox(labels=[Label.x86], image="debian:trixie")
 
 @task(sandbox=DEBIAN)
 def package():
     run("apt-get install -y curl")
-"#
-    .replace("WORKER", &url);
+"#;
     let file = std::env::temp_dir().join(format!("dispatch-{}.py", uuid::Uuid::new_v4()));
     fs::write(&file, source).unwrap();
-    let ended = crate::dispatch::entry(&file, "package", None, &key_file()).await;
+    let ended = crate::dispatch::entry(&file, "package", &url, &key_file()).await;
     fs::remove_file(&file).unwrap();
     assert_eq!(ended.unwrap(), std::process::ExitCode::SUCCESS);
     let seen = seen.lock().unwrap();

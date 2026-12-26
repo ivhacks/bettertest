@@ -77,8 +77,7 @@ CREATE TABLE IF NOT EXISTS playwright_traces (
     trace            TEXT NOT NULL
 );
 
--- The workers the boss keeps a connection to: ones pipedefs named, and ones added on the workers
--- page.
+-- The workers the boss keeps a connection to: ones added on the workers page, and unified's own.
 CREATE TABLE IF NOT EXISTS workers (
     url              TEXT PRIMARY KEY,
     key              TEXT                -- what the boss shows it: its worker-key; NULL until given

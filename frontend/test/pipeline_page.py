@@ -156,8 +156,7 @@ def running(stage, task):
 
 def body():
     task = {
-        "worker": "http://worker:7358",
-        "labels": [],
+        "labels": ["x86"],
         "image": None,
         "vm": None,
         "arch": None,
@@ -246,7 +245,7 @@ BIG_STAGES, BIG_TASKS, BIG_RUNS = 5, 10, 50
 
 
 def big_ish():
-    task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+    task = {"labels": ["x86"], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     stages = [
         {"name": f"Step{s}", "sandbox": None,
@@ -678,7 +677,7 @@ def a_tab_shown_before_keeps_its_grid(browser, base):
 def sqlite_like(runs=3):
     """SQLite's pipeline as the 12/16 run had it: Build, then 1,520 scripts in Test. Three runs; the
     newest failed two scripts, the one before passed. Older ones, up to `runs`, failed one each."""
-    task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+    task = {"labels": ["x86"], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     tests = [f"script{t}" for t in range(1520)]
     stages = [
@@ -899,7 +898,7 @@ EDGE_STAGES = ["Build", "Test", "Lint", "Pack", "Publish_" + "every_package_" * 
 
 
 def edge_names(name="edge_names", stages=EDGE_STAGES):
-    task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+    task = {"labels": ["x86"], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     return {
         "name": name,
@@ -1268,7 +1267,7 @@ def packed_run_id(number):
 
 def packed(suffix="", every=1):
     """The packed pipeline, the name of every `every`th task, from the first, ending in `suffix`."""
-    task = {"worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+    task = {"labels": ["x86"], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     stages = [
         {"name": name, "sandbox": None,
@@ -2895,7 +2894,6 @@ CPU_SLOWDOWN = 20
 
 def flicker_pipeline(name, stages, runs):
     task_def = {
-        "worker": None,
         "labels": ["x86"],
         "image": None,
         "vm": None,
@@ -3265,7 +3263,7 @@ def a_run_draws_the_pipedef_it_ran(browser, base):
         "name": "Soundscrape",
         "sandbox": None,
         "tasks": [
-            {"name": name, "worker": None, "labels": ["x86"], "image": None, "vm": None,
+            {"name": name, "labels": ["x86"], "image": None, "vm": None,
              "arch": None, "timeout": None, "sandbox": None, "needs": [], "secrets": [],
              "disabled": False}
             for name in ("python_a", "python_b", "shared")
@@ -3376,7 +3374,7 @@ def a_run_with_many_stages_does_not_vanish(browser, base):
     and 360 stages vanished into blank space. Instead the row packs all of its tasks into one
     full-width bar linking to the run's results, with tiles no wider than they are tall."""
     task_def = {
-        "worker": None, "labels": ["x86"], "image": None, "vm": None, "arch": None,
+        "labels": ["x86"], "image": None, "vm": None, "arch": None,
         "timeout": None, "sandbox": None, "needs": [], "secrets": [], "disabled": False,
     }
     header_stages = [
@@ -3566,7 +3564,7 @@ LONG_NAMES = [
 def many_failed():
     """soundslurp as run 807a00 had it: one stage of 508 tasks, the newest run failed all but 8 of
     them, the one before it passed."""
-    task = {"worker": None, "labels": [], "image": None, "vm": None, "arch": None,
+    task = {"labels": [], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None, "needs": [], "secrets": []}
     names = [f"{LONG_NAMES[t % len(LONG_NAMES)]}_{t}" for t in range(508)]
 
@@ -3617,7 +3615,7 @@ def phone_colors():
     """soundslurp's runs as a phone showed them: one stage, and backend_x86 disabled and skipped
     in every run. 8fbaaf passed, f6b777 failed with its failure carried over from the run before,
     1da0fb was cancelled (a task cut short, the rest skipped), and one run is still running."""
-    task = {"worker": None, "labels": [], "image": None, "vm": None, "arch": None,
+    task = {"labels": [], "image": None, "vm": None, "arch": None,
             "timeout": None, "sandbox": None, "needs": [], "secrets": []}
 
     def t(r, n, name, state, started=1_000, carried=False, disabled=False):

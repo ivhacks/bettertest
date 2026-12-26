@@ -15,7 +15,7 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 }
 
 #[test]
-fn a_pipedef_asks_for_labels_and_names_no_worker() {
+fn a_pipedef_asks_for_labels() {
     let source = r#"
 from bettertest import Labels, Sandbox, task
 
@@ -34,61 +34,40 @@ def debian():
 "#;
     let pipeline = run(parse(source)).expect("pipedef");
     assert_eq!(pipeline.stages[0].tasks[0].labels, ["x86"]);
-    assert_eq!(pipeline.stages[0].tasks[0].worker, None);
     assert_eq!(pipeline.sandboxes["DEBIAN"].labels, ["x86".to_string()]);
-    assert_eq!(pipeline.sandboxes["DEBIAN"].worker, None);
-    assert!(pipeline.workers().is_empty());
 }
 
+/// Pipedefs know no workers: a worker's url is no argument of a task or a Sandbox, by keyword or
+/// first, where it would be taken for something else.
 #[test]
-fn a_pipedef_can_name_a_worker_url() {
-    let by_keyword = r#"
-from bettertest import task
-
-@task(worker="http://worker:7358")
-def world():
-    pass
-"#;
-    let positional = r#"
-from bettertest import task
-
-@task("http://worker:7358")
-def world():
-    pass
-"#;
-    for source in [by_keyword, positional] {
-        let pipeline = run(parse(source)).expect("pipedef");
-        assert_eq!(
-            pipeline.stages[0].tasks[0].worker.as_deref(),
-            Some("http://worker:7358")
-        );
-        assert!(pipeline.stages[0].tasks[0].labels.is_empty());
-        assert_eq!(pipeline.workers(), ["http://worker:7358"]);
+fn a_pipedef_that_names_a_worker_does_not_parse() {
+    let cases = [
+        (
+            "task(worker=\"http://w:7358\")",
+            "task() got an unexpected keyword argument 'worker'",
+        ),
+        (
+            "task(\"http://w:7358\")",
+            "task() takes 0 positional arguments but 1 was given",
+        ),
+        (
+            "Sandbox(worker=\"http://w:7358\", image=\"debian\")",
+            "__init__() got an unexpected keyword argument 'worker'",
+        ),
+        (
+            "Sandbox(\"http://w:7358\", image=\"debian\")",
+            "__init__() takes 1 positional argument but 2",
+        ),
+    ];
+    for (call, why) in cases {
+        let source = format!("from bettertest import Sandbox, task\n\n{call}\n");
+        let err = run(parse(&source)).expect_err(call);
+        assert!(err.contains(why), "{call}\nsaid: {err}");
     }
-
-    let sandbox = r#"
-from bettertest import Sandbox, task
-
-BOX = Sandbox(worker="http://worker:7358", image="debian")
-
-@task(sandbox=BOX)
-def one():
-    pass
-
-@task(sandbox=BOX, depends=[one])
-def two():
-    pass
-"#;
-    let pipeline = run(parse(sandbox)).expect("pipedef");
-    assert_eq!(
-        pipeline.sandboxes["BOX"].worker.as_deref(),
-        Some("http://worker:7358")
-    );
-    assert_eq!(pipeline.workers(), ["http://worker:7358"]);
 }
 
 #[test]
-fn a_task_with_neither_a_worker_nor_labels_does_not_parse() {
+fn a_task_without_labels_does_not_parse() {
     let source = r#"
 from bettertest import task
 
@@ -96,8 +75,8 @@ from bettertest import task
 def world():
     pass
 "#;
-    let err = run(parse(source)).expect_err("a worker or labels are required");
-    assert!(err.contains("world needs a worker or labels"), "{err}");
+    let err = run(parse(source)).expect_err("labels are required");
+    assert!(err.contains("world needs labels"), "{err}");
 }
 
 fn a_run() -> Run {
@@ -254,9 +233,12 @@ fn a_traceback_is_plain_wherever_color_is_forced() {
 #[test]
 fn a_log_that_cannot_be_read_ends_the_views() {
     let source = r#"
-from bettertest import log, task, view
+from bettertest import Labels, log, task, view
 
-@task(worker="http://worker:7358")
+class Label(Labels):
+    x86 = "x86"
+
+@task(labels=[Label.x86])
 def unit():
     pass
 
@@ -416,11 +398,12 @@ fn a_complaint_that_is_not_utf8_still_says_why() {
 /// two functions named alike, the first could never start, and its test would be lost without a word.
 #[test]
 fn a_task_without_a_name_of_its_own_does_not_parse() {
-    let head = "from bettertest import task\n\n\
-                @task(\"http://w\")\ndef unit():\n    pass\n\n";
+    let head = "from bettertest import Labels, task\n\n\
+                class Label(Labels):\n    x86 = \"x86\"\n\n\
+                @task(labels=[Label.x86])\ndef unit():\n    pass\n\n";
     let cases = [
         (
-            "@task(\"http://w\")\ndef unit():\n    pass\n",
+            "@task(labels=[Label.x86])\ndef unit():\n    pass\n",
             "ValueError: task unit is not at the pipedef's top level, or something defined after it has its name",
         ),
         (
@@ -428,11 +411,11 @@ fn a_task_without_a_name_of_its_own_does_not_parse() {
             "ValueError: task unit is not at the pipedef's top level, or something defined after it has its name",
         ),
         (
-            "def make():\n    @task(\"http://w\")\n    def inner():\n        pass\n\nmake()\n",
+            "def make():\n    @task(labels=[Label.x86])\n    def inner():\n        pass\n\nmake()\n",
             "ValueError: task inner is not at the pipedef's top level",
         ),
         (
-            "class Build:\n    @task(\"http://w\")\n    def inner():\n        pass\n",
+            "class Build:\n    @task(labels=[Label.x86])\n    def inner():\n        pass\n",
             "ValueError: task inner is not at the pipedef's top level",
         ),
         (
@@ -451,13 +434,16 @@ fn a_task_without_a_name_of_its_own_does_not_parse() {
 #[test]
 fn every_task_is_in_one_stage_in_the_order_of_the_pipedef() {
     let source = r#"
-from bettertest import task
+from bettertest import Labels, task
 
-@task("http://w")
+class Label(Labels):
+    x86 = "x86"
+
+@task(labels=[Label.x86])
 def second():
     pass
 
-@task("http://w", depends=[second])
+@task(labels=[Label.x86], depends=[second])
 def first():
     pass
 "#;
@@ -478,33 +464,36 @@ fn a_task_needs_every_task_it_depends_on_in_any_way() {
     let source = r#"
 from pathlib import Path
 
-from bettertest import Artifact, Sandbox, depends, task
+from bettertest import Artifact, Labels, Sandbox, depends, task
 
-@task("http://w")
+class Label(Labels):
+    x86 = "x86"
+
+@task(labels=[Label.x86])
 def app():
     pass
 
-@task("http://w")
+@task(labels=[Label.x86])
 def image():
     pass
 
-@task("http://w", depends=[app, image])
+@task(labels=[Label.x86], depends=[app, image])
 def listed():
     pass
 
-@task("http://w")
+@task(labels=[Label.x86])
 def named(deb: Path = depends(app, "app.deb"), retries: int = 3, *args, **kwargs):
     pass
 
-@task("http://w")
+@task(labels=[Label.x86])
 def unnamed(deb: Path = depends(app)):
     pass
 
-@task("http://w", image=Artifact(image, "image.tar"))
+@task(labels=[Label.x86], image=Artifact(image, "image.tar"))
 def own_image():
     pass
 
-BOX = Sandbox("http://w", image=Artifact(image, "image.tar"))
+BOX = Sandbox(labels=[Label.x86], image=Artifact(image, "image.tar"))
 
 @task(sandbox=BOX)
 def sandbox_image():
@@ -544,55 +533,56 @@ def all_of_them(deb: Path = depends(app, "app.deb"), rpm: Path = depends(app, "a
 /// than found out by a run.
 #[test]
 fn a_dependency_that_cannot_be_met_does_not_parse() {
-    let head = "from bettertest import depends, task\n\n\
+    let head = "from bettertest import Labels, depends, task\n\n\
+                class Label(Labels):\n    x86 = \"x86\"\n\n\
                 def helper():\n    pass\n\n\
-                @task(\"http://w\")\ndef build():\n    pass\n\n\
-                @task(\"http://w\", disabled=True)\ndef off():\n    pass\n\n";
+                @task(labels=[Label.x86])\ndef build():\n    pass\n\n\
+                @task(labels=[Label.x86], disabled=True)\ndef off():\n    pass\n\n";
     let cases = [
         (
-            "@task(\"http://w\", depends=[helper])\ndef t():\n    pass\n",
+            "@task(labels=[Label.x86], depends=[helper])\ndef t():\n    pass\n",
             "ValueError: <function helper at ",
         ),
         (
-            "@task(\"http://w\", depends=[\"build\"])\ndef t():\n    pass\n",
+            "@task(labels=[Label.x86], depends=[\"build\"])\ndef t():\n    pass\n",
             "ValueError: 'build' is not a task: mark it with @task(...)",
         ),
         (
-            "@task(\"http://w\")\ndef t(app=depends(helper)):\n    pass\n",
+            "@task(labels=[Label.x86])\ndef t(app=depends(helper)):\n    pass\n",
             "ValueError: <function helper at ",
         ),
         (
-            "@task(\"http://w\")\ndef t(app=depends(build, \"../app\")):\n    pass\n",
+            "@task(labels=[Label.x86])\ndef t(app=depends(build, \"../app\")):\n    pass\n",
             "ValueError: t: '../app' is not an artifact name",
         ),
         (
-            "@task(\"http://w\")\ndef t(app=depends(build, \"playwright-report\")):\n    pass\n",
+            "@task(labels=[Label.x86])\ndef t(app=depends(build, \"playwright-report\")):\n    pass\n",
             "ValueError: t: playwright-report is the task page's, not an artifact",
         ),
         (
-            "@task(\"http://w\", depends=[off])\ndef t():\n    pass\n",
+            "@task(labels=[Label.x86], depends=[off])\ndef t():\n    pass\n",
             "ValueError: t depends on off, which is disabled: disable t too",
         ),
         (
-            "@task(\"http://w\")\ndef t(app=depends(off)):\n    pass\n",
+            "@task(labels=[Label.x86])\ndef t(app=depends(off)):\n    pass\n",
             "ValueError: t depends on off, which is disabled: disable t too",
         ),
         (
-            "@task(\"http://w\")\ndef t(app):\n    pass\n",
+            "@task(labels=[Label.x86])\ndef t(app):\n    pass\n",
             "ValueError: t: nothing says what its parameter app is: give it a default, like app: Path = depends(build)",
         ),
         (
-            "@task(\"http://w\")\ndef t(*, app):\n    pass\n",
+            "@task(labels=[Label.x86])\ndef t(*, app):\n    pass\n",
             "ValueError: t: nothing says what its parameter app is",
         ),
         (
-            "@task(\"http://w\")\ndef t(app=depends(build), /):\n    pass\n",
+            "@task(labels=[Label.x86])\ndef t(app=depends(build), /):\n    pass\n",
             "ValueError: t: its parameter app is positional-only, and tasks get theirs by name",
         ),
         (
             // Only a list changed after the fact can name a task further down, or the task itself.
-            "later = []\n\n@task(\"http://w\", depends=later)\ndef t():\n    pass\n\n\
-             @task(\"http://w\")\ndef u():\n    pass\n\nlater.append(u)\n",
+            "later = []\n\n@task(labels=[Label.x86], depends=later)\ndef t():\n    pass\n\n\
+             @task(labels=[Label.x86])\ndef u():\n    pass\n\nlater.append(u)\n",
             "ValueError: t depends on u, which is defined after it: move it above",
         ),
     ];
@@ -607,15 +597,18 @@ fn a_dependency_that_cannot_be_met_does_not_parse() {
 #[test]
 fn tasks_that_share_a_sandbox_are_in_line_unless_it_says_otherwise() {
     let source = r#"
-from bettertest import Sandbox, task
+from bettertest import Labels, Sandbox, task
 
-BOX = Sandbox("http://w", image="debian")
+class Label(Labels):
+    x86 = "x86"
+
+BOX = Sandbox(labels=[Label.x86], image="debian")
 
 @task(sandbox=BOX)
 def a():
     pass
 
-@task("http://w", depends=[a])
+@task(labels=[Label.x86], depends=[a])
 def between():
     pass
 
@@ -684,10 +677,6 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
                 class Label(Labels):\n    x86 = \"x86\"\n\n";
     let cases = [
         (
-            "@task(worker=\"http://w\", labels=[Label.x86])\ndef t():\n    pass\n",
-            "a task names its worker or picks one by labels, not both",
-        ),
-        (
             "@task(labels=[Label.x86], image=\"debian\", vm=\"http://d.qcow2\")\ndef t():\n    pass\n",
             "a task gets an image or a vm, not both",
         ),
@@ -721,11 +710,11 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
         ),
         (
             "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\n@task(sandbox=BOX, timeout=5, image=\"fedora\")\ndef t():\n    pass\n",
-            "a task in a Sandbox runs where the Sandbox is: leave out worker, labels, image, vm and arch",
+            "a task in a Sandbox runs where the Sandbox is: leave out labels, image, vm and arch",
         ),
         (
             "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\n@task(sandbox=BOX, labels=[Label.x86])\ndef t():\n    pass\n",
-            "a task in a Sandbox runs where the Sandbox is: leave out worker, labels, image, vm and arch",
+            "a task in a Sandbox runs where the Sandbox is: leave out labels, image, vm and arch",
         ),
         (
             "BOX = Sandbox(labels=[Label.x86])\n",
@@ -733,7 +722,7 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
         ),
         (
             "BOX = Sandbox(image=\"debian\")\n",
-            "a Sandbox names its worker or picks one by labels: give it one",
+            "a Sandbox needs labels",
         ),
         (
             "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\n@task(labels=[Label.x86])\ndef t():\n    pass\n",
@@ -892,18 +881,18 @@ threading.Thread(target=boss.serve_forever, daemon=True).start()
 task = tempfile.mkdtemp()
 pathlib.Path(task, "inputs").mkdir()
 library._files = {"dir": task, "boss": f"http://127.0.0.1:{boss.server_port}", "boss_token": "t0k3n", "boss_address": None, "run": "r1"}
-@library.task("http://w")
+@library.task()
 def packages():
     pass
-@library.task("http://w")
+@library.task()
 def single():
     pass
 got = []
-@library.task("http://w")
+@library.task()
 def check(named=library.depends(packages, "made.txt"), again=library.depends(packages, "made.txt"), only=library.depends(single), retries=3):
     got.extend([named, again, only])
     assert retries == 3
-@library.task("http://w")
+@library.task()
 def late(gone=library.depends(packages, "gone.txt")):
     got.append("late ran without its file")
 library._pipedef = globals()
@@ -1002,7 +991,7 @@ def files():
     pathlib.Path(task, "inputs").mkdir()
     return {"dir": task, "boss": f"http://127.0.0.1:{boss.server_port}", "boss_token": None, "boss_address": None, "run": run, "downloads": downloads}
 library._files = files()
-@library.task("http://w")
+@library.task()
 def build():
     pass
 library._pipedef = globals()
@@ -1315,10 +1304,10 @@ fn the_library_refuses_calls_outside_a_task_and_names_no_artifact_could_have() {
 import json, sys, types
 library = types.ModuleType("bettertest")
 exec(sys.stdin.read(), library.__dict__)
-@library.task("http://w")
+@library.task()
 def packages():
     pass
-@library.task("http://w")
+@library.task()
 def check(deb=library.depends(packages, "app.deb")):
     pass
 library._pipedef = globals()
@@ -1389,7 +1378,7 @@ from bettertest import Labels, Sandbox, task
 class Label(Labels):
     arm = "arm"
 
-FEDORA = Sandbox(worker="http://w:7358", vm="https://f.qcow2", arch="aarch64")
+FEDORA = Sandbox(labels=[Label.arm], vm="https://f.qcow2", arch="aarch64")
 DEBIAN = Sandbox(labels=[Label.arm], vm="https://d.qcow2", arch="x86_64", parallel=True)
 
 @task(sandbox=DEBIAN)
@@ -1404,7 +1393,6 @@ def b():
     assert_eq!(
         pipeline.sandboxes["DEBIAN"],
         Sandbox {
-            worker: None,
             labels: vec!["arm".into()],
             image: None,
             vm: Some("https://d.qcow2".into()),
@@ -1415,8 +1403,7 @@ def b():
     assert_eq!(
         pipeline.sandboxes["FEDORA"],
         Sandbox {
-            worker: Some("http://w:7358".into()),
-            labels: vec![],
+            labels: vec!["arm".into()],
             image: None,
             vm: Some("https://f.qcow2".into()),
             arch: Some(Arch::Aarch64),
@@ -1425,8 +1412,8 @@ def b():
     );
 
     let bad = source.replace(
-        r#"Sandbox(worker="http://w:7358","#,
-        r#"Sandbox(labels=["arm"],"#,
+        r#"FEDORA = Sandbox(labels=[Label.arm],"#,
+        r#"FEDORA = Sandbox(labels=["arm"],"#,
     );
     let err = run(parse(&bad)).expect_err("a label that is no Labels member");
     assert!(
@@ -1602,9 +1589,12 @@ fn a_task_the_worker_gave_up_on_stops_no_other() {
     let dir = crate::workdir::dir(&format!("glue-{}", Uuid::new_v4())).unwrap();
     std::fs::create_dir(dir.join("src")).unwrap();
     let pipedef = "\
-from bettertest import task
+from bettertest import Labels, task
 
-@task(worker='http://worker:7358')
+class Label(Labels):
+    x86 = 'x86'
+
+@task(labels=[Label.x86])
 def t():
     print('ran')
 ";

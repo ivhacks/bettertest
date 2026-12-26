@@ -1819,7 +1819,6 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
     let url = worker(1).await;
     let slow = bettertest_shared::Task {
         name: "slow".into(),
-        worker: Some(url.clone()),
         labels: vec![],
         image: None,
         vm: None,
@@ -1876,7 +1875,6 @@ def prints():
     let url = worker(1).await;
     let task = bettertest_shared::Task {
         name: "prints".into(),
-        worker: Some(url.clone()),
         labels: vec![],
         image: None,
         vm: None,
@@ -2106,7 +2104,6 @@ def report():
     };
     let task = Task {
         name: "report".into(),
-        worker: None,
         labels: vec![],
         image: None,
         vm: None,
@@ -2184,7 +2181,6 @@ def report():
     };
     let task = Task {
         name: "report".into(),
-        worker: None,
         labels: vec![],
         image: None,
         vm: None,

@@ -42,8 +42,7 @@ nohup ./bettertest boss pipelines/ > boss.log 2>&1 &
 
 # once: tell the boss where the worker is. The pipelines here ask for labels (x86, arm, …).
 # The worker answers only a boss that shows it its key, /var/tmp/bettertest/worker-key on the
-# worker's machine: copy that file here as worker-key (or use New Worker on the workers page). A
-# pipedef that names this url enrolls the worker by itself, but it still needs its key.
+# worker's machine: copy that file here as worker-key (or use New Worker on the workers page).
 printf '{"url":"http://worker-host:7358","key":"%s"}' "$(cat worker-key)" |
   curl -X POST http://boss-host:7357/api/add-worker -H 'content-type: application/json' --data @-
 ```
@@ -142,9 +141,8 @@ above it.
 - `@task(vm="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2", labels=[Label.x86])` runs a task in a VM. The URL is the image's own; the worker downloads it.
 - `@task(labels=[Label.arm])` picks any connected worker that has that label. Declare labels once
   in the pipedef: `class Label(Labels): arm = "arm"`. The boss chooses at random among enrolled
-  workers whose labels cover the task. A task can instead name one worker by url
-  (`@task("http://worker-host:7358")`); the boss runs it there. Workers take more
-  labels when started: `./bettertest worker --label gpu`.
+  workers whose labels cover the task. Workers take more labels when started:
+  `./bettertest worker --label gpu`. For one particular machine, give it a label of its own.
 - A task with no image and no vm runs straight on the worker.
 - A worker runs one task at a time, since it may have hardware on it that two tests at once would
   break. Plain compute takes more: `./bettertest worker --tasks 8`.
@@ -224,8 +222,8 @@ show it. `unified` gives its own worker's key to its boss by itself. The worker 
 
 `bettertest dispatch app.py --task package --worker http://[::1]:7358` runs one task
 from your laptop, with no boss. It reads the worker's key from `--worker-key FILE`, a copy of the
-worker's `worker-key` (that file itself unless told otherwise). Dispatch has no pool. `--worker` picks for a task that only has
-labels, and overrides a worker url the pipedef names.
+worker's `worker-key` (that file itself unless told otherwise). Dispatch has no pool to pick from by
+labels, so `--worker` is required.
 
 ## The web UI
 

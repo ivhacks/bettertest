@@ -4,16 +4,16 @@ use super::*;
 use tokio_util::task::AbortOnDropHandle;
 
 impl Running {
-    /// The worker for task `task`: `named` (a url from the pipedef, or the worker a sandbox of this
-    /// run is on), or one whose labels cover `labels` (see `pick_worker`), once it has a free slot.
-    /// Only then does the task start (see start_task_on). While every match is busy it waits, still
-    /// pending: no worker, no start time and nothing in its log, since nothing of it has run (its
-    /// place in Boss::waiting says it waits). A slot goes to the oldest run waiting that can use it,
-    /// without head-of-line blocking later tasks that fit another free worker.
+    /// The worker for task `task`: `up_on`, where the Sandbox it runs in is up already, or one whose
+    /// labels cover `labels` (see `pick_worker`), once it has a free slot. Only then does the task
+    /// start (see start_task_on). While every match is busy it waits, still pending: no worker, no
+    /// start time and nothing in its log, since nothing of it has run (its place in Boss::waiting says
+    /// it waits). A slot goes to the oldest run waiting that can use it, without head-of-line blocking
+    /// later tasks that fit another free worker.
     pub(super) async fn claim(
         &self,
         task: Uuid,
-        named: Option<&str>,
+        up_on: Option<&str>,
         labels: &[String],
     ) -> Result<WorkerClient, Unclaimed> {
         // A cancelled run starts nothing more, though a slot be free: its cancel freed some.
@@ -34,7 +34,7 @@ impl Running {
                 Waiter {
                     run: run.clone(),
                     task,
-                    worker: named.map(str::to_string),
+                    worker: up_on.map(str::to_string),
                     labels: labels.to_vec(),
                     holds: self.holds.clone(),
                     cancelled: self.cancelled.clone(),
@@ -164,7 +164,7 @@ impl Boss {
             worker: worker.to_string(),
             at,
         });
-        let watched = workers.get_mut(worker_key(worker));
+        let watched = workers.get_mut(worker);
         if let (Some(watched), Some((stage, name))) = (watched, run.locate(task)) {
             watched.worker.tasks.push(WorkerTask {
                 id: task,
@@ -378,8 +378,9 @@ pub(super) enum Unclaimed {
     Refused(String),
 }
 
-/// What a waiting task needs: the worker it names, or the labels a worker must have. `held` are the
-/// workers its run holds, the only ones a worker waiting to sweep takes its tasks from.
+/// What a waiting task needs: the worker its Sandbox is up on, or the labels a worker must have.
+/// `held` are the workers its run holds, the only ones a worker waiting to sweep takes its tasks
+/// from.
 pub(super) struct Wants {
     pub(super) worker: Option<String>,
     pub(super) labels: Vec<String>,
@@ -420,23 +421,22 @@ pub(super) struct Watched {
 /// The longest the boss waits before trying a worker it cannot reach again.
 const MOST_PATIENT: Duration = Duration::from_secs(30);
 
-/// How the boss names a worker: the url a pipedef gave, or the one it was added with, without
-/// spaces around it or a trailing slash.
+/// How the boss names a worker: the url it was added with, without spaces around it or a trailing
+/// slash.
 fn worker_key(url: &str) -> &str {
     url.trim().trim_end_matches('/')
 }
 
-/// The worker a task (or a stage's sandbox) runs on. `named` is a worker url the pipedef gave, or
-/// the worker a sandbox of this run is already on: the task runs there. Otherwise, of the connected
-/// workers whose labels are a superset of `labels` and that have a free slot, any one, uniformly at
-/// random. None while every one that would do is busy (full, connecting, sweeping or updating):
-/// the task waits. Err says why no connected worker matches, for the task's log. A worker the task
-/// did not ask for is never returned. `now` is the time, for workers that went away (see back_by).
-/// A worker that the tasks of `older` runs are waiting for is theirs first. `held` are the workers
-/// the run holds (see `sweeping`).
+/// The worker a task runs on: `up_on`, where the Sandbox it runs in is up already, if it is.
+/// Otherwise, of the connected workers whose labels are a superset of `labels` and that have a free
+/// slot, any one, uniformly at random. None while every one that would do is busy (full, connecting,
+/// sweeping or updating): the task waits. Err says why no connected worker matches, for the task's
+/// log. A worker the task did not ask for is never returned. `now` is the time, for workers that
+/// went away (see back_by). A worker that the tasks of `older` runs are waiting for is theirs first.
+/// `held` are the workers the run holds (see `sweeping`).
 pub(super) fn pick_worker(
     workers: &BTreeMap<String, Watched>,
-    named: Option<&str>,
+    up_on: Option<&str>,
     labels: &[String],
     now: u64,
     older: &[&Wants],
@@ -452,7 +452,7 @@ pub(super) fn pick_worker(
         // none of a run that does not hold it, and a run that does would wait for that one forever.
         let wanted = older.iter().any(|wants| {
             let fits = match &wants.worker {
-                Some(url) => worker_key(url) == w.url,
+                Some(url) => *url == w.url,
                 None => has(w, &wants.labels),
             };
             fits && !sweeping(w, &wants.held)
@@ -467,9 +467,8 @@ pub(super) fn pick_worker(
         w.info.is_none() && (w.problem.is_none() || waited_for)
     };
     let all = || workers.values().map(|w| &w.worker);
-    if let Some(url) = named.map(worker_key) {
-        // The pipedef named this worker, or the sandbox is already there. One the boss cannot
-        // reach is tried anyway: the task then says what went wrong.
+    if let Some(url) = up_on {
+        // One the boss cannot reach is tried anyway: the task then says what went wrong.
         let busy = (workers.get(url).map(|w| &w.worker))
             .is_some_and(|w| connecting(w) || w.updating || (w.info.is_some() && full(w)));
         return Ok((!busy).then(|| url.to_string()));

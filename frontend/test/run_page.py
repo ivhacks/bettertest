@@ -164,7 +164,6 @@ SHOWN = ".page:not([hidden])"
 
 def body():
     spec = {
-        "worker": None,
         "labels": ["x86"],
         "image": None,
         "vm": None,
