@@ -413,16 +413,18 @@ fn bar(row: &mut String, run: &Run, packing: Packing) {
 
 /// How many of `tasks` are in each state that has any, in words: "3 passed", "1 failed" and so on.
 fn counts(tasks: &[&TaskRun]) -> Vec<String> {
-    let states = ["pass", "running", "fail", "pending", "cancelled", "skipped"];
-    (states.into_iter())
-        .filter_map(|state| {
-            let of = tasks.iter().filter(|t| state_name(t) == state).count();
-            let words = match state {
-                "pass" => "passed",
-                "fail" => "failed",
-                state => state,
-            };
-            (of > 0).then(|| format!("{} {words}", count(of as u64)))
+    let outcomes = [
+        "passed",
+        "running",
+        "failed",
+        "pending",
+        "cancelled",
+        "skipped",
+    ];
+    (outcomes.into_iter())
+        .filter_map(|said| {
+            let of = tasks.iter().filter(|task| outcome(task) == said).count();
+            (of > 0).then(|| format!("{} {said}", count(of as u64)))
         })
         .collect()
 }
@@ -692,7 +694,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
     }
 }
 
-/// A task's outcome in the results.
+/// A task's state as the page's words for it: "passed" and "failed", or its state's name.
 fn outcome(task: &TaskRun) -> &'static str {
     match task.state {
         TaskState::Fail => "failed",
@@ -726,7 +728,7 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
             if cancelled {
                 <span class="state run-cancelled">{ "run cancelled" }</span>
             }
-            { tally(passed.count() as u64, run.tasks.len() as u64, "task", "passed") }
+            { tally(passed.count() as u64, run.tasks.len() as u64) }
             { others }
             if let Some((started, ended)) = took {
                 <span>{ "took " }{ duration(ended.saturating_sub(started)) }</span>
@@ -789,10 +791,10 @@ fn head(names: &[&str]) -> Html {
     html! { <thead><tr>{ for names.iter().map(|name| html! { <th>{ *name }</th> }) }</tr></thead> }
 }
 
-/// "2 of 6 tasks passed", "0 of 1 test failed". None at all shows nothing: "0 tests" says nothing.
-fn tally(part: u64, total: u64, noun: &str, verb: &str) -> Html {
+/// "2 of 6 tasks passed". Of no tasks at all, nothing.
+fn tally(passed: u64, total: u64) -> Html {
     let s = if total == 1 { "" } else { "s" };
-    html! { if total > 0 { <span>{ format!("{} of {} {noun}{s} {verb}", count(part), count(total)) }</span> } }
+    html! { if total > 0 { <span>{ format!("{} of {} task{s} passed", count(passed), count(total)) }</span> } }
 }
 
 /// "1,031,284": a count, for people to read.
