@@ -304,8 +304,7 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
     };
     for (ran, _) in run.tasks.iter().zip(again).filter(|(_, again)| *again) {
         // A task the run leaves out never ran.
-        let left_out = ran.disabled && ran.state == TaskState::Skipped;
-        if ran.state != TaskState::Pending && !left_out {
+        if ran.state != TaskState::Pending && !ran.left_out() {
             rewind(&boss, &run, ran, &why).await;
         }
     }
@@ -566,8 +565,8 @@ pub(super) async fn restart(
     // Restart Task of a task the run left out is how it is run, even while the rest of the run is
     // still going: its page offers Play then, and waiting for the run to end would leave it with
     // nothing to press. Any other restart still waits until the run is over.
-    let left_out = asked.and_then(|task| earlier.task(task));
-    let kicking = left_out.is_some_and(|ran| ran.disabled && ran.state == TaskState::Skipped);
+    let asked_of = asked.and_then(|task| earlier.task(task));
+    let kicking = asked_of.is_some_and(TaskRun::left_out);
     if earlier.state == RunState::Running && !kicking {
         let short = short_id(earlier.id);
         let why = format!("run {short} is still running. Restart it once it is over.");
@@ -608,7 +607,7 @@ pub(super) async fn start_disabled(
         .find(|t| t.id == id)
         .cloned()
         .ok_or_else(|| not_found(format!("task {task}")))?;
-    if !(ran.disabled && ran.state == TaskState::Skipped) {
+    if !ran.left_out() {
         let name = &ran.name;
         return Err(conflict(format!("{name} is not a skipped disabled task")));
     }

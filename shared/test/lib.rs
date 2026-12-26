@@ -825,3 +825,18 @@ fn an_empty_snapshot_comes_back_from_the_wire() {
         );
     }
 }
+
+#[test]
+fn a_run_leaves_out_a_disabled_task_it_skipped() {
+    let left_out = |disabled, state| {
+        TaskRun {
+            state,
+            disabled,
+            ..TaskRun::default()
+        }
+        .left_out()
+    };
+    assert!(left_out(true, TaskState::Skipped));
+    assert!(!left_out(true, TaskState::Pass));
+    assert!(!left_out(false, TaskState::Skipped));
+}

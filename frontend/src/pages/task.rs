@@ -158,7 +158,7 @@ impl Component for TaskPage {
         };
         // A disabled task a normal run skipped has not run: Play starts it in this run, and Cancel Run is
         // for a run this page is watching, not one this task never joined.
-        let waiting = view::waiting_to_run(&snapshot.task);
+        let waiting = snapshot.task.left_out();
         let button = match snapshot.run.state {
             RunState::Running if waiting => html! {},
             RunState::Running => view::cancel_button(

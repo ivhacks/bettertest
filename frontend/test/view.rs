@@ -655,20 +655,6 @@ fn play_kicks_a_skipped_disabled_task() {
 }
 
 #[test]
-fn a_skipped_disabled_task_is_waiting_to_run() {
-    let waiting = |disabled, state| {
-        waiting_to_run(&TaskRun {
-            state,
-            disabled,
-            ..TaskRun::default()
-        })
-    };
-    assert!(waiting(true, TaskState::Skipped));
-    assert!(!waiting(true, TaskState::Pass));
-    assert!(!waiting(false, TaskState::Skipped));
-}
-
-#[test]
 fn carried_over_tasks_say_where_from() {
     let task = TaskRun {
         id: id(5),

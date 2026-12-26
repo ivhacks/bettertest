@@ -142,7 +142,12 @@ impl TaskRun {
 
     /// Whether its result lets what depends on it go: it passed, or the run left it out.
     pub fn settled(&self) -> bool {
-        self.state == TaskState::Pass || (self.disabled && self.state == TaskState::Skipped)
+        self.state == TaskState::Pass || self.left_out()
+    }
+
+    /// Whether the run left it out: it is disabled, and was skipped. Play or Restart Task runs it.
+    pub fn left_out(&self) -> bool {
+        self.disabled && self.state == TaskState::Skipped
     }
 
     /// How long it ran, or has been running by `now`. None if it never started.

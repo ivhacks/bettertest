@@ -616,11 +616,6 @@ pub fn cancel_button(run: &Run, cancel: &Callback<String>) -> Html {
     html! { <button onclick={cancel.reform(move |_| id.clone())}>{ "Cancel Run" }</button> }
 }
 
-/// A disabled task a normal run skipped, waiting to be kicked: Play starts it in its run.
-pub fn waiting_to_run(task: &TaskRun) -> bool {
-    task.state == TaskState::Skipped && task.disabled
-}
-
 /// Play, where a skipped disabled task's log would be: starts that task in its run, `url`.
 pub fn play_button(url: String, restart: &Callback<String>) -> Html {
     let onclick = restart.reform(move |_| url.clone());
@@ -833,7 +828,7 @@ pub fn restart_buttons(run: &Run, task: &TaskRun, restart: &Callback<String>) ->
         let onclick = restart.reform(move |_| url.clone());
         html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
     };
-    let primary = task.state == TaskState::Fail || waiting_to_run(task);
+    let primary = task.state == TaskState::Fail || task.left_out();
     html! {
         <span class="restart" role="group" aria-label="Restart">
             { "Restart" }
