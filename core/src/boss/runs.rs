@@ -834,29 +834,25 @@ impl Running {
         Ok(up)
     }
 
-    /// Stops sandbox `up`, then ends its last task as it `ended` (None: it is recorded already, and
-    /// stays as it ended), so no other task gets that task's slot while the sandbox still stops.
-    /// Returns how that task ended. A sandbox that will not stop is leaking worker resources, so the
-    /// task, whose log says why, fails if it passed. In a cancelled run it is skipped instead, like
-    /// the rest: a worker that is restarting cannot stop anything, and takes its sandboxes with it.
-    pub(super) async fn stop_sandbox(
-        &self,
-        up: &Up,
-        ended: Option<TaskState>,
-    ) -> Option<TaskState> {
-        let stopped = match client::stop_sandbox(&up.worker, &up.target).await {
-            Ok(()) => true,
-            Err(e) => {
-                self.boss.log(up.last, e);
-                false
-            }
-        };
-        let state = match ended? {
-            TaskState::Pass if !stopped => self.outcome(false),
+    /// Stops sandbox `up`, and returns whether it did. Its last task's log says why it did not.
+    pub(super) async fn stop_sandbox(&self, up: &Up) -> bool {
+        let stopped = client::stop_sandbox(&up.worker, &up.target).await;
+        stopped.map_err(|e| self.boss.log(up.last, e)).is_ok()
+    }
+
+    /// Stops sandbox `up`, then ends its last task as it `ended`, so no other task gets that task's
+    /// slot while the sandbox still stops. Returns how that task ended. A sandbox that will not stop
+    /// is leaking worker resources, so the task fails if it passed. In a cancelled run it is skipped
+    /// instead, like the rest: a worker that is restarting cannot stop anything, and takes its
+    /// sandboxes with it.
+    pub(super) async fn end_last(&self, up: &Up, ended: TaskState) -> TaskState {
+        let stopped = self.stop_sandbox(up).await;
+        let state = match ended {
+            TaskState::Pass => self.outcome(stopped),
             ended => ended,
         };
         self.end(up.last, state).await;
-        Some(state)
+        state
     }
 
     /// Runs task `id`'s body on `worker` in `target`. Its outcome, for the caller to record.
