@@ -668,7 +668,7 @@ pub(super) async fn start_disabled(
     // Pending, and no longer left out: a boss restart meanwhile runs it, as one it started.
     boss.record_surely(&format!("task {id} as pending"), |db| {
         db.rewind_task(id)?;
-        db.set_task_disabled(id, false)?;
+        db.enable_task(id)?;
         Ok(Event::TaskState {
             pipeline: run.pipeline.clone(),
             run: run.id,
