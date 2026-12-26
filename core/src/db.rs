@@ -413,6 +413,18 @@ impl Db {
         )
     }
 
+    /// Run `id` of `pipeline`, then the newest run older than it that is over. None of either when
+    /// the pipeline has no such run.
+    pub fn run_and_before(&self, pipeline: &str, id: Uuid) -> rusqlite::Result<Vec<Run>> {
+        self.runs_where(
+            "SELECT rowid FROM pl_runs
+             WHERE pipeline = ?1 AND (id = ?2 OR state != 'running')
+               AND rowid <= (SELECT rowid FROM pl_runs WHERE id = ?2 AND pipeline = ?1)
+             ORDER BY rowid DESC LIMIT 2",
+            (pipeline, id.to_string()),
+        )
+    }
+
     /// The runs `chosen` picks out of pl_runs (their rowids), newest first, with their stages and
     /// tasks: one query, one row per task, which the rows of a run's stages and tasks join onto. A
     /// run or stage with no tasks still has its row, with the task's NULL. Joined onto pl_runs

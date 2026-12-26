@@ -52,6 +52,20 @@ fn a_run_the_snapshot_lacks_has_no_results() {
     assert_eq!(ids(and_before(&[], &id(1))), None);
 }
 
+#[test]
+fn a_run_loads_by_itself_only_where_the_snapshot_lacks_it_or_the_one_before() {
+    let newest_first = |n: u128| (1..=n).rev().map(|n| run(n, RunState::Pass)).collect();
+    let full: Vec<_> = newest_first(RECENT_RUNS as u128);
+    assert!(!lacks(&full, &id(2)));
+    // The last of a full snapshot: the one before it is out of sight.
+    assert!(lacks(&full, &id(1)));
+    assert!(lacks(&full, &id(1000)));
+    // Fewer are all the pipeline has: the first has none before it.
+    let few: Vec<_> = newest_first(3);
+    assert!(!lacks(&few, &id(1)));
+    assert!(lacks(&few, &id(1000)));
+}
+
 fn layout(stages: (f64, f64), tasks: (f64, f64), packings: Vec<view::Packing>) -> view::GridLayout {
     let tilt = |(sine, height)| view::Tilt { sine, height };
     view::GridLayout {

@@ -38,6 +38,11 @@ fn what_each_route_needs() {
     // A browser that cannot start the ui has not logged in, and still gets to say why.
     assert_eq!(needed("POST", "/api/startup-error"), None);
     assert_eq!(needed("GET", "/api/events"), Some(Role::Read));
+    // A run too old for that stream's snapshot, as the runs in it.
+    assert_eq!(
+        needed("GET", "/api/pipeline/app/run/1/events"),
+        Some(Role::Read)
+    );
     assert_eq!(needed("POST", "/api/start-run/app"), Some(Role::Write));
     assert_eq!(needed("PUT", "/api/settings"), Some(Role::Admin));
     assert_eq!(needed("GET", "/api/users"), Some(Role::Admin));

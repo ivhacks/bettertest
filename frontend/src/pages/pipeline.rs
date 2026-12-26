@@ -32,6 +32,12 @@ pub struct PipelinePage {
     // naming one it lacks is told from one still loading. None until the boss has said.
     names: Option<Vec<String>>,
     notice: Option<String>,
+    // The run whose results show and the one before it, where the pipeline's snapshot lacks either,
+    // from a stream of their own (see follow_run).
+    older: Vec<Arc<Run>>,
+    older_stream: Option<crate::Followed>,
+    // Why that stream has no run to show.
+    no_run: Option<String>,
     // The views of the run whose results show, once the boss has drawn them.
     views: Vec<view::View>,
     // A new size, font, pipeline or pipedef may move a column; nothing else does. (A run not yet
@@ -56,6 +62,9 @@ pub struct PipelinePage {
 
 pub enum PipelineMsg {
     All(Live<Part>),
+    // From the stream of a run the snapshot lacks: it and the one before it, or why there is none.
+    Older(Live<Vec<Arc<Run>>>),
+    NoRun(String),
     Notice(String),
     // The run the views were drawn for, so a late reply cannot land on another.
     Views(String, Vec<view::View>),
@@ -89,6 +98,9 @@ impl Component for PipelinePage {
             // will say.
             names: crate::first().is_none().then(Vec::new),
             notice: None,
+            older: vec![],
+            older_stream: None,
+            no_run: None,
             views: vec![],
             measure: true,
             grid: NodeRef::default(),
@@ -110,6 +122,7 @@ impl Component for PipelinePage {
         }
         let props = ctx.props();
         if (&props.id, &props.run, &props.stage) == (&old.id, &old.run, &old.stage) {
+            self.follow_run(ctx);
             // Drawn and measured while hidden, the page shows as it is.
             return false;
         }
@@ -132,6 +145,7 @@ impl Component for PipelinePage {
                 }
                 self.keep(snapshot);
                 self.settle(ctx);
+                self.follow_run(ctx);
             }
             PipelineMsg::All(Live::Snapshot(Part::Workers(workers))) => {
                 crate::to_workers(Live::Snapshot(workers));
@@ -146,6 +160,10 @@ impl Component for PipelinePage {
                 if let Some(snapshot) = self.pipelines.get_mut(name) {
                     snapshot.apply(&event);
                 }
+                // A new run may push the one whose results show out of the snapshot.
+                if shown {
+                    self.follow_run(ctx);
+                }
                 // Views drawn while the run ran showed it unfinished.
                 if shown
                     && let (bettertest_shared::Event::RunFinished { run, .. }, Some(id)) =
@@ -156,6 +174,21 @@ impl Component for PipelinePage {
                 }
                 return shown && self.redraw.change(false);
             }
+            PipelineMsg::Older(Live::Snapshot(runs)) => {
+                let showed = self.results().is_some();
+                self.older = runs;
+                self.no_run = None;
+                if !showed && let Some(run) = &self.run {
+                    draw_views(ctx.link(), run);
+                }
+            }
+            PipelineMsg::Older(Live::Event(event)) => {
+                for run in &mut self.older {
+                    Arc::make_mut(run).apply(&event);
+                }
+                return self.redraw.change(false);
+            }
+            PipelineMsg::NoRun(why) => self.no_run = Some(why),
             PipelineMsg::Redraw => return self.redraw.over(),
             PipelineMsg::Notice(text) => self.notice = Some(text),
             PipelineMsg::Views(run, views) => {
@@ -230,8 +263,8 @@ impl Component for PipelinePage {
         let mut crumbs = html! {};
         // The grid stays behind a run's results, drawn and scrolled, so going back to it only shows
         // it. Each run's results scroll in a main of their own, which opens at the top.
-        let results = shown.zip(self.run.as_ref()).map(|(snapshot, id)| {
-            let results = match and_before(&snapshot.runs, id) {
+        let results = shown.and(self.run.as_ref()).map(|id| {
+            let results = match self.results() {
                 Some((run, before)) => {
                     crumbs = view::run_crumb(run);
                     actions = view::commit(run);
@@ -241,7 +274,10 @@ impl Component for PipelinePage {
                     let cancel = cancel_run(ctx.link().callback(PipelineMsg::Notice));
                     view::results(run, before, &cancel, view::views(&self.views, figure))
                 }
-                None => view::notice(&format!("run {id} is not one of the {RECENT_RUNS} newest")),
+                None => self
+                    .no_run
+                    .as_deref()
+                    .map_or_else(view::loading, view::notice),
             };
             html! { <main key={id.as_str()}>{ results }</main> }
         });
@@ -374,8 +410,42 @@ impl PipelinePage {
         // The pointer that clicked a stage is no longer over it.
         self.popup.hide();
         self.views.clear();
-        if let Some(run) = &self.run {
+        self.older.clear();
+        self.older_stream = None;
+        self.no_run = None;
+        self.follow_run(ctx);
+        // A run the snapshot lacks has them drawn once it loads.
+        if let (Some(run), Some(_)) = (&self.run, self.results()) {
             draw_views(ctx.link(), run);
+        }
+    }
+
+    /// Follows the run whose results show, and the one before it, while the page is in sight and
+    /// the pipeline's snapshot lacks either.
+    fn follow_run(&mut self, ctx: &Context<Self>) {
+        let snapshot = self.shown.as_ref().and_then(|n| self.pipelines.get(n));
+        let lacked = (snapshot.zip(self.run.as_ref()))
+            .filter(|(snapshot, id)| ctx.props().shown && lacks(&snapshot.runs, id));
+        let Some((snapshot, id)) = lacked else {
+            self.older_stream = None;
+            return;
+        };
+        if self.older_stream.is_none() {
+            let url = format!("/api/pipeline/{}/run/{id}/events", snapshot.name);
+            let missing = Some("There is no such run of this pipeline.");
+            let (live, no_run) = (PipelineMsg::Older, PipelineMsg::NoRun);
+            self.older_stream = Some(follow(ctx.link(), &url, live, no_run, missing));
+        }
+    }
+
+    /// The run whose results show and the one to compare it with, once loaded: the snapshot's, or
+    /// where it lacks either, those of the run's own stream.
+    fn results(&self) -> Option<(&Run, Option<&Run>)> {
+        let snapshot = self.pipelines.get(self.shown.as_ref()?)?;
+        let id = self.run.as_ref()?;
+        match and_before(&snapshot.runs, id) {
+            Some((run, Some(before))) => Some((run, Some(before))),
+            recent => and_before(&self.older, id).or(recent),
         }
     }
 
@@ -415,6 +485,12 @@ fn and_before<'a>(runs: &'a [Arc<Run>], id: &str) -> Option<(&'a Run, Option<&'a
     let run = runs.next()?;
     let before = runs.find(|run| run.state != RunState::Running);
     Some((run, before.map(|run| &**run)))
+}
+
+/// Whether `runs`, a pipeline's newest, lack run `id` or may lack the one before it: fewer than
+/// RECENT_RUNS are all there are.
+fn lacks(runs: &[Arc<Run>], id: &str) -> bool {
+    and_before(runs, id).is_none_or(|(_, before)| before.is_none() && runs.len() == RECENT_RUNS)
 }
 
 /// How long live events wait to be drawn, together: a second's worth is one layout of the grid.

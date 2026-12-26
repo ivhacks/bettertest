@@ -372,6 +372,10 @@ fn router(boss: Shared) -> Router {
             get(get_only_artifact),
         )
         .route(
+            "/api/pipeline/{name}/run/{run}/events",
+            get(pipeline_run_events),
+        )
+        .route(
             "/api/pipeline/{name}/run/{run}/artifact/{stage}/{task}/{artifact}",
             get(get_pipeline_artifact),
         )

@@ -20,7 +20,6 @@ boss gives free slots to a run's tasks in the order the pipedef defines them, so
 schedule.
 """
 
-import re
 import subprocess
 
 from bettertest import Labels, Sandbox, run, task
