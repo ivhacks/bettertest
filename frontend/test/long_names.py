@@ -1,55 +1,41 @@
-"""The pipeline narrow.py checks the pages with: many stages, long names, and a stage with too many
-tasks to name. Every task runs on the worker of `bettertest unified`, without a sandbox."""
+"""The pipeline narrow.py checks the pages with: long names, and too many tasks to name. Every task
+runs on the worker of `bettertest unified`, without a sandbox."""
 
-from bettertest import Stage, artifact, task
+from bettertest import artifact, task
 
 WORKER = "http://[::1]:7358"
 
 
-class ProvisionInfrastructure(Stage):
-    worker = WORKER
-
-    @task()
-    def terraform():
-        print("planned 12 resources")
+@task(WORKER)
+def terraform():
+    print("planned 12 resources")
 
 
-class CompileEverythingFromSource(Stage):
-    worker = WORKER
-
-    @task()
-    def compile_frontend_bundle():
-        with open("bundle.js", "w") as bundle:
-            bundle.write("x" * 4000)
-        artifact("bundle.js", name="bundle-with-a-rather-long-name-for-downloading.js")
-
-    @task()
-    def compile_backend_services():
-        print("a very long log line " * 30)
+@task(WORKER, depends=[terraform])
+def compile_frontend_bundle():
+    with open("bundle.js", "w") as bundle:
+        bundle.write("x" * 4000)
+    artifact("bundle.js", name="bundle-with-a-rather-long-name-for-downloading.js")
 
 
-class UnitTestsAcrossAllSupportedPlatforms(Stage):
-    worker = WORKER
-
-    @task()
-    def linux():
-        print("linux ok")
-
-    @task()
-    def windows():
-        print("windows ok")
+@task(WORKER, depends=[terraform])
+def compile_backend_services():
+    print("a very long log line " * 30)
 
 
-class Deploy(Stage):
-    worker = WORKER
-
-    @task()
-    def ship():
-        print("shipped")
+@task(WORKER, depends=[compile_backend_services])
+def linux():
+    print("linux ok")
 
 
-class EveryScriptOfTheWholeSuite(Stage):
-    worker = WORKER
+@task(WORKER, depends=[compile_backend_services])
+def windows():
+    print("windows ok")
+
+
+@task(WORKER, depends=[linux, windows])
+def ship():
+    print("shipped")
 
 
 def script(n: int):
@@ -60,12 +46,9 @@ def script(n: int):
 
 
 for n in range(150):
-    setattr(EveryScriptOfTheWholeSuite, f"script{n}", task()(script(n)))
+    globals()[f"script{n}"] = task(WORKER, depends=[ship])(script(n))
 
 
-class NotifyEveryoneOnTheMailingList(Stage):
-    worker = WORKER
-
-    @task()
-    def email_the_whole_team():
-        print("sent")
+@task(WORKER, depends=[ship])
+def email_the_whole_team():
+    print("sent")

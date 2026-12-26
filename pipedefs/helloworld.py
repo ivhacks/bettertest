@@ -1,13 +1,10 @@
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 
 class Label(Labels):
     x86 = "x86"
 
 
-class Hello(Stage):
-    labels = (Label.x86,)
-
-    @task()
-    def world():
-        print("hello, world")
+@task(labels=[Label.x86])
+def hello():
+    print("hello, world")

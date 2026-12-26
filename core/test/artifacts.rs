@@ -29,8 +29,7 @@ fn a_producer_that_has_not_published_yet_says_why() {
     let short = short_id(run.id);
     assert_eq!(
         find(RunNamed::ThisRun, "unit"),
-        "Can't get artifact app.deb of Test.unit because Test.unit hasn't run yet. Move Test.unit \
-         to a stage that runs before this one for the artifact to be available."
+        "Can't get artifact app.deb of Test.unit because Test.unit hasn't run yet."
     );
     assert_eq!(
         find(RunNamed::ById, "unit"),
@@ -47,8 +46,7 @@ fn a_producer_that_has_not_published_yet_says_why() {
     boss.db().start_task(unit, "http://w:7358", 1).unwrap();
     assert_eq!(
         find(RunNamed::ThisRun, "unit"),
-        "Can't get artifact app.deb of Test.unit because Test.unit is still running. Move \
-         Test.unit to a stage that runs before this one for the artifact to be available."
+        "Can't get artifact app.deb of Test.unit because Test.unit is still running."
     );
     set("e2e", TaskState::Skipped);
     assert_eq!(
@@ -95,7 +93,7 @@ fn a_carried_task_hands_over_what_the_run_that_ran_it_published() {
     };
     boss.db().add_artifact(compile, &artifact).unwrap();
     let earlier = boss.db().run(earlier.id).unwrap().unwrap();
-    let carried = carry_over(&earlier, &pipeline(), Some("Test"), None).unwrap();
+    let carried = carry_over(&earlier, &pipeline(), Some(("Test", "unit"))).unwrap();
     let restart = (boss.db())
         .insert_run("app", &pipeline(), None, &carried)
         .unwrap();

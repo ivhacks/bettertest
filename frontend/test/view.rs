@@ -56,12 +56,10 @@ fn pipeline() -> Pipeline {
         stages: vec![
             Stage {
                 name: "Build".into(),
-                sandbox: None,
                 tasks: vec![task("compile")],
             },
             Stage {
                 name: "Test".into(),
-                sandbox: None,
                 tasks: vec![task("unit"), task("e2e")],
             },
         ],
@@ -144,7 +142,6 @@ fn a_run_draws_the_pipedef_it_ran() {
     let master = Pipeline {
         stages: vec![Stage {
             name: "Soundscrape".into(),
-            sandbox: None,
             tasks: vec![task("python_a"), task("python_b"), task("shared")],
         }],
         sandboxes: Default::default(),
@@ -275,8 +272,11 @@ fn tilted_names_and_dense_stages() {
 
 /// On a phone a stage is one cell: the task most in need of a look stands for it, in its color (the
 /// link's class), and the link opens it (until a pointer picks another on a wider screen). A
-/// failure before anything running, running before pending, pending before skipped, skipped before
-/// passed, the first of equals; a stage with no tasks is empty.
+/// failure before anything running, running before pending, pending before cancelled (cut short,
+/// so started), cancelled before passed, passed before skipped (disabled, or never reached), the
+/// first of equals; a stage with no tasks is empty. A skipped task that never ran says nothing of
+/// how the rest went: before passed, the disabled task every soundslurp run skips painted each
+/// passing run gray on a phone.
 #[test]
 fn one_task_stands_for_each_stage_on_a_phone() {
     use TaskState::*;
@@ -284,8 +284,8 @@ fn one_task_stands_for_each_stage_on_a_phone() {
         ("Fails", vec![Pass, Skipped, Running, Fail, Pending, Fail]),
         ("Runs", vec![Pass, Pending, Running]),
         ("Waits", vec![Pass, Skipped, Pending]),
-        ("Cancelled", vec![Pass, Skipped]),
-        ("Passes", vec![Pass, Pass]),
+        ("Skips", vec![Pass, Skipped]),
+        ("Passes", vec![Skipped, Pass, Skipped]),
         ("New", vec![]),
     ];
     let run = Run {
@@ -333,8 +333,8 @@ fn one_task_stands_for_each_stage_on_a_phone() {
         ("t3: fail", "cell fail"),
         ("t2: running", "cell running"),
         ("t2: pending", "cell pending"),
-        ("", "cell skipped"),
         ("t0: pass", "cell pass"),
+        ("t1: pass", "cell pass"),
         ("", ""),
     ];
     let want: Vec<(String, String)> = (want.iter())
@@ -554,8 +554,55 @@ fn task_page_names_the_worker() {
         to_html(&task_facts(Some("http://worker-a:7358"), &task, 1_042_500)),
         concat!(
             r#"<span class="worker">on worker-a:7358</span>"#,
-            r#"<span class="runtime">42s</span>"#,
+            r#"<span class="runtime running">42s</span>"#,
         )
+    );
+}
+
+#[test]
+fn task_page_runtime_takes_the_color_of_the_task_state() {
+    let task = |state, started, ended| TaskRun {
+        id: id(2),
+        name: "compile".into(),
+        state,
+        started,
+        ended,
+        carried_from: None,
+        disabled: false,
+    };
+    let runtime = |task: &TaskRun| {
+        let html = to_html(&task_facts(None, task, 1_042_500));
+        html.trim_start_matches("<span class=\"runtime ")
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        runtime(&task(TaskState::Pass, Some(1_000_000), Some(1_042_000))),
+        "pass"
+    );
+    assert_eq!(
+        runtime(&task(TaskState::Fail, Some(1_000_000), Some(1_042_000))),
+        "fail"
+    );
+    assert_eq!(
+        runtime(&task(TaskState::Running, Some(1_000_000), None)),
+        "running"
+    );
+    // Cut short by a cancel: cancelled, not skipped.
+    assert_eq!(
+        runtime(&task(TaskState::Skipped, Some(1_000_000), Some(1_042_000))),
+        "cancelled"
+    );
+    // Never started: no time at all.
+    assert_eq!(
+        to_html(&task_facts(
+            None,
+            &task(TaskState::Skipped, None, Some(1)),
+            0
+        )),
+        ""
     );
 }
 
@@ -575,7 +622,7 @@ fn finished_tasks_keep_their_runtime() {
         to_html(&task_facts(Some("http://worker:7358"), &compile, 9_000_000)),
         concat!(
             r#"<span class="worker">on worker:7358</span>"#,
-            r#"<span class="runtime">1m 23s</span>"#,
+            r#"<span class="runtime fail">1m 23s</span>"#,
         )
     );
     let run = Run {
@@ -767,11 +814,11 @@ fn stages_after_a_failure_only_restart_the_run() {
     // restart is the one to press.
     assert_eq!(
         restart(0, 0),
-        group("<button>Task</button><button>Stage</button><button>Run</button>")
+        group("<button>Task</button><button>Run</button>")
     );
     assert_eq!(
         restart(1, 1),
-        group(r#"<button class="primary">Task</button><button>Stage</button><button>Run</button>"#)
+        group(r#"<button class="primary">Task</button><button>Run</button>"#)
     );
     // Deploy never ran.
     assert_eq!(restart(2, 0), group("<button>Run</button>"));
@@ -818,7 +865,7 @@ fn restart_task_runs_a_skipped_disabled_task() {
     ));
     assert_eq!(
         html,
-        r#"<span role="group" aria-label="Restart" class="restart">Restart<button class="primary">Task</button><button>Stage</button><button>Run</button></span>"#
+        r#"<span role="group" aria-label="Restart" class="restart">Restart<button class="primary">Task</button><button>Run</button></span>"#
     );
     // Check comes after a stage whose disabled task was skipped: Task and Stage still show.
     let html = to_html(&restart_buttons(
@@ -829,7 +876,7 @@ fn restart_task_runs_a_skipped_disabled_task() {
     ));
     assert_eq!(
         html,
-        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Stage</button><button>Run</button></span>"#
+        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Run</button></span>"#
     );
     // Restart Task started it and a cancel cut it short: the run did not leave it out, and its
     // Task button starts it again.
@@ -845,7 +892,7 @@ fn restart_task_runs_a_skipped_disabled_task() {
     ));
     assert_eq!(
         html,
-        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Stage</button><button>Run</button></span>"#
+        r#"<span role="group" aria-label="Restart" class="restart">Restart<button>Task</button><button>Run</button></span>"#
     );
 }
 

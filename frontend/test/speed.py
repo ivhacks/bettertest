@@ -47,37 +47,33 @@ LIMITS = {
 }
 
 PIPEDEF = """
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 
 class Label(Labels):
     x86 = "x86"
 
 
-class Build(Stage):
-    labels = (Label.x86,)
-
-    @task()
-    def compile():
-        for i in range(20):
-            print(f"compiling {i}")
-        print("done")
+@task(labels=[Label.x86])
+def compile():
+    for i in range(20):
+        print(f"compiling {i}")
+    print("done")
 
 
-class Test(Stage):
-    labels = (Label.x86,)
+@task(labels=[Label.x86], depends=[compile])
+def unit():
+    print("done")
 
-    @task()
-    def unit():
-        print("done")
 
-    @task()
-    def lint():
-        print("done")
+@task(labels=[Label.x86])
+def lint():
+    print("done")
 
-    @task()
-    def e2e():
-        print("done")
+
+@task(labels=[Label.x86], depends=[compile])
+def e2e():
+    print("done")
 """
 
 

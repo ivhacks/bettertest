@@ -9,68 +9,70 @@ impl Running {
     /// Only then does the task start (see start_task_on). While every match is busy it waits, still
     /// pending: no worker, no start time and nothing in its log, since nothing of it has run (its
     /// place in Boss::waiting says it waits). A slot goes to the oldest run waiting that can use it,
-    /// so newer runs never keep a run waiting (one the boss went on with after a restart, say).
+    /// without head-of-line blocking later tasks that fit another free worker.
     pub(super) async fn claim(
         &self,
         task: Uuid,
         named: Option<&str>,
         labels: &[String],
     ) -> Result<WorkerClient, Unclaimed> {
+        // A cancelled run starts nothing more, though a slot be free: its cancel freed some.
+        if self.cancelled.borrow().is_some() {
+            return Err(Unclaimed::Cancelled);
+        }
         let (boss, run) = (&*self.boss, &self.run);
         let order = (boss.db().run_order(run.id)).map_err(|e| Unclaimed::Refused(e.to_string()))?;
-        let waiting = Waiting {
-            boss,
-            key: (order, task),
-        };
-        loop {
-            // A cancelled run starts nothing more, though a slot be free: its cancel freed some.
-            if self.cancelled.borrow().is_some() {
-                return Err(Unclaimed::Cancelled);
+        let key = (order, task);
+        let waiting = Waiting { boss, key };
+        let (tx, mut rx) = oneshot::channel();
+        let mut wake = {
+            let db = boss.db();
+            let mut workers = lock(&boss.workers);
+            let mut queue = lock(&boss.waiting);
+            queue.insert(
+                key,
+                Waiter {
+                    run: run.clone(),
+                    task,
+                    worker: named.map(str::to_string),
+                    labels: labels.to_vec(),
+                    holds: self.holds.clone(),
+                    cancelled: self.cancelled.clone(),
+                    tx,
+                },
+            );
+            boss.dispatch_waiting_locked(&db, &mut workers, &mut queue);
+            if let Ok(result) = rx.try_recv() {
+                return result;
             }
-            // Listening before looking, so a slot freed in between is not missed.
+            next_comeback(&workers, now())
+        };
+        let mut cancelled = Some(self.cancelled.clone());
+        loop {
             let freed = boss.freed.notified();
             tokio::pin!(freed);
             freed.as_mut().enable();
-            // Read again each time: a sibling task may have held another worker meanwhile.
-            let held: BTreeSet<String> = lock(&self.holds).keys().cloned().collect();
-            let wake = {
-                let db = boss.db();
-                let mut workers = lock(&boss.workers);
-                let mut queue = lock(&boss.waiting);
-                let at = now();
-                let older: Vec<&Wants> = queue.range(..waiting.key).map(|(_, w)| w).collect();
-                let picked = pick_worker(&workers, named, labels, at, &older, &held);
-                match picked.map_err(Unclaimed::Refused)? {
-                    Some(url) => {
-                        // Gone only if forgotten meanwhile: a run enrolls the workers it names.
-                        let Some(worker) = workers.get(&url).map(|w| w.client.clone()) else {
-                            let why =
-                                format!("{url} is no worker of this boss's: it was forgotten");
-                            return Err(Unclaimed::Refused(why));
-                        };
-                        boss.start_task_on(&db, &mut workers, run, task, &url);
-                        self.hold(&worker);
-                        return Ok(worker);
-                    }
-                    // A worker waited for that is not back in time no longer is: look again then.
-                    None => {
-                        let wants = Wants {
-                            worker: named.map(str::to_string),
-                            labels: labels.to_vec(),
-                            held,
-                        };
-                        queue.insert(waiting.key, wants);
-                        let back = workers.values().filter_map(|w| back_by(&w.worker));
-                        let wake = back.filter(|&by| by > at);
-                        wake.min().map(|by| Duration::from_millis(by - at))
-                    }
-                }
-            };
-            let mut cancelled = Some(self.cancelled.clone());
             tokio::select! {
-                () = &mut freed => {}
-                () = sleep(wake.unwrap_or_default()), if wake.is_some() => {}
-                _ = client::cancellation(&mut cancelled) => return Err(Unclaimed::Cancelled),
+                result = &mut rx => {
+                    return result.unwrap_or(Err(Unclaimed::Cancelled));
+                }
+                () = &mut freed => {
+                    wake = next_comeback(&lock(&boss.workers), now());
+                }
+                () = sleep(wake.unwrap_or_default()), if wake.is_some() => {
+                    wake = boss.dispatch_and_next_wake();
+                }
+                _ = client::cancellation(&mut cancelled) => {
+                    let removed = lock(&boss.waiting).remove(&waiting.key).is_some();
+                    if removed {
+                        return Err(Unclaimed::Cancelled);
+                    }
+                    // dispatch_waiting already popped and assigned this task before cancel arrived.
+                    if let Ok(result) = rx.try_recv() {
+                        return result;
+                    }
+                    return Err(Unclaimed::Cancelled);
+                }
             }
         }
     }
@@ -78,17 +80,16 @@ impl Running {
     /// Holds `worker` until the run is over, unless the run does already: what the run leaves
     /// there, an image an earlier stage built say, a sweep must not remove meanwhile.
     pub(super) fn hold(&self, worker: &WorkerClient) {
-        let mut holds = lock(&self.holds);
-        if !holds.contains_key(&worker.url) {
-            let holding = spawn(hold(worker.clone()));
-            holds.insert(worker.url.clone(), AbortOnDropHandle::new(holding));
+        if hold_worker(&self.holds, worker) {
+            self.boss.dispatch_now();
         }
     }
 
     /// Holds the workers the run's tasks ran on already: those it carried over, or ran before it was
     /// resumed. It may have left there what its later stages need.
     pub(super) fn hold_where_it_ran(&self) {
-        match self.boss.db().run_workers(self.run.id) {
+        let ran = self.boss.db().run_workers(self.run.id);
+        match ran {
             Ok(workers) => {
                 let known = workers
                     .iter()
@@ -103,6 +104,26 @@ impl Running {
 /// The workers a run in progress holds, each with the task that keeps its hold. Dropped with the
 /// run's last `Running`, once it is over, which ends every hold.
 pub(super) type Holds = Arc<Mutex<BTreeMap<String, AbortOnDropHandle<()>>>>;
+
+/// Holds `worker` in `holds` if not already held; returns true if a new hold was added.
+fn hold_worker(holds: &Holds, worker: &WorkerClient) -> bool {
+    let mut holds = lock(holds);
+    if !holds.contains_key(&worker.url) {
+        let holding = spawn(hold(worker.clone()));
+        holds.insert(worker.url.clone(), AbortOnDropHandle::new(holding));
+        true
+    } else {
+        false
+    }
+}
+
+/// Earliest `COMEBACK` expiry among workers that went away recently, relative to `at`.
+fn next_comeback(workers: &BTreeMap<String, Watched>, at: u64) -> Option<Duration> {
+    let back = workers.values().filter_map(|w| back_by(&w.worker));
+    back.filter(|&by| by > at)
+        .min()
+        .map(|by| Duration::from_millis(by - at))
+}
 
 /// Keeps a hold on `worker` (its /hold stream) until aborted, connecting again when it drops: the
 /// worker sweeps only once every hold on it has ended (see worker.rs).
@@ -167,9 +188,87 @@ impl Boss {
         let (event, value) = change(&db, &mut workers)?;
         if let Some(event) = event {
             self.broadcast(event);
+            let mut queue = lock(&self.waiting);
+            self.dispatch_waiting_locked(&db, &mut workers, &mut queue);
+            drop(queue);
             self.freed.notify_waiters();
         }
         Ok(value)
+    }
+
+    /// Assigns every waiting task that fits a currently free worker, in run-order priority without
+    /// head-of-line blocking, saturating all eligible workers before releasing the locks.
+    pub(super) fn dispatch_waiting_locked(
+        &self,
+        db: &Db,
+        workers: &mut BTreeMap<String, Watched>,
+        queue: &mut BTreeMap<(i64, Uuid), Waiter>,
+    ) {
+        loop {
+            let at = now();
+            let keys: Vec<(i64, Uuid)> = queue.keys().copied().collect();
+            let mut held_added = false;
+            for key in keys {
+                let Some(waiter) = queue.get(&key) else {
+                    continue;
+                };
+                if waiter.cancelled.borrow().is_some() {
+                    if let Some(waiter) = queue.remove(&key) {
+                        let _ = waiter.tx.send(Err(Unclaimed::Cancelled));
+                    }
+                    continue;
+                }
+                let held: BTreeSet<String> = lock(&waiter.holds).keys().cloned().collect();
+                let picked = pick_worker(
+                    workers,
+                    waiter.worker.as_deref(),
+                    &waiter.labels,
+                    at,
+                    &[],
+                    &held,
+                );
+                match picked {
+                    Ok(Some(url)) => {
+                        let Some(waiter) = queue.remove(&key) else {
+                            continue;
+                        };
+                        let Some(worker) = workers.get(&url).map(|w| w.client.clone()) else {
+                            let why =
+                                format!("{url} is no worker of this boss's: it was forgotten");
+                            let _ = waiter.tx.send(Err(Unclaimed::Refused(why)));
+                            continue;
+                        };
+                        self.start_task_on(db, workers, &waiter.run, waiter.task, &url);
+                        held_added |= hold_worker(&waiter.holds, &worker);
+                        let _ = waiter.tx.send(Ok(worker));
+                    }
+                    Ok(None) => {}
+                    Err(why) => {
+                        if let Some(waiter) = queue.remove(&key) {
+                            let _ = waiter.tx.send(Err(Unclaimed::Refused(why)));
+                        }
+                    }
+                }
+            }
+            if !held_added {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn dispatch_now(&self) {
+        let db = self.db();
+        let mut workers = lock(&self.workers);
+        let mut queue = lock(&self.waiting);
+        self.dispatch_waiting_locked(&db, &mut workers, &mut queue);
+    }
+
+    pub(super) fn dispatch_and_next_wake(&self) -> Option<Duration> {
+        let db = self.db();
+        let mut workers = lock(&self.workers);
+        let mut queue = lock(&self.waiting);
+        self.dispatch_waiting_locked(&db, &mut workers, &mut queue);
+        next_comeback(&workers, now())
     }
 
     /// Changes worker `url`, if the boss knows it, and tells whoever watches.
@@ -287,8 +386,18 @@ pub(super) struct Wants {
     pub(super) held: BTreeSet<String>,
 }
 
-/// Keeps task `key` in Boss::waiting until its claim ends, however it ends: then a newer run's
-/// task may take the slot it was waiting for.
+/// A queued task waiting in Boss::waiting for a matching worker with a free slot.
+pub(super) struct Waiter {
+    run: Arc<Run>,
+    task: Uuid,
+    worker: Option<String>,
+    labels: Vec<String>,
+    holds: Holds,
+    cancelled: watch::Receiver<Option<String>>,
+    tx: oneshot::Sender<Result<WorkerClient, Unclaimed>>,
+}
+
+/// Keeps task `key` in Boss::waiting until its claim ends, however it ends.
 struct Waiting<'a> {
     boss: &'a Boss,
     key: (i64, Uuid),
@@ -296,9 +405,7 @@ struct Waiting<'a> {
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        if lock(&self.boss.waiting).remove(&self.key).is_some() {
-            self.boss.freed.notify_waiters();
-        }
+        lock(&self.boss.waiting).remove(&self.key);
     }
 }
 

@@ -62,7 +62,7 @@ impl WorkerClient {
     }
 
     /// Why the worker is lost, once it has gone quiet. A call can take as long as it likes (a big
-    /// image pull or checkout, a vm booting) while the worker says something on its stream, which
+    /// image pull, a vm booting) while the worker says something on its stream, which
     /// an old worker does too; a frozen or unplugged one says nothing anywhere.
     pub async fn lost(&self) -> String {
         self.quiet.notified().await;
@@ -141,8 +141,11 @@ pub struct FromBoss<'a> {
     /// The port the boss listens on. The worker combines it with the IP of the start-task
     /// connection; TCP's source port is ephemeral, so this has to come along in the form.
     pub port: u16,
-    /// What the task shows the boss to fetch its checkout and artifacts.
+    /// What the task shows the boss to fetch artifacts.
     pub token: Option<&'a str>,
+    /// The url of the repo the run's pipeline is in, credentials included, for a task that
+    /// clones it. None for a pipeline that is a file.
+    pub repo: Option<&'a str>,
     /// Says why, once the run is cancelled.
     pub cancelled: watch::Receiver<Option<String>>,
 }
@@ -250,7 +253,7 @@ async fn container(
     let sha256 = tokio::task::spawn_blocking(move || sha256(&path))
         .await
         .map_err(text)?
-        .map_err(|e| format!("could not read artifact {name} of {stage}.{task}: {e}"))?;
+        .map_err(|e| format!("could not read {image}: {e}"))?;
     let from_boss = ImageFromBoss {
         sha256,
         port: boss.port,
@@ -265,8 +268,9 @@ async fn container(
 fn no_run(image: &ArtifactImage) -> String {
     let ArtifactImage { stage, task, name } = image;
     format!(
-        "the image is artifact {name} of {stage}.{task}, an earlier task of the run, and dispatch \
-         has no run: start a run of the pipeline instead"
+        "the image is artifact {name} of {}, another task of the run, and dispatch has no run: \
+         start a run of the pipeline instead",
+        bettertest_shared::task_label(stage, task)
     )
 }
 
@@ -333,6 +337,7 @@ pub async fn run_task(
             ("run", Some(boss.run.id.to_string())),
             ("boss_port", Some(boss.port.to_string())),
             ("commit", boss.run.commit.as_ref().map(|c| c.sha.clone())),
+            ("repo", boss.repo.map(str::to_string)),
             ("boss_token", boss.token.map(str::to_string)),
             ("boss_name", boss.name.map(str::to_string)),
         ]);
@@ -343,8 +348,7 @@ pub async fn run_task(
             Some(value) => form.text(*field, value.clone()),
             None => form,
         });
-        // The worker answers once the task runs: after fetching its checkout, which a cancel need
-        // not wait for.
+        // The worker answers once the task runs.
         let sent = tokio::select! {
             sent = worker.http.post(&url).multipart(form).send() => sent,
             reason = cancellation(&mut cancelled) => break Err(reason),

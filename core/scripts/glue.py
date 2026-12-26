@@ -36,6 +36,7 @@ else:
     os.dup2(nobody, 2)
 
 pipedef = types.ModuleType("pipedef")
+library._pipedef = pipedef.__dict__
 try:
     # Compiling under a file name makes tracebacks point at the pipedef rather than at this script.
     exec(compile(json.loads(sys.stdin.readline()), "pipedef.py", "exec"), pipedef.__dict__)
@@ -130,8 +131,8 @@ else:
     library._secrets_file = payload["secrets"]
     if payload["secrets"] and payload["target"] is None:
         os.environ["BETTERTEST_SECRETS"] = payload["secrets"]
-    stage, task = payload["task"]
-    getattr(getattr(pipedef, stage), task)()
+    _, task = payload["task"]  # Its stage, and its name.
+    library._start(task)
     # sys.exit frees each object, copying shared pages: most of a task. Its threads and atexit
     # still run.
     threading._shutdown()

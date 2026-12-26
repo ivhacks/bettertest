@@ -151,17 +151,16 @@ fn a_worker_s_key_is_made_once() {
 }
 
 const PIPEDEF: &str = "
-from bettertest import Stage, task
+from bettertest import task
 
-class T(Stage):
-    @task()
-    def noop():
-        pass
+@task()
+def noop():
+    pass
 
-    @task()
-    def sleep():
-        import time
-        time.sleep(30)
+@task()
+def sleep():
+    import time
+    time.sleep(30)
 ";
 
 fn task_form(name: &str) -> reqwest::multipart::Form {
@@ -420,7 +419,7 @@ async fn start_container(client: &reqwest::Client, url: &str, image: &str) -> St
     serde_json::from_str::<Started>(&body).unwrap().id
 }
 
-/// The SSE stream of task C.commands of `pipedef`, run in container `id`, up to its exit.
+/// The SSE stream of task `commands` of `pipedef`, run in container `id`, up to its exit.
 async fn run_in_container(client: &reqwest::Client, url: &str, id: &str, pipedef: &str) -> String {
     run_task(client, url, Some(&format!("container:{id}")), pipedef).await
 }
@@ -482,16 +481,15 @@ async fn lines_printed_together_are_sent_together() {
     let url = worker(1).await;
     let pipedef = "\
 import time
-from bettertest import Stage, task
+from bettertest import task
 
 
-class T(Stage):
-    @task()
-    def talk():
-        for i in range(100):
-            print(f'line {i}')
-        time.sleep(0.5)
-        print('after a pause')
+@task()
+def talk():
+    for i in range(100):
+        print(f'line {i}')
+    time.sleep(0.5)
+    print('after a pause')
 ";
     let request = keyed().post(format!("{url}/start-task"));
     let mut response = request
@@ -529,7 +527,7 @@ import struct
 import sys
 import termios
 import time
-from bettertest import Stage, task
+from bettertest import task
 
 
 def say(text, stream):
@@ -538,12 +536,11 @@ def say(text, stream):
         time.sleep(0.001)
 
 
-class T(Stage):
-    @task()
-    def talk():
-        for i in range(10):
-            say(f'out {i}', sys.stdout)
-            say(f'err {i}', sys.stderr)
+@task()
+def talk():
+    for i in range(10):
+        say(f'out {i}', sys.stdout)
+        say(f'err {i}', sys.stderr)
 ";
     let request = keyed().post(format!("{url}/start-task"));
     let mut response = request
@@ -638,15 +635,14 @@ async fn run_sends_commands_into_the_container_and_back() {
     let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
-from bettertest import Stage, run, task
+from bettertest import run, task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        run('echo out; echo err >&2; cd /tmp && touch here')
-        run('ls /tmp/here && exit 3')
-        run('echo never')
+@task()
+def commands():
+    run('echo out; echo err >&2; cd /tmp && touch here')
+    run('ls /tmp/here && exit 3')
+    run('echo never')
 ";
     let log = run_in_container(&client, &url, &id, pipedef).await;
     // Stdout and stderr come through pipes of their own, so only each one's order is certain.
@@ -686,15 +682,14 @@ async fn a_command_s_stdout_and_stderr_keep_their_order() {
     let id = start_container(&client, &url, "debian:trixie").await;
     let channel = channel(&id).unwrap();
     let pipedef = "\
-from bettertest import Stage, run, task
+from bettertest import run, task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        run('seen() { until [ -e /.bettertest/seen-$1 ]; do sleep 0.01; done; }; '
-            'for i in 0 1 2 3 4; do echo out $i; echo more $i; seen more-$i; '
-            'echo err $i >&2; seen err-$i; done')
+@task()
+def commands():
+    run('seen() { until [ -e /.bettertest/seen-$1 ]; do sleep 0.01; done; }; '
+        'for i in 0 1 2 3 4; do echo out $i; echo more $i; seen more-$i; '
+        'echo err $i >&2; seen err-$i; done')
 ";
     let form = reqwest::multipart::Form::new()
         .text("pipedef", pipedef)
@@ -778,13 +773,12 @@ async fn a_command_for_a_stopped_container_fails_instead_of_waiting() {
         .unwrap();
     assert!(stop.status.success());
     let pipedef = "\
-from bettertest import Stage, run, task
+from bettertest import run, task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        run('true')
+@task()
+def commands():
+    run('true')
 ";
     let log = run_in_container(&client, &url, &id, pipedef);
     let log = tokio::time::timeout(Duration::from_secs(30), log).await;
@@ -804,7 +798,7 @@ class C(Stage):
 
 /// A task hung in a container (a deadlocked SQLite script) dies with what it started there once
 /// its caller hangs up, as on a timeout, while the container goes on running its other tasks: in a
-/// parallel stage, the hung processes would otherwise hold a CPU until the stage ends.
+/// parallel Sandbox, the hung processes would otherwise hold a CPU until the last of them ends.
 #[tokio::test]
 async fn a_hung_task_in_a_container_dies_with_its_children_and_the_others_go_on() {
     let url = worker(2).await;
@@ -812,8 +806,9 @@ async fn a_hung_task_in_a_container_dies_with_its_children_and_the_others_go_on(
     let id = start_container(&client, &url, "debian:trixie").await;
     let target = format!("container:{id}");
     let pipedef = |command: &str| {
-        let task = format!("    @task()\n    def commands():\n        run({command:?})\n");
-        format!("from bettertest import Stage, run, task\n\n\nclass C(Stage):\n{task}")
+        format!(
+            "from bettertest import run, task\n\n\n@task()\ndef commands():\n    run({command:?})\n"
+        )
     };
     let hangs = pipedef("sleep 600 & echo /proc/$$ /proc/$! > /tmp/hung; wait");
     let hangs = tokio::time::timeout(
@@ -889,19 +884,16 @@ async fn each_task_runs_in_a_directory_of_its_own() {
     let pipedef = "\
 import os
 
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 
 class L(Labels):
     x86 = 'x86'
 
 
-class C(Stage):
-    labels = (L.x86,)
-
-    @task()
-    def commands():
-        print(os.getcwd())
+@task(labels=[L.x86])
+def commands():
+    print(os.getcwd())
 ";
     let mut dirs = vec![];
     for _ in 0..2 {
@@ -920,14 +912,13 @@ async fn run_returns_what_the_command_printed() {
     let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
-from bettertest import Stage, run, task
+from bettertest import run, task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        out = run('echo 2 errors; echo out of 9 tests')
-        assert out == '2 errors\\nout of 9 tests\\n', repr(out)
+@task()
+def commands():
+    out = run('echo 2 errors; echo out of 9 tests')
+    assert out == '2 errors\\nout of 9 tests\\n', repr(out)
 ";
     let log = run_in_container(&client, &url, &id, pipedef).await;
     client
@@ -951,15 +942,14 @@ async fn a_cache_outlives_its_container_under_its_key() {
             "\
 from pathlib import Path
 
-from bettertest import Stage, cache, run, task
+from bettertest import cache, run, task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        Path('Cargo.lock').write_text('{lock}')
-        cache('{name}', key_files=['Cargo.lock'], path='/root/.cargo/registry')
-        run('{command}')
+@task()
+def commands():
+    Path('Cargo.lock').write_text('{lock}')
+    cache('{name}', key_files=['Cargo.lock'], path='/root/.cargo/registry')
+    run('{command}')
 "
         )
     };
@@ -1015,7 +1005,7 @@ class C(Stage):
     }
 }
 
-/// The tasks of a stage that shares its container each call cache() for the same path: the second
+/// The tasks that share a container (a Sandbox) each call cache() for the same path: the second
 /// finds the link the first made there, and keeps it. rmdir refused it ("Not a directory").
 #[tokio::test]
 async fn cache_again_in_the_same_container_keeps_its_link() {
@@ -1026,15 +1016,14 @@ async fn cache_again_in_the_same_container_keeps_its_link() {
         "\
 from pathlib import Path
 
-from bettertest import Stage, cache, run, task
+from bettertest import cache, run, task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        Path('Cargo.lock').write_text('a')
-        cache('{name}', key_files=['Cargo.lock'], path='/root/.cargo/registry')
-        run('test -d /root/.cargo/registry/')
+@task()
+def commands():
+    Path('Cargo.lock').write_text('a')
+    cache('{name}', key_files=['Cargo.lock'], path='/root/.cargo/registry')
+    run('test -d /root/.cargo/registry/')
 "
     );
     let id = start_container(&client, &url, "debian:trixie").await;
@@ -1066,13 +1055,12 @@ async fn a_container_gone_mid_command_fails_its_task() {
     let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
-from bettertest import Stage, run, task
+from bettertest import run, task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        run('echo started; sleep 60')
+@task()
+def commands():
+    run('echo started; sleep 60')
 ";
     let kill = async {
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1107,8 +1095,9 @@ async fn a_command_that_kills_its_shell_fails_its_task() {
     let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = |command: &str| {
-        let task = format!("    @task()\n    def commands():\n        run({command:?})\n");
-        format!("from bettertest import Stage, run, task\n\n\nclass C(Stage):\n{task}")
+        format!(
+            "from bettertest import run, task\n\n\n@task()\ndef commands():\n    run({command:?})\n"
+        )
     };
     let kills = pipedef("kill -KILL 0");
     let task = run_in_container(&client, &url, &id, &kills);
@@ -1262,7 +1251,7 @@ async fn a_body_cut_short_names_its_url() {
 }
 
 /// A command that says more than a pipe holds before it has read all it is given still gets all of
-/// it and ends: tar unpacking a checkout whose files' times are in the future (a clock ahead of the
+/// it and ends: tar unpacking an archive whose files' times are in the future (a clock ahead of the
 /// worker's) warns of each one on stderr, and waited, with the worker feeding it, forever.
 #[tokio::test]
 async fn a_command_that_talks_before_reading_all_its_input_is_fed_all_of_it() {
@@ -1278,7 +1267,7 @@ async fn a_command_that_talks_before_reading_all_its_input_is_fed_all_of_it() {
         stream.write_all(head.as_bytes()).unwrap();
         let _ = stream.write_all(&sent);
     });
-    let response = reqwest::get(format!("http://127.0.0.1:{port}/source.tar"))
+    let response = reqwest::get(format!("http://127.0.0.1:{port}/input.tar"))
         .await
         .unwrap();
     // 1 MB on stderr and 1 MB on stdout first, more than their pipes hold, then all of stdin.
@@ -1317,25 +1306,24 @@ async fn a_worker_that_cannot_listen_removes_nothing_of_the_one_that_does() {
 /// running, and one waits for it longer than its timeout lets it.
 const STARTS_A_PROCESS: &str = "
 import subprocess
-from bettertest import Stage, task
+from bettertest import task
 
-class T(Stage):
-    @task()
-    def waits():
-        child = subprocess.Popen([\"sleep\", \"300\"])
-        print(child.pid, flush=True)
-        child.wait()
+@task()
+def waits():
+    child = subprocess.Popen([\"sleep\", \"300\"])
+    print(child.pid, flush=True)
+    child.wait()
 
-    @task()
-    def leaves():
-        child = subprocess.Popen([\"sleep\", \"300\"])
-        print(child.pid, flush=True)
+@task()
+def leaves():
+    child = subprocess.Popen([\"sleep\", \"300\"])
+    print(child.pid, flush=True)
 
-    @task()
-    def slow():
-        child = subprocess.Popen([\"sleep\", \"300\"])
-        print(child.pid, flush=True)
-        child.wait()
+@task()
+def slow():
+    child = subprocess.Popen([\"sleep\", \"300\"])
+    print(child.pid, flush=True)
+    child.wait()
 ";
 
 fn form(pipedef: &str, task: &str) -> reqwest::multipart::Form {
@@ -1366,17 +1354,16 @@ async fn a_pipedef_runs_once_for_all_its_tasks_and_again_once_changed() {
     let pipedef = |version: u32| {
         format!(
             r#"
-from bettertest import Stage, task
+from bettertest import task
 
 with open({ran:?}, "a") as f:
     f.write("{version}\n")
 seen = []
 
-class T(Stage):
-    @task()
-    def count():
-        seen.append(1)
-        print(f"version {version}, seen {{len(seen)}}")
+@task()
+def count():
+    seen.append(1)
+    print(f"version {version}, seen {{len(seen)}}")
 "#
         )
     };
@@ -1398,14 +1385,13 @@ async fn a_task_reads_no_other_task_s_request_on_stdin() {
     let url = worker(2).await;
     let pipedef = "
 import sys, time
-from bettertest import Stage, task
+from bettertest import task
 
 time.sleep(0.5)
 
-class T(Stage):
-    @task()
-    def peek():
-        print(repr(sys.stdin.read()))
+@task()
+def peek():
+    print(repr(sys.stdin.read()))
 ";
     let (first, second) = tokio::join!(said(&url, pipedef, "peek"), said(&url, pipedef, "peek"));
     for log in [first, second] {
@@ -1421,7 +1407,7 @@ async fn tasks_of_two_pipedefs_started_at_once_both_run() {
     let url = worker(2).await;
     let pipedef = |name: &str| {
         format!(
-            "import time\nfrom bettertest import Stage, task\n\ntime.sleep(0.5)\n\nclass T(Stage):\n    @task()\n    def {name}():\n        print('{name} ran')\n"
+            "import time\nfrom bettertest import task\n\ntime.sleep(0.5)\n\n@task()\ndef {name}():\n    print('{name} ran')\n"
         )
     };
     let start = |pipedef: String, task: &'static str| {
@@ -1456,7 +1442,7 @@ async fn pipelines_taking_turns_on_a_worker_each_run_their_pipedef_once() {
         .join(Uuid::new_v4().to_string());
     let pipedef = |name: &str| {
         format!(
-            "from bettertest import Stage, task\n\nwith open({ran:?}, 'a') as f:\n    f.write('{name}\\n')\n\nclass T(Stage):\n    @task()\n    def go():\n        print('{name}')\n"
+            "from bettertest import task\n\nwith open({ran:?}, 'a') as f:\n    f.write('{name}\\n')\n\n@task()\ndef go():\n    print('{name}')\n"
         )
     };
     let run = Uuid::new_v4().to_string();
@@ -1481,19 +1467,18 @@ async fn a_task_runs_though_the_python_of_its_pipedef_was_killed() {
     let url = worker(2).await;
     let pipedef = "
 import os, time
-from bettertest import Stage, task
+from bettertest import task
 
 PYTHON = os.getpid()
 
-class T(Stage):
-    @task()
-    def pid():
-        print(PYTHON)
+@task()
+def pid():
+    print(PYTHON)
 
-    @task()
-    def wait():
-        print(PYTHON)
-        time.sleep(60)
+@task()
+def wait():
+    print(PYTHON)
+    time.sleep(60)
 ";
     let request = keyed().post(format!("{url}/start-task"));
     let mut waiting = request
@@ -1525,7 +1510,7 @@ class T(Stage):
 #[tokio::test]
 async fn every_task_of_a_pipedef_whose_top_level_raises_fails_saying_why() {
     let url = worker(1).await;
-    let pipedef = "from bettertest import Stage, task\n\nraise ValueError('no config')\n";
+    let pipedef = "from bettertest import task\n\nraise ValueError('no config')\n";
     for _ in 0..2 {
         let log = said(&url, pipedef, "noop").await;
         assert_eq!(events(&log, "exit"), ["1"], "{log}");
@@ -1551,15 +1536,14 @@ async fn a_program_the_top_level_started_ending_ends_no_task() {
     let url = worker(1).await;
     let pipedef = "
 import subprocess, time
-from bettertest import Stage, task
+from bettertest import task
 
 subprocess.Popen(['sleep', '0.3'])
 
-class T(Stage):
-    @task()
-    def outlasts():
-        time.sleep(1)
-        print('done')
+@task()
+def outlasts():
+    time.sleep(1)
+    print('done')
 ";
     for _ in 0..2 {
         let log = said(&url, pipedef, "outlasts").await;
@@ -1576,28 +1560,27 @@ async fn a_task_s_exit_code_reaches_the_caller() {
     let url = worker(1).await;
     let pipedef = "
 import os, signal, sys
-from bettertest import Stage, task
+from bettertest import task
 
-class T(Stage):
-    @task()
-    def three():
-        sys.exit(3)
+@task()
+def three():
+    sys.exit(3)
 
-    @task()
-    def killed():
-        os.kill(os.getpid(), signal.SIGKILL)
+@task()
+def killed():
+    os.kill(os.getpid(), signal.SIGKILL)
 
-    @task()
-    def five():
-        os._exit(5)
+@task()
+def five():
+    os._exit(5)
 
-    @task()
-    def raised():
-        raise ValueError('no')
+@task()
+def raised():
+    raise ValueError('no')
 
-    @task()
-    def replaced():
-        os.execvp('sh', ['sh', '-c', 'exit 6'])
+@task()
+def replaced():
+    os.execvp('sh', ['sh', '-c', 'exit 6'])
 ";
     for (task, code) in [
         ("three", "3"),
@@ -1619,22 +1602,21 @@ async fn a_task_holds_no_connection_of_another_task() {
     let url = worker(2).await;
     let pipedef = "
 import os, time
-from bettertest import Stage, task
+from bettertest import task
 
-class T(Stage):
-    @task()
-    def wait():
-        print('waiting', flush=True)
-        time.sleep(30)
+@task()
+def wait():
+    print('waiting', flush=True)
+    time.sleep(30)
 
-    @task()
-    def sockets():
-        sockets = []
-        for fd in sorted(os.listdir('/proc/self/fd'), key=int):
-            # The one listdir read the directory through is closed already.
-            if os.path.exists(f'/proc/self/fd/{fd}') and os.readlink(f'/proc/self/fd/{fd}').startswith('socket:'):
-                sockets.append(int(fd))
-        print(sockets)
+@task()
+def sockets():
+    sockets = []
+    for fd in sorted(os.listdir('/proc/self/fd'), key=int):
+        # The one listdir read the directory through is closed already.
+        if os.path.exists(f'/proc/self/fd/{fd}') and os.readlink(f'/proc/self/fd/{fd}').startswith('socket:'):
+            sockets.append(int(fd))
+    print(sockets)
 ";
     let client = keyed();
     let request = client.post(format!("{url}/start-task"));
@@ -1655,7 +1637,7 @@ async fn a_task_of_a_pipedef_that_changed_meanwhile_still_ends_with_its_code() {
     let url = worker(2).await;
     let pipedef = |version: u32| {
         format!(
-            "import sys, time\nfrom bettertest import Stage, task\n\nVERSION = {version}\n\nclass T(Stage):\n    @task()\n    def slow():\n        print('started', flush=True)\n        time.sleep(1)\n        sys.exit(4)\n\n    @task()\n    def quick():\n        pass\n"
+            "import sys, time\nfrom bettertest import task\n\nVERSION = {version}\n\n@task()\ndef slow():\n    print('started', flush=True)\n    time.sleep(1)\n    sys.exit(4)\n\n@task()\ndef quick():\n    pass\n"
         )
     };
     let client = keyed();
@@ -1682,7 +1664,7 @@ async fn a_task_that_returns_ends_without_tearing_python_down() {
     let url = worker(1).await;
     let pipedef = r#"
 import os
-from bettertest import Stage, task
+from bettertest import task
 
 class TornDown:
     def __del__(self, write=os.write):
@@ -1690,10 +1672,9 @@ class TornDown:
 
 KEPT = TornDown()
 
-class T(Stage):
-    @task()
-    def done():
-        print("done", end="")
+@task()
+def done():
+    print("done", end="")
 "#;
     for _ in 0..2 {
         let log = said(&url, pipedef, "done").await;
@@ -1709,12 +1690,11 @@ async fn a_task_that_returns_waits_for_its_threads() {
     let url = worker(1).await;
     let pipedef = r#"
 import threading, time
-from bettertest import Stage, task
+from bettertest import task
 
-class T(Stage):
-    @task()
-    def threaded():
-        threading.Thread(target=lambda: (time.sleep(0.3), print("thread done"))).start()
+@task()
+def threaded():
+    threading.Thread(target=lambda: (time.sleep(0.3), print("thread done"))).start()
 "#;
     let log = said(&url, pipedef, "threaded").await;
     assert_eq!(events(&log, "exit"), ["0"], "{log}");
@@ -1726,12 +1706,11 @@ async fn a_task_that_returns_runs_its_atexit_handlers() {
     let url = worker(1).await;
     let pipedef = r#"
 import atexit
-from bettertest import Stage, task
+from bettertest import task
 
-class T(Stage):
-    @task()
-    def registered():
-        atexit.register(print, "atexit ran")
+@task()
+def registered():
+    atexit.register(print, "atexit ran")
 "#;
     let log = said(&url, pipedef, "registered").await;
     assert_eq!(events(&log, "exit"), ["0"], "{log}");
@@ -1880,20 +1859,19 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
 #[tokio::test]
 async fn a_task_s_output_reaches_the_log_line_for_line_however_much_there_is() {
     const PRINTS: &str = "
-from bettertest import Stage, task
+from bettertest import task
 
-class T(Stage):
-    @task()
-    def prints():
-        print('first')
-        print()
-        print('  indented ')
-        print('\\r10%\\r100%\\r')
-        print('\\r')
-        print('x' * 8_000_000)
-        for n in range(100_000):
-            print(n)
-        print()
+@task()
+def prints():
+    print('first')
+    print()
+    print('  indented ')
+    print('\\r10%\\r100%\\r')
+    print('\\r')
+    print('x' * 8_000_000)
+    for n in range(100_000):
+        print(n)
+    print()
 ";
     let url = worker(1).await;
     let task = bettertest_shared::Task {
@@ -1964,10 +1942,10 @@ async fn the_sqlite_pipedef_passes_or_fails_with_testfixture_s_exit_code() {
     for (printed, then, exit) in outcomes {
         let fake = format!("#!/bin/sh\ncat <<'END'\n{printed}\nEND\n{then}\n");
         let pipedef = format!(
-            "{}\n\nimport shlex\n\n\nclass C(Stage):\n    labels = (Label.x86,)\n\n    @task()\n    \
-             def commands():\n        fake = shlex.quote({})\n        \
-             run(f\"mkdir -p /work /build && printf %s {{fake}} > /build/testfixture\")\n        \
-             run(\"chmod +x /build/testfixture\")\n        script(\"test/select1.test\")()\n",
+            "{}\n\nimport shlex\n\n\n@task(labels=[Label.x86])\n\
+             def commands():\n    fake = shlex.quote({})\n    \
+             run(f\"mkdir -p /work /build && printf %s {{fake}} > /build/testfixture\")\n    \
+             run(\"chmod +x /build/testfixture\")\n    script(\"test/select1.test\")()\n",
             include_str!("../../pipedefs/sqlite.py"),
             serde_json::to_string(&fake).unwrap(),
         );
@@ -2088,7 +2066,7 @@ async fn a_playwright_report_arrives_as_a_directory_with_the_trace_to_open() {
 
     let pipedef = r#"
 import base64, io, json, os, zipfile
-from bettertest import Stage, playwright, task
+from bettertest import playwright, task
 
 REPORT = {"files": [{"fileName": "counter.spec.js", "tests": [
     {"testId": "c0ffee-01", "title": "adds one", "outcome": "expected"},
@@ -2101,22 +2079,21 @@ REPORT = {"files": [{"fileName": "counter.spec.js", "tests": [
 ]}]}
 
 
-class T(Stage):
-    @task()
-    def report():
-        os.makedirs("report/data")
-        os.makedirs("report/trace")
-        zipped = io.BytesIO()
-        with zipfile.ZipFile(zipped, "w") as z:
-            z.writestr("report.json", json.dumps(REPORT))
-        data = base64.b64encode(zipped.getvalue()).decode()
-        with open("report/index.html", "w") as f:
-            f.write(f'<template id="playwrightReportBase64">data:application/zip;base64,{data}</template>')
-        for name, text in [("trace/index.html", "viewer"), ("data/a.zip", "a"), ("data/b.zip", "bb")]:
-            with open(f"report/{name}", "w") as f:
-                f.write(text)
-        os.symlink("/etc/passwd", "report/data/passwd")
-        playwright("report")
+@task()
+def report():
+    os.makedirs("report/data")
+    os.makedirs("report/trace")
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w") as z:
+        z.writestr("report.json", json.dumps(REPORT))
+    data = base64.b64encode(zipped.getvalue()).decode()
+    with open("report/index.html", "w") as f:
+        f.write(f'<template id="playwrightReportBase64">data:application/zip;base64,{data}</template>')
+    for name, text in [("trace/index.html", "viewer"), ("data/a.zip", "a"), ("data/b.zip", "bb")]:
+        with open(f"report/{name}", "w") as f:
+            f.write(text)
+    os.symlink("/etc/passwd", "report/data/passwd")
+    playwright("report")
 "#;
     let outputs = workdir::dir("tests")
         .unwrap()
@@ -2188,16 +2165,15 @@ async fn a_report_playwright_refused_is_not_kept() {
 
     let pipedef = r#"
 import os
-from bettertest import Stage, playwright, task
+from bettertest import playwright, task
 
 
-class T(Stage):
-    @task()
-    def report():
-        os.makedirs("report")
-        with open("report/index.html", "w") as f:
-            f.write("<html>not a report</html>")
-        playwright("report")
+@task()
+def report():
+    os.makedirs("report")
+    with open("report/index.html", "w") as f:
+        f.write("<html>not a report</html>")
+    playwright("report")
 "#;
     let outputs = workdir::dir("tests")
         .unwrap()
@@ -2237,7 +2213,7 @@ fn awkward_secrets() -> serde_json::Value {
     })
 }
 
-/// The task C.commands of `pipedef`, in `target`, with `awkward_secrets`.
+/// The task `commands` of `pipedef`, in `target`, with `awkward_secrets`.
 async fn run_with_secrets(
     client: &reqwest::Client,
     url: &str,
@@ -2296,14 +2272,13 @@ async fn a_container_task_reads_its_secrets_from_a_read_only_file_gone_once_it_e
     let client = keyed();
     let id = start_container(&client, &url, "debian:trixie").await;
     let pipedef = "\
-from bettertest import Stage, run, task
+from bettertest import run, task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        run('echo $BETTERTEST_SECRETS; id -u; grep -c . $BETTERTEST_SECRETS')
-        run('echo changed > $BETTERTEST_SECRETS || rm $BETTERTEST_SECRETS || echo read-only')
+@task()
+def commands():
+    run('echo $BETTERTEST_SECRETS; id -u; grep -c . $BETTERTEST_SECRETS')
+    run('echo changed > $BETTERTEST_SECRETS || rm $BETTERTEST_SECRETS || echo read-only')
 ";
     let target = format!("container:{id}");
     let log = run_with_secrets(&client, &url, Some(&target), pipedef).await;
@@ -2336,13 +2311,12 @@ class C(Stage):
     );
 
     let after = "\
-from bettertest import Stage, run, task
+from bettertest import run, task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        run('ls -A /run/secrets; echo \"[${BETTERTEST_SECRETS-}]\"')
+@task()
+def commands():
+    run('ls -A /run/secrets; echo \"[${BETTERTEST_SECRETS-}]\"')
 ";
     let log = run_in_container(&client, &url, &id, after).await;
     let printed: Vec<String> = events(&log, "stdout")
@@ -2359,7 +2333,7 @@ class C(Stage):
     assert!(!std::path::Path::new(SECRETS_DIR).join(&id).exists());
 }
 
-/// The tasks of a parallel stage share one container at once, each with its own secrets: each finds
+/// The tasks of a parallel Sandbox share one container at once, each with its own secrets: each finds
 /// its own file at BETTERTEST_SECRETS while the other's is there too, and each goes once its task
 /// is over.
 #[tokio::test]
@@ -2371,15 +2345,14 @@ async fn tasks_at_once_in_one_container_each_read_their_own_secrets() {
     // for the other's mark: a task that ended at once would take its file with it while the other
     // still waited to see two. Each wait gives up after 30 s, so a regression fails, not hangs.
     let pipedef = "\
-from bettertest import Stage, run, task
+from bettertest import run, task
 
 WAIT = 'wait2() { i=0; while [ $(ls $1 | wc -l) -lt 2 ]; do i=$((i+1)); [ $i -lt 300 ] || exit 1; sleep 0.1; done; }'
 
 
-class C(Stage):
-    @task()
-    def commands():
-        run(WAIT + '; wait2 /run/secrets; cat $BETTERTEST_SECRETS; mkdir -p /tmp/seen; touch /tmp/seen/$(basename $BETTERTEST_SECRETS); wait2 /tmp/seen')
+@task()
+def commands():
+    run(WAIT + '; wait2 /run/secrets; cat $BETTERTEST_SECRETS; mkdir -p /tmp/seen; touch /tmp/seen/$(basename $BETTERTEST_SECRETS); wait2 /tmp/seen')
 ";
     let target = format!("container:{id}");
     let start = |value: &str| {
@@ -2421,18 +2394,17 @@ import json
 import os
 import subprocess
 
-from bettertest import Stage, task
+from bettertest import task
 
 
-class C(Stage):
-    @task()
-    def commands():
-        path = os.environ['BETTERTEST_SECRETS']
-        print(path)
-        print(oct(os.stat(path).st_mode & 0o777))
-        lines = open(path).read().splitlines()
-        print(json.dumps(json.loads('{' + ','.join(lines) + '}')))
-        subprocess.run(['sh', '-c', 'test -r \"$BETTERTEST_SECRETS\" && echo inherited'], check=True)
+@task()
+def commands():
+    path = os.environ['BETTERTEST_SECRETS']
+    print(path)
+    print(oct(os.stat(path).st_mode & 0o777))
+    lines = open(path).read().splitlines()
+    print(json.dumps(json.loads('{' + ','.join(lines) + '}')))
+    subprocess.run(['sh', '-c', 'test -r \"$BETTERTEST_SECRETS\" && echo inherited'], check=True)
 ";
     let log = run_with_secrets(&client, &url, None, pipedef).await;
     assert_eq!(events(&log, "exit"), ["0"], "{log}");
@@ -2654,8 +2626,8 @@ fn stand_in_docker() -> (PathBuf, String, PathBuf) {
     (scratch, docker.to_string_lossy().into_owned(), asked)
 }
 
-/// A run in progress holds the workers it used: what it left there, an image an earlier stage
-/// built, a later stage may need. A sweep waits until nothing has held the worker for HOLD_GRACE,
+/// A run in progress holds the workers it used: what it left there, an image an earlier task
+/// built, a later task may need. A sweep waits until nothing has held the worker for HOLD_GRACE,
 /// so a hold that drops and comes back (a boss restarting) keeps it waiting, and meanwhile the
 /// worker still runs tasks.
 #[tokio::test(flavor = "multi_thread")]
@@ -3207,19 +3179,18 @@ async fn an_artifact_cut_short_is_not_published() {
     let pipedef = r#"
 import resource
 
-from bettertest import Stage, artifact, task
+from bettertest import artifact, task
 
-class T(Stage):
-    @task()
-    def cut_short():
-        with open("whole", "wb") as f:
-            f.write(b"x" * 100_000)
-        # No more than 4 KiB per file from here on, like a disk with that much room left.
-        resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
-        try:
-            artifact("whole", name="whole")
-        except OSError as e:
-            print(e.strerror)
+@task()
+def cut_short():
+    with open("whole", "wb") as f:
+        f.write(b"x" * 100_000)
+    # No more than 4 KiB per file from here on, like a disk with that much room left.
+    resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+    try:
+        artifact("whole", name="whole")
+    except OSError as e:
+        print(e.strerror)
 "#;
     let log = said(&url, pipedef, "cut_short").await;
     assert_eq!(
@@ -3312,7 +3283,7 @@ async fn a_refused_update_leaves_the_worker_running_tasks() {
     assert!(why.contains("it changed on the way"), "{why}");
 }
 
-/// Every task of a boss fetches its checkout with the one client the worker keeps for that boss:
+/// Every task of a boss fetches its artifacts with the one client the worker keeps for that boss:
 /// making one sets up OpenSSL, about 8 ms of CPU a task. So the tasks' requests go over one
 /// connection, which the client keeps open between them.
 #[tokio::test]
@@ -3322,10 +3293,10 @@ async fn the_tasks_of_a_boss_share_its_client_and_connection() {
     let connections = Arc::new(Mutex::new(0));
     let counted = connections.clone();
     let listener = listener.tap_io(move |_| *counted.lock().unwrap() += 1);
-    let app = axum::Router::new().route("/api/run/{run}/source.tar", get(|| async { "tar" }));
+    let app = axum::Router::new().route("/api/run/{run}/artifact", get(|| async { "tar" }));
     tokio::spawn(async move { axum::serve(listener, app).await });
     for _ in 0..3 {
-        let source = format!("/api/run/{}/source.tar", Uuid::new_v4());
+        let source = format!("/api/run/{}/artifact", Uuid::new_v4());
         let (_, request) = boss_get(None, address, &source, None).unwrap();
         assert_eq!(request.send().await.unwrap().text().await.unwrap(), "tar");
     }

@@ -67,6 +67,7 @@ impl TaskIo for Memo {
             name: Some("boss.example"),
             port: 7357,
             token: Some("t0ken"),
+            repo: None,
             cancelled: self.cancel.subscribe(),
         })
     }
@@ -444,19 +445,18 @@ async fn dispatch_runs_a_task_of_a_pipeline_sandbox_in_one() {
         http_reply("200 OK", ""),
     ]);
     let source = r#"
-from bettertest import Sandbox, Stage, run, task
+from bettertest import Sandbox, run, task
 
 DEBIAN = Sandbox(worker="WORKER", image="debian:trixie")
 
-class Install(Stage):
-    @task(sandbox=DEBIAN)
-    def package():
-        run("apt-get install -y curl")
+@task(sandbox=DEBIAN)
+def package():
+    run("apt-get install -y curl")
 "#
     .replace("WORKER", &url);
     let file = std::env::temp_dir().join(format!("dispatch-{}.py", uuid::Uuid::new_v4()));
     fs::write(&file, source).unwrap();
-    let ended = crate::dispatch::entry(&file, "Install", "package", None, &key_file()).await;
+    let ended = crate::dispatch::entry(&file, "package", None, &key_file()).await;
     fs::remove_file(&file).unwrap();
     assert_eq!(ended.unwrap(), std::process::ExitCode::SUCCESS);
     let seen = seen.lock().unwrap();
@@ -543,7 +543,7 @@ async fn dispatch_cannot_start_a_container_from_an_artifact() {
         dispatched.lines,
         [
             "starting container artifact app.tar of Build.app_image",
-            "the image is artifact app.tar of Build.app_image, an earlier task of the run, and \
+            "the image is artifact app.tar of Build.app_image, another task of the run, and \
              dispatch has no run: start a run of the pipeline instead",
         ]
     );

@@ -37,7 +37,7 @@ use std::{
 use tokio::{
     net::TcpListener,
     spawn,
-    sync::{Notify, broadcast, mpsc, watch},
+    sync::{Notify, broadcast, mpsc, oneshot, watch},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -46,13 +46,17 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 mod artifacts;
+mod graph;
 mod runs;
+mod schedule;
 mod secrets;
 mod users;
 mod workers;
 
 use artifacts::*;
+use graph::*;
 use runs::*;
+use schedule::*;
 use secrets::*;
 use users::*;
 use workers::*;
@@ -85,8 +89,7 @@ struct Boss {
     // By url. Changed only while holding `db` too (see change_workers), so that snapshots of them
     // are gapless like everything else.
     workers: Mutex<BTreeMap<String, Watched>>,
-    // The hashes of the tokens of tasks running now, which may read from the boss (their checkout,
-    // artifacts) whatever logged out may do.
+    // The hashes of the tokens of tasks running now, which may read from the boss (their artifacts) whatever logged out may do.
     task_tokens: Mutex<HashSet<String>>,
     // What the db could not keep of each task (a full disk), and why: those tasks do not pass.
     lost: Mutex<HashMap<Uuid, BTreeSet<String>>>,
@@ -98,7 +101,7 @@ struct Boss {
     freed: Notify,
     // The tasks waiting for a busy worker, by run order (see Db::run_order) and task, with the
     // worker or labels each needs. A freed slot goes to the oldest run that can use it.
-    waiting: Mutex<BTreeMap<(i64, Uuid), Wants>>,
+    waiting: Mutex<BTreeMap<(i64, Uuid), Waiter>>,
     http: reqwest::Client,
     // The certificate the boss presents, when it speaks HTTPS.
     tls: Option<tls::Tls>,
@@ -357,13 +360,16 @@ fn router(boss: Shared) -> Router {
         .route("/api/worker-terminal/{action}", post(worker_terminal_post))
         .route("/api/run/{id}", get(get_run))
         .route("/api/run/{id}/events", get(run_events))
-        .route("/api/run/{id}/source.tar", get(get_source))
         .route("/api/run/{id}/views", get(get_views))
         .route("/api/task/{id}/log", get(get_task_log))
         .route("/api/task/{id}/events", get(task_events))
         .route(
             "/api/run/{id}/artifact/{stage}/{task}/{name}",
             get(get_run_artifact),
+        )
+        .route(
+            "/api/run/{id}/artifact/{stage}/{task}",
+            get(get_only_artifact),
         )
         .route(
             "/api/pipeline/{name}/run/{run}/artifact/{stage}/{task}/{artifact}",
@@ -622,19 +628,16 @@ mkdir -p "$bindir" "$HOME/bettertest"
 curl -fsSL "{origin}/dl/bettertest-{arch}" -o "$bindir/bettertest"
 chmod 755 "$bindir/bettertest"
 cat > "$HOME/bettertest/hello.py" << 'PY'
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 
 class Label(Labels):
     {label} = "{label}"
 
 
-class Hello(Stage):
-    labels = (Label.{label},)
-
-    @task()
-    def world():
-        print("hello, world")
+@task(labels=[Label.{label}])
+def hello():
+    print("hello, world")
 PY
 exec "$bindir/bettertest" unified "$HOME/bettertest/hello.py"
 "#

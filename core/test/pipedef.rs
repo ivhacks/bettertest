@@ -17,24 +17,20 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 #[test]
 fn a_pipedef_asks_for_labels_and_names_no_worker() {
     let source = r#"
-from bettertest import Labels, Sandbox, Stage, task
+from bettertest import Labels, Sandbox, task
 
 class Label(Labels):
     x86 = "x86"
 
 DEBIAN = Sandbox(labels=[Label.x86], vm="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2")
 
-class Hello(Stage):
-    labels = [Label.x86]
+@task(labels=[Label.x86])
+def world():
+    pass
 
-    @task()
-    def world():
-        pass
-
-class Install(Stage):
-    @task(sandbox=DEBIAN)
-    def debian():
-        pass
+@task(sandbox=DEBIAN)
+def debian():
+    pass
 "#;
     let pipeline = run(parse(source)).expect("pipedef");
     assert_eq!(pipeline.stages[0].tasks[0].labels, ["x86"]);
@@ -47,20 +43,18 @@ class Install(Stage):
 #[test]
 fn a_pipedef_can_name_a_worker_url() {
     let by_keyword = r#"
-from bettertest import Stage, task
+from bettertest import task
 
-class Hello(Stage):
-    @task(worker="http://worker:7358")
-    def world():
-        pass
+@task(worker="http://worker:7358")
+def world():
+    pass
 "#;
     let positional = r#"
-from bettertest import Stage, task
+from bettertest import task
 
-class Hello(Stage):
-    @task("http://worker:7358")
-    def world():
-        pass
+@task("http://worker:7358")
+def world():
+    pass
 "#;
     for source in [by_keyword, positional] {
         let pipeline = run(parse(source)).expect("pipedef");
@@ -73,14 +67,17 @@ class Hello(Stage):
     }
 
     let sandbox = r#"
-from bettertest import Sandbox, Stage, task
+from bettertest import Sandbox, task
 
 BOX = Sandbox(worker="http://worker:7358", image="debian")
 
-class Hello(Stage):
-    @task(sandbox=BOX)
-    def world():
-        pass
+@task(sandbox=BOX)
+def one():
+    pass
+
+@task(sandbox=BOX, depends=[one])
+def two():
+    pass
 "#;
     let pipeline = run(parse(sandbox)).expect("pipedef");
     assert_eq!(
@@ -88,58 +85,19 @@ class Hello(Stage):
         Some("http://worker:7358")
     );
     assert_eq!(pipeline.workers(), ["http://worker:7358"]);
-
-    let stage_worker = r#"
-from bettertest import Stage, task
-
-class Hello(Stage):
-    worker = "http://worker:7358"
-
-    @task()
-    def world():
-        pass
-"#;
-    let pipeline = run(parse(stage_worker)).expect("pipedef");
-    assert_eq!(
-        pipeline.stages[0].tasks[0].worker.as_deref(),
-        Some("http://worker:7358")
-    );
-
-    // A stage's own sandbox: its worker is enrolled through the tasks, which parse gives it to.
-    let stage_sandbox = r#"
-from bettertest import Stage, task
-
-class Hello(Stage):
-    worker = "http://worker:7358"
-    image = "debian"
-
-    @task()
-    def one():
-        pass
-
-    @task()
-    def two():
-        pass
-"#;
-    let pipeline = run(parse(stage_sandbox)).expect("pipedef");
-    assert_eq!(
-        pipeline.workers(),
-        ["http://worker:7358", "http://worker:7358"]
-    );
 }
 
 #[test]
 fn a_task_with_neither_a_worker_nor_labels_does_not_parse() {
     let source = r#"
-from bettertest import Stage, task
+from bettertest import task
 
-class Hello(Stage):
-    @task()
-    def world():
-        pass
+@task()
+def world():
+    pass
 "#;
     let err = run(parse(source)).expect_err("a worker or labels are required");
-    assert!(err.contains("needs a worker or labels"), "{err}");
+    assert!(err.contains("world needs a worker or labels"), "{err}");
 }
 
 fn a_run() -> Run {
@@ -157,7 +115,7 @@ fn a_run() -> Run {
         pipeline: "app".into(),
         state: RunState::Pass,
         stages: vec![StageRun {
-            name: "Test".into(),
+            name: TASKS.into(),
             tasks: vec![
                 task(2, "unit", None),
                 task(3, "e2e", Some(Uuid::from_u128(9))),
@@ -170,23 +128,20 @@ fn a_run() -> Run {
 #[test]
 fn views_draw_from_the_run_and_ask_for_logs() {
     let source = r#"
-from bettertest import Labels, Stage, embed, log, task, view
+from bettertest import Labels, embed, log, task, view
 
 print("the top level of a pipedef may print")
 
 class Label(Labels):
     x86 = "x86"
 
-class Test(Stage):
-    labels = [Label.x86]
+@task(labels=[Label.x86])
+def unit():
+    pass
 
-    @task()
-    def unit():
-        pass
-
-    @task()
-    def e2e():
-        pass
+@task(labels=[Label.x86])
+def e2e():
+    pass
 
 @view()
 def passed(run):
@@ -216,11 +171,11 @@ def no_traces(run):
 
 @view(wide=True)
 def logs(run):
-    return {"data": [{"type": "table", "cells": {"values": [log(Test.unit), log(Test.e2e)]}}]}
+    return {"data": [{"type": "table", "cells": {"values": [log(unit), log(e2e)]}}]}
 
 @view(wide=True)
 def report(run):
-    return embed(Test.e2e, name="report.html")
+    return embed(e2e, name="report.html")
 
 @view()
 def broken(run):
@@ -250,7 +205,7 @@ def broken(run):
         [Uuid::from_u128(2), Uuid::from_u128(3)]
     );
     let page = format!(
-        "/api/run/{}/artifact/Test/e2e/report.html",
+        "/api/run/{}/artifact/tasks/e2e/report.html",
         Uuid::from_u128(1)
     );
     assert_eq!(
@@ -273,7 +228,7 @@ def broken(run):
 /// results show no views then, rather than a traceback; parsing it still says why it is broken.
 #[test]
 fn a_pipedef_that_no_longer_loads_has_no_views() {
-    let source = "from bettertest import Stage, gone_from_the_library\n";
+    let source = "from bettertest import task, gone_from_the_library\n";
     let views = run(ask("views", source, Some(&a_run()), |_| Ok(String::new())));
     assert_eq!(views, Ok("[]".to_string()));
     let err = run(parse(source)).expect_err("broken");
@@ -299,14 +254,11 @@ fn a_traceback_is_plain_wherever_color_is_forced() {
 #[test]
 fn a_log_that_cannot_be_read_ends_the_views() {
     let source = r#"
-from bettertest import Stage, log, view
+from bettertest import log, task, view
 
-class Test(Stage):
-    pass
-
+@task(worker="http://worker:7358")
 def unit():
     pass
-unit.__qualname__ = "Test.unit"
 
 @view()
 def logs(run):
@@ -324,19 +276,16 @@ def logs(run):
 #[test]
 fn a_pipedef_that_prints_at_its_top_level_still_parses() {
     let source = r#"
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 print("debug")
 
 class Label(Labels):
     x86 = "x86"
 
-class Hello(Stage):
-    labels = [Label.x86]
-
-    @task()
-    def world():
-        print("only when it runs")
+@task(labels=[Label.x86])
+def world():
+    print("only when it runs")
 "#;
     let pipeline = run(parse(source)).expect("parses");
     let tasks: Vec<&str> = pipeline.stages[0].tasks.iter().map(|t| &*t.name).collect();
@@ -350,24 +299,21 @@ class Hello(Stage):
 fn what_a_pipedef_s_programs_print_stays_out_of_the_answer() {
     let source = r#"
 import subprocess
-from bettertest import Labels, Stage, log, task, view
+from bettertest import Labels, log, task, view
 
 subprocess.run(["echo", "started"], check=True)
 
 class Label(Labels):
     x86 = "x86"
 
-class Test(Stage):
-    labels = [Label.x86]
-
-    @task()
-    def unit():
-        pass
+@task(labels=[Label.x86])
+def unit():
+    pass
 
 @view()
 def logs(run):
     subprocess.run(["echo", "drawing"], check=True)
-    text = log(Test.unit)
+    text = log(unit)
     subprocess.run(["echo", "drawn"], check=True)
     return {"data": [{"type": "table", "cells": {"values": [[text]]}}]}
 "#;
@@ -389,19 +335,16 @@ def logs(run):
 fn a_parse_does_not_wait_for_what_the_pipedef_left_running() {
     let source = r#"
 import subprocess
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 subprocess.Popen(["sleep", "30"])
 
 class Label(Labels):
     x86 = "x86"
 
-class Test(Stage):
-    labels = [Label.x86]
-
-    @task()
-    def unit():
-        pass
+@task(labels=[Label.x86])
+def unit():
+    pass
 "#;
     let started = std::time::Instant::now();
     let pipeline = run(parse(source)).expect("parses");
@@ -433,11 +376,10 @@ fn what_a_parse_left_running_does_not_outlive_it() {
     let mark = Uuid::new_v4().simple().to_string();
     let source = format!(
         "import subprocess\n\
-         from bettertest import Labels, Stage, task\n\
+         from bettertest import Labels, task\n\
          subprocess.Popen(['sh', '-c', 'sleep 30; :', '{mark}'])\n\
          class Label(Labels):\n    x86 = 'x86'\n\
-         class Test(Stage):\n    labels = [Label.x86]\n\
-         \n    @task()\n    def unit():\n        pass\n"
+         @task(labels=[Label.x86])\ndef unit():\n    pass\n"
     );
     run(parse(&source)).expect("parses");
     let running = || {
@@ -470,43 +412,252 @@ fn a_complaint_that_is_not_utf8_still_says_why() {
     );
 }
 
-/// Python lets a pipedef define a class again under the same name, and glue starts a task by the
-/// name of its stage, which is the second class. The first is no stage: listed, its tasks could
-/// never start ("type object 'Build' has no attribute 'unit'").
+/// Glue starts a task by its name at the pipedef's top level, so each needs one, and only one: of
+/// two functions named alike, the first could never start, and its test would be lost without a word.
 #[test]
-fn a_stage_defined_again_replaces_the_first() {
+fn a_task_without_a_name_of_its_own_does_not_parse() {
+    let head = "from bettertest import task\n\n\
+                @task(\"http://w\")\ndef unit():\n    pass\n\n";
+    let cases = [
+        (
+            "@task(\"http://w\")\ndef unit():\n    pass\n",
+            "ValueError: task unit is not at the pipedef's top level, or something defined after it has its name",
+        ),
+        (
+            "unit = 5\n",
+            "ValueError: task unit is not at the pipedef's top level, or something defined after it has its name",
+        ),
+        (
+            "def make():\n    @task(\"http://w\")\n    def inner():\n        pass\n\nmake()\n",
+            "ValueError: task inner is not at the pipedef's top level",
+        ),
+        (
+            "class Build:\n    @task(\"http://w\")\n    def inner():\n        pass\n",
+            "ValueError: task inner is not at the pipedef's top level",
+        ),
+        (
+            "again = unit\n",
+            "ValueError: task unit is also called again: give it one name",
+        ),
+    ];
+    for (body, why) in cases {
+        let err = run(parse(&format!("{head}{body}"))).expect_err(why);
+        assert!(err.contains(why), "{body}\nsaid: {err}");
+    }
+}
+
+/// Every task is in the one stage, in the order the pipedef defines them, which free slots go by.
+/// Without tasks there is no stage: an empty one would show as a column of nothing.
+#[test]
+fn every_task_is_in_one_stage_in_the_order_of_the_pipedef() {
     let source = r#"
-from bettertest import Labels, Stage, task
+from bettertest import task
 
-class Label(Labels):
-    x86 = "x86"
+@task("http://w")
+def second():
+    pass
 
-class Build(Stage):
-    labels = [Label.x86]
-
-    @task()
-    def unit():
-        pass
-
-class Test(Stage):
-    labels = [Label.x86]
-
-    @task()
-    def e2e():
-        pass
-
-class Build(Stage):
-    labels = [Label.x86]
-
-    @task()
-    def packages():
-        pass
+@task("http://w", depends=[second])
+def first():
+    pass
 "#;
     let pipeline = run(parse(source)).expect("parses");
     let stages: Vec<(&str, Vec<&str>)> = (pipeline.stages.iter())
         .map(|s| (&*s.name, s.tasks.iter().map(|t| &*t.name).collect()))
         .collect();
-    assert_eq!(stages, [("Test", vec!["e2e"]), ("Build", vec!["packages"])]);
+    assert_eq!(stages, [(TASKS, vec!["second", "first"])]);
+
+    let pipeline = run(parse("import bettertest\n")).expect("parses");
+    assert_eq!(pipeline.stages, []);
+}
+
+/// A task needs the tasks it lists, those whose files its parameters ask for, and the one that
+/// publishes its image or its Sandbox's, each once however many ways it depends on it.
+#[test]
+fn a_task_needs_every_task_it_depends_on_in_any_way() {
+    let source = r#"
+from pathlib import Path
+
+from bettertest import Artifact, Sandbox, depends, task
+
+@task("http://w")
+def app():
+    pass
+
+@task("http://w")
+def image():
+    pass
+
+@task("http://w", depends=[app, image])
+def listed():
+    pass
+
+@task("http://w")
+def named(deb: Path = depends(app, "app.deb"), retries: int = 3, *args, **kwargs):
+    pass
+
+@task("http://w")
+def unnamed(deb: Path = depends(app)):
+    pass
+
+@task("http://w", image=Artifact(image, "image.tar"))
+def own_image():
+    pass
+
+BOX = Sandbox("http://w", image=Artifact(image, "image.tar"))
+
+@task(sandbox=BOX)
+def sandbox_image():
+    pass
+
+@task(sandbox=BOX, depends=[sandbox_image, app])
+def all_of_them(deb: Path = depends(app, "app.deb"), rpm: Path = depends(app, "app.rpm"), log: Path = depends(listed)):
+    pass
+"#;
+    let pipeline = run(parse(source)).expect("parses");
+    let needs: Vec<(&str, Vec<&str>)> = (pipeline.stages[0].tasks.iter())
+        .map(|task| {
+            assert!(task.needs.iter().all(|(stage, _)| stage == TASKS));
+            let needs = task.needs.iter().map(|(_, needed)| &**needed).collect();
+            (&*task.name, needs)
+        })
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            ("app", vec![]),
+            ("image", vec![]),
+            ("listed", vec!["app", "image"]),
+            ("named", vec!["app"]),
+            ("unnamed", vec!["app"]),
+            ("own_image", vec!["image"]),
+            ("sandbox_image", vec!["image"]),
+            (
+                "all_of_them",
+                vec!["sandbox_image", "app", "listed", "image"]
+            ),
+        ]
+    );
+}
+
+/// A dependency that could never be met, or a parameter nothing fills, is refused at parse rather
+/// than found out by a run.
+#[test]
+fn a_dependency_that_cannot_be_met_does_not_parse() {
+    let head = "from bettertest import depends, task\n\n\
+                def helper():\n    pass\n\n\
+                @task(\"http://w\")\ndef build():\n    pass\n\n\
+                @task(\"http://w\", disabled=True)\ndef off():\n    pass\n\n";
+    let cases = [
+        (
+            "@task(\"http://w\", depends=[helper])\ndef t():\n    pass\n",
+            "ValueError: <function helper at ",
+        ),
+        (
+            "@task(\"http://w\", depends=[\"build\"])\ndef t():\n    pass\n",
+            "ValueError: 'build' is not a task: mark it with @task(...)",
+        ),
+        (
+            "@task(\"http://w\")\ndef t(app=depends(helper)):\n    pass\n",
+            "ValueError: <function helper at ",
+        ),
+        (
+            "@task(\"http://w\")\ndef t(app=depends(build, \"../app\")):\n    pass\n",
+            "ValueError: t: '../app' is not an artifact name",
+        ),
+        (
+            "@task(\"http://w\")\ndef t(app=depends(build, \"playwright-report\")):\n    pass\n",
+            "ValueError: t: playwright-report is the task page's, not an artifact",
+        ),
+        (
+            "@task(\"http://w\", depends=[off])\ndef t():\n    pass\n",
+            "ValueError: t depends on off, which is disabled: disable t too",
+        ),
+        (
+            "@task(\"http://w\")\ndef t(app=depends(off)):\n    pass\n",
+            "ValueError: t depends on off, which is disabled: disable t too",
+        ),
+        (
+            "@task(\"http://w\")\ndef t(app):\n    pass\n",
+            "ValueError: t: nothing says what its parameter app is: give it a default, like app: Path = depends(build)",
+        ),
+        (
+            "@task(\"http://w\")\ndef t(*, app):\n    pass\n",
+            "ValueError: t: nothing says what its parameter app is",
+        ),
+        (
+            "@task(\"http://w\")\ndef t(app=depends(build), /):\n    pass\n",
+            "ValueError: t: its parameter app is positional-only, and tasks get theirs by name",
+        ),
+        (
+            // Only a list changed after the fact can name a task further down, or the task itself.
+            "later = []\n\n@task(\"http://w\", depends=later)\ndef t():\n    pass\n\n\
+             @task(\"http://w\")\ndef u():\n    pass\n\nlater.append(u)\n",
+            "ValueError: t depends on u, which is defined after it: move it above",
+        ),
+    ];
+    for (body, why) in cases {
+        let err = run(parse(&format!("{head}{body}"))).expect_err(why);
+        assert!(err.contains(why), "{body}\nsaid: {err}");
+    }
+}
+
+/// What one task does to a Sandbox the next one finds, so which goes first has to be said: each
+/// depends on the one before it, through others too, unless the Sandbox says it does not matter.
+#[test]
+fn tasks_that_share_a_sandbox_are_in_line_unless_it_says_otherwise() {
+    let source = r#"
+from bettertest import Sandbox, task
+
+BOX = Sandbox("http://w", image="debian")
+
+@task(sandbox=BOX)
+def a():
+    pass
+
+@task("http://w", depends=[a])
+def between():
+    pass
+
+@task(sandbox=BOX, depends=[between])
+def b():
+    pass
+
+@task(sandbox=BOX, depends=[b])
+def c():
+    pass
+"#;
+    let pipeline = run(parse(source)).expect("in line");
+    assert!(!pipeline.sandboxes["BOX"].parallel);
+    let sandboxes: Vec<Option<&str>> = (pipeline.stages[0].tasks.iter())
+        .map(|t| t.sandbox.as_deref())
+        .collect();
+    assert_eq!(sandboxes, [Some("BOX"), None, Some("BOX"), Some("BOX")]);
+
+    let cases = [
+        (
+            source.replace("[between]", "[]"),
+            "ValueError: b and a share Sandbox BOX, and neither depends on the other: add \
+             depends=[a] to b, or independent=True to BOX if it does not matter which goes first",
+        ),
+        (
+            // Both after a, but in no order of their own.
+            source.replace("depends=[b]", "depends=[a]"),
+            "ValueError: c and b share Sandbox BOX, and neither depends on the other",
+        ),
+    ];
+    for (source, why) in cases {
+        let err = run(parse(&source)).expect_err(why);
+        assert!(err.contains(why), "{source}\nsaid: {err}");
+        for (option, parallel) in [("independent", false), ("parallel", true)] {
+            let said = source.replace(
+                "image=\"debian\")",
+                &format!("image=\"debian\", {option}=True)"),
+            );
+            let pipeline = run(parse(&said)).expect(option);
+            assert_eq!(pipeline.sandboxes["BOX"].parallel, parallel, "{option}");
+        }
+    }
 }
 
 /// A pipedef whose top level never returns (a request to a host that never answers, say) is a
@@ -529,60 +680,52 @@ fn a_pipedef_that_hangs_at_its_top_level_fails_to_parse_in_time() {
 /// wrong, rather than a run finding out.
 #[test]
 fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
-    let head = "from bettertest import Labels, Sandbox, Stage, task\n\n\
+    let head = "from bettertest import Labels, Sandbox, task\n\n\
                 class Label(Labels):\n    x86 = \"x86\"\n\n";
     let cases = [
         (
-            "class S(Stage):\n    @task(worker=\"http://w\", labels=[Label.x86])\n    def t():\n        pass\n",
+            "@task(worker=\"http://w\", labels=[Label.x86])\ndef t():\n    pass\n",
             "a task names its worker or picks one by labels, not both",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], image=\"debian\", vm=\"http://d.qcow2\")\n    def t():\n        pass\n",
+            "@task(labels=[Label.x86], image=\"debian\", vm=\"http://d.qcow2\")\ndef t():\n    pass\n",
             "a task gets an image or a vm, not both",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], arch=\"aarch64\")\n    def t():\n        pass\n",
+            "@task(labels=[Label.x86], arch=\"aarch64\")\ndef t():\n    pass\n",
             "a task: arch is the architecture of a vm: give it a vm too",
         ),
         (
-            "class S(Stage):\n    labels = (Label.x86,)\n    arch = \"aarch64\"\n\n    @task()\n    def t():\n        pass\n",
-            "stage S: arch is the architecture of a vm: give it a vm too",
-        ),
-        (
-            "B = Sandbox(labels=[Label.x86], image=\"debian\", arch=\"aarch64\")\n\nclass S(Stage):\n    @task(sandbox=B)\n    def t():\n        pass\n",
+            "B = Sandbox(labels=[Label.x86], image=\"debian\", arch=\"aarch64\")\n\n@task(sandbox=B)\ndef t():\n    pass\n",
             "a Sandbox: arch is the architecture of a vm: give it a vm too",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], timeout=0)\n    def t():\n        pass\n",
+            "@task(labels=[Label.x86], timeout=0)\ndef t():\n    pass\n",
             "timeout is a finite number of seconds above 0, not 0",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], timeout=True)\n    def t():\n        pass\n",
+            "@task(labels=[Label.x86], timeout=True)\ndef t():\n    pass\n",
             "timeout is a finite number of seconds above 0, not True",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], timeout=float(\"inf\"))\n    def t():\n        pass\n",
+            "@task(labels=[Label.x86], timeout=float(\"inf\"))\ndef t():\n    pass\n",
             "timeout is a finite number of seconds above 0, not inf",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], timeout=float(\"nan\"))\n    def t():\n        pass\n",
+            "@task(labels=[Label.x86], timeout=float(\"nan\"))\ndef t():\n    pass\n",
             "timeout is a finite number of seconds above 0, not nan",
         ),
         (
-            "class S(Stage):\n    @task(labels=[\"x86\"])\n    def t():\n        pass\n",
-            "S.t: labels are members of the pipedef's Labels class, like Label.arm, not 'x86'",
+            "@task(labels=[\"x86\"])\ndef t():\n    pass\n",
+            "TypeError: t: labels are members of the pipedef's Labels class, like Label.arm, not 'x86'",
         ),
         (
-            "class S(Stage):\n    labels = (Label.x86,)\n    parallel = True\n\n    @task()\n    def t():\n        pass\n",
-            "stage S sets parallel, which is for tasks that share the stage's sandbox",
+            "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\n@task(sandbox=BOX, timeout=5, image=\"fedora\")\ndef t():\n    pass\n",
+            "a task in a Sandbox runs where the Sandbox is: leave out worker, labels, image, vm and arch",
         ),
         (
-            "class S(Stage):\n    image = \"debian\"\n\n    @task()\n    def t():\n        pass\n",
-            "stage S has a sandbox, so it needs a worker or labels",
-        ),
-        (
-            "class S(Stage):\n    labels = (Label.x86,)\n    image = \"debian\"\n\n    @task(timeout=5, image=\"fedora\")\n    def t():\n        pass\n",
-            "S.t runs in its stage's sandbox: use @task()",
+            "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\n@task(sandbox=BOX, labels=[Label.x86])\ndef t():\n    pass\n",
+            "a task in a Sandbox runs where the Sandbox is: leave out worker, labels, image, vm and arch",
         ),
         (
             "BOX = Sandbox(labels=[Label.x86])\n",
@@ -593,31 +736,27 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
             "a Sandbox names its worker or picks one by labels: give it one",
         ),
         (
-            "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\nclass S(Stage):\n    @task(labels=[Label.x86])\n    def t():\n        pass\n",
+            "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\n@task(labels=[Label.x86])\ndef t():\n    pass\n",
             "no task runs in Sandbox BOX",
         ),
         (
-            "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\nAGAIN = BOX\n\nclass S(Stage):\n    @task(sandbox=BOX)\n    def t():\n        pass\n",
+            "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\nAGAIN = BOX\n\n@task(sandbox=BOX)\ndef t():\n    pass\n",
             "Sandbox BOX is also called AGAIN: give it one name",
         ),
         (
-            "class S(Stage):\n    @task(sandbox=Sandbox(labels=[Label.x86], image=\"debian\"))\n    def t():\n        pass\n",
-            "S.t: its Sandbox is not one the pipedef declares at its top level",
+            "@task(sandbox=Sandbox(labels=[Label.x86], image=\"debian\"))\ndef t():\n    pass\n",
+            "ValueError: t: its Sandbox is not one the pipedef declares at its top level",
         ),
         (
-            "class More(Labels):\n    gpu = \"gpu\"\n\nclass S(Stage):\n    @task(labels=[Label.x86])\n    def t():\n        pass\n",
+            "class More(Labels):\n    gpu = \"gpu\"\n\n@task(labels=[Label.x86])\ndef t():\n    pass\n",
             "a pipedef declares its labels in one Labels class, not in Label, More",
         ),
         (
-            "class S(Stage):\n    labels = (Label.x86,)\n\n    @task()\n    def a():\n        pass\n\n    @task(needs=[a])\n    def b():\n        pass\n",
-            "S.b needs 'S.a': needs lists tasks of earlier stages, like Build.backend",
-        ),
-        (
-            "class S(Stage):\n    @task(labels=[Label.x86], disabled=1)\n    def t():\n        pass\n",
+            "@task(labels=[Label.x86], disabled=1)\ndef t():\n    pass\n",
             "disabled is True or False, not 1",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], disabled=\"yes\")\n    def t():\n        pass\n",
+            "@task(labels=[Label.x86], disabled=\"yes\")\ndef t():\n    pass\n",
             "disabled is True or False, not 'yes'",
         ),
     ];
@@ -634,17 +773,14 @@ fn a_view_may_return_a_plotly_figure() {
     let source = r#"
 import json
 
-from bettertest import Labels, Stage, task, view
+from bettertest import Labels, task, view
 
 class Label(Labels):
     x86 = "x86"
 
-class Test(Stage):
-    labels = [Label.x86]
-
-    @task()
-    def unit():
-        pass
+@task(labels=[Label.x86])
+def unit():
+    pass
 
 class Figure:
     """What plotly.graph_objects.Figure gives a view: its json."""
@@ -675,25 +811,25 @@ def no_bars(run):
     );
 }
 
-/// The sqlite pipeline: Build, then every script testrunner.tcl's full run has, each a task named
-/// after its file, in the order testrunner.tcl started them, all at once in one container of the
-/// image Build made. Two scripts named alike would leave one task for both, and a lost test.
+/// The sqlite pipeline: testfixture, then every script testrunner.tcl's full run has, each a task
+/// named after its file, in the order testrunner.tcl started them, all at once in one container of
+/// the image testfixture made. Two scripts named alike would leave one task for both, and a lost
+/// test.
 #[test]
 fn the_sqlite_pipedef_has_a_task_per_script_in_testrunner_s_order() {
     let source = include_str!("../../pipedefs/sqlite.py");
     let pipeline = run(parse(source)).expect("pipedef");
-    let names =
-        |stage: &Stage| -> Vec<String> { stage.tasks.iter().map(|t| t.name.clone()).collect() };
-    let [build, test] = &pipeline.stages[..] else {
+    let [stage] = &pipeline.stages[..] else {
         panic!("{:?}", pipeline.stages);
     };
-    assert_eq!(
-        (build.name.as_str(), names(build)),
-        ("Build", vec!["testfixture".to_string()])
-    );
-    assert_eq!(build.sandbox, None);
-    assert_eq!(test.name, "Test");
-    let sandbox = test.sandbox.as_ref().expect("Test shares a container");
+    let [testfixture, tests @ ..] = &stage.tasks[..] else {
+        panic!("no tasks");
+    };
+    assert_eq!(testfixture.name, "testfixture");
+    assert_eq!(testfixture.sandbox, None);
+    assert_eq!(testfixture.needs, []);
+    assert_eq!(pipeline.sandboxes.len(), 1);
+    let sandbox = &pipeline.sandboxes["SQLITE"];
     assert_eq!(
         sandbox.image,
         Some(Image::Name("bettertest-sqlite:3540100".into()))
@@ -713,20 +849,22 @@ fn the_sqlite_pipedef_has_a_task_per_script_in_testrunner_s_order() {
         })
         .collect();
     assert_eq!(expected.len(), 1520);
-    assert_eq!(names(test), expected);
+    let names: Vec<String> = tests.iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names, expected);
     assert_eq!(expected[..2], ["shared3", "sort4"]);
     let unique: std::collections::BTreeSet<_> = expected.iter().collect();
     assert_eq!(unique.len(), expected.len());
-    assert!(
-        test.tasks
-            .iter()
-            .all(|t| t.timeout == Some(1200.0) && t.image.is_none())
-    );
+    let needs = [(TASKS.to_string(), "testfixture".to_string())];
+    assert!(tests.iter().all(|t| t.timeout == Some(1200.0)
+        && t.image.is_none()
+        && t.sandbox.as_deref() == Some("SQLITE")
+        && t.needs == needs));
 }
 
-/// What a task's get_artifact_this_run() and get_artifact() ask of the boss, and what they make of
-/// its answers: the run's artifact once, then the copy in inputs/; the token in every request; the
-/// run it came from, logged; and the boss's reason, when it has none, as the LookupError.
+/// What a task's depends() and get_artifact() ask of the boss, and what they make of its answers:
+/// the run's artifact once, then the copy in inputs/; one asked for without a name under the name
+/// the boss gives; the token in every request; the run it came from, logged; and the boss's reason,
+/// when it has none, as the LookupError. Outside any run there is no boss to ask.
 #[test]
 fn a_task_fetches_artifacts_from_its_boss() {
     let script = r#"
@@ -737,11 +875,13 @@ asked = []
 class Boss(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         asked.append([self.path, self.headers.get("Authorization")])
-        found = self.path.endswith("/made.txt")
-        body = b"made in a vm\n" if found else b"Build.packages published no artifact named 'gone.txt'."
+        found = not self.path.endswith("/gone.txt")
+        body = b"made in a vm\n" if found else b"packages published no artifact named 'gone.txt'."
         self.send_response(200 if found else 404)
         if found:
             self.send_header("bettertest-run", "6dfde7aa-0000-4000-8000-000000000000")
+            name = "only.txt" if self.path.endswith("/single") else "made.txt"
+            self.send_header("bettertest-artifact", name)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -752,19 +892,36 @@ threading.Thread(target=boss.serve_forever, daemon=True).start()
 task = tempfile.mkdtemp()
 pathlib.Path(task, "inputs").mkdir()
 library._files = {"dir": task, "boss": f"http://127.0.0.1:{boss.server_port}", "boss_token": "t0k3n", "boss_address": None, "run": "r1"}
-class Build:
-    def packages():
-        pass
-this_run = library.get_artifact_this_run(Build.packages, name="made.txt")
-again = library.get_artifact_this_run(Build.packages, name="made.txt")
-latest = library.get_artifact(pipeline="app", stage="Build", task="packages", name="made.txt", run="latest")
-try:
-    library.get_artifact_this_run(Build.packages, name="gone.txt")
-    missing = None
-except LookupError as e:
-    missing = str(e)
-got = [p.relative_to(task).as_posix() for p in (this_run, again, latest)]
-print(json.dumps({"asked": asked, "got": got, "text": latest.read_text(), "missing": missing}))
+@library.task("http://w")
+def packages():
+    pass
+@library.task("http://w")
+def single():
+    pass
+got = []
+@library.task("http://w")
+def check(named=library.depends(packages, "made.txt"), again=library.depends(packages, "made.txt"), only=library.depends(single), retries=3):
+    got.extend([named, again, only])
+    assert retries == 3
+@library.task("http://w")
+def late(gone=library.depends(packages, "gone.txt")):
+    got.append("late ran without its file")
+library._pipedef = globals()
+library._start("check")
+got.append(library.get_artifact(pipeline="app", task="packages", name="made.txt", run="latest"))
+def refused(task):
+    try:
+        library._start(task)
+    except LookupError as e:
+        return str(e)
+missing = refused("late")
+texts = [p.read_text() for p in got]
+got = [p.relative_to(task).as_posix() for p in got]
+library._files["boss"] = None
+alone = [refused("late")]
+late.__defaults__ = (library.depends(single),)
+alone.append(refused("late"))
+print(json.dumps({"asked": asked, "got": got, "texts": texts, "missing": missing, "alone": alone}))
 "#;
     let mut python = std::process::Command::new("python3")
         .args(["-I", "-c", script])
@@ -781,25 +938,131 @@ print(json.dumps({"asked": asked, "got": got, "text": latest.read_text(), "missi
     let text = String::from_utf8(out.stdout).unwrap();
     let (said, result) = text.trim_end().rsplit_once('\n').unwrap();
     // Only the run it named once it is from another run: this run's needs no saying.
-    assert_eq!(said, "got made.txt of app Build.packages from run 6dfde7");
+    assert_eq!(said, "got made.txt of app packages from run 6dfde7");
     let result: Value = serde_json::from_str(result).unwrap();
-    let artifact = "/api/run/r1/artifact/Build/packages";
-    let latest = "/api/pipeline/app/run/latest/artifact/Build/packages";
+    let artifact = "/api/run/r1/artifact/tasks";
+    let latest = "/api/pipeline/app/run/latest/artifact/tasks/packages";
+    let alone = "this task runs alone, outside any run (dispatch), so there is no boss to ask.";
     assert_eq!(
         result,
         serde_json::json!({
             "asked": [
-                [format!("{artifact}/made.txt"), "Bearer t0k3n"],
+                [format!("{artifact}/packages/made.txt"), "Bearer t0k3n"],
+                [format!("{artifact}/single"), "Bearer t0k3n"],
                 [format!("{latest}/made.txt"), "Bearer t0k3n"],
-                [format!("{artifact}/gone.txt"), "Bearer t0k3n"],
+                [format!("{artifact}/packages/gone.txt"), "Bearer t0k3n"],
             ],
             "got": [
-                "inputs/this-run.Build.packages.made.txt",
-                "inputs/this-run.Build.packages.made.txt",
-                "inputs/app.latest.Build.packages.made.txt",
+                "inputs/this-run.packages/made.txt",
+                "inputs/this-run.packages/made.txt",
+                "inputs/this-run.single/only.txt",
+                "inputs/app.latest.packages/made.txt",
             ],
-            "text": "made in a vm\n",
-            "missing": "Build.packages published no artifact named 'gone.txt'.",
+            "texts": ["made in a vm\n", "made in a vm\n", "made in a vm\n", "made in a vm\n"],
+            "missing": "packages published no artifact named 'gone.txt'.",
+            "alone": [
+                format!("Can't get artifact gone.txt of packages: {alone}"),
+                format!("Can't get the artifact of single: {alone}"),
+            ],
+        })
+    );
+}
+
+/// An artifact depends() or get_artifact() fetched is kept on the worker, and the next task there
+/// that asks for it gets a copy without asking the boss again: one asked for by name, a task's only
+/// one, and one of another run named by its id. One asked for by LATEST is fetched every time, as
+/// it may be another run's. Tasks asking at once, on the worker's slots, download it once between
+/// them, and each gets all of it. A task that writes to its copy leaves the kept one as it was.
+#[test]
+fn a_later_task_gets_an_artifact_the_worker_kept() {
+    let script = r#"
+import http.server, json, os, pathlib, subprocess, sys, tempfile, threading, time, types
+library = types.ModuleType("bettertest")
+source = sys.stdin.read()
+exec(source, library.__dict__)
+asked = []
+class Boss(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        asked.append(self.path)
+        time.sleep(0.3)
+        body = b"x" * 1000000
+        self.send_response(200)
+        self.send_header("bettertest-artifact", "only.tgz")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_):
+        pass
+boss = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Boss)
+threading.Thread(target=boss.serve_forever, daemon=True).start()
+run = "0b6f3c1e-5d2a-4e8b-9f10-123456789abc"
+downloads = tempfile.mkdtemp()
+def files():
+    task = tempfile.mkdtemp()
+    pathlib.Path(task, "inputs").mkdir()
+    return {"dir": task, "boss": f"http://127.0.0.1:{boss.server_port}", "boss_token": None, "boss_address": None, "run": run, "downloads": downloads}
+library._files = files()
+@library.task("http://w")
+def build():
+    pass
+library._pipedef = globals()
+named = f"{library._files['boss']}/api/run/{run}/artifact/tasks/build/tests.tgz"
+only = f"{library._files['boss']}/api/run/{run}/artifact/tasks/build"
+other = f"{library._files['boss']}/api/pipeline/app/run/6dfde7aa-0000-4000-8000-000000000000/artifact/tasks/build/tests.tgz"
+latest = f"{library._files['boss']}/api/pipeline/app/run/latest/artifact/tasks/build/tests.tgz"
+counts = []
+got = []
+for url, source_, name in [(named, ["this-run", "build"], "tests.tgz"), (only, ["this-run", "build"], None), (other, ["app", "6dfde7aa-0000-4000-8000-000000000000", "build"], "tests.tgz"), (latest, ["app", "latest", "build"], "tests.tgz")]:
+    before = len(asked)
+    for _ in range(2):
+        library._files = files()
+        got.append(library._fetch(library._files, url, source_, name, None).read_bytes())
+    counts.append(len(asked) - before)
+# Tasks on other slots, each its own python, asking at once for one artifact none has.
+library._files = files()
+url = f"{library._files['boss']}/api/run/{run}/artifact/tasks/build/concurrent.tgz"
+child = """
+import sys, types, json
+library = types.ModuleType("bettertest")
+exec(sys.stdin.read(), library.__dict__)
+library._files = json.loads(sys.argv[1])
+print(len(library._fetch(library._files, sys.argv[2], ["this-run", "build"], "concurrent.tgz", None).read_bytes()))
+"""
+before = len(asked)
+procs = [subprocess.Popen([sys.executable, "-I", "-c", child, json.dumps(files()), url], stdin=subprocess.PIPE, stdout=subprocess.PIPE) for _ in range(4)]
+sizes = [int(p.communicate(source.encode())[0]) for p in procs]
+concurrent = len(asked) - before
+# A task writing to its copy.
+library._files = files()
+copy = library._fetch(library._files, named, ["this-run", "build"], "tests.tgz", None)
+copy.write_bytes(b"changed")
+library._files = files()
+again = library._fetch(library._files, named, ["this-run", "build"], "tests.tgz", None).read_bytes()
+kept = sorted(p.name for p in pathlib.Path(downloads).iterdir() if not p.name.startswith("."))
+print(json.dumps({"counts": counts, "same": all(g == b"x" * 1000000 for g in got), "concurrent": concurrent, "sizes": sizes, "again": again == b"x" * 1000000, "kept": len(kept)}))
+"#;
+    let mut python = std::process::Command::new("python3")
+        .args(["-I", "-c", script])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3");
+    use std::io::Write;
+    let mut stdin = python.stdin.take().unwrap();
+    stdin.write_all(LIBRARY.as_bytes()).unwrap();
+    drop(stdin);
+    let out = python.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "counts": [1, 1, 1, 2],
+            "same": true,
+            "concurrent": 1,
+            "sizes": [1000000, 1000000, 1000000, 1000000],
+            "again": true,
+            "kept": 4,
         })
     );
 }
@@ -905,100 +1168,88 @@ def write(out, err):
     );
 }
 
-/// A task gets its stage's secrets and its own, each once; a name that could not be a key of the
-/// file is refused. A parallel stage's tasks get theirs too: each has a file of its own.
+/// A task gets the secrets it names, each once, and no other's; a name that could not be a key of
+/// the file is refused. Tasks of a parallel Sandbox get theirs too: each has a file of its own.
 #[test]
-fn a_task_s_secrets_are_its_stage_s_and_its_own() {
+fn a_task_s_secrets_are_the_ones_it_names() {
     let source = r#"
-from bettertest import Labels, Stage, task
+from bettertest import Labels, Sandbox, task
 
 class Label(Labels):
     x86 = "x86"
 
-class Deploy(Stage):
-    labels = [Label.x86]
-    secrets = ["TOKEN", "KEY"]
+@task(labels=[Label.x86], secrets=["TOKEN", "KEY", "KEY", "CLIENT_ID"])
+def upload():
+    pass
 
-    @task(secrets=["KEY", "CLIENT_ID"])
-    def upload():
-        pass
+@task(labels=[Label.x86], secrets=("TOKEN",))
+def check():
+    pass
 
-    @task()
-    def check():
-        pass
+@task(labels=[Label.x86])
+def neither():
+    pass
 "#;
-    let pipeline = run(parse(source)).expect("pipedef");
-    let tasks = &pipeline.stages[0].tasks;
-    assert_eq!(tasks[0].secrets, ["TOKEN", "KEY", "CLIENT_ID"]);
-    assert_eq!(tasks[1].secrets, ["TOKEN", "KEY"]);
+    let secrets = |source: &str| -> Vec<Vec<String>> {
+        let pipeline = run(parse(source)).expect("pipedef");
+        let tasks = pipeline.stages[0].tasks.iter();
+        tasks.map(|t| t.secrets.clone()).collect()
+    };
+    let expected = [vec!["TOKEN", "KEY", "CLIENT_ID"], vec!["TOKEN"], vec![]];
+    assert_eq!(secrets(source), expected);
 
-    let bad = source.replace(r#"secrets=["KEY", "CLIENT_ID"]"#, r#"secrets=["2FA"]"#);
+    let bad = source.replace(r#"secrets=("TOKEN",)"#, r#"secrets=["2FA"]"#);
     let err = run(parse(&bad)).expect_err("a bad name");
     assert!(
-        err.contains("Deploy.upload: '2FA' is not a secret's name"),
+        err.contains("ValueError: check: '2FA' is not a secret's name"),
         "{err}"
     );
 
-    let parallel = source.replace(
-        "    labels = [Label.x86]\n",
-        "    labels = [Label.x86]\n    image = \"debian:trixie\"\n    parallel = True\n",
-    );
-    let pipeline = run(parse(&parallel)).expect("secrets in a parallel stage");
-    let tasks = &pipeline.stages[0].tasks;
-    assert_eq!(tasks[0].secrets, ["TOKEN", "KEY", "CLIENT_ID"]);
-    assert_eq!(tasks[1].secrets, ["TOKEN", "KEY"]);
+    let parallel = source
+        .replace("@task(labels=[Label.x86]", "@task(sandbox=BOX")
+        .replace(
+            "    x86 = \"x86\"\n",
+            "    x86 = \"x86\"\n\nBOX = Sandbox(labels=[Label.x86], image=\"debian:trixie\", parallel=True)\n",
+        );
+    assert_eq!(secrets(&parallel), expected);
 }
 
-/// A stage, a task and a Sandbox may each start from a `docker save` tarball a task of an earlier
-/// stage published, its name given either way. A plain image stays a string.
+/// A task and a Sandbox may each start from a `docker save` tarball another task published, its
+/// name given either way. A plain image stays a string.
 #[test]
-fn an_image_may_be_an_artifact_of_an_earlier_stage() {
+fn an_image_may_be_an_artifact_of_another_task() {
     let source = r#"
-from bettertest import Artifact, Labels, Sandbox, Stage, task
+from bettertest import Artifact, Labels, Sandbox, task
 
 class Label(Labels):
     x86 = "x86"
 
-class Build(Stage):
-    @task(labels=[Label.x86], image="debian:trixie")
-    def app_image():
-        pass
+@task(labels=[Label.x86], image="debian:trixie")
+def app_image():
+    pass
 
-BOX = Sandbox(labels=[Label.x86], image=Artifact(Build.app_image, "app.tar"))
+BOX = Sandbox(labels=[Label.x86], image=Artifact(app_image, name="app.tar"))
 
-class Shared(Stage):
-    labels = [Label.x86]
-    image = Artifact(Build.app_image, name="app.tar")
-    parallel = True
+@task(labels=[Label.x86], image=Artifact(app_image, "app.tar"))
+def own():
+    pass
 
-    @task()
-    def a():
-        pass
-
-class Own(Stage):
-    @task(labels=[Label.x86], image=Artifact(Build.app_image, "app.tar"))
-    def b():
-        pass
-
-    @task(sandbox=BOX)
-    def c():
-        pass
+@task(sandbox=BOX)
+def shared():
+    pass
 "#;
     let pipeline = run(parse(source)).expect("pipedef");
     let app = Some(Image::Artifact(ArtifactImage {
-        stage: "Build".into(),
+        stage: TASKS.into(),
         task: "app_image".into(),
         name: "app.tar".into(),
     }));
-    let [build, shared, own] = &pipeline.stages[..] else {
+    let [app_image, own, shared] = &pipeline.stages[0].tasks[..] else {
         panic!("{:?}", pipeline.stages);
     };
-    assert_eq!(
-        build.tasks[0].image,
-        Some(Image::Name("debian:trixie".into()))
-    );
-    assert_eq!(shared.sandbox.as_ref().map(|s| &s.image), Some(&app));
-    assert_eq!(own.tasks[0].image, app);
+    assert_eq!(app_image.image, Some(Image::Name("debian:trixie".into())));
+    assert_eq!(own.image, app);
+    assert_eq!(shared.image, None);
     assert_eq!(pipeline.sandboxes["BOX"].image, app);
 
     // As JSON, a name is a string and an artifact the stage, task and name.
@@ -1006,57 +1257,51 @@ class Own(Stage):
     assert_eq!(json["stages"][0]["tasks"][0]["image"], "debian:trixie");
     assert_eq!(
         json["sandboxes"]["BOX"]["image"],
-        serde_json::json!({"stage": "Build", "task": "app_image", "name": "app.tar"})
+        serde_json::json!({"stage": "tasks", "task": "app_image", "name": "app.tar"})
     );
 }
 
-/// An artifact image comes from a task of an earlier stage, one that publishes it before the
-/// container starts, and has an artifact's name.
+/// An artifact image comes from a task that publishes it before the container starts, and has an
+/// artifact's name.
 #[test]
-fn an_artifact_image_from_no_earlier_stage_or_with_a_bad_name_does_not_parse() {
-    let head = "from bettertest import Artifact, Labels, Sandbox, Stage, task\n\n\
+fn an_artifact_image_no_task_publishes_in_time_or_with_a_bad_name_does_not_parse() {
+    let head = "from bettertest import Artifact, Labels, Sandbox, task\n\n\
                 class Label(Labels):\n    x86 = \"x86\"\n\n\
-                class Build(Stage):\n    @task(labels=[Label.x86])\n    def app_image():\n        pass\n\n";
+                @task(labels=[Label.x86])\ndef app_image():\n    pass\n\n\
+                @task(labels=[Label.x86], disabled=True)\ndef off():\n    pass\n\n";
     let cases = [
         (
-            "class S(Stage):\n    @task(labels=[Label.x86])\n    def a():\n        pass\n\n    @task(labels=[Label.x86], image=Artifact(a, \"x.tar\"))\n    def b():\n        pass\n",
-            "S.b's image is artifact x.tar of 'S.a': it comes from a task of an earlier stage",
+            "@task(labels=[Label.x86], image=Artifact(\"app_image\", \"x.tar\"))\ndef t():\n    pass\n",
+            "ValueError: 'app_image' is not a task: mark it with @task(...)",
         ),
         (
-            "class S(Stage):\n    labels = [Label.x86]\n    image = \"debian\"\n\n    @task()\n    def a():\n        pass\n\n    image = Artifact(a, \"x.tar\")\n",
-            "stage S's image is artifact x.tar of 'S.a'",
+            "@task(labels=[Label.x86], image=Artifact(off, \"x.tar\"))\ndef t():\n    pass\n",
+            "ValueError: t depends on off, which is disabled: disable t too",
         ),
         (
-            // Later is defined again below S, which replaces the first: it runs after S.
-            "class Later(Stage):\n    @task(labels=[Label.x86])\n    def t():\n        pass\n\nclass S(Stage):\n    @task(labels=[Label.x86], image=Artifact(Later.t, \"x.tar\"))\n    def a():\n        pass\n\nclass Later(Stage):\n    @task(labels=[Label.x86])\n    def t():\n        pass\n",
-            "S.a's image is artifact x.tar of 'Later.t'",
+            "BOX = Sandbox(labels=[Label.x86], image=Artifact(off, \"x.tar\"))\n\n@task(sandbox=BOX)\ndef t():\n    pass\n",
+            "ValueError: t depends on off, which is disabled: disable t too",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86])\n    def a():\n        pass\n\nBOX = Sandbox(labels=[Label.x86], image=Artifact(S.a, \"x.tar\"))\n\nclass T(Stage):\n    @task(labels=[Label.x86])\n    def b():\n        pass\n\nclass U(Stage):\n    @task(sandbox=BOX)\n    def c():\n        pass\n",
-            "",
+            // The task that publishes a Sandbox's image cannot run in it.
+            "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\n@task(sandbox=BOX)\ndef t():\n    pass\n\nBOX.image = Artifact(t, \"x.tar\")\n",
+            "ValueError: t depends on t, which is defined after it",
         ),
         (
-            // A Sandbox first used in the stage of the task that publishes its image.
-            "class S(Stage):\n    @task(labels=[Label.x86])\n    def a():\n        pass\n\n    globals()[\"BOX\"] = Sandbox(labels=[Label.x86], image=Artifact(a, \"x.tar\"))\n\n    @task(sandbox=BOX)\n    def b():\n        pass\n",
-            "Sandbox BOX's image is artifact x.tar of 'S.a'",
+            "@task(labels=[Label.x86], image=Artifact(app_image, \"../x.tar\"))\ndef t():\n    pass\n",
+            "ValueError: t: '../x.tar' is not an artifact name",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], image=Artifact(Build.app_image, \"../x.tar\"))\n    def t():\n        pass\n",
-            "S.t: '../x.tar' is not an artifact name",
+            "@task(labels=[Label.x86], image=Artifact(app_image, \"playwright-report\"))\ndef t():\n    pass\n",
+            "ValueError: t: playwright-report is the task page's, not an artifact",
         ),
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], image=Artifact(Build.app_image, \"playwright-report\"))\n    def t():\n        pass\n",
-            "S.t: playwright-report is the task page's, not an artifact",
+            "BOX = Sandbox(labels=[Label.x86], image=Artifact(app_image, \"../x.tar\"))\n\n@task(sandbox=BOX)\ndef t():\n    pass\n",
+            "ValueError: Sandbox BOX: '../x.tar' is not an artifact name",
         ),
     ];
     for (body, why) in cases {
-        let parsed = run(parse(&format!("{head}{body}")));
-        // A Sandbox whose first stage comes after its artifact's parses.
-        if why.is_empty() {
-            parsed.expect(body);
-            continue;
-        }
-        let err = parsed.expect_err(why);
+        let err = run(parse(&format!("{head}{body}"))).expect_err(why);
         assert!(err.contains(why), "{body}\nsaid: {err}");
     }
 }
@@ -1070,9 +1315,13 @@ fn the_library_refuses_calls_outside_a_task_and_names_no_artifact_could_have() {
 import json, sys, types
 library = types.ModuleType("bettertest")
 exec(sys.stdin.read(), library.__dict__)
-class Build:
-    def packages():
-        pass
+@library.task("http://w")
+def packages():
+    pass
+@library.task("http://w")
+def check(deb=library.depends(packages, "app.deb")):
+    pass
+library._pipedef = globals()
 said = []
 def say(call):
     try:
@@ -1082,13 +1331,14 @@ def say(call):
         said.append(f"{type(e).__name__}: {e}")
 say(lambda: library.artifact("app.deb", name="app.deb"))
 say(lambda: library.playwright("report"))
-say(lambda: library.get_artifact_this_run(Build.packages, name="app.deb"))
-say(lambda: library.get_artifact(pipeline="app", stage="Build", task="packages", name="app.deb", run="latest"))
+say(lambda: library._start("check"))
+say(lambda: library.get_artifact(pipeline="app", task="packages", name="app.deb", run="latest"))
 for name in ["../app.deb", ".hidden", 5, "playwright-report"]:
     say(lambda: library.artifact("app.deb", name=name))
-library._run = {"id": "r1", "stages": [{"name": "Build", "tasks": [{"id": "t1", "name": "packages"}]}]}
-say(lambda: library.embed(Build.packages, name="playwright-report"))
-print(json.dumps([said, library.embed(Build.packages, name="report.html")]))
+library._run = {"id": "r1", "stages": [{"name": "tasks", "tasks": [{"id": "t1", "name": "packages"}]}]}
+say(lambda: library.embed(packages, name="playwright-report"))
+say(lambda: library.embed(check, name="report.html"))
+print(json.dumps([said, library.embed(packages, name="report.html")]))
 "#;
     let mut python = std::process::Command::new("python3")
         .args(["-I", "-c", script])
@@ -1115,63 +1365,52 @@ print(json.dumps([said, library.embed(Build.packages, name="report.html")]))
             [
                     "RuntimeError: only a task can call artifact() or playwright()",
                 "RuntimeError: only a task can call artifact() or playwright()",
-                "RuntimeError: only a task can call get_artifact() or get_artifact_this_run()",
-                "RuntimeError: only a task can call get_artifact() or get_artifact_this_run()",
+                "RuntimeError: only a task can call depends() or get_artifact()",
+                "RuntimeError: only a task can call depends() or get_artifact()",
                 format!("ValueError: artifact(): '../app.deb' {not_a_name}"),
                 format!("ValueError: artifact(): '.hidden' {not_a_name}"),
                 format!("ValueError: artifact(): 5 {not_a_name}"),
                 "ValueError: artifact(): playwright-report is the task page's, not an artifact",
                 "ValueError: embed(): playwright-report is the task page's, not an artifact",
+                "LookupError: run r1 has no task check",
             ],
-            {"page": "/api/run/r1/artifact/Build/packages/report.html"},
+            {"page": "/api/run/r1/artifact/tasks/packages/report.html"},
         ])
     );
 }
 
-/// A stage's own sandbox and one of the pipeline's are dumped alike: where they run, what they
-/// start from, and whether their tasks run at once. A Sandbox's labels are checked as a task's.
+/// A Sandbox says where it runs, what it starts from, and whether its tasks run at once. Its labels
+/// are checked as a task's.
 #[test]
-fn a_stage_s_sandbox_and_a_pipeline_s_say_where_they_run_and_what_they_start() {
+fn a_sandbox_says_where_it_runs_and_what_it_starts() {
     let source = r#"
-from bettertest import Labels, Sandbox, Stage, task
+from bettertest import Labels, Sandbox, task
 
 class Label(Labels):
     arm = "arm"
 
 FEDORA = Sandbox(worker="http://w:7358", vm="https://f.qcow2", arch="aarch64")
+DEBIAN = Sandbox(labels=[Label.arm], vm="https://d.qcow2", arch="x86_64", parallel=True)
 
-class Check(Stage):
-    labels = [Label.arm]
-    vm = "https://d.qcow2"
-    arch = "x86_64"
-    parallel = True
+@task(sandbox=DEBIAN)
+def a():
+    pass
 
-    @task()
-    def a():
-        pass
-
-    @task(sandbox=FEDORA)
-    def b():
-        pass
+@task(sandbox=FEDORA)
+def b():
+    pass
 "#;
-    let err = run(parse(source)).expect_err("a task in a Sandbox in a sandboxed stage");
-    assert!(err.contains("Check.b runs in its stage's sandbox"), "{err}");
-
-    let source = source.replace(
-        "    @task(sandbox=FEDORA)\n",
-        "\nclass Other(Stage):\n    @task(sandbox=FEDORA)\n",
-    );
-    let pipeline = run(parse(&source)).expect("pipedef");
+    let pipeline = run(parse(source)).expect("pipedef");
     assert_eq!(
-        pipeline.stages[0].sandbox,
-        Some(Sandbox {
+        pipeline.sandboxes["DEBIAN"],
+        Sandbox {
             worker: None,
             labels: vec!["arm".into()],
             image: None,
             vm: Some("https://d.qcow2".into()),
             arch: Some(Arch::X86_64),
             parallel: true,
-        })
+        }
     );
     assert_eq!(
         pipeline.sandboxes["FEDORA"],
@@ -1220,29 +1459,34 @@ fn library_says(script: &str) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// `disabled=True` keeps a task out of a normal run. Left out, a task is enabled.
+/// `disabled=True` keeps a task out of a normal run. Left out, a task is enabled. A disabled one may
+/// depend on any other.
 #[test]
 fn a_disabled_task_parses_as_disabled() {
     let source = r#"
-from bettertest import Labels, Stage, task
+from bettertest import Labels, task
 
 class Label(Labels):
     x86 = "x86"
     arm = "arm"
 
-class Build(Stage):
-    @task(labels=[Label.arm])
-    def arm():
-        pass
+@task(labels=[Label.arm])
+def arm():
+    pass
 
-    @task(labels=[Label.x86], disabled=True, secrets=["ghcr_token"])
-    def x86():
-        pass
+@task(labels=[Label.x86], disabled=True, secrets=["ghcr_token"])
+def x86():
+    pass
+
+@task(labels=[Label.x86], disabled=True, depends=[arm, x86])
+def both():
+    pass
 "#;
     let pipeline = run(parse(source)).expect("pipedef");
     let tasks = &pipeline.stages[0].tasks;
     assert!(!tasks[0].disabled);
     assert!(tasks[1].disabled);
+    assert!(tasks[2].disabled);
     assert_eq!(tasks[1].secrets, ["ghcr_token"]);
     assert_eq!(tasks[1].labels, ["x86"]);
 }
@@ -1252,33 +1496,32 @@ class Build(Stage):
 /// lone label or task, where a list of them goes, is refused saying so too.
 #[test]
 fn a_list_of_one_given_alone_does_not_parse() {
-    let head = "from bettertest import Labels, Sandbox, Stage, task\n\n\
+    let head = "from bettertest import Labels, Sandbox, task\n\n\
                 class Label(Labels):\n    x86 = \"x86\"\n\n";
     let cases = [
         (
-            "class S(Stage):\n    @task(labels=[Label.x86], secrets=\"API_KEY\")\n    def t():\n        pass\n",
-            "S.t: secrets is a list, not 'API_KEY': ['API_KEY'] for one",
+            "@task(labels=[Label.x86], secrets=\"API_KEY\")\ndef t():\n    pass\n",
+            "TypeError: t: secrets is a list, not 'API_KEY': ['API_KEY'] for one",
         ),
         (
-            "class S(Stage):\n    labels = [Label.x86]\n    secrets = \"TOKEN\"\n\n    @task()\n    def t():\n        pass\n",
-            "stage S: secrets is a list, not 'TOKEN': ['TOKEN'] for one",
+            "@task(labels=Label.x86)\ndef t():\n    pass\n",
+            "TypeError: t: labels is a list, not <Label.x86: 'x86'>",
         ),
         (
-            "class S(Stage):\n    @task(labels=Label.x86)\n    def t():\n        pass\n",
-            "S.t: labels is a list, not <Label.x86: 'x86'>",
+            "@task(labels=\"x86\")\ndef t():\n    pass\n",
+            "TypeError: t: labels is a list, not 'x86'",
         ),
         (
-            "class S(Stage):\n    labels = \"x86\"\n\n    @task()\n    def t():\n        pass\n",
-            "stage S: labels is a list, not 'x86'",
+            "B = Sandbox(labels=\"x86\", image=\"debian\")\n\n@task(sandbox=B)\ndef t():\n    pass\n",
+            "TypeError: Sandbox B: labels is a list, not 'x86'",
         ),
         (
-            "B = Sandbox(labels=\"x86\", image=\"debian\")\n\nclass S(Stage):\n    @task(sandbox=B)\n    def t():\n        pass\n",
-            "Sandbox B: labels is a list, not 'x86'",
+            "@task(labels=[Label.x86])\ndef a():\n    pass\n\n@task(labels=[Label.x86], depends=a)\ndef t():\n    pass\n",
+            "TypeError: t: depends is a list, not <function a",
         ),
         (
-            "class A(Stage):\n    @task(labels=[Label.x86])\n    def a():\n        pass\n\n\
-             class S(Stage):\n    @task(labels=[Label.x86], needs=A.a)\n    def t():\n        pass\n",
-            "S.t: needs is a list, not <function A.a",
+            "@task(labels=[Label.x86])\ndef a():\n    pass\n\n@task(labels=[Label.x86], depends=\"a\")\ndef t():\n    pass\n",
+            "TypeError: t: depends is a list, not 'a': ['a'] for one",
         ),
     ];
     for (body, why) in cases {
@@ -1287,10 +1530,8 @@ fn a_list_of_one_given_alone_does_not_parse() {
     }
 }
 
-/// tests() refuses counts the boss cannot take when it is called, in the task, rather than the
-/// task failing at its end ("bad tests") after it passed; and failures, or cache()'s key files,
-/// given as one string, rather than taking its letters for names (cache("cargo",
-/// key_files="Cargo.lock") read files C, a, r, g...).
+/// cache()'s key files, given as one string, rather than taking its letters for names
+/// (cache("cargo", key_files="Cargo.lock") read files C, a, r, g...).
 #[test]
 fn cache_refuses_what_it_cannot_use() {
     let said = library_says(
@@ -1361,19 +1602,18 @@ fn a_task_the_worker_gave_up_on_stops_no_other() {
     let dir = crate::workdir::dir(&format!("glue-{}", Uuid::new_v4())).unwrap();
     std::fs::create_dir(dir.join("src")).unwrap();
     let pipedef = "\
-from bettertest import Stage, task
+from bettertest import task
 
-class C(Stage):
-    @task(worker='http://worker:7358')
-    def t():
-        print('ran')
+@task(worker='http://worker:7358')
+def t():
+    print('ran')
 ";
     let payload = |dir: &std::path::Path| {
         line(serde_json::json!({
             "secrets": null,
             "target": null,
             "files": {"dir": dir, "boss": null, "run": null},
-            "task": ["C", "t"],
+            "task": [TASKS, "t"],
         }))
     };
     let (code, stdout) = run(async {
@@ -1434,33 +1674,6 @@ print(json.dumps(args))
             "cp BIN/a:b.txt c:/x",
             "-r -S ssh -p 22 BIN/a:b.txt bt@127.0.0.1:/x",
         ])
-    );
-}
-
-/// A stage that subclasses another stage, to share its labels, say, does not parse: it was left
-/// out without a word, and its base showed as a stage of no tasks.
-#[test]
-fn a_stage_of_a_stage_does_not_parse() {
-    let source = r#"
-from bettertest import Labels, Stage, task
-
-class Label(Labels):
-    x86 = "x86"
-
-class Base(Stage):
-    labels = [Label.x86]
-
-class Build(Base):
-    @task()
-    def app():
-        pass
-"#;
-    let err = run(parse(source)).expect_err("a stage of a stage");
-    assert!(
-        err.contains(
-            "ValueError: stage Build subclasses stage Base: a stage subclasses Stage itself"
-        ),
-        "{err}"
     );
 }
 

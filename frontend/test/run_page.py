@@ -1406,7 +1406,7 @@ FAILED = "f1a15ed0-0000-4000-8000-000000000002"
 def failed_task():
     """A script of SQLite's tests that failed two of them, as select1 does once its expected results
     are wrong: the failures come a screen into its log, a screen of passing tests after them, then
-    the summary naming them, which the pipedef gave tests() as well."""
+    the summary naming them."""
     run = running(UNDER_WAY, lambda s, t: "pass")
     run["state"] = "fail"
     task = run["stages"][4]["tasks"][2]
@@ -1751,7 +1751,7 @@ def task_page_fits_a_phone(browser, base):
             settle(page, f"{base}/task/{FINISHED}", ".artifacts")
             where = f"{width}px{' touch' if touch else ''}"
             buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
-            if buttons != ["Task", "Stage", "Run"]:
+            if buttons != ["Task", "Run"]:
                 failures.append(f"{where}: restart buttons {buttons}")
             # One line under their label, each a finger tall on a phone (the 12/7 QA found them
             # 30-35px, crowded, Restart Run wrapping onto a line of its own).

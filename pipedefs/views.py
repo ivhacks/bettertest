@@ -4,11 +4,10 @@ from pathlib import Path
 
 from bettertest import (
     Labels,
-    Stage,
     artifact,
     copy,
+    depends,
     embed,
-    get_artifact_this_run,
     log,
     run,
     task,
@@ -105,73 +104,68 @@ module.exports = {
 """
 
 
-class Build(Stage):
-    labels = (Label.x86,)
-
-    @task(image=PYTHON)
-    def zipapp():
-        run("mkdir /build")
-        for name, text in {"app.py": APP, "__main__.py": MAIN}.items():
-            Path(name).write_text(text)
-            copy(name, f"/build/{name}")
-        run("python -m zipapp /build -o /app.pyz && ls -l /app.pyz")
-        artifact("/app.pyz", name="app.pyz")
+@task(image=PYTHON, labels=[Label.x86])
+def zipapp():
+    run("mkdir /build")
+    for name, text in {"app.py": APP, "__main__.py": MAIN}.items():
+        Path(name).write_text(text)
+        copy(name, f"/build/{name}")
+    run("python -m zipapp /build -o /app.pyz && ls -l /app.pyz")
+    artifact("/app.pyz", name="app.pyz")
 
 
-class Test(Stage):
-    labels = (Label.x86,)
+@task(image=PYTHON, labels=[Label.x86])
+def unit(app: Path = depends(zipapp)):
+    Path("test_slug.py").write_text(UNIT)
+    copy(app, "/app.pyz")
+    copy("test_slug.py", "/test_slug.py")
+    # A zipapp is importable as it is. Failing tests are checked below, not fatal here.
+    out = run(
+        "cd / && PYTHONPATH=/app.pyz python -m unittest -v test_slug 2>&1 || true"
+    )
+    summary = re.search(r"Ran (\d+) test", out)
+    if not summary:
+        raise SystemExit("unittest stopped before running the tests")
+    ran = int(summary.group(1))
+    failed = sum(int(n) for n in re.findall(r"(?:failures|errors)=(\d+)", out))
+    if failed:
+        raise SystemExit(f"{failed} of {ran} unit tests failed")
 
-    @task(image=PYTHON)
-    def unit():
-        Path("test_slug.py").write_text(UNIT)
-        copy(get_artifact_this_run(Build.zipapp, name="app.pyz"), "/app.pyz")
-        copy("test_slug.py", "/test_slug.py")
-        # A zipapp is importable as it is. Failing tests are counted below, not fatal here.
-        out = run(
-            "cd / && PYTHONPATH=/app.pyz python -m unittest -v test_slug 2>&1 || true"
-        )
-        summary = re.search(r"Ran (\d+) test", out)
-        if not summary:
-            raise SystemExit("unittest stopped before running the tests")
-        ran = int(summary.group(1))
-        failed = sum(int(n) for n in re.findall(r"(?:failures|errors)=(\d+)", out))
-        if failed:
-            raise SystemExit(f"{failed} of {ran} unit tests failed")
 
-    @task()
-    def smoke():
-        app = get_artifact_this_run(Build.zipapp, name="app.pyz")
-        slug = subprocess.run(
-            ["python3", app, "Smoke", "Test!"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        print(f"python3 app.pyz 'Smoke Test!' -> {slug.stdout.strip()!r}")
-        assert slug.stdout.strip() == "smoke-test", slug
 
-    @task(image=PLAYWRIGHT, timeout=600)
-    def e2e():
-        files = {
-            "e2e.spec.js": E2E,
-            "playwright.config.js": CONFIG,
-            "memory.js": MEMORY,
-        }
-        run("mkdir /e2e")
-        for name, text in files.items():
-            Path(name).write_text(text)
-            copy(name, f"/e2e/{name}")
-        run(
-            "cd /e2e && npm install --no-save --no-audit --no-fund @playwright/test@1.65.1"
-        )
-        # Failures still leave a report to publish, so this goes on either way.
-        run("cd /e2e && npx playwright test 2>&1 || true")
-        run("node /e2e/memory.js /e2e/playwright-report/index.html")
-        artifact("/e2e/playwright-report/index.html", name="playwright-report.html")
-        stats = "const s = require('/e2e/results.json').stats; [s.expected + s.unexpected + s.flaky, s.unexpected].join(' ')"
-        total, failed = map(int, run(f'node -p "{stats}"').split())
-        if failed:
-            raise SystemExit(f"{failed} of {total} browser tests failed")
+@task(labels=[Label.x86])
+def smoke(app: Path = depends(zipapp)):
+    slug = subprocess.run(
+        ["python3", app, "Smoke", "Test!"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    print(f"python3 app.pyz 'Smoke Test!' -> {slug.stdout.strip()!r}")
+    assert slug.stdout.strip() == "smoke-test", slug
+
+
+# It tests a page of its own, not the zipapp, so it waits for nothing.
+@task(image=PLAYWRIGHT, timeout=600, labels=[Label.x86])
+def e2e():
+    files = {
+        "e2e.spec.js": E2E,
+        "playwright.config.js": CONFIG,
+        "memory.js": MEMORY,
+    }
+    run("mkdir /e2e")
+    for name, text in files.items():
+        Path(name).write_text(text)
+        copy(name, f"/e2e/{name}")
+    run("cd /e2e && npm install --no-save --no-audit --no-fund @playwright/test@1.65.1")
+    # Failures still leave a report to publish, so this goes on either way.
+    run("cd /e2e && npx playwright test 2>&1 || true")
+    run("node /e2e/memory.js /e2e/playwright-report/index.html")
+    artifact("/e2e/playwright-report/index.html", name="playwright-report.html")
+    stats = "const s = require('/e2e/results.json').stats; [s.expected + s.unexpected + s.flaky, s.unexpected].join(' ')"
+    total, failed = map(int, run(f'node -p "{stats}"').split())
+    if failed:
+        raise SystemExit(f"{failed} of {total} browser tests failed")
 
 
 # The views: what each run's results page shows above its tasks, drawn from that run.
@@ -180,7 +174,7 @@ COLORS = {"pass": "#2ea44f", "fail": "#e5484d", "running": "#1f4fe0"}
 
 
 def tasks(run):
-    return [(f"{s['name']}.{t['name']}", t) for s in run["stages"] for t in s["tasks"]]
+    return [(t["name"], t) for s in run["stages"] for t in s["tasks"]]
 
 
 @view()
@@ -234,7 +228,7 @@ def tasks_passed(run):
 @view(wide=True)
 def unit_and_e2e_logs(run):
     columns = []
-    for i, shown in enumerate([Test.unit, Test.e2e]):
+    for i, shown in enumerate([unit, e2e]):
         lines = log(shown).splitlines() or ["(nothing yet)"]
         columns.append(
             {
@@ -250,4 +244,4 @@ def unit_and_e2e_logs(run):
 
 @view(wide=True)
 def playwright_report(run):
-    return embed(Test.e2e, name="playwright-report.html")
+    return embed(e2e, name="playwright-report.html")

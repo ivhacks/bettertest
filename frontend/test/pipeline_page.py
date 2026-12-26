@@ -37,7 +37,8 @@ and a dozen tabs:
   goes from anywhere on the stage into it, straight or slanting, and it stays; clicking a task opens
   its page. It stays until Escape, a press elsewhere, a click on a stage or a right click on another
   stage, which moves it there; hovering another stage leaves it be. Each name is in its state's
-  color (a disabled one black, or gray on the dark ground), readable in dark and light, with
+  color (a disabled one black, or gray on the dark ground), and a running one's place is filled
+  with running's blue, its name white on it, readable in dark and light, with
   nothing along its edge;
 - clicking it opens the run's results at that stage, open and in view; each stage there closes and
   opens from its heading, its # link opens and goes to it, and a URL naming a stage opens there;
@@ -2065,8 +2066,12 @@ def names_rise_as_tasks_close_in(browser, base):
                             failures.append(f"{where}: a task's name is {chip['name']!r}")
                         if "ellipsis" in chip["cut"] or chip["cut"][2] != "visible":
                             failures.append(f"{where}: {chip['name']} could be cut short: {chip['cut']}")
-                        # Only the task the pointer is over lights up: no other ground covers the popup's.
-                        if " at" not in chip["state"] and chip["ground"] != "rgba(0, 0, 0, 0)":
+                        # Only the task the pointer is over lights up: no other ground covers the popup's,
+                        # but a running task's, filled with running's blue.
+                        if "running" in chip["state"].split():
+                            if chip["ground"] != "rgb(31, 79, 224)":
+                                failures.append(f"{where}: {chip['name']} is running, its ground {chip['ground']}, not running's blue")
+                        elif " at" not in chip["state"] and chip["ground"] != "rgba(0, 0, 0, 0)":
                             failures.append(f"{where}: {chip['name']} has a ground of its own: {chip['ground']}")
                         nl, nt, nr, nb = chip["nameBox"]
                         cl, _, cr, _ = chip["box"]
@@ -2425,12 +2430,13 @@ HUES = {
 
 def popup_names_are_colored_by_state(browser, base):
     """In the popup each task's name is drawn in its state's color: passed green, failed red,
-    queued (pending) sky blue, running a deeper royal blue, disabled (skipped) black where black
-    reads and gray on the dark ground, none muted gray; a carried one faded. Nothing is drawn along
-    a task's edge any more. Each name but a carried one reads, 4.5:1 or more against the popup's
-    ground, in dark and in light, and so does the one lit up under the pointer along the stage,
+    queued (pending) sky blue, disabled (skipped) black where black reads and gray on the dark
+    ground, none muted gray; a carried one faded. A running task's place is filled with running's
+    royal blue, solid, its name white on it, so it never reads as queued's sky blue. Nothing is
+    drawn along a task's edge any more. Each name but a carried one reads, 4.5:1 or more against
+    its ground, in dark and in light, and so does the one lit up under the pointer along the stage,
     whose ground lights up; hovered in the popup, a task's ground lights up too, its name still in
-    its state's color."""
+    its state's color, while a running one's stays its royal blue."""
     global_pipelines = shell.PIPELINES
     failures = []
     try:
@@ -2444,10 +2450,20 @@ def popup_names_are_colored_by_state(browser, base):
                 for chip in drawn["chips"]:
                     where = f"{scheme}: {chip['name']} ({chip['state']})"
                     state = chip["state"].split(" ")[0] if chip["state"] else ""
-                    color = over(rgba(chip["color"]), over(rgba(chip["ground"]), ground))
+                    lit = over(rgba(chip["ground"]), ground)
+                    color = over(rgba(chip["color"]), lit)
                     want = HUES[scheme][state]
                     faded = "carried" in chip["state"]
-                    if not faded:
+                    if state == "running":
+                        # Filled with running's blue, its name white on it.
+                        if hue_of(lit) != "royal blue":
+                            failures.append(f"{where}: its ground is {chip['ground']}, not royal blue")
+                        if not faded:
+                            seen.setdefault(state, lit)
+                        want = "gray"
+                    elif not chip["at"] and lit != ground:
+                        failures.append(f"{where}: its ground is {chip['ground']}, not the popup's")
+                    elif not faded:
                         seen.setdefault(state, color)
                     if hue_of(color) != want:
                         failures.append(f"{where}: its name is {chip['color']}, not {want}")
@@ -2455,16 +2471,15 @@ def popup_names_are_colored_by_state(browser, base):
                         failures.append(f"{where}: something is drawn along its edge, {chip['edge']}")
                     if faded != (chip["opacity"] < 1):
                         failures.append(f"{where}: its name's opacity is {chip['opacity']}")
-                    lit = over(rgba(chip["ground"]), ground)
                     if chip["at"] and lit == ground:
                         failures.append(f"{where}: under the pointer along the stage, its ground stays {chip['ground']}")
                     if not faded and contrast(color, lit) < 4.5:
                         failures.append(f"{where}: {chip['color']} on {lit} is {contrast(color, lit):.2f}:1")
                 if not {"pass", "fail", "running", "pending", "skipped"} <= seen.keys():
                     failures.append(f"{scheme}: the popup shows only {set(seen)}")
-                # Running's blue is the deeper of the two, queued's the lighter.
+                # Running's blue fill is the deeper of the two, queued's name the lighter sky blue.
                 elif luminance(seen["running"]) >= luminance(seen["pending"]):
-                    failures.append(f"{scheme}: running's name {seen['running']} is no deeper than queued's {seen['pending']}")
+                    failures.append(f"{scheme}: running's fill {seen['running']} is no deeper than queued's {seen['pending']}")
                 for state, color in seen.items():
                     print(f"  {scheme}: {state or 'none'} reads as {hue_of(color)}, {contrast(color, ground):.1f}:1")
                 # Each state's name lit up in the popup, hovered, still reads in its color.
@@ -2485,9 +2500,13 @@ def popup_names_are_colored_by_state(browser, base):
                     ground_lit = over(rgba(lit["ground"]), ground)
                     color = over(rgba(lit["color"]), ground_lit)
                     where = f"{scheme}: hovered {lit['state']}"
-                    if ground_lit == ground:
+                    if state == "running":
+                        if hue_of(ground_lit) != "royal blue":
+                            failures.append(f"{where}: its ground is {lit['ground']}, not royal blue")
+                    elif ground_lit == ground:
                         failures.append(f"{where}: its ground stays {lit['ground']}")
-                    if hue_of(color) != HUES[scheme][state] or contrast(color, ground_lit) < 4.5:
+                    hovered = "gray" if state == "running" else HUES[scheme][state]
+                    if hue_of(color) != hovered or contrast(color, ground_lit) < 4.5:
                         failures.append(f"{where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.2f}:1")
                     print(f"  {where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.1f}:1")
                 close(page)
@@ -3534,11 +3553,253 @@ def a_boss_with_no_pipelines_says_so(browser, base):
         shell.FIRST = first
 
 
+# A run of soundslurp's, 508 tasks named at length, nearly all of them failed, and the run after it.
+MANY_FAILED = 500
+LONG_NAMES = [
+    "ss_no_spotify_track_a_text_art_search_http_error_is_survived_and_keeps_embedded_art",
+    "ss_offline_cli_apply_appends_extension_when_output_name_has_none",
+    "ss_offline_cli_apply_round_trip_flac_tags_and_cover",
+    "ss_offline_cli_dump_blank_mp3_null_fields_and_no_cover",
+]
+
+
+def many_failed():
+    """soundslurp as run 807a00 had it: one stage of 508 tasks, the newest run failed all but 8 of
+    them, the one before it passed."""
+    task = {"worker": None, "labels": [], "image": None, "vm": None, "arch": None,
+            "timeout": None, "sandbox": None, "needs": [], "secrets": []}
+    names = [f"{LONG_NAMES[t % len(LONG_NAMES)]}_{t}" for t in range(508)]
+
+    def one_run(r, failed):
+        return {
+            "id": f"807a0{r}00-3333-4000-8000-000000000000",
+            "pipeline": "many_failed",
+            "state": "fail" if failed else "pass",
+            "commit": None,
+            "stages": [{"name": "tasks", "tasks": [
+                {"id": f"807a0{r}00-0000-4000-8000-{t:012x}", "name": name,
+                 "state": "fail" if failed and t < MANY_FAILED else "pass",
+                 "started": 1_000, "ended": 2_000} for t, name in enumerate(names)]}],
+        }
+
+    return {
+        "name": "many_failed",
+        "pipelines": ["many_failed"],
+        "pipeline": {"Ok": {"stages": [{"name": "tasks", "sandbox": None,
+                                        "tasks": [{"name": name, **task} for name in names]}],
+                            "sandboxes": {}}},
+        "runs": [one_run(2, True), one_run(1, False)],
+    }
+
+
+# Sideways scrolling of the page or of main, which scrolls down only. Task names in the header are
+# clipped by their columns, so reaching past the screen's edge is no sideways scroll.
+NO_SIDEWAYS = """() => {
+    const problems = [];
+    const page = document.scrollingElement;
+    if (page.scrollWidth > page.clientWidth) {
+        problems.push('the page is ' + page.scrollWidth + 'px wide in ' + page.clientWidth + 'px');
+    }
+    for (const main of document.querySelectorAll('main')) {
+        if (main.scrollWidth > main.clientWidth) {
+            problems.push('main is ' + main.scrollWidth + 'px wide in ' + main.clientWidth + 'px');
+        }
+    }
+    const failed = document.querySelector('.grid .failed');
+    if (failed && failed.getClientRects().length && failed.getBoundingClientRect().right > innerWidth + 0.5) {
+        problems.push('what failed reaches ' + failed.getBoundingClientRect().right.toFixed(1) + 'px');
+    }
+    return problems;
+}"""
+
+
+def phone_colors():
+    """soundslurp's runs as a phone showed them: one stage, and backend_x86 disabled and skipped
+    in every run. 8fbaaf passed, f6b777 failed with its failure carried over from the run before,
+    1da0fb was cancelled (a task cut short, the rest skipped), and one run is still running."""
+    task = {"worker": None, "labels": [], "image": None, "vm": None, "arch": None,
+            "timeout": None, "sandbox": None, "needs": [], "secrets": []}
+
+    def t(r, n, name, state, started=1_000, carried=False, disabled=False):
+        return {"id": f"c0100{r}00-0000-4000-8000-{n:012x}", "name": name, "state": state,
+                "started": started, "ended": None if started is None else 2_000,
+                "carried_from": f"c0100{r - 1}00-0000-4000-8000-{n:012x}" if carried else None,
+                "disabled": disabled}
+
+    def one_run(r, state, tasks, stages=1):
+        per = [tasks[i::stages] for i in range(stages)]
+        return {
+            "id": f"c0100{r}00-3333-4000-8000-000000000000",
+            "pipeline": "phone_colors",
+            "state": state,
+            "commit": None,
+            "stages": [{"name": f"s{i}", "tasks": part} for i, part in enumerate(per)],
+        }
+
+    off = lambda r, carried=False: t(r, 0, "backend_x86", "skipped", None, carried, True)
+    runs = [
+        one_run(6, "running", [off(6), t(6, 1, "a", "pass"), t(6, 2, "b", "running", 1_000)]),
+        one_run(5, "pass", [off(5, True), t(5, 1, "a", "pass"), t(5, 2, "b", "pass", carried=True)]),
+        one_run(4, "fail", [off(4, True), t(4, 1, "a", "pass", carried=True),
+                           t(4, 2, "b", "fail", carried=True)]),
+        one_run(3, "fail", [off(3), t(3, 1, "a", "pass"), t(3, 2, "b", "skipped", 1_000),
+                           t(3, 3, "c", "skipped", None)]),
+        one_run(2, "fail", [off(2), t(2, 1, "a", "fail"), t(2, 2, "b", "pass")]),
+        one_run(1, "pass", [off(1), t(1, 1, "a", "pass"), t(1, 2, "b", "pass")]),
+    ]
+    # The same six runs again, each spread over 12 stages, too many for a phone to show a stage
+    # each: there a run is its one cell (.whole).
+    many = []
+    for run in runs:
+        tasks = run["stages"][0]["tasks"]
+        spread = one_run(int(run["id"][5]), run["state"], tasks, stages=12)
+        spread["id"] = spread["id"].replace("c0100", "c0200")
+        many.append(spread)
+    stage = lambda i: {"name": f"s{i}", "sandbox": None, "tasks": []}
+    return {
+        "name": "phone_colors",
+        "pipelines": ["phone_colors"],
+        "pipeline": {"Ok": {"stages": [stage(0)], "sandboxes": {}}},
+        "runs": many + runs,
+    }
+
+
+PHONE_CELLS = """() => [...document.querySelectorAll('.page:not([hidden]) .grid [role=row]:not(.head)')].map(row => {
+    const cells = [...row.querySelectorAll('.cell, .whole a')].filter(c => {
+        const box = c.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && getComputedStyle(c).visibility !== 'hidden';
+    });
+    return {id: row.querySelector('.run').textContent.trim().slice(0, 6),
+            cells: cells.map(c => [c.className, getComputedStyle(c).backgroundColor,
+                                   getComputedStyle(c).opacity, Math.round(c.getBoundingClientRect().height)])};
+})"""
+
+
+def a_phone_colors_a_run_by_how_it_went(browser, base):
+    """On a phone one cell stands for a stage, or for a run whose stages do not fit. It takes the
+    color of the task most in need of a look: failed, then running, pending, cancelled, passed,
+    and last a task skipped without running. soundslurp disables backend_x86, skipped in every
+    run, and ranked before passed it painted every passing run gray (8fbaaf, 41083d). A carried
+    over failure standing for its run faded the whole bar maroon (f6b777). At 320 and 390px, dark
+    and light: a passing run is green, a failed one red, a cancelled one gray, a running one blue,
+    all solid, whether a cell a stage or one cell a run."""
+    failures = []
+    want = {f"{prefix}{n}": state for prefix in ("c0100", "c0200")
+            for n, state in ((6, "running"), (5, "pass"), (4, "fail"), (3, "skipped"),
+                             (2, "fail"), (1, "pass"))}
+    for width, height in ((320, 640), (390, 844)):
+        for scheme in ("dark", "light"):
+            context = browser.new_context(viewport={"width": width, "height": height},
+                                          is_mobile=True, has_touch=True, color_scheme=scheme)
+            page = context.new_page()
+            try:
+                settle(page, f"{base}/pipeline/phone_colors", ".grid .run a")
+                # A running cell pulses its opacity; held still, only a carried-over fade shows.
+                page.add_style_tag(content="* { animation: none !important; }")
+                page.wait_for_timeout(300)
+                for row in page.evaluate(PHONE_CELLS):
+                    state = want.get(row["id"])
+                    where = f"{width}px {scheme} run {row['id']}"
+                    if state is None:
+                        failures.append(f"{where}: unexpected run")
+                    elif len(row["cells"]) != 1:
+                        failures.append(f"{where}: {len(row['cells'])} cells show, not one")
+                    else:
+                        klass, color, opacity, tall = row["cells"][0]
+                        if state not in klass.split():
+                            failures.append(f"{where}: its cell is '{klass}', not {state}")
+                        if color != css_rgb(FILLS[scheme][state]):
+                            failures.append(f"{where}: its cell is {color}, not {state}'s")
+                        if float(opacity) != 1:
+                            failures.append(f"{where}: its cell is faded to {opacity}")
+                        if tall < 32:
+                            failures.append(f"{where}: its cell is {tall}px tall")
+                    print(f"  {where}: {row['cells']}")
+            finally:
+                context.close()
+    assert not failures, "\n".join(failures)
+
+
+# Each run's row (its id, cells and, on a phone, what failed), top to bottom.
+RUN_ROWS = """() => {
+    const runs = [...document.querySelectorAll('.page:not([hidden]) .grid .run[role=rowheader]')];
+    return runs.map(run => {
+        const box = run.getBoundingClientRect();
+        const failed = run.parentElement.querySelector('.failed');
+        const shown = failed && getComputedStyle(failed).display !== 'none';
+        const line = parseFloat(getComputedStyle(failed || run).lineHeight);
+        return {
+            id: run.textContent,
+            top: box.top,
+            bottom: Math.max(box.bottom, shown ? failed.getBoundingClientRect().bottom : box.bottom),
+            failed: shown ? {
+                height: failed.getBoundingClientRect().height,
+                lines: Math.round(failed.getBoundingClientRect().height / line),
+                clamped: failed.scrollHeight > failed.clientHeight + 1,
+                names: failed.textContent.split(', ').length,
+                right: failed.getBoundingClientRect().right,
+            } : null,
+        };
+    });
+}"""
+
+
+def many_failed_tasks_stay_a_few_lines_on_a_phone(browser, base):
+    """On a phone, what failed in a run is listed under its row, where no hover shows a cell's
+    name. A run of 500 failed tasks with long names (soundslurp's 807a00) listed them all down the
+    whole screen, pushing the next run far below it. The list stays three lines, ending in an
+    ellipsis, and the next run follows right under it, at 320 and 390px, in dark and light, and
+    nothing scrolls sideways. With a mouse at 1280px the list stays hidden."""
+    failures = []
+    cases = [(320, 640, True, "dark"), (320, 640, True, "light"),
+             (390, 844, True, "dark"), (390, 844, True, "light"),
+             (1280, 800, False, "dark")]
+    for width, height, phone, scheme in cases:
+        context = browser.new_context(
+            viewport={"width": width, "height": height}, is_mobile=phone, has_touch=phone,
+            color_scheme=scheme,
+        )
+        page = context.new_page()
+        try:
+            settle(page, f"{base}/pipeline/many_failed", ".grid .run a")
+            where = f"{width}px {scheme}"
+            rows = page.evaluate(RUN_ROWS)
+            if len(rows) != 2:
+                failures.append(f"{where}: {len(rows)} runs, not 2")
+                continue
+            failed, following = rows
+            if phone:
+                if not failed["failed"]:
+                    failures.append(f"{where}: the failed run lists nothing that failed")
+                else:
+                    listed = failed["failed"]
+                    if listed["names"] != MANY_FAILED:
+                        failures.append(f"{where}: the list names {listed['names']} tasks, not {MANY_FAILED}")
+                    if listed["lines"] > 3:
+                        failures.append(f"{where}: what failed is {listed['lines']} lines tall ({listed['height']:.0f}px)")
+                    if not listed["clamped"]:
+                        failures.append(f"{where}: what failed is not cut off after its lines")
+                    if listed["right"] > width + 0.5:
+                        failures.append(f"{where}: what failed reaches {listed['right']:.0f}px")
+                if following["top"] > height:
+                    failures.append(f"{where}: the next run starts at {following['top']:.0f}px, below the screen")
+            elif failed["failed"]:
+                failures.append(f"{where}: with a mouse, what failed is listed under the row")
+            gap = following["top"] - failed["bottom"]
+            if gap > 44:
+                failures.append(f"{where}: the next run is {gap:.0f}px under the failed run")
+            failures += [f"{where}: {p}" for p in page.evaluate(NO_SIDEWAYS)]
+        finally:
+            context.close()
+    assert not failures, "\n".join(failures)
+
 def main():
     # The browser side runs in Playwright's image, which has no trunk.
     shell.require_fresh_dist()
     shell.PIPELINES["many_stages"] = shell.part("Pipeline", body())
     shell.PIPELINES["big_ish"] = shell.part("Pipeline", big_ish())
+    shell.PIPELINES["many_failed"] = shell.part("Pipeline", many_failed())
+    shell.PIPELINES["phone_colors"] = shell.part("Pipeline", phone_colors())
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 
@@ -3600,6 +3861,8 @@ def main():
                 a_failure_among_a_thousand_tasks_shows,
                 sqlite_s_grid_shows_as_quickly_as_a_small_one,
                 tabs_never_flicker,
+                many_failed_tasks_stay_a_few_lines_on_a_phone,
+                a_phone_colors_a_run_by_how_it_went,
             ]
             for test in tests:
                 try:

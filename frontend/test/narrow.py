@@ -16,7 +16,7 @@ from playwright.sync_api import Page, sync_playwright
 
 BOSS = sys.argv[1] if len(sys.argv) > 1 else "http://[::1]:7357"
 WIDTHS = [320, 390, 693]
-STAGES = 6
+STAGES = 1  # The one that holds every task, unnamed.
 
 PROBLEMS = """() => {
     const problems = [];

@@ -1,7 +1,6 @@
 // A git repository whose `.bettertest/*.py` files are pipelines. The boss keeps a bare mirror of it
 // under /var/tmp/bettertest/repos, fetched when it starts, when a run starts and when a push
-// arrives, and reads pipedefs and source trees from there. Workers never need git or the repo's
-// credentials: they get a commit's files from the boss as a tarball.
+// arrives, and reads pipedefs from there.
 
 use crate::{
     client, text,
@@ -65,6 +64,11 @@ impl Repo {
             dir,
             fetching: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// The url, credentials included, as given: what a task clones the repo from.
+    pub fn url(&self) -> &str {
+        self.url.as_str()
     }
 
     /// git in the mirror, which never asks anyone for a password, nor remembers one, and gives up
@@ -177,15 +181,6 @@ impl Repo {
         checked(sha)?;
         self.git(&["show", &format!("{sha}:{PIPEDEFS}{pipeline}.py")])
             .await
-    }
-
-    /// `git archive` of commit `sha` as a tar stream on stdout.
-    pub fn archive(&self, sha: &str) -> Result<Command, String> {
-        checked(sha)?;
-        let mut git = self.command();
-        git.args(["archive", "--format=tar", sha])
-            .stderr(Stdio::null());
-        Ok(git)
     }
 
     /// Tells the forge how pipeline `context` did on commit `sha`: `state` is pending, success,

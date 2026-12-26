@@ -66,11 +66,7 @@ enum Command {
         /// The pipedef file.
         pipedef: PathBuf,
 
-        /// The stage the task is in (its class name).
-        #[arg(short, long)]
-        stage: String,
-
-        /// The task (its method name).
+        /// The task (its function's name).
         #[arg(short, long)]
         task: String,
 
@@ -84,7 +80,7 @@ enum Command {
         #[arg(long, default_value = "/var/tmp/bettertest/worker-key")]
         worker_key: PathBuf,
     },
-    /// Print a pipedef's stages and tasks, as JSON. Touches no worker.
+    /// Print a pipedef's tasks and what they depend on, as JSON. Touches no worker.
     Parse {
         /// The pipedef file.
         pipedef: PathBuf,
@@ -197,11 +193,10 @@ async fn run(command: Command) -> Result<ExitCode, Box<dyn Error>> {
         } => worker::entry(labels, tasks, worker_port, localhost).await?,
         Command::Dispatch {
             pipedef,
-            stage,
             task,
             worker,
             worker_key,
-        } => return dispatch::entry(&pipedef, &stage, &task, worker, &worker_key).await,
+        } => return dispatch::entry(&pipedef, &task, worker, &worker_key).await,
         Command::Parse { pipedef } => dispatch::parse(&pipedef).await?,
         Command::Unified { boss, worker_port } => {
             // Plain HTTP even when the boss speaks HTTPS. The worker has no certificate; the boss

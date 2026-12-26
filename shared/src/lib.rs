@@ -16,13 +16,13 @@ pub struct Task {
     pub arch: Option<Arch>,
     // How many seconds the task body may take. None means as long as it likes.
     pub timeout: Option<f64>,
-    // The name of the pipeline's sandbox it runs in, one tasks of other stages share too.
+    // The name of the pipeline's sandbox it runs in, one other tasks share too.
     pub sandbox: Option<String>,
-    // The tasks of earlier stages it needs, as (stage, task): once an earlier stage failed, it
-    // runs if all of them passed, where a task that needs nothing is skipped.
+    // The tasks it depends on, as (stage, task): it starts once all of them have passed, and is
+    // skipped if one does not. Each is defined before it.
     pub needs: Vec<(String, String)>,
-    // The names of the secrets it gets, its own and its stage's: the boss's values for them, in a
-    // read-only file its commands find at BETTERTEST_SECRETS.
+    // The names of the secrets it gets: the boss's values for them, in a read-only file its
+    // commands find at BETTERTEST_SECRETS.
     pub secrets: Vec<String>,
     // Out of a normal run: skipped without a worker, unless Restart Task asks for it.
     #[serde(default)]
@@ -35,7 +35,7 @@ pub struct Task {
 pub enum Image {
     /// A docker image name (`debian:trixie`), or the URL of a `docker save` tarball.
     Name(String),
-    /// A `docker save` tarball a task of an earlier stage of the run published.
+    /// A `docker save` tarball another task of the run published.
     Artifact(ArtifactImage),
 }
 
@@ -52,7 +52,7 @@ impl std::fmt::Display for Image {
         match self {
             Image::Name(name) => f.write_str(name),
             Image::Artifact(ArtifactImage { stage, task, name }) => {
-                write!(f, "artifact {name} of {stage}.{task}")
+                write!(f, "artifact {name} of {}", task_label(stage, task))
             }
         }
     }
@@ -79,9 +79,6 @@ impl Arch {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
     pub name: String,
-    // When set, every task of the stage runs in this one sandbox, one task at a time, in order.
-    // Otherwise each task runs on its own, all at the same time.
-    pub sandbox: Option<Sandbox>,
     pub tasks: Vec<Task>,
 }
 
@@ -93,15 +90,15 @@ pub struct Sandbox {
     pub image: Option<Image>,
     pub vm: Option<String>,
     pub arch: Option<Arch>,
-    // Its tasks run at the same time, in the one sandbox, rather than one at a time, in order.
+    // Its tasks may run at the same time, rather than take turns.
     pub parallel: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pipeline {
     pub stages: Vec<Stage>,
-    // Sandboxes that tasks of several stages share, by name. Each lives from the first stage that
-    // uses it to the last.
+    // Sandboxes that several tasks share, by name. Each lives from the first task that uses it to
+    // the last.
     pub sandboxes: BTreeMap<String, Sandbox>,
 }
 
@@ -154,8 +151,7 @@ impl TaskRun {
         }
     }
 
-    /// Whether its result lets the stage, and the stages after it, count as done: it passed, or
-    /// the run left it out.
+    /// Whether its result lets what depends on it go: it passed, or the run left it out.
     pub fn settled(&self) -> bool {
         self.state == TaskState::Pass || (self.disabled && self.state == TaskState::Skipped)
     }
@@ -784,6 +780,18 @@ impl Event {
             | Event::PlaywrightTrace { task, .. } => Some(*task),
             _ => None,
         }
+    }
+}
+
+/// The stage that holds every task of a pipeline. Pipedefs have no stages, only tasks and what they
+/// depend on; runs, the db and the API still put tasks in one, and runs from before had several.
+pub const TASKS: &str = "tasks";
+
+/// What people call task `task` of `stage`.
+pub fn task_label(stage: &str, task: &str) -> String {
+    match stage {
+        TASKS => task.to_string(),
+        _ => format!("{stage}.{task}"),
     }
 }
 

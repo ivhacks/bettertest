@@ -345,7 +345,8 @@ pub fn grid(
                 <div class="run" role="columnheader"></div>
                 { for pipeline.stages.iter().map(|stage| html! {
                     <div class="stage" role="columnheader" style={format!("--tasks: {}; {}", stage.tasks.len(), stages.height().unwrap_or_default())}>
-                        <span style={stages.rotate()}>{ &stage.name }</span>
+                        // The stage every pipeline has goes unnamed: it says nothing.
+                        <span style={stages.rotate()}>{ if stage.name == TASKS { "" } else { &stage.name } }</span>
                     </div>
                 }) }
             </div>
@@ -407,7 +408,7 @@ pub fn run_row(run: &Run, packing: &RowPacking) -> String {
     for (s, stage) in run.stages.iter().enumerate() {
         for task_run in &stage.tasks {
             if task_run.state == TaskState::Fail {
-                failed.push(format!("{}.{}", stage.name, task_run.name));
+                failed.push(task_label(&stage.name, &task_run.name));
             }
         }
         if let RowPacking::Stages(packings) = packing {
@@ -415,8 +416,8 @@ pub fn run_row(run: &Run, packing: &RowPacking) -> String {
             stage_cells(&mut row, run, stage, s, packing);
         }
     }
-    let worst = run.tasks().map(|t| t.state).min();
-    let worst = worst.map_or("", TaskState::as_str);
+    let worst = run.tasks().min_by_key(|t| look_rank(t));
+    let worst = worst.map_or("", |t| t.state.as_str());
     let _ = write!(
         row,
         r#"<div class="whole" role="cell" hidden><a class="cell {worst}" href="{href}" aria-label="{id} {worst}" draggable="false"></a></div>"#
@@ -430,12 +431,28 @@ pub fn run_row(run: &Run, packing: &RowPacking) -> String {
     row
 }
 
+/// How much a task needs a look, for the one cell that stands for a stage or a run on a phone:
+/// failed, then running, pending, cancelled (cut short by a cancel, so it started), passed, and
+/// last skipped (disabled, or never reached). A skipped task that never ran says nothing about
+/// how the rest went: ranked before passed, the disabled task every soundslurp run skips painted
+/// each passing run gray on a phone.
+fn look_rank(task: &TaskRun) -> u8 {
+    match task.state {
+        TaskState::Fail => 0,
+        TaskState::Running => 1,
+        TaskState::Pending => 2,
+        TaskState::Skipped if task.started.is_some() => 3,
+        TaskState::Pass => 4,
+        TaskState::Skipped => 5,
+    }
+}
+
 /// Appends stage `stage` (the `s`th) of `run` to `row`, its tasks shown as `packing` says.
 fn stage_cells(row: &mut String, run: &Run, stage: &StageRun, s: usize, packing: Packing) {
     // On a phone a stage's tasks are too narrow to tell apart: one cell stands for them all, the
     // task most in need of a look (see style.css), then one that has not run.
     let most = (stage.tasks.iter().enumerate())
-        .min_by_key(|(_, task_run)| task_run.state)
+        .min_by_key(|(_, task_run)| look_rank(task_run))
         .map(|(t, _)| t);
     let n = stage.tasks.len();
     let task_cell = |row: &mut String, t: usize| {
@@ -503,7 +520,7 @@ const SUMMARY: [&str; 5] = ["pass", "running", "fail", "pending", "skipped"];
 /// `id`, all its tasks drawn in it as one packed stage's, then the cell a phone shows for them.
 fn whole_bar(row: &mut String, run: &Run, href: &str, id: &str, packing: Packing) {
     let tasks: Vec<&TaskRun> = run.tasks().collect();
-    let Some(most) = tasks.iter().copied().min_by_key(|t| t.state) else {
+    let Some(most) = tasks.iter().copied().min_by_key(|t| look_rank(t)) else {
         return;
     };
     let _ = write!(
@@ -873,7 +890,9 @@ pub fn task_crumbs(snapshot: &TaskSnapshot) -> Html {
         <>
             <a href={format!("/pipeline/{}", snapshot.run.pipeline)}>{ &snapshot.run.pipeline }</a>
             { run_crumb(&snapshot.run) }
-            <a href={stage_href(&snapshot.run, &snapshot.stage)}>{ &snapshot.stage }</a>
+            if snapshot.stage != TASKS {
+                <a href={stage_href(&snapshot.run, &snapshot.stage)}>{ &snapshot.stage }</a>
+            }
             <span>
                 { &snapshot.task.name }
                 if state != "pass" {
@@ -1064,7 +1083,8 @@ fn count(n: u64) -> String {
     groups.join(",")
 }
 
-/// Where and how long the task ran (so far, by `now`). Nothing before it has started.
+/// Where and how long the task ran (so far, by `now`), the time in the color of its state.
+/// Nothing before it has started.
 pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
     html! {
         <>
@@ -1072,21 +1092,18 @@ pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
                 <span class="worker">{ "on " }{ worker.split_once("://").map_or(worker, |(_, host)| host) }</span>
             }
             if let Some(ms) = task.runtime(now) {
-                <span class="runtime">{ duration(ms) }</span>
+                <span class={classes!("runtime", state_name(task))}>{ duration(ms) }</span>
             }
         </>
     }
 }
 
 /// The restart buttons for task `task` of `run` in `stage`, from the task page, under one label.
-/// Each restarts that much of the run, and every stage after it: `restart` gets the request's path.
+/// Task restarts it and every task that depends on it: `restart` gets the request's path.
 /// A failed task's own is the one to press, and so is a disabled one a normal run skipped: Restart
-/// Task is how it is run. A stage after one that failed never ran, so there is nothing to restart
-/// from it: only the whole run. A disabled task skipped in an earlier stage still lets the stages
-/// after it restart.
+/// Task is how it is run.
 pub fn restart_buttons(run: &Run, stage: &str, task: &TaskRun, restart: &Callback<String>) -> Html {
     let whole = format!("/api/restart/{}", run.id);
-    let from_stage = format!("{whole}/{stage}");
     let button = |url: String, label: &str, primary: bool| {
         let onclick = restart.reform(move |_| url.clone());
         html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
@@ -1098,8 +1115,7 @@ pub fn restart_buttons(run: &Run, stage: &str, task: &TaskRun, restart: &Callbac
         <span class="restart" role="group" aria-label="Restart">
             { "Restart" }
             if ran {
-                { button(format!("{from_stage}/{}", task.name), "Task", primary) }
-                { button(from_stage, "Stage", false) }
+                { button(format!("{whole}/{stage}/{}", task.name), "Task", primary) }
             }
             { button(whole, "Run", false) }
         </span>
@@ -1532,7 +1548,14 @@ fn worker_row(
     };
     let state = if worker.info.is_some() { "up" } else { "down" };
     let running = (worker.tasks.iter())
-        .map(|t| format!("{} {} {}.{}", t.pipeline, short_id(t.run), t.stage, t.task))
+        .map(|t| {
+            format!(
+                "{} {} {}",
+                t.pipeline,
+                short_id(t.run),
+                task_label(&t.stage, &t.task)
+            )
+        })
         .collect::<Vec<_>>();
     html! {
         <tr class={state}>

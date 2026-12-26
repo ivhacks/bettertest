@@ -2,9 +2,8 @@
 
 use super::*;
 
-/// How the task that asks for an artifact named the run it is in: its own run
-/// (get_artifact_this_run), where moving the task that publishes it earlier would help, or a run of
-/// a pipeline by its id (get_artifact).
+/// How the task that asks for an artifact named the run it is in: its own run (depends()), or a run
+/// of a pipeline by its id (get_artifact).
 pub(super) enum RunNamed {
     ThisRun,
     ById,
@@ -20,19 +19,13 @@ pub(super) fn find_artifact(
     task: &str,
     name: &str,
 ) -> Result<PathBuf, String> {
-    let producer = format!("{stage}.{task}");
+    let producer = task_label(stage, task);
     let cant = format!("Can't get artifact {name} of {producer}");
-    let (run_name, in_run, earlier) = match named {
-        RunNamed::ThisRun => {
-            let earlier = format!(
-                " Move {producer} to a stage that runs before this one for the artifact to be \
-                 available."
-            );
-            ("this run".to_string(), String::new(), earlier)
-        }
+    let (run_name, in_run) = match named {
+        RunNamed::ThisRun => ("this run".to_string(), String::new()),
         RunNamed::ById => {
             let run_name = format!("run {} of {}", short_id(run.id), run.pipeline);
-            (run_name.clone(), format!(" in {run_name}"), String::new())
+            (run_name.clone(), format!(" in {run_name}"))
         }
     };
     // A task a restart carried over published nothing itself: the run it came from did.
@@ -41,8 +34,8 @@ pub(super) fn find_artifact(
     };
     let id = found.carried_from.unwrap_or(found.id);
     let unfinished = match found.state {
-        TaskState::Pending => Some(format!("hasn't run yet{in_run}.{earlier}")),
-        TaskState::Running => Some(format!("is still running{in_run}.{earlier}")),
+        TaskState::Pending => Some(format!("hasn't run yet{in_run}.")),
+        TaskState::Running => Some(format!("is still running{in_run}.")),
         TaskState::Skipped => Some(format!("was skipped{in_run}, so it published nothing.")),
         TaskState::Pass | TaskState::Fail => None,
     };
@@ -80,7 +73,8 @@ impl Boss {
         task: &str,
         name: &str,
     ) -> Result<Run, String> {
-        let cant = format!("Can't get artifact {name} of {pipeline} {stage}.{task}");
+        let producer = task_label(stage, task);
+        let cant = format!("Can't get artifact {name} of {pipeline} {producer}");
         let db = self.db();
         let known =
             self.pipedef(pipeline).is_ok() || !db.runs(pipeline, 1).map_err(text)?.is_empty();
@@ -89,7 +83,7 @@ impl Boss {
         }
         let id = if run == "latest" {
             let latest = db.latest_run_with_artifact(pipeline, stage, task, name);
-            let passing = format!("{stage}.{task} passing with an artifact named '{name}'");
+            let passing = format!("{producer} passing with an artifact named '{name}'");
             let none = || format!("{cant}: no run of {pipeline} has {passing}.");
             latest.map_err(text)?.ok_or_else(none)?
         } else {
@@ -164,6 +158,44 @@ pub(super) async fn get_run_artifact(
     let path = find_artifact(&boss.db(), &run, RunNamed::ThisRun, &stage, &task, &name)
         .map_err(|reason| (StatusCode::NOT_FOUND, reason))?;
     file_response(&path, &name).await
+}
+
+/// The one artifact of task `stage.task` in run `id`, whose name is in the `bettertest-artifact`
+/// header, for a task that depends on it without saying which. 404 says why, when it published
+/// none, or several.
+pub(super) async fn get_only_artifact(
+    State(boss): State<Shared>,
+    AxumPath((id, stage, task)): AxumPath<(String, String, String)>,
+) -> Result<Response, Failure> {
+    let run = find_run(&boss.db(), &id)?;
+    let found = {
+        let db = boss.db();
+        let ran = run.task(&stage, &task);
+        let published = match ran.map(|ran| ran.carried_from.unwrap_or(ran.id)) {
+            Some(id) => db.artifacts(id).map_err(internal)?,
+            None => vec![],
+        };
+        match published.as_slice() {
+            [first, _, ..] => {
+                let names: Vec<&str> = published.iter().map(|a| a.name.as_str()).collect();
+                Err(format!(
+                    "{} published several artifacts: {}. Say which: depends({task}, \"{}\").",
+                    task_label(&stage, &task),
+                    names.join(", "),
+                    first.name
+                ))
+            }
+            // Of none, this says why.
+            _ => {
+                let name = published.first().map_or("(any)", |only| only.name.as_str());
+                find_artifact(&db, &run, RunNamed::ThisRun, &stage, &task, name)
+                    .map(|path| (path, name.to_string()))
+            }
+        }
+    };
+    let (path, name) = found.map_err(|reason| (StatusCode::NOT_FOUND, reason))?;
+    let file = file_response(&path, &name).await?;
+    Ok(([("bettertest-artifact", name)], file).into_response())
 }
 
 /// Artifact `name` of task `stage.task` in a run of `pipeline`: `latest` (the newest run in which

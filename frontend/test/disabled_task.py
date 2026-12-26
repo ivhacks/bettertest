@@ -242,7 +242,7 @@ def a_kicked_task_is_a_normal_page(browser, base):
     if "ran off" not in page.locator(f"{SHOWN} .log").inner_text():
         failures.append("the finished disabled task has no log")
     buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
-    if buttons != ["Task", "Stage", "Run"]:
+    if buttons != ["Task", "Run"]:
         failures.append(f"restart buttons {buttons}")
     page.close()
     assert not failures, "\n".join(failures)
@@ -266,7 +266,7 @@ def a_cancelled_kicked_task_starts_again(browser, base):
     if page.locator("button.play").count():
         failures.append("Play on a disabled task a cancel cut short")
     buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
-    if buttons != ["Task", "Stage", "Run"]:
+    if buttons != ["Task", "Run"]:
         failures.append(f"restart buttons {buttons}")
     page.locator(f"{SHOWN} header .restart button", has_text="Task").click()
     page.wait_for_url(f"**/task/{KICKED}")

@@ -478,15 +478,16 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
     connected(&boss, &url);
     let stage = |name: &str| Stage {
         name: name.into(),
-        sandbox: None,
         tasks: vec![Task {
             worker: Some(url.clone()),
             labels: vec![],
             ..task("t")
         }],
     };
+    let mut build = stage("Build");
+    build.tasks[0].needs = vec![("Prepare".into(), "t".into())];
     let pipeline = Pipeline {
-        stages: vec![stage("Prepare"), stage("Build")],
+        stages: vec![stage("Prepare"), build],
         sandboxes: Default::default(),
     };
     let run = (boss.db())
@@ -500,10 +501,9 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         spanning: Spanning::default(),
         holds: Holds::default(),
     };
-    assert!(run_parallel_stage(&r, &pipeline, 0, &pipeline.stages[0], &run.stages[0]).await);
+    assert!(run_all(&r, &pipeline).await);
     until_holds(&holds, 1).await;
-    assert!(run_parallel_stage(&r, &pipeline, 1, &pipeline.stages[1], &run.stages[1]).await);
-    // One hold, from the first stage on, whatever the stages that use the worker.
+    // One hold, from the first task on, however many use the worker.
     assert_eq!(lock(&seen).last(), Some(&1));
     drop(r);
     until_holds(&holds, 0).await;
@@ -830,7 +830,6 @@ async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Test".into(),
-            sandbox: None,
             tasks: vec![task("t")],
         }],
         sandboxes: Default::default(),
@@ -893,7 +892,7 @@ const PUBLISHED: &str = "6dfde700-0000-4000-8000-000000000000/a.txt";
 
 /// A stand-in worker that runs a task in container c1, publishing artifact a.txt, and sweeps and
 /// updates when asked. A call whose path starts with one of `slow` takes longer than QUIET before
-/// it answers, as a big image, checkout or artifact, a long stop or an update waiting for tasks
+/// it answers, as a big image or artifact, a long stop or an update waiting for tasks
 /// does, while keep-alives go on on /events: a worker of any version says nothing on such a call
 /// until it is done. `frozen`, the first such call is never answered, nor anything after it, and
 /// /events says nothing more, as a worker stopped with SIGSTOP right then.
@@ -985,7 +984,6 @@ async fn set_up_on(boss: &Shared, url: &str, image: Option<&str>) -> (bool, Vec<
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Build".into(),
-            sandbox: None,
             tasks: vec![Task {
                 worker: Some(url.into()),
                 labels: vec![],
@@ -1007,7 +1005,7 @@ async fn set_up_on(boss: &Shared, url: &str, image: Option<&str>) -> (bool, Vec<
         holds: Holds::default(),
     };
     let started = std::time::Instant::now();
-    let ran = run_parallel_stage(&r, &pipeline, 0, &pipeline.stages[0], &run.stages[0]);
+    let ran = run_all(&r, &pipeline);
     let passed = timeout(client::QUIET * 3, ran)
         .await
         .expect("the task ended");
@@ -1038,9 +1036,9 @@ async fn a_worker_frozen_while_it_starts_a_sandbox_is_lost() {
     );
 }
 
-/// So is one that freezes while it fetches a task's checkout, before it answers start-task.
+/// So is one that freezes while it starts a task, before it answers start-task.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_worker_frozen_while_it_fetches_a_checkout_is_lost() {
+async fn a_worker_frozen_while_it_starts_a_task_is_lost() {
     let url = worker_slow_at(&["/start-task"], true).await;
     let (passed, log, _) = set_up_on(&following(&url).await, &url, None).await;
     assert!(!passed);
