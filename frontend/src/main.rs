@@ -133,9 +133,7 @@ fn here() -> String {
 /// Where the artifacts of `task` are: the boss's host, at the port that serves them in an origin of
 /// their own.
 fn artifacts_of(task: &TaskRun) -> String {
-    // A task a restart carried over published nothing itself: the one that ran did.
-    let id = task.carried_from.unwrap_or(task.id);
-    format!("{}/{id}", artifacts_origin())
+    format!("{}/{}", artifacts_origin(), task.ran())
 }
 
 /// The origin the boss serves artifacts from: its own host, another port.

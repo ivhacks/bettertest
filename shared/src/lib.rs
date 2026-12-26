@@ -141,6 +141,11 @@ impl TaskRun {
         }
     }
 
+    /// The task run that ran, and has the log and artifacts: its own, unless a restart carried it over.
+    pub fn ran(&self) -> Uuid {
+        self.carried_from.unwrap_or(self.id)
+    }
+
     /// Whether its run can pass: it passed, or the run left it out.
     pub fn settled(&self) -> bool {
         self.state == TaskState::Pass || self.left_out()
