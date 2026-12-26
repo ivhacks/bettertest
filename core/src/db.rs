@@ -269,7 +269,7 @@ impl Db {
                     Some(earlier) => TaskRun {
                         id: id(),
                         // A carried task points at the one that really ran.
-                        carried_from: Some(earlier.carried_from.unwrap_or(earlier.id)),
+                        carried_from: Some(earlier.ran()),
                         disabled: task.disabled,
                         ..earlier.clone()
                     },

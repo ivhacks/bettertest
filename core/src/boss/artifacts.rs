@@ -27,11 +27,10 @@ pub(super) fn find_artifact(
             (run_name.clone(), format!(" in {run_name}"))
         }
     };
-    // A task a restart carried over published nothing itself: the run it came from did.
     let Some(found) = run.task(task) else {
         return Err(format!("{cant}: {run_name} has no task {task}."));
     };
-    let id = found.carried_from.unwrap_or(found.id);
+    let id = found.ran();
     let unfinished = match found.state {
         TaskState::Pending => Some(format!("hasn't run yet{in_run}.")),
         TaskState::Running => Some(format!("is still running{in_run}.")),
@@ -186,7 +185,7 @@ pub(super) async fn get_only_artifact(
     let found = {
         let db = boss.db();
         let ran = run.task(&task);
-        let published = match ran.map(|ran| ran.carried_from.unwrap_or(ran.id)) {
+        let published = match ran.map(TaskRun::ran) {
             Some(id) => db.artifacts(id).map_err(internal)?,
             None => vec![],
         };
