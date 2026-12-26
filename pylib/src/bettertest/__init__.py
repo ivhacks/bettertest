@@ -143,6 +143,7 @@ def repo() -> str | None:
     given it: what a task that clones the repo clones from. None for a pipeline that is a file."""
     return _files.get("repo") if _files is not None else None
 
+
 # The pipedef's namespace, set by the glue script. A task is called what the pipedef calls it there.
 _pipedef: dict[str, Any] = {}
 
@@ -860,7 +861,6 @@ def _fetch(
             lock.close()
 
 
-
 # The run views are drawn for. Set by the glue script; None outside views.
 _run: dict | None = None
 
@@ -978,6 +978,7 @@ def _download(
         run = response.headers.get("bettertest-run", "").replace("-", "")[:6]
         print(f"got {announce} from run {run}", flush=True)
     return path
+
 
 def views_json() -> str:
     """What every view of the pipedef shows of the run, as JSON for the results page. A view that
