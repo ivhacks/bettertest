@@ -356,6 +356,7 @@ fn router(boss: Shared) -> Router {
         .route("/api/forget-worker", post(forget_worker))
         .route("/api/sweep-worker", post(sweep_worker))
         .route("/api/update-worker", post(update_worker))
+        .route("/api/set-worker-disabled", post(set_worker_disabled))
         .route("/api/worker-terminal/stream", get(worker_terminal_stream))
         .route("/api/worker-terminal/{action}", post(worker_terminal_post))
         .route("/api/run/{id}", get(get_run))

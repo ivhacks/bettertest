@@ -303,6 +303,7 @@ impl Boss {
             }
             // Down since it was last heard from, as far as the boss knows yet.
             let since = db.last_heartbeat(url).map_err(text)?.unwrap_or_else(now);
+            let disabled = db.worker_disabled(url).map_err(text)?;
             let watcher = spawn(watch_worker(self.clone(), client.clone()));
             let watcher = Some(AbortOnDropHandle::new(watcher));
             // A worker given a new key keeps what the boss knows of it: the tasks it runs.
@@ -310,6 +311,7 @@ impl Boss {
                 worker: Worker {
                     url: url.to_string(),
                     since,
+                    disabled,
                     ..Worker::default()
                 },
                 client: client.clone(),
@@ -429,7 +431,7 @@ pub(super) fn pick_worker(
     };
     let full = |w: &Worker| {
         let capacity = w.info.as_ref().map_or(0, |i| i.capacity as usize);
-        w.tasks.len() >= capacity || sweeping(w, held) || w.updating
+        w.tasks.len() >= capacity || sweeping(w, held) || w.updating || w.disabled
     };
     // The boss's first try at reaching a worker is still under way (it takes at most QUIET), or the
     // worker went away so recently it may be restarting: until it says how many tasks it takes, or
@@ -441,8 +443,9 @@ pub(super) fn pick_worker(
     let all = || workers.values().map(|w| &w.worker);
     if let Some(url) = up_on {
         // One the boss cannot reach is tried anyway: the task then says what went wrong.
-        let busy = (workers.get(url).map(|w| &w.worker))
-            .is_some_and(|w| connecting(w) || w.updating || (w.info.is_some() && full(w)));
+        let busy = (workers.get(url).map(|w| &w.worker)).is_some_and(|w| {
+            connecting(w) || w.updating || w.disabled || (w.info.is_some() && full(w))
+        });
         return Ok((!busy).then(|| url.to_string()));
     }
     let mut fitting = all().filter(|w| fits(w)).peekable();
@@ -613,6 +616,12 @@ pub(super) struct WorkerUrl {
     pub(super) url: String,
 }
 
+#[derive(Deserialize)]
+pub(super) struct WorkerDisabled {
+    pub(super) url: String,
+    pub(super) disabled: bool,
+}
+
 /// A worker to add, and its key. Adding one the boss knows gives it that key.
 #[derive(Deserialize)]
 pub(super) struct NewWorker {
@@ -638,6 +647,26 @@ pub(super) async fn add_worker(
     }
     boss.enroll(&url, Some(key)).map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn set_worker_disabled(
+    State(boss): State<Shared>,
+    Json(WorkerDisabled { url, disabled }): Json<WorkerDisabled>,
+) -> Result<StatusCode, Failure> {
+    let key = worker_key(&url);
+    let updated = boss.change_workers(|db, workers| {
+        let Some(watched) = workers.get_mut(key) else {
+            return Ok((None, false));
+        };
+        db.set_worker_disabled(key, disabled)?;
+        let event = (watched.worker.disabled != disabled).then(|| {
+            watched.worker.disabled = disabled;
+            Event::Worker(Box::new(watched.worker.clone()))
+        });
+        Ok::<_, rusqlite::Error>((event, true))
+    });
+    let found = updated.map_err(internal)?.then_some(StatusCode::NO_CONTENT);
+    found.ok_or_else(|| not_found(format!("worker {url}")))
 }
 
 pub(super) async fn forget_worker(

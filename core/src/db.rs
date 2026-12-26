@@ -87,6 +87,12 @@ pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     if !has("SELECT key FROM workers") {
         conn.execute("ALTER TABLE workers ADD key TEXT", [])?;
     }
+    if !has("SELECT disabled FROM workers") {
+        conn.execute(
+            "ALTER TABLE workers ADD disabled INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     // Before traces, the report was an artifact and its page opened at a test. Those tasks show
     // their report, no longer among their artifacts.
     if has("SELECT 1 FROM playwright_tests") {
@@ -814,6 +820,22 @@ impl Db {
             .query_row(sql, [url], |row| row.get(0))
             .optional()?;
         Ok(key.flatten())
+    }
+
+    /// Sets whether worker url is disabled. Returns whether the worker exists.
+    pub fn set_worker_disabled(&self, url: &str, disabled: bool) -> rusqlite::Result<bool> {
+        let sql = "UPDATE workers SET disabled = ?2 WHERE url = ?1";
+        Ok(self.conn.execute(sql, (url, i64::from(disabled)))? > 0)
+    }
+
+    /// Whether worker url is disabled.
+    pub fn worker_disabled(&self, url: &str) -> rusqlite::Result<bool> {
+        let sql = "SELECT disabled FROM workers WHERE url = ?1";
+        let disabled: Option<i64> = self
+            .conn
+            .query_row(sql, [url], |row| row.get(0))
+            .optional()?;
+        Ok(disabled.is_some_and(|d| d != 0))
     }
 
     pub fn forget_worker(&self, url: &str) -> rusqlite::Result<()> {

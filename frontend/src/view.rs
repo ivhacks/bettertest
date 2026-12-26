@@ -1140,6 +1140,7 @@ pub fn playwright_trace(files: &str, trace: &str) -> Html {
 pub fn workers(
     workers: &[Worker],
     now: u64,
+    toggle: &Callback<(String, bool)>,
     forget: &Callback<String>,
     sweep: Option<&Callback<String>>,
     update: Option<&Callback<String>>,
@@ -1168,7 +1169,7 @@ pub fn workers(
                 </tr>
             </thead>
             <tbody>
-                { for workers.iter().map(|w| worker_row(w, now, forget, sweep, update, terminal)) }
+                { for workers.iter().map(|w| worker_row(w, now, toggle, forget, sweep, update, terminal)) }
             </tbody>
         </table>
     }
@@ -1209,6 +1210,7 @@ fn column(name: &'static str, path: &'static str) -> Html {
 fn worker_row(
     worker: &Worker,
     now: u64,
+    toggle: &Callback<(String, bool)>,
     forget: &Callback<String>,
     sweep: Option<&Callback<String>>,
     update: Option<&Callback<String>>,
@@ -1260,12 +1262,28 @@ fn worker_row(
             html! { <td colspan="6" class="problem" title={problem.to_string()}>{ problem }</td> }
         }
     };
+    let enabled = !worker.disabled;
+    let toggle_label = if enabled { "Disable" } else { "Enable" };
+    let toggle_url = worker.url.clone();
+    let toggle_button = html! {
+        <button
+            class={classes!("switch", enabled.then_some("on"))}
+            role="switch"
+            aria-checked={enabled.to_string()}
+            title={toggle_label}
+            aria-label={toggle_label}
+            onclick={toggle.reform(move |_| (toggle_url.clone(), enabled))}
+        >
+            <span class="track"><span class="knob"></span></span>
+        </button>
+    };
     let state = if worker.info.is_some() { "up" } else { "down" };
+    let row_class = classes!(state, worker.disabled.then_some("disabled"));
     let running = (worker.tasks.iter())
         .map(|t| format!("{} {} {}", t.pipeline, short_id(t.run), t.task))
         .collect::<Vec<_>>();
     html! {
-        <tr class={state}>
+        <tr class={row_class}>
             <td class="worker" title={whole_name(worker)}>{ worker_name(worker) }</td>
             <td class="address" title={address(&worker.url).to_string()}>{ address(&worker.url) }</td>
             { about }
@@ -1278,6 +1296,7 @@ fn worker_row(
             </td>
             <td class="buttons">
                 if worker.updating { <span class="updating">{ "updating" }</span> }
+                { toggle_button }
                 { for terminal }
                 { for sweep }
                 { for update }
