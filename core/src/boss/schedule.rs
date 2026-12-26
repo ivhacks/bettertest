@@ -70,15 +70,15 @@ impl<'a> Schedule<'a> {
         }
     }
 
-    /// Runs them all, and returns how each of the run's tasks ended.
-    pub(super) async fn run(mut self) -> Vec<TaskState> {
+    /// Runs them all, each recorded as it ends.
+    pub(super) async fn run(mut self) {
         loop {
             self.start().await;
             match self.going.join_next().await {
                 Some(Ok(done)) => self.done(done).await,
                 // It panicked, which only a test build survives: whatever waits for it never runs.
                 Some(Err(e)) => eprintln!("run {}: {e}", self.r.run.id),
-                None => return self.states,
+                None => return,
             }
         }
     }

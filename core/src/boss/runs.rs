@@ -811,13 +811,9 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
             false => task.state,
         });
     }
-    let ended = Schedule::new(&r, &pipeline, states, String::new())
+    Schedule::new(&r, &pipeline, states, String::new())
         .run()
         .await;
-    let settled = |(task, state): (&TaskRun, TaskState)| {
-        state == TaskState::Pass || (task.disabled && state == TaskState::Skipped)
-    };
-    let mut failed = !r.run.tasks.iter().zip(ended).all(settled);
     let (boss, run) = (&r.boss, &*r.run);
     // A disabled task Play started in this run may still be going: the run ends with it.
     let mut kicked = lock(&boss.going)
@@ -854,11 +850,10 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         ));
         return;
     }
-    // A disabled task Play started here counts, once it has ended, as any task that ran.
-    if let Some(run) = boss.db().run(run.id).ok().flatten() {
-        failed |= !run.tasks.iter().all(TaskRun::settled);
-    }
-    finish(boss, run, reason.as_deref(), !failed, link.as_deref()).await;
+    // As the db has them: a disabled task Play started here counts, as any task that ran.
+    let ended = boss.db().run(run.id).ok().flatten();
+    let passed = ended.is_some_and(|run| run.tasks.iter().all(TaskRun::settled));
+    finish(boss, run, reason.as_deref(), passed, link.as_deref()).await;
 }
 
 /// What every task of a run needs to run: the boss, the run, the pipedef's source, the run's
