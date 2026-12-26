@@ -28,7 +28,7 @@
     --pass: #2ea44f;
     --fail: #e5484d;
     /* The states, as the product draws them, for state only. Queued is pending: a task that has not
-       run yet but will. Disabled is a task that will not run: skipped (an earlier stage failed, or
+       run yet but will. Disabled is a task that will not run: skipped (a task it needs failed, or
        a cancel came before it started) and cancelled (cut short by a cancel), which looks the same.
        Pass green, fail red, queued light blue, running a darker, deeper blue that pulses, disabled
        black. Every state is a solid fill, never an outline. On the black ground, where black would
@@ -38,8 +38,6 @@
     --running: #1f4fe0;
     --skipped: #5c5c5c;
     --fade: 420ms;
-    /* The gap between a grid's stages, whatever their width (see .first). */
-    --stage-gap: 4px;
     --font: "Archivo", system-ui, sans-serif;
     --mono: "Martian Mono", ui-monospace, monospace;
     color-scheme: dark;
@@ -339,11 +337,9 @@ main {
     box-shadow: inset 0 -2px var(--accent);
 }
 
-/* Run grid: one row per run. Each row is a CSS grid of its own, its tracks sized by the pipedef
-   that row shows: the header the pipedef as it is now, each run the one it ran. The cells a screen
-   reader finds each link in step aside so every link is a grid item. A run's row is as tall as its
-   cells, set rather than measured from each. Square corners, labels narrowed to width 62 rather
-   than shrunk. */
+/* Run grid: one row per run: its id, then its tasks, side by side in columns of equal width, the
+   pipedef that run ran. The header names the tasks of the pipedef as it is now. Square corners,
+   labels narrowed to width 62 rather than shrunk. */
 
 .grid {
     display: flex;
@@ -354,63 +350,39 @@ main {
     font-stretch: 62%;
 }
 
-.grid > .head,
 .grid > [role="row"] {
     display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
 }
 
-/* A run's row is 24px, as the shared grid's auto rows were: a packed stage's SVG is 100% of that,
-   and with only a minimum it takes the viewBox's aspect ratio instead (46px at 1440). The row's
-   track is that height too, so a grid item's min-height: auto cannot grow it to the SVG. */
+/* A run's row is 24px: a packed run's SVG is 100% of that, and with only a minimum it takes the
+   viewBox's aspect ratio instead (46px at 1440). The row's track is that height too, so a grid
+   item's min-height: auto cannot grow it to the SVG. */
 .grid > [role="row"]:not(.head) {
     height: 24px;
     grid-auto-rows: 24px;
 }
 
-span[role="cell"] {
-    display: contents;
+.grid .tasks,
+.grid > .head {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
 }
 
-/* Tasks sit 2px apart and stages 4px (--stage-gap), however many tasks a stage has: padding the
-   cell's color stays out of (see .first). A stage too narrow for a cell 24px wide a task is one
-   link, its tasks drawn in it with no gaps (.bar). */
-.task {
-    padding-left: 2px;
+/* No taller than its row, or a packed run's SVG would take the viewBox's aspect ratio. */
+.grid .tasks {
+    grid-template-rows: minmax(0, 1fr);
 }
 
-/* Hidden, the names still have their size, for measuring, but take no room: a row of only hidden
-   names is no taller than nothing. */
-.task.dense {
-    height: 0;
-    padding-left: 0;
-    overflow: hidden;
+.grid > .head {
+    grid-template-columns: max-content;
 }
 
-.task.dense span {
-    visibility: hidden;
-}
-
-/* A line under each stage, its tasks' width, past the gap before it: a margin, not padding. */
-.grid .stage {
-    grid-column: span var(--tasks);
-    margin-left: var(--stage-gap);
-    border-bottom: 1px solid var(--line);
-    container-type: inline-size;
-}
-
-.grid .stage span {
-    color: var(--text);
-    font-weight: 700;
-
-    /* A stage narrower than a line hides its name, which measure_grid sees as 0 wide. */
-    @container (width < 1.2em) {
-        display: none;
-    }
-}
-
-.stage,
+/* Tasks sit 2px apart: padding a cell's color stays out of. */
 .task {
     position: relative;
+    padding-left: 2px;
     white-space: nowrap;
     text-align: center;
 }
@@ -419,16 +391,12 @@ span[role="cell"] {
     display: inline-block;
 }
 
-/* Tilted names rise right at one angle, from the middle of their column or the start of a stage. */
+/* Tilted names rise right at one angle, from the middle of their column. */
 .grid .tilted span {
     position: absolute;
     left: calc(50% + 1px);
     bottom: 2px;
     transform-origin: 0 100%;
-}
-
-.grid .tilted .stage span {
-    left: 0;
 }
 
 /* As wide as a run's id whether or not any rows are in yet, so they move no column. */
@@ -447,24 +415,19 @@ span[role="cell"] {
 
 /* A cell is a link that lights up and presses like a button. A skipped task has no link, so its
    cell stays still. */
-.cell {
-    padding-left: 2px;
-}
-
 .cell,
 .bar {
+    padding-left: 2px;
     --fill: var(--surface);
     background: var(--fill) content-box;
 }
 
-/* A packed stage (`run_row`): one link across all its columns, the run's row tall, its tasks tiles
-   or a summary edge to edge inside it. It lights up and presses whole, like a button. Tiles are an
-   SVG drawn without antialiasing, so tasks side by side or one above another share their edge
-   with no seam; a summary is a bar of states, each at least 2px, so a failure among thousands
-   still shows. */
+/* A packed run (`run_row`): one link across the row, its tasks tiles or a summary edge to edge inside
+   it. It lights up and presses whole, like a button. Tiles are an SVG drawn without antialiasing,
+   so tasks side by side or one above another share their edge with no seam; a summary is a bar of
+   states, each at least 2px, so a failure among thousands still shows. */
 .bar {
     position: relative;
-    grid-column: span var(--span);
 }
 
 .bar > * {
@@ -489,12 +452,12 @@ span[role="cell"] {
 }
 
 /* Hovered, it lights up as a cell does, a little white over every color it draws: a layer over its
-   drawing, past the gap before the stage (the same as .first's padding, against the same width). */
+   drawing, past the padding before it. */
 .bar:hover::after,
 .bar:focus-visible::after {
     content: "";
     position: absolute;
-    inset: 0 0 0 var(--stage-gap);
+    inset: 0 0 0 2px;
     background: rgb(255 255 255 / 22%);
     pointer-events: none;
 }
@@ -525,22 +488,16 @@ span[role="cell"] {
     }
 }
 
-/* The cell a phone shows for a packed stage (see below). */
+/* The cell a phone shows for a packed run (see below). */
 @media (min-width: 641px) {
-    .packed > .cell {
+    .bar + .cell {
         display: none;
     }
 }
 
-/* After .bar, so a packed stage keeps its gap before it too. */
-.grid .first {
-    padding-left: var(--stage-gap);
-}
-
-/* Over a packed stage, its tasks side by side across the whole window, flush against the stage on
+/* Over a packed run, its tasks side by side across the whole window, flush against its row on
    the side with more room (see Popup in pipeline.rs): each a link, edge to edge with the next, its
-   name in its state's color and inside it, tilted as little as keeps it there (view::Strip): flat
-   with room, upright packed tight. Its stage's name and counts are on the far side. */
+   name in its state's color and inside it, upright. Its counts are on the far side. */
 .popup {
     position: fixed;
     left: 0;
@@ -578,13 +535,9 @@ span[role="cell"] {
     white-space: nowrap;
 }
 
-.popup b {
-    color: var(--text);
-}
-
 .popup .strip {
     position: relative;
-    flex: 0 1 var(--names, 48px);
+    flex: 0 1 calc(var(--longest, 36px) + 12px);
     min-height: 24px;
 }
 
@@ -606,9 +559,8 @@ span[role="cell"] {
     text-decoration: none;
 }
 
-/* Its name, tilted from its corner by the stage, in from its place's left edge as far as its line
-   stands out the other way and a little more (--inset), so all of it is inside its own place. It
-   takes no pointer: the place it stands in does. */
+/* Its name, upright in the middle of its place, turned about its corner by the row. It takes no
+   pointer: the place it stands in does. */
 .chip span,
 .popup .measure {
     position: absolute;
@@ -617,26 +569,26 @@ span[role="cell"] {
 }
 
 .chip span {
-    left: var(--inset);
+    left: calc(50% + 12px);
 }
 
 .below .chip span {
     top: 6px;
     transform-origin: 0 0;
-    transform: rotate(var(--angle));
+    transform: rotate(90deg);
 }
 
 .above .chip span {
     bottom: 6px;
     transform-origin: 0 100%;
-    transform: rotate(calc(-1 * var(--angle)));
+    transform: rotate(-90deg);
 }
 
 .popup .measure {
     visibility: hidden;
 }
 
-/* The one the pointer is over along the stage lights up too, until the pointer is in the popup: a
+/* The one the pointer is over along the row lights up too, until the pointer is in the popup: a
    wash of the text's color, its name a little nearer the text's so it still reads on it. */
 a.chip:hover,
 a.chip:focus-visible,
@@ -646,7 +598,7 @@ a.chip:focus-visible,
     background: color-mix(in srgb, var(--text) 12%, transparent);
 }
 
-/* Each state's color, for a cell, a packed stage's piece, and a popup's task. */
+/* Each state's color, for a cell, a packed run's piece, and a popup's task. */
 :is(.cell, .bar *, .chip).pass {
     --fill: var(--pass);
 }
@@ -736,7 +688,7 @@ a.chip.running:focus-visible,
     opacity: 0.55;
 }
 
-/* On a phone one cell stands for a stage or a run, so a carried-over task standing for it would
+/* On a phone one cell stands for a run, so a carried-over task standing for it would
    fade the whole run: a failed restart's bar turned maroon, beside the red of the same failure. */
 @media (max-width: 640px) {
     .grid .cell.most.carried {
@@ -954,63 +906,6 @@ input:focus {
 
 .results .number {
     font-family: var(--mono);
-}
-
-/* A stage of a run's results: its heading opens and closes it, its link (#) is where the grid's
-   packed stages lead. The link follows the name, so a phone wraps the tally, not the link alone.
-   Every stage's table has the same columns, so they line up. */
-.part {
-    margin-bottom: 24px;
-}
-
-.part summary {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 16px;
-    min-height: 24px;
-    margin-bottom: 8px;
-    cursor: pointer;
-    list-style: none;
-}
-
-.part summary::-webkit-details-marker {
-    display: none;
-}
-
-/* A triangle, pointing at the stage's tasks when open. */
-.part summary::before {
-    content: "";
-    width: 10px;
-    height: 12px;
-    background: var(--muted);
-    clip-path: polygon(0 0, 100% 50%, 0 100%);
-}
-
-.part[open] > summary::before {
-    rotate: 90deg;
-}
-
-.part summary:hover::before,
-.part summary:focus-visible::before {
-    background: var(--text);
-}
-
-.part summary:focus-visible {
-    outline: 1px solid var(--text);
-}
-
-.part h2 {
-    margin: 0;
-}
-
-.part .anchor {
-    display: inline-grid;
-    place-items: center;
-    min-width: 24px;
-    min-height: 24px;
-    color: var(--muted);
-    text-decoration: none;
 }
 
 /* Every column but the task's name, as wide as the longest of their words ("cancelled", "59m 59s"),
@@ -1430,7 +1325,7 @@ select {
         font-family: var(--font);
     }
 
-    /* Every task's row alike: outcome, stage and name, then how long it took. */
+    /* Every task's row alike: outcome and name, then how long it took. */
     .results tr {
         gap: 0 16px;
     }
@@ -1439,36 +1334,11 @@ select {
         order: 1;
     }
 
-    /* One cell stands for a stage's tasks (`most` in view.rs), one column wide. Stages share the
-       width, 2px apart, a finger each at least (a pixel spare, so all fit one line where they can,
-       five at 320px); the rest wrap onto more lines under the run's id, their names alike, or a run
-       is one cell (see `grid`). */
-    .grid {
-        font-size: 17px;
-        container-type: inline-size;
-    }
-
+    /* One cell stands for a run's tasks (`most` in view.rs), as wide as they are, and nothing names
+       them. */
     .grid > .head,
-    .grid > [role="row"] {
-        grid-template-columns: 56px repeat(auto-fill, minmax(max(46px, (100% - 57px) / var(--stages)), 1fr)) !important;
-    }
-
-    .grid .run {
-        grid-area: auto / 1 / span var(--stages);
-    }
-
-    .grid .head + .head,
-    .grid > div > span > :not(.most) {
+    .grid .tasks > :not(.most) {
         display: none;
-    }
-
-    .grid .most {
-        padding-left: 2px !important;
-    }
-
-    .grid .stage {
-        --tasks: 1 !important;
-        margin-left: 2px;
     }
 }
 
@@ -1480,7 +1350,6 @@ select {
     .artifacts a,
     .results a,
     .previous a,
-    .part .anchor,
     .grid .run a {
         display: inline-flex;
         align-items: center;
@@ -1493,10 +1362,6 @@ select {
     input,
     select {
         min-width: 44px;
-        min-height: 44px;
-    }
-
-    .part summary {
         min-height: 44px;
     }
 

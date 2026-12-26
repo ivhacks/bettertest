@@ -166,7 +166,6 @@ def sleep():
 fn task_form(name: &str) -> reqwest::multipart::Form {
     reqwest::multipart::Form::new()
         .text("pipedef", PIPEDEF.to_string())
-        .text("stage", "T")
         .text("task", name.to_string())
 }
 
@@ -287,11 +286,9 @@ async fn a_bad_start_task_form_is_refused_saying_why() {
     // The first bad field is the one named.
     let both = form().text("boss_port", "0").text("colour", "red");
     assert_eq!(refused(both).await, r#"bad boss_port "0""#);
-    let none = reqwest::multipart::Form::new().text("stage", "T");
+    let none = reqwest::multipart::Form::new().text("task", "t");
     assert_eq!(refused(none).await, "pipedef is missing");
-    let no_task = reqwest::multipart::Form::new()
-        .text("pipedef", "")
-        .text("stage", "T");
+    let no_task = reqwest::multipart::Form::new().text("pipedef", "");
     assert_eq!(refused(no_task).await, "task is missing");
     let no_boss = form().text("pipeline", "p").text("run", "not a uuid");
     assert_eq!(refused(no_boss).await, r#"bad run "not a uuid""#);
@@ -432,7 +429,6 @@ async fn run_task(
 ) -> String {
     let mut form = reqwest::multipart::Form::new()
         .text("pipedef", pipedef.to_string())
-        .text("stage", "C")
         .text("task", "commands");
     if let Some(target) = target {
         form = form.text("target", target.to_string());
@@ -693,7 +689,6 @@ def commands():
 ";
     let form = reqwest::multipart::Form::new()
         .text("pipedef", pipedef)
-        .text("stage", "C")
         .text("task", "commands")
         .text("target", format!("container:{id}"));
     let response = client.post(format!("{url}/start-task")).multipart(form);
@@ -1329,7 +1324,6 @@ def slow():
 fn form(pipedef: &str, task: &str) -> reqwest::multipart::Form {
     reqwest::multipart::Form::new()
         .text("pipedef", pipedef.to_string())
-        .text("stage", "T")
         .text("task", task.to_string())
 }
 
@@ -1835,7 +1829,6 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
     let passed = client::run_task(
         &worker_at(&url),
         STARTS_A_PROCESS,
-        "T",
         &slow,
         &target,
         &mut lines,
@@ -1888,7 +1881,7 @@ def prints():
     let mut lines = Lines(vec![]);
     let started = std::time::Instant::now();
     let target = client::Target::None;
-    let passed = client::run_task(&worker_at(&url), PRINTS, "T", &task, &target, &mut lines).await;
+    let passed = client::run_task(&worker_at(&url), PRINTS, &task, &target, &mut lines).await;
     let took = started.elapsed();
     assert!(passed, "{:?}", lines.0.last());
     // Lines that came together are one entry of the log, shown as the lines they are.
@@ -2115,7 +2108,7 @@ def report():
         disabled: false,
     };
     let url = worker(1).await;
-    let passed = client::execute_task(&worker_at(&url), pipedef, "T", None, &task, &mut kept).await;
+    let passed = client::execute_task(&worker_at(&url), pipedef, None, &task, &mut kept).await;
     assert!(passed, "{:?}", kept.log);
 
     let report = outputs.join("playwright-report");
@@ -2192,7 +2185,7 @@ def report():
         disabled: false,
     };
     let url = worker(1).await;
-    let passed = client::execute_task(&worker_at(&url), pipedef, "T", None, &task, &mut kept).await;
+    let passed = client::execute_task(&worker_at(&url), pipedef, None, &task, &mut kept).await;
     assert!(!passed);
     let log = kept.log.join("\n");
     assert!(log.contains("its index.html has no data"), "{log}");
@@ -2218,7 +2211,6 @@ async fn run_with_secrets(
 ) -> String {
     let mut form = reqwest::multipart::Form::new()
         .text("pipedef", pipedef.to_string())
-        .text("stage", "C")
         .text("task", "commands")
         .text("secrets", awkward_secrets().to_string());
     if let Some(target) = target {
@@ -2354,7 +2346,6 @@ def commands():
     let start = |value: &str| {
         let form = reqwest::multipart::Form::new()
             .text("pipedef", pipedef)
-            .text("stage", "C")
             .text("task", "commands")
             .text("target", target.clone())
             .text("secrets", serde_json::json!({"KEY": value}).to_string());
@@ -2712,8 +2703,7 @@ async fn artifact_boss(tarball: Arc<Mutex<Vec<u8>>>, fetched: Arc<Mutex<u32>>) -
         *fetched.lock().unwrap() += 1;
         Ok(tarball.lock().unwrap().clone())
     };
-    let app =
-        axum::Router::new().route("/api/run/{run}/artifact/{stage}/{task}/{name}", get(serve));
+    let app = axum::Router::new().route("/api/run/{run}/artifact/{task}/{name}", get(serve));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -2744,7 +2734,7 @@ async fn an_artifact_image_is_fetched_from_the_boss_once_for_each_content() {
     let client = keyed();
     let run = Uuid::new_v4();
     let start = async |sha: &str, token: &str| {
-        let image = format!("/api/run/{run}/artifact/Build/image/app.tar");
+        let image = format!("/api/run/{run}/artifact/image/app.tar");
         let from_boss = serde_json::json!({"sha256": sha, "port": port, "token": token});
         let request = serde_json::json!({"image": image, "arch": null, "from_boss": from_boss});
         let sent = client.post(format!("{url}/start-container")).json(&request);

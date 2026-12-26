@@ -9,7 +9,7 @@ fn run(n: u128, state: RunState) -> Arc<Run> {
         id: Uuid::from_u128(n),
         pipeline: "app".into(),
         state,
-        stages: vec![],
+        tasks: vec![],
         commit: None,
     })
 }
@@ -66,13 +66,10 @@ fn a_run_loads_by_itself_only_where_the_snapshot_lacks_it_or_the_one_before() {
     assert!(lacks(&few, &id(1000)));
 }
 
-fn layout(stages: (f64, f64), tasks: (f64, f64), packings: Vec<view::Packing>) -> view::GridLayout {
-    let tilt = |(sine, height)| view::Tilt { sine, height };
+fn layout(sine: f64, height: f64, width: f64) -> view::GridLayout {
     view::GridLayout {
-        stages: tilt(stages),
-        tasks: tilt(tasks),
-        packings,
-        runs: HashMap::new(),
+        names: view::Tilt { sine, height },
+        width,
     }
 }
 
@@ -83,74 +80,14 @@ fn a_grid_never_measured_has_moved() {
 
 #[test]
 fn measuring_settles_once_nothing_really_moved() {
-    let cells = vec![view::Packing::Cells, view::Packing::Tiles(3)];
-    let old = layout((0.5, 40.0), (0.7, 60.0), cells.clone());
+    let old = layout(0.5, 40.0, 900.0);
     // The same, or within a thousandth of a sine and a pixel of height: a rounding, no render.
-    assert!(!moved(
-        Some(&old),
-        &layout((0.5, 40.0), (0.7, 60.0), cells.clone())
-    ));
-    assert!(!moved(
-        Some(&old),
-        &layout((0.5009, 40.9), (0.6991, 59.1), cells.clone())
-    ));
+    assert!(!moved(Some(&old), &layout(0.5, 40.0, 900.0)));
+    assert!(!moved(Some(&old), &layout(0.5009, 40.9, 900.0)));
+    assert!(!moved(Some(&old), &layout(0.4991, 39.1, 900.0)));
     // Past either, the names lie another way.
-    assert!(moved(
-        Some(&old),
-        &layout((0.502, 40.0), (0.7, 60.0), cells.clone())
-    ));
-    assert!(moved(
-        Some(&old),
-        &layout((0.5, 41.5), (0.7, 60.0), cells.clone())
-    ));
-    assert!(moved(
-        Some(&old),
-        &layout((0.5, 40.0), (0.698, 60.0), cells.clone())
-    ));
-    assert!(moved(
-        Some(&old),
-        &layout((0.5, 40.0), (0.7, 58.5), cells.clone())
-    ));
-}
-
-#[test]
-fn a_stage_packed_another_way_has_moved() {
-    let old = layout(
-        (0.0, 0.0),
-        (0.0, 0.0),
-        vec![view::Packing::Cells, view::Packing::Tiles(3)],
-    );
-    let new = |packings| layout((0.0, 0.0), (0.0, 0.0), packings);
-    assert!(moved(
-        Some(&old),
-        &new(vec![view::Packing::Cells, view::Packing::Tiles(4)])
-    ));
-    assert!(moved(
-        Some(&old),
-        &new(vec![view::Packing::Cells, view::Packing::Summary])
-    ));
-    // A stage the pipedef added or took away.
-    assert!(moved(Some(&old), &new(vec![view::Packing::Cells])));
-}
-
-#[test]
-fn a_run_packed_another_way_has_moved() {
-    let mut old = layout((0.0, 0.0), (0.0, 0.0), vec![view::Packing::Cells]);
-    old.runs = HashMap::from([(
-        Uuid::from_u128(1),
-        view::RowPacking::Stages(vec![view::Packing::Cells]),
-    )]);
-    let mut layout = old.clone();
-    layout.runs.insert(
-        Uuid::from_u128(1),
-        view::RowPacking::Stages(vec![view::Packing::Tiles(2)]),
-    );
-    assert!(moved(Some(&old), &layout));
-    // A run new at the top, the rest packed as they were.
-    let mut layout = old.clone();
-    layout.runs.insert(
-        Uuid::from_u128(2),
-        view::RowPacking::Stages(vec![view::Packing::Cells]),
-    );
-    assert!(moved(Some(&old), &layout));
+    assert!(moved(Some(&old), &layout(0.502, 40.0, 900.0)));
+    assert!(moved(Some(&old), &layout(0.5, 41.5, 900.0)));
+    // Another width may pack a run another way.
+    assert!(moved(Some(&old), &layout(0.5, 40.0, 899.5)));
 }

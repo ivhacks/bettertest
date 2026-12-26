@@ -155,11 +155,10 @@ pub struct FromBoss<'a> {
 const BUSY_AGAIN: Duration = Duration::from_millis(200);
 
 /// Runs one task on `worker` in a sandbox of its own: start it, run the task body, stop it. The
-/// sandbox is `sandbox` (the stage's, say), else the task's. Returns whether the task passed.
+/// sandbox is `sandbox` (one of the pipeline's), else the task's. Returns whether the task passed.
 pub async fn execute_task(
     worker: &WorkerClient,
     pipedef: &str,
-    stage: &str,
     sandbox: Option<&Sandbox>,
     task: &Task,
     io: &mut impl TaskIo,
@@ -172,7 +171,7 @@ pub async fn execute_task(
     });
     let ran = async {
         let target = start_sandbox(worker, &sandbox, io).await?;
-        let passed = run_task(worker, pipedef, stage, task, &target, io).await;
+        let passed = run_task(worker, pipedef, task, &target, io).await;
         // A sandbox that will not stop is leaking worker resources. The task did not pass cleanly.
         stop_sandbox(worker, &target).await.map(|()| passed)
     };
@@ -249,7 +248,7 @@ async fn container(
     };
     let path = io.artifact(artifact)?;
     let boss = io.boss().ok_or_else(|| no_run(artifact))?;
-    let ArtifactImage { stage, task, name } = artifact;
+    let ArtifactImage { task, name } = artifact;
     let sha256 = tokio::task::spawn_blocking(move || sha256(&path))
         .await
         .map_err(text)?
@@ -260,17 +259,16 @@ async fn container(
         name: boss.name.map(str::to_string),
         token: boss.token.map(str::to_string),
     };
-    let path = format!("/api/run/{}/artifact/{stage}/{task}/{name}", boss.run.id);
+    let path = format!("/api/run/{}/artifact/{task}/{name}", boss.run.id);
     Ok((path, Some(from_boss)))
 }
 
 /// Why `image` cannot be: only a run has artifacts, and dispatch is none.
 fn no_run(image: &ArtifactImage) -> String {
-    let ArtifactImage { stage, task, name } = image;
+    let ArtifactImage { task, name } = image;
     format!(
-        "the image is artifact {name} of {}, another task of the run, and dispatch has no run: \
-         start a run of the pipeline instead",
-        bettertest_shared::task_label(stage, task)
+        "the image is artifact {name} of {task}, another task of the run, and dispatch has no run: \
+         start a run of the pipeline instead"
     )
 }
 
@@ -303,7 +301,6 @@ pub async fn stop_sandbox(worker: &WorkerClient, target: &Target) -> Result<(), 
 pub async fn run_task(
     worker: &WorkerClient,
     pipedef: &str,
-    stage: &str,
     task: &Task,
     target: &Target,
     io: &mut impl TaskIo,
@@ -326,7 +323,6 @@ pub async fn run_task(
     let target = (target.as_ref()).map(|Sandboxed { kind, id }| format!("{kind}:{id}"));
     let mut fields = vec![
         ("pipedef", Some(pipedef.to_string())),
-        ("stage", Some(stage.to_string())),
         ("task", Some(task.name.clone())),
         ("target", target),
         ("secrets", secrets),

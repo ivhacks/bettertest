@@ -1,5 +1,5 @@
 use crate::{client, pipedef};
-use bettertest_shared::{LogLine, LogStream, TASKS};
+use bettertest_shared::{LogLine, LogStream};
 use std::{
     error::Error,
     path::{Path, PathBuf},
@@ -18,7 +18,7 @@ pub async fn entry(
 ) -> Result<ExitCode, Box<dyn Error>> {
     let source = read(path)?;
     let pipeline = pipedef::parse(&source).await?;
-    let task = pipeline.task(TASKS, task_name);
+    let task = pipeline.task(task_name);
     let task = task.ok_or_else(|| format!("pipedef has no task {task_name:?}"))?;
 
     // A task in one of the pipeline's sandboxes gets one of its own.
@@ -33,7 +33,7 @@ pub async fn entry(
     })?;
     let worker = client::WorkerClient::new(worker, Some(key.trim()))?;
     let io = &mut Terminal;
-    let passed = client::execute_task(&worker, &source, TASKS, sandbox, task, io).await;
+    let passed = client::execute_task(&worker, &source, sandbox, task, io).await;
     Ok(ExitCode::from(u8::from(!passed)))
 }
 

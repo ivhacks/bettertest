@@ -74,7 +74,6 @@ async fn following_a_worker_says_why_it_ended() {
         id: Uuid::new_v4(),
         pipeline: "app".into(),
         run: Uuid::new_v4(),
-        stage: "Build".into(),
         task: "compile".into(),
     };
     let going = Going {
@@ -87,7 +86,7 @@ async fn following_a_worker_says_why_it_ended() {
         spanning: Default::default(),
         kicks: 0,
         kicked: watch::channel(0).0,
-        stages_done: false,
+        rest_done: false,
     };
     lock(&boss.going).insert(running.run, going);
     lock(&boss.workers)
@@ -459,22 +458,16 @@ async fn until_holds(holds: &Mutex<u32>, n: u32) {
         .expect("the holds in time");
 }
 
-/// A run holds every worker it used until it is over, so a sweep cannot remove what an earlier stage
-/// left there, an image it built, before a later stage uses it. It holds them from its start too
+/// A run holds every worker it used until it is over, so a sweep cannot remove what an earlier task
+/// left there, an image it built, before a later one uses it. It holds them from its start too
 /// where its tasks ran before, as for a run resumed or carried over.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_holds_the_workers_it_used_until_it_is_over() {
     let (url, holds, seen) = holding_worker().await;
     let boss = boss(BTreeMap::new());
     connected(&boss, &url);
-    let stage = |name: &str| Stage {
-        name: name.into(),
-        tasks: vec![task("t")],
-    };
-    let mut build = stage("Build");
-    build.tasks[0].needs = vec![("Prepare".into(), "t".into())];
     let pipeline = Pipeline {
-        stages: vec![stage("Prepare"), build],
+        tasks: vec![task("prepare"), task_after("build", &["prepare"])],
         sandboxes: Default::default(),
     };
     let run = (boss.db())
@@ -759,7 +752,7 @@ async fn an_update_whose_caller_hung_up_still_ends() {
 }
 
 /// A task waiting for a worker that waits to sweep takes it once its run holds it, as when a
-/// sibling task of its stage started there meanwhile: the sweep waits for that run, which waits for
+/// another task of it started there meanwhile: the sweep waits for that run, which waits for
 /// the task.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
@@ -772,16 +765,13 @@ async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
     };
     lock(&boss.workers).get_mut(url).unwrap().worker.stats = Some(stats);
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("t")],
-        }],
+        tasks: vec![task("t")],
         sandboxes: Default::default(),
     };
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let id = run.stages[0].tasks[0].id;
+    let id = run.tasks[0].id;
     let r = Running {
         boss: boss.clone(),
         run: Arc::new(run),
@@ -926,12 +916,9 @@ async fn following(url: &str) -> Shared {
 /// waits on a frozen worker forever fails the test instead.
 async fn set_up_on(boss: &Shared, image: Option<&str>) -> (bool, Vec<String>, Duration) {
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Build".into(),
-            tasks: vec![Task {
-                image: image.map(|image| Image::Name(image.into())),
-                ..task("t")
-            }],
+        tasks: vec![Task {
+            image: image.map(|image| Image::Name(image.into())),
+            ..task("t")
         }],
         sandboxes: Default::default(),
     };
@@ -951,7 +938,7 @@ async fn set_up_on(boss: &Shared, image: Option<&str>) -> (bool, Vec<String>, Du
     let passed = timeout(client::QUIET * 3, ran)
         .await
         .expect("the task ended");
-    let log = boss.db().log(run.stages[0].tasks[0].id).unwrap();
+    let log = boss.db().log(run.tasks[0].id).unwrap();
     (
         passed,
         log.into_iter().map(|l| l.line).collect(),

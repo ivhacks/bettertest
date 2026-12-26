@@ -10,9 +10,8 @@ fn inserted(boss: &Boss, name: &str) -> Run {
         .unwrap()
 }
 
-fn task_id(run: &Run, stage: &str, task: &str) -> Uuid {
-    let stage = run.stages.iter().find(|s| s.name == stage).unwrap();
-    stage.tasks.iter().find(|t| t.name == task).unwrap().id
+fn task_id(run: &Run, task: &str) -> Uuid {
+    run.task(task).unwrap().id
 }
 
 #[test]
@@ -23,42 +22,42 @@ fn a_producer_that_has_not_published_yet_says_why() {
     let found = |this_run, task| {
         let db = boss.db();
         let fresh = db.run(run.id).unwrap().unwrap();
-        find_artifact(&db, &fresh, this_run, "Test", task, "app.deb")
+        find_artifact(&db, &fresh, this_run, task, "app.deb")
     };
     let find = |this_run, task| found(this_run, task).unwrap_err();
     let short = short_id(run.id);
     assert_eq!(
         find(RunNamed::ThisRun, "unit"),
-        "Can't get artifact app.deb of Test.unit because Test.unit hasn't run yet."
+        "Can't get artifact app.deb of unit because unit hasn't run yet."
     );
     assert_eq!(
         find(RunNamed::ById, "unit"),
         format!(
-            "Can't get artifact app.deb of Test.unit because Test.unit hasn't run yet in run \
+            "Can't get artifact app.deb of unit because unit hasn't run yet in run \
              {short} of app."
         )
     );
     let set = |task, state| {
-        let id = task_id(&run, "Test", task);
+        let id = task_id(&run, task);
         boss.db().set_task_state(id, state, 1).unwrap();
     };
-    let unit = task_id(&run, "Test", "unit");
+    let unit = task_id(&run, "unit");
     boss.db().start_task(unit, "http://w:7358", 1).unwrap();
     assert_eq!(
         find(RunNamed::ThisRun, "unit"),
-        "Can't get artifact app.deb of Test.unit because Test.unit is still running."
+        "Can't get artifact app.deb of unit because unit is still running."
     );
     set("e2e", TaskState::Skipped);
     assert_eq!(
         find(RunNamed::ById, "e2e"),
         format!(
-            "Can't get artifact app.deb of Test.e2e because Test.e2e was skipped in run {short} \
+            "Can't get artifact app.deb of e2e because e2e was skipped in run {short} \
              of app, so it published nothing."
         )
     );
     assert_eq!(
         find(RunNamed::ThisRun, "lint"),
-        "Can't get artifact app.deb of Test.lint: this run has no task Test.lint."
+        "Can't get artifact app.deb of lint: this run has no task lint."
     );
 
     // Retention got there first: said so, rather than that it never existed.
@@ -73,8 +72,8 @@ fn a_producer_that_has_not_published_yet_says_why() {
     assert_eq!(
         find(RunNamed::ById, "unit"),
         format!(
-            "Can't get artifact app.deb of Test.unit: retention deleted the artifacts of \
-             Test.unit in run {short} of app. The settings page says how long they are kept."
+            "Can't get artifact app.deb of unit: retention deleted the artifacts of \
+             unit in run {short} of app. The settings page says how long they are kept."
         )
     );
 }
@@ -83,7 +82,7 @@ fn a_producer_that_has_not_published_yet_says_why() {
 fn a_carried_task_hands_over_what_the_run_that_ran_it_published() {
     let boss = boss(BTreeMap::new());
     let earlier = inserted(&boss, "app");
-    let compile = task_id(&earlier, "Build", "compile");
+    let compile = task_id(&earlier, "compile");
     boss.db()
         .set_task_state(compile, TaskState::Pass, 1)
         .unwrap();
@@ -93,7 +92,7 @@ fn a_carried_task_hands_over_what_the_run_that_ran_it_published() {
     };
     boss.db().add_artifact(compile, &artifact).unwrap();
     let earlier = boss.db().run(earlier.id).unwrap().unwrap();
-    let carried = carry_over(&earlier, &pipeline(), Some(("Test", "unit"))).unwrap();
+    let carried = carry_over(&earlier, &pipeline(), Some("unit")).unwrap();
     let restart = (boss.db())
         .insert_run("app", &pipeline(), None, &carried)
         .unwrap();
@@ -101,7 +100,6 @@ fn a_carried_task_hands_over_what_the_run_that_ran_it_published() {
         &boss.db(),
         &restart,
         RunNamed::ThisRun,
-        "Build",
         "compile",
         "app.deb",
     );
@@ -114,22 +112,18 @@ fn a_carried_task_hands_over_what_the_run_that_ran_it_published() {
 #[test]
 fn a_run_is_named_by_latest_or_by_its_id() {
     let boss = boss(BTreeMap::new());
-    let resolve =
-        |pipeline: &str, run: &str| boss.resolve_run(pipeline, run, "Build", "compile", "app.deb");
-    let cant = "Can't get artifact app.deb of app Build.compile";
+    let resolve = |pipeline: &str, run: &str| boss.resolve_run(pipeline, run, "compile", "app.deb");
+    let cant = "Can't get artifact app.deb of app compile";
     assert_eq!(
         resolve("app", "latest"),
-        Err(
-            "Can't get artifact app.deb of app Build.compile: there is no pipeline named 'app'."
-                .into()
-        )
+        Err("Can't get artifact app.deb of app compile: there is no pipeline named 'app'.".into())
     );
     // Seventeen runs: two of them start with the same hex digit.
     let runs: Vec<Run> = (0..17).map(|_| inserted(&boss, "app")).collect();
     assert_eq!(
         resolve("app", "latest"),
         Err(format!(
-            "{cant}: no run of app has Build.compile passing with an artifact named 'app.deb'."
+            "{cant}: no run of app has compile passing with an artifact named 'app.deb'."
         ))
     );
     for bad in ["", "LATEST!", "6dfde7x", &"a".repeat(33)] {
@@ -181,7 +175,7 @@ fn a_run_is_named_by_latest_or_by_its_id() {
 
     // Latest is the newest run in which the task passed and published it.
     for run in [&runs[5], &runs[9]] {
-        let compile = task_id(run, "Build", "compile");
+        let compile = task_id(run, "compile");
         boss.db()
             .set_task_state(compile, TaskState::Pass, 1)
             .unwrap();
@@ -191,7 +185,7 @@ fn a_run_is_named_by_latest_or_by_its_id() {
         };
         boss.db().add_artifact(compile, &artifact).unwrap();
     }
-    let failed = task_id(&runs[12], "Build", "compile");
+    let failed = task_id(&runs[12], "compile");
     boss.db()
         .set_task_state(failed, TaskState::Fail, 1)
         .unwrap();
@@ -340,17 +334,11 @@ async fn the_trace_viewer_runs_the_boss_s_script_first() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// What a later task of the run gets for `stage.task`'s artifact `name` in run `run`: the status,
+/// What a later task of the run gets for `task`'s artifact `name` in run `run`: the status,
 /// the body or why there is none.
-async fn of_run(
-    boss: &Shared,
-    run: &str,
-    stage: &str,
-    task: &str,
-    name: &str,
-) -> (StatusCode, String) {
-    let [run, stage, task, name] = [run, stage, task, name].map(str::to_string);
-    let path = AxumPath((run, stage, task, name));
+async fn of_run(boss: &Shared, run: &str, task: &str, name: &str) -> (StatusCode, String) {
+    let [run, task, name] = [run, task, name].map(str::to_string);
+    let path = AxumPath((run, task, name));
     let answer = get_run_artifact(State(boss.clone()), path).await;
     let response = answer.unwrap_or_else(|failure| failure.into_response());
     let status = response.status();
@@ -365,7 +353,7 @@ async fn a_later_task_gets_an_artifact_of_its_run_or_why_not() {
     let boss = boss(BTreeMap::new());
     let run = inserted(&boss, "app");
     let id = run.id.to_string();
-    let compile = task_id(&run, "Build", "compile");
+    let compile = task_id(&run, "compile");
     boss.db()
         .set_task_state(compile, TaskState::Pass, 1)
         .unwrap();
@@ -378,10 +366,10 @@ async fn a_later_task_gets_an_artifact_of_its_run_or_why_not() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("app.deb"), "deb").unwrap();
 
-    let got = of_run(&boss, &id, "Build", "compile", "app.deb").await;
+    let got = of_run(&boss, &id, "compile", "app.deb").await;
     assert_eq!(got, (StatusCode::OK, "deb".to_string()));
-    let other = of_run(&boss, &id, "Build", "compile", "app.rpm").await;
-    let published = "Build.compile published no artifact named 'app.rpm'. It published: app.deb.";
+    let other = of_run(&boss, &id, "compile", "app.rpm").await;
+    let published = "compile published no artifact named 'app.rpm'. It published: app.deb.";
     assert_eq!(other, (StatusCode::NOT_FOUND, published.to_string()));
     // A directory artifact is no file a task can get, though the task page lists it.
     let site = Artifact {
@@ -390,11 +378,11 @@ async fn a_later_task_gets_an_artifact_of_its_run_or_why_not() {
     };
     boss.db().add_artifact(compile, &site).unwrap();
     fs::create_dir(dir.join("site")).unwrap();
-    let got = of_run(&boss, &id, "Build", "compile", "site").await;
+    let got = of_run(&boss, &id, "compile", "site").await;
     let directory = "artifact site is a directory".to_string();
     assert_eq!(got, (StatusCode::NOT_FOUND, directory));
     let unknown = Uuid::new_v4().to_string();
-    let no_run = of_run(&boss, &unknown, "Build", "compile", "app.deb").await;
+    let no_run = of_run(&boss, &unknown, "compile", "app.deb").await;
     assert_eq!(no_run, (StatusCode::NOT_FOUND, format!("no run {unknown}")));
 
     let report = "playwright-report is the task page's, not an artifact";
@@ -407,7 +395,7 @@ async fn a_later_task_gets_an_artifact_of_its_run_or_why_not() {
             ("a b", names),
             ("", names),
         ] {
-            let refused = of_run(&boss, run, "Build", "compile", name).await;
+            let refused = of_run(&boss, run, "compile", name).await;
             assert_eq!(
                 refused,
                 (StatusCode::BAD_REQUEST, why.to_string()),

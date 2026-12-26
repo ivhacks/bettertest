@@ -177,7 +177,7 @@ mod urls {
     fn a_url_s_kind_is_the_first_part_of_its_path() {
         assert_eq!(kind("/"), "");
         assert_eq!(kind("/?run=1"), "");
-        assert_eq!(kind("/pipeline/app?run=1#stage-Build"), "pipeline");
+        assert_eq!(kind("/pipeline/app?run=1#log"), "pipeline");
         assert_eq!(kind("/task/1#x"), "task");
         assert_eq!(kind("/login?next=/workers"), "login");
         assert!(kept("/") && kept("/pipeline/app?run=1") && kept("/secrets"));

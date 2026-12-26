@@ -4,8 +4,8 @@
 The boss sends an artifact image as a JSON object and a docker image name as a string. A frontend
 built when every image was a string shows "could not read a message from the boss: invalid type:
 map, expected a string" and never draws the grid. This opens that page against the boss URL it is
-given (the binary embeds the wasm) and requires the stages and tasks of the pipedef in
-core/test/unified.rs: Build.app_image, then Package.boot and Package.in_box.
+given (the binary embeds the wasm) and requires the tasks of the pipedef in core/test/unified.rs:
+app_image, then boot and in_box.
 
     python3 frontend/test/artifact_image.py http://127.0.0.1:7357
 """
@@ -14,7 +14,6 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
-STAGES = [""]  # The one that holds every task goes unnamed.
 TASKS = ["app_image", "boot", "in_box"]
 
 
@@ -47,7 +46,6 @@ def main():
             except Exception as error:
                 raise SystemExit(f"{error}\n{_failure(page, notes)}") from None
             body = page.locator("body").inner_text()
-            stages = [text.strip() for text in page.locator(".grid .stage").all_text_contents()]
             tasks = [text.strip() for text in page.locator(".grid .task").all_text_contents()]
             notices = [text.strip() for text in page.locator("pre.notice").all_text_contents()]
         finally:
@@ -55,7 +53,6 @@ def main():
     if "could not read a message from the boss" in body:
         raise SystemExit(body)
     assert notices == [], notices
-    assert stages == STAGES, stages
     assert tasks == TASKS, tasks
     print("PASS artifact image")
 

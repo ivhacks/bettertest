@@ -62,7 +62,7 @@ impl<'a> Schedule<'a> {
             r,
             pipeline,
             graph: Graph::new(pipeline),
-            ids: r.run.tasks().map(|task| task.id).collect(),
+            ids: r.run.tasks.iter().map(|task| task.id).collect(),
             states,
             lanes: BTreeMap::new(),
             prefix,
@@ -113,13 +113,12 @@ impl<'a> Schedule<'a> {
     async fn start_task(&mut self, i: usize) {
         let (r, id) = (self.r.clone(), self.id(i));
         let Some(name) = self.sandbox_of(i) else {
-            let Some(task) = self.graph.tasks.get(i).map(|task| (*task).clone()) else {
+            let Some(task) = self.graph.tasks.get(i).cloned() else {
                 return;
             };
-            let stage = self.stage_of(i);
             self.set(i, TaskState::Running);
             self.going
-                .spawn(async move { Done::Ended(i, r.run_alone(id, &stage, &task).await) });
+                .spawn(async move { Done::Ended(i, r.run_alone(id, &task).await) });
             return;
         };
         let Some(sandbox) = self.pipeline.sandboxes.get(name) else {
@@ -165,15 +164,15 @@ impl<'a> Schedule<'a> {
 
     /// Runs task `i` in its Sandbox, which is `up`, on the slot it has.
     fn run_in(&mut self, i: usize, up: Up) {
-        let Some(task) = self.graph.tasks.get(i).map(|task| (*task).clone()) else {
+        let Some(task) = self.graph.tasks.get(i).cloned() else {
             return;
         };
         if let Some(name) = &task.sandbox {
             self.lanes.entry(name.clone()).or_default().running += 1;
         }
-        let (r, id, stage) = (self.r.clone(), self.id(i), self.stage_of(i));
+        let (r, id) = (self.r.clone(), self.id(i));
         self.going.spawn(async move {
-            let ran = r.run_task(id, &up.worker, &stage, &task, &up.target);
+            let ran = r.run_task(id, &up.worker, &task, &up.target);
             Done::Ran(i, ran.await)
         });
     }
@@ -261,11 +260,6 @@ impl<'a> Schedule<'a> {
     fn sandbox_of(&self, i: usize) -> Option<&'a str> {
         let task: &'a Task = self.graph.tasks.get(i)?;
         task.sandbox.as_deref()
-    }
-
-    fn stage_of(&self, i: usize) -> String {
-        let located = self.r.run.locate(self.id(i));
-        located.map(|(stage, _)| stage.into()).unwrap_or_default()
     }
 
     fn key(&self, sandbox: &str) -> String {

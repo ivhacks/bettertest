@@ -152,9 +152,6 @@ _declared: list[Callable[..., None]] = []
 # What the pipedef calls each of them, by id. See _name().
 _names: dict[int, list[str]] = {}
 
-# Runs, the db and the API still put tasks in stages. All of a pipeline's are in this one.
-_STAGE = "tasks"
-
 
 LATEST = "latest"
 """get_artifact(run=LATEST): the newest run in which the task passed and published the artifact."""
@@ -359,15 +356,14 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             "arch": own["arch"],
             "timeout": own["timeout"],
             "sandbox": sandbox_name,
-            "needs": [(_STAGE, needed) for needed in needs],
+            "needs": needs,
             "secrets": list(dict.fromkeys(_secrets(name, own["secrets"]))),
             "disabled": own["disabled"],
         }
     unused = sorted(set(sandbox_names.values()) - set(used))
     if unused:
         raise ValueError(f"no task runs in Sandbox {', '.join(unused)}")
-    stage = {"name": _STAGE, "tasks": list(tasks.values())}
-    return json.dumps({"stages": [stage] if tasks else [], "sandboxes": used})
+    return json.dumps({"tasks": list(tasks.values()), "sandboxes": used})
 
 
 # What a secret's name is: the boss checks the same rule.
@@ -459,7 +455,7 @@ def _image(owner: str, image: str | Artifact | None) -> str | dict | None:
     if not isinstance(image, Artifact):
         return image
     _artifact_name(owner, image.name)
-    return {"stage": _STAGE, "task": _name(image.task), "name": image.name}
+    return {"task": _name(image.task), "name": image.name}
 
 
 def _artifact_name(owner: str, name: Any) -> None:
@@ -486,7 +482,7 @@ def _depended_on(needed: _Dependency) -> Path:
     files = _task_files(
         f"Can't get {f'artifact {name}' if name else 'the artifact'} of {task}"
     )
-    url = f"{files['boss']}/api/run/{files['run']}/artifact/{_STAGE}/{task}"
+    url = f"{files['boss']}/api/run/{files['run']}/artifact/{task}"
     return _fetch(files, url, ["this-run", task], name, None)
 
 
@@ -790,7 +786,7 @@ def get_artifact(*, pipeline: str, task: str, name: str, run: str) -> Path:
     """
     what = f"{name} of {pipeline} {task}"
     files = _task_files(f"Can't get artifact {what}")
-    url = f"{files['boss']}/api/pipeline/{pipeline}/run/{run}/artifact/{_STAGE}/{task}"
+    url = f"{files['boss']}/api/pipeline/{pipeline}/run/{run}/artifact/{task}"
     return _fetch(files, url, [pipeline, run, task], name, what)
 
 
@@ -875,8 +871,8 @@ _answers = sys.__stdout__
 def view(wide: bool = False):
     """Mark a function of the pipedef as a view of its runs, shown on a run's results page.
 
-    It is called with the run, a dict as GET /api/run/<id> gives it (its state, its stages, their
-    tasks with each one's state, started, ended and tests), and returns a Plotly figure: a dict
+    It is called with the run, a dict as GET /api/run/<id> gives it (its state, and its
+    tasks with each one's name, state, started and ended), and returns a Plotly figure: a dict
     of `data` and `layout`, which needs nothing installed, or a plotly.graph_objects.Figure where
     plotly is. Or it returns embed(...), to show an HTML artifact, or None, to show nothing.
     log() reads a task's log. `wide` gives the view the page's whole width rather than a column
@@ -895,10 +891,9 @@ def _run_task(task: Callable[..., None]) -> dict:
     if _run is None:
         raise RuntimeError("only a view can read the run it is drawn for")
     name = _name(task)
-    for stage in _run["stages"]:
-        for task_run in stage["tasks"]:
-            if task_run["name"] == name:
-                return task_run
+    for task_run in _run["tasks"]:
+        if task_run["name"] == name:
+            return task_run
     raise LookupError(f"run {_run['id']} has no task {name}")
 
 
@@ -920,7 +915,7 @@ def embed(task: Callable[..., None], *, name: str) -> dict:
     task_name = _run_task(task)["name"]
     _artifact_name("embed()", name)
     return {
-        "page": f"/api/run/{_run['id'] if _run else ''}/artifact/{_STAGE}/{task_name}/{name}"
+        "page": f"/api/run/{_run['id'] if _run else ''}/artifact/{task_name}/{name}"
     }
 
 

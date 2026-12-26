@@ -18,7 +18,7 @@ const LOCAL_WORKER: &str = "http://[::1]:7358";
 const PLAYWRIGHT: &str = include_str!("../../.bettertest/playwright.Dockerfile");
 
 /// An artifact image on the wire: a JSON object, beside a docker image name, which stays a string.
-const ARTIFACT_IMAGE: &str = r#""image":{"stage":"tasks","task":"app_image","name":"app.tar"}"#;
+const ARTIFACT_IMAGE: &str = r#""image":{"task":"app_image","name":"app.tar"}"#;
 const NAME_IMAGE: &str = r#""image":"debian:trixie""#;
 
 const ARTIFACT_PIPEDEF: &str = r#"from bettertest import Artifact, Labels, Sandbox, task
@@ -357,7 +357,7 @@ async fn unified_alone_enrolls_its_worker_and_runs() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let task = &run.stages[0].tasks[0];
+    let task = &run.tasks[0];
     let url = format!("{}/api/task/{}/log", unified.boss(), task.id);
     let log = client.get(url).send().await.unwrap().text().await.unwrap();
     assert_eq!(run.state, RunState::Pass, "{log}\n{}", unified.logs());
@@ -524,7 +524,7 @@ async fn runs_go_on_through_restarts_of_the_boss_and_the_worker() {
     workers_once(&boss, |w| w.iter().any(up_with_label)).await;
     let first = start_run(&boss, "slow").await;
     let second = start_run(&boss, "slow").await;
-    let sleepy = first.stages[0].tasks[1].id;
+    let sleepy = first.tasks[1].id;
 
     until_printed(&boss, sleepy, "sleeping", 1).await;
     worker.restart();
@@ -537,7 +537,7 @@ async fn runs_go_on_through_restarts_of_the_boss_and_the_worker() {
     for run in [&first, &second] {
         let over = until_over(&boss, run.id).await;
         let mut logs = String::new();
-        for task in over.stages.iter().flat_map(|s| &s.tasks) {
+        for task in over.tasks.iter() {
             logs += &task_log(&boss, task.id).await;
         }
         assert_eq!(over.state, RunState::Pass, "{logs}\n{}", boss.logs());
@@ -562,7 +562,7 @@ async fn unified_restarted_mid_run_goes_on_and_passes() {
     let unified = Container::start(&network, "unified", &pipedefs, &["unified", "/pipedefs"]);
     workers_once(&unified, |w| w.iter().any(up_with_label)).await;
     let run = start_run(&unified, "slow").await;
-    let sleepy = run.stages[0].tasks[1].id;
+    let sleepy = run.tasks[1].id;
     until_printed(&unified, sleepy, "sleeping", 1).await;
     let restarting = Instant::now();
     unified.restart();
@@ -790,7 +790,7 @@ async fn the_install_command_runs_unified_and_both_links_answer() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let task = &run.stages[0].tasks[0];
+    let task = &run.tasks[0];
     let log = client
         .get(format!("{}/api/task/{}/log", guest.boss(), task.id))
         .send()

@@ -70,12 +70,9 @@ section{min-width:0}
 .win-bar{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--bt-line)}
 pre{font:400 13px/1.6 var(--bt-mono);font-stretch:75%;padding:18px 16px;overflow-x:auto;color:#e8e8e8;min-width:0;max-width:100%}
 .k{color:var(--bt-orange)}.s{color:var(--bt-amber)}.f{color:var(--bt-white);font-weight:600}
-.grid{display:grid;grid-template-columns:auto 1.3fr 6px repeat(4,1fr);column-gap:3px;row-gap:3px;padding:14px 14px 16px;overflow:hidden}
-.grid .st{font:700 14px/1 var(--bt-font);font-stretch:62%;text-align:center;padding-bottom:6px;border-bottom:1px solid #333;grid-column:2}
-.grid .st+.st{grid-column:4/8}
-/* Placed in order, row by row: a cell after the gap column says so, the rest follow. */
-.grid .st+.tn{grid-column:2}
-.grid .st+.tn+.tn,.grid .h+i+i{grid-column:4}
+.grid{display:grid;grid-template-columns:auto repeat(5,1fr);column-gap:3px;row-gap:3px;padding:14px 14px 16px;overflow:hidden}
+/* Placed in order, row by row, past the ids. */
+.grid .tn:first-child{grid-column:2}
 .grid .tn{height:78px;position:relative}
 .grid .tn em{position:absolute;left:50%;bottom:4px;font:400 12px/1 var(--bt-font);font-stretch:62%;font-style:normal;color:#aaa;white-space:nowrap;transform:rotate(-35deg);transform-origin:left bottom}
 .grid .h{grid-column:1;font:400 11px/1 var(--bt-mono);font-stretch:75%;color:var(--bt-dim);padding-right:10px;display:flex;align-items:center}
@@ -122,17 +119,15 @@ footer a:hover{color:var(--bt-white)}
  <aside class="side" aria-hidden="true">
   <div class="win">
    <div class="win-bar"><span class="bt-label">pipedefs/test.py</span></div>
-<pre><span class="k">from</span> bettertest <span class="k">import</span> Stage, run, task
+<pre><span class="k">from</span> bettertest <span class="k">import</span> run, task
 
-<span class="k">class</span> <span class="f">Test</span>(Stage):
-    <span class="k">@task</span>(WORKER, IMAGE)
-    <span class="k">def</span> <span class="f">unit</span>():
-        run(<span class="s">"cd /src &amp;&amp; cargo test"</span>)</pre>
+<span class="k">@task</span>(image=IMAGE, labels=[Label.x86])
+<span class="k">def</span> <span class="f">unit</span>():
+    run(<span class="s">"cd /src &amp;&amp; cargo test"</span>)</pre>
   </div>
   <div class="win">
    <div class="win-bar"><span class="bt-label">runs</span><span class="bt-label">pipeline · bettertest</span></div>
    <div class="grid">
-    <span class="st">Build</span><span class="st">Debian</span>
     <span class="tn"><em>packages</em></span><span class="tn"><em>install_package</em></span><span class="tn"><em>reboot_vm</em></span><span class="tn"><em>services_running</em></span><span class="tn"><em>tests_run</em></span>
     <span class="h">7856e1</span><i></i><i></i><i></i><i></i><i></i>
     <span class="h">784b75</span><i></i><i class="x"></i><i class="n"></i><i class="n"></i><i class="n"></i>

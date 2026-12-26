@@ -1,7 +1,6 @@
 // Tests of boss/graph.rs, a child module of it (see the #[path] at its end).
 
 use super::*;
-use bettertest_shared::{Stage, TASKS};
 use std::collections::BTreeMap;
 
 use Fate::{Doomed, Ready, Waits};
@@ -18,17 +17,12 @@ fn pipeline(tasks: &[(&str, &str, &[&str])]) -> Pipeline {
         arch: None,
         timeout: None,
         sandbox: (!sandbox.is_empty()).then(|| sandbox.to_string()),
-        needs: (needs.iter())
-            .map(|n| (TASKS.into(), n.to_string()))
-            .collect(),
+        needs: needs.iter().map(|n| n.to_string()).collect(),
         secrets: vec![],
         disabled: false,
     });
     Pipeline {
-        stages: vec![Stage {
-            name: TASKS.into(),
-            tasks: tasks.collect(),
-        }],
+        tasks: tasks.collect(),
         sandboxes: BTreeMap::new(),
     }
 }

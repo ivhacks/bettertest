@@ -486,13 +486,12 @@
   })
   #v(10pt)
   #code-block[
-    #kw[from] bettertest #kw[import] Stage, run, task \
+    #kw[from] bettertest #kw[import] run, task \
     \
-    #kw[class] Test(Stage): \
-    #h(2em)#comment[\# Each task gets its own container.] \
-    #h(2em)\@task(image=IMAGE, labels=[Label.x86]) \
-    #h(2em)#kw[def] unit(): \
-    #h(4em)run(#str-lit["cd /src && cargo test"])
+    #comment[\# Each task gets its own container.] \
+    \@task(image=IMAGE, labels=[Label.x86]) \
+    #kw[def] unit(): \
+    #h(2em)run(#str-lit["cd /src && cargo test"])
   ]
   #v(12pt)
   #text(font: "Archivo 80", weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[RUN GRID · LABELS AT W62 · SQUARE CORNERS]
@@ -532,7 +531,7 @@
   #block(width: 100%, fill: card, stroke: 0.4pt + rgb("#2a2a2a"), inset: (x: 20pt, y: 20pt), {
     button([New run])
     h(10pt)
-    button([Restart Stage], kind: "outlined")
+    button([Restart Task], kind: "outlined")
     h(10pt)
     button([forget], kind: "small")
     h(1fr)
@@ -593,9 +592,9 @@
       state-button([New Run], lit(red), white),
       state-button([New Run], white, black),
       head[Outlined],
-      state-button([Restart Stage], black, white, stroke: 0.6pt + rgb("#555555")),
-      state-button([Restart Stage], black, white, stroke: 0.6pt + lit(rgb("#555555"))),
-      state-button([Restart Stage], white, black, stroke: 0.6pt + white),
+      state-button([Restart Task], black, white, stroke: 0.6pt + rgb("#555555")),
+      state-button([Restart Task], black, white, stroke: 0.6pt + lit(rgb("#555555"))),
+      state-button([Restart Task], white, black, stroke: 0.6pt + white),
       head[Small],
       state-button([Forget], orange, black, small: true),
       state-button([Forget], lit(orange), black, small: true),

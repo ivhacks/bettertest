@@ -5,7 +5,7 @@
 use bettertest_shared::{Pipeline, Task, TaskState};
 
 pub(super) struct Graph<'a> {
-    pub(super) tasks: Vec<&'a Task>,
+    pub(super) tasks: &'a [Task],
     // What each task depends on.
     pub(super) needs: Vec<Vec<usize>>,
 }
@@ -23,21 +23,19 @@ pub(super) enum Fate {
 
 impl<'a> Graph<'a> {
     pub(super) fn new(pipeline: &'a Pipeline) -> Graph<'a> {
-        let named: Vec<(&str, &Task)> = (pipeline.stages.iter())
-            .flat_map(|stage| stage.tasks.iter().map(|task| (stage.name.as_str(), task)))
+        let tasks = &pipeline.tasks;
+        let at: std::collections::HashMap<&str, usize> = (tasks.iter().enumerate())
+            .map(|(i, task)| (task.name.as_str(), i))
             .collect();
-        let at: std::collections::HashMap<(&str, &str), usize> = (named.iter().enumerate())
-            .map(|(i, (stage, task))| ((*stage, task.name.as_str()), i))
-            .collect();
-        let needs = named.iter().map(|(_, task)| {
+        let needs = tasks.iter().map(|task| {
             let needs = task.needs.iter();
             needs
-                .filter_map(|(stage, name)| at.get(&(stage.as_str(), name.as_str())).copied())
+                .filter_map(|name| at.get(name.as_str()).copied())
                 .collect()
         });
         Graph {
+            tasks,
             needs: needs.collect(),
-            tasks: named.iter().map(|(_, task)| *task).collect(),
         }
     }
 

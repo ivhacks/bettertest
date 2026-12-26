@@ -78,7 +78,7 @@ impl Running {
     }
 
     /// Holds `worker` until the run is over, unless the run does already: what the run leaves
-    /// there, an image an earlier stage built say, a sweep must not remove meanwhile.
+    /// there, an image an earlier task built say, a sweep must not remove meanwhile.
     pub(super) fn hold(&self, worker: &WorkerClient) {
         if hold_worker(&self.holds, worker) {
             self.boss.dispatch_now();
@@ -86,7 +86,7 @@ impl Running {
     }
 
     /// Holds the workers the run's tasks ran on already: those it carried over, or ran before it was
-    /// resumed. It may have left there what its later stages need.
+    /// resumed. It may have left there what its later tasks need.
     pub(super) fn hold_where_it_ran(&self) {
         let ran = self.boss.db().run_workers(self.run.id);
         match ran {
@@ -165,13 +165,13 @@ impl Boss {
             at,
         });
         let watched = workers.get_mut(worker);
-        if let (Some(watched), Some((stage, name))) = (watched, run.locate(task)) {
+        let ran = run.tasks.iter().find(|t| t.id == task);
+        if let (Some(watched), Some(ran)) = (watched, ran) {
             watched.worker.tasks.push(WorkerTask {
                 id: task,
                 pipeline: run.pipeline.clone(),
                 run: run.id,
-                stage: stage.to_string(),
-                task: name.to_string(),
+                task: ran.name.clone(),
             });
             self.broadcast(Event::Worker(Box::new(watched.worker.clone())));
         }

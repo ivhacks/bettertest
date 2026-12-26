@@ -1,6 +1,5 @@
-"""Every page at phone widths and a tablet's: nothing makes the page scroll sideways, and every
-stage name in the grid shows whole. Needs a boss and worker running long_names.py, and
-Playwright's Chromium:
+"""Every page at phone widths and a tablet's: nothing makes the page scroll sideways.
+Needs a boss and worker running long_names.py, and Playwright's Chromium:
 
     bettertest unified frontend/test/long_names.py
     python3 frontend/test/narrow.py [http://[::1]:7357]
@@ -16,7 +15,6 @@ from playwright.sync_api import Page, sync_playwright
 
 BOSS = sys.argv[1] if len(sys.argv) > 1 else "http://[::1]:7357"
 WIDTHS = [320, 390, 693]
-STAGES = 1  # The one that holds every task, unnamed.
 
 PROBLEMS = """() => {
     const problems = [];
@@ -27,11 +25,6 @@ PROBLEMS = """() => {
     const main = document.querySelector('.page:not([hidden]) main:not([hidden])');
     if (main.scrollWidth > main.clientWidth) {
         problems.push(`main scrolls sideways: ${main.scrollWidth}px in ${main.clientWidth}px`);
-    }
-    for (const name of document.querySelectorAll('.grid .stage span')) {
-        if (name.scrollWidth > name.clientWidth) {
-            problems.push(`stage ${name.textContent} is cut off`);
-        }
     }
     return problems;
 }"""
@@ -54,10 +47,7 @@ def settle(page: Page, path: str) -> None:
 def main() -> None:
     run = api("/api/start-run/long_names", "POST")
     task = next(
-        t
-        for s in run["stages"]
-        for t in s["tasks"]
-        if t["name"] == "compile_frontend_bundle"
+        t for t in run["tasks"] if t["name"] == "compile_frontend_bundle"
     )
     pages = [f"/pipeline/{name}" for name in api("/api/pipelines")]
     pages += [
@@ -82,12 +72,6 @@ def main() -> None:
             for path in pages:
                 settle(page, path)
                 failures += [f"{width}px {path}: {p}" for p in page.evaluate(PROBLEMS)]
-            settle(page, "/pipeline/long_names")
-            stages = page.locator(".grid .stage span").count()
-            if stages != STAGES:
-                failures.append(
-                    f"{width}px: {stages} stage names on long_names, not {STAGES}"
-                )
             phone.close()
         browser.close()
     for failure in failures:

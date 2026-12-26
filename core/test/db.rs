@@ -60,16 +60,13 @@ fn task(name: &str) -> Task {
 fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
     let db = db();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("cut_short")],
-        }],
+        tasks: vec![task("cut_short")],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let id = run.stages[0].tasks[0].id;
+    let id = run.tasks[0].id;
     db.start_task(id, "http://worker:7358", START).unwrap();
     let artifact = Artifact {
         name: "app.deb".into(),
@@ -84,7 +81,7 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
     assert_eq!(db.running_runs().unwrap(), [run.id]);
 
     db.rewind_task(id).unwrap();
-    let task = &db.run(run.id).unwrap().unwrap().stages[0].tasks[0];
+    let task = &db.run(run.id).unwrap().unwrap().tasks[0];
     let fresh = TaskRun {
         id,
         name: "cut_short".into(),
@@ -96,7 +93,7 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
     };
     assert_eq!(*task, fresh);
     assert_eq!(
-        db.task(id).unwrap().unwrap().2,
+        db.task(id).unwrap().unwrap().1,
         None,
         "it forgets its worker"
     );
@@ -114,7 +111,7 @@ fn a_run_comes_with_the_newest_older_run_of_its_pipeline_that_is_over() {
     let db = db();
     let add = |pipeline: &str, state: RunState| {
         let empty = Pipeline {
-            stages: vec![],
+            tasks: vec![],
             sandboxes: Default::default(),
         };
         let run = db.insert_run(pipeline, &empty, None, &BTreeMap::new());
@@ -144,30 +141,27 @@ fn a_run_comes_with_the_newest_older_run_of_its_pipeline_that_is_over() {
 fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
     let db = db();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("unit")],
-        }],
+        tasks: vec![task("unit")],
         sandboxes: Default::default(),
     };
     let ran = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let task = ran.stages[0].tasks[0].clone();
+    let task = ran.tasks[0].clone();
     let line = LogLine {
         stream: LogStream::Stdout,
         line: "ok".into(),
     };
     db.append_log(task.id, &line).unwrap();
-    let carried = BTreeMap::from([(("Test".into(), "unit".into()), task.clone())]);
+    let carried = BTreeMap::from([("unit".to_string(), task.clone())]);
     let restart = db.insert_run("app", &pipeline, None, &carried).unwrap();
-    let again = &restart.stages[0].tasks[0];
+    let again = &restart.tasks[0];
     assert_eq!(again.carried_from, Some(task.id));
     assert_eq!(db.log(again.id).unwrap(), std::slice::from_ref(&line));
     // Carried once more, it still points at the task that ran.
-    let carried = BTreeMap::from([(("Test".into(), "unit".into()), again.clone())]);
+    let carried = BTreeMap::from([("unit".to_string(), again.clone())]);
     let third = db.insert_run("app", &pipeline, None, &carried).unwrap();
-    assert_eq!(db.log(third.stages[0].tasks[0].id).unwrap(), [line]);
+    assert_eq!(db.log(third.tasks[0].id).unwrap(), [line]);
 }
 
 #[test]
@@ -176,46 +170,37 @@ fn a_run_keeps_whether_each_task_was_disabled() {
     let mut off = task("off");
     off.disabled = true;
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("on"), off],
-        }],
+        tasks: vec![task("on"), off],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    assert!(!run.stages[0].tasks[0].disabled);
-    assert!(run.stages[0].tasks[1].disabled);
+    assert!(!run.tasks[0].disabled);
+    assert!(run.tasks[1].disabled);
     let stored = db.run(run.id).unwrap().unwrap();
-    assert!(!stored.stages[0].tasks[0].disabled);
-    assert!(stored.stages[0].tasks[1].disabled);
+    assert!(!stored.tasks[0].disabled);
+    assert!(stored.tasks[1].disabled);
     // A restart is a new run of the pipedef as it is now, so the carried task takes that flag.
     let mut carried_pipeline = pipeline.clone();
-    carried_pipeline.stages[0].tasks[1].disabled = false;
-    let carried = BTreeMap::from([(
-        ("Test".into(), "off".into()),
-        stored.stages[0].tasks[1].clone(),
-    )]);
+    carried_pipeline.tasks[1].disabled = false;
+    let carried = BTreeMap::from([("off".to_string(), stored.tasks[1].clone())]);
     let restart = db
         .insert_run("app", &carried_pipeline, None, &carried)
         .unwrap();
-    assert!(!restart.stages[0].tasks[1].disabled);
+    assert!(!restart.tasks[1].disabled);
 }
 
 /// A run of two tasks: `old` ended on day 0, `newer` on day 20.
 fn two_tasks(db: &Db) -> (Uuid, Uuid) {
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("old"), task("newer")],
-        }],
+        tasks: vec![task("old"), task("newer")],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let ids: Vec<Uuid> = run.stages[0].tasks.iter().map(|t| t.id).collect();
+    let ids: Vec<Uuid> = run.tasks.iter().map(|t| t.id).collect();
     for (id, ended) in [(ids[0], START), (ids[1], START + 20 * DAY)] {
         db.start_task(id, "http://worker:7358", ended - 1000)
             .unwrap();
@@ -267,10 +252,7 @@ fn logs_go_once_their_days_are_up() {
 fn retention_takes_a_hundred_tasks_at_a_time() {
     let db = db();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: (0..101).map(|i| task(&format!("t{i}"))).collect(),
-        }],
+        tasks: (0..101).map(|i| task(&format!("t{i}"))).collect(),
         sandboxes: Default::default(),
     };
     let run = db
@@ -284,7 +266,7 @@ fn retention_takes_a_hundred_tasks_at_a_time() {
         stream: LogStream::Stdout,
         line: "hello".into(),
     };
-    for task in &run.stages[0].tasks {
+    for task in &run.tasks {
         db.start_task(task.id, "http://worker:7358", START).unwrap();
         db.append_log(task.id, &line).unwrap();
         db.add_artifact(task.id, &artifact).unwrap();
@@ -294,7 +276,7 @@ fn retention_takes_a_hundred_tasks_at_a_time() {
     assert_eq!(db.expiring_artifacts(now).unwrap().len(), 100);
     // Exactly the tasks a batch marks deleted lose their lines: no more, no fewer.
     let lost = |db: &Db| {
-        let tasks = run.stages[0].tasks.iter();
+        let tasks = run.tasks.iter();
         let both = |t: &&TaskRun| {
             db.log(t.id).unwrap().is_empty() && db.deleted(t.id).unwrap().log == Some(now)
         };
@@ -328,7 +310,7 @@ fn artifacts_go_once_their_days_are_up() {
     assert_eq!(db.deleted(old).unwrap(), deleted(None, Some(now)));
     // Gone means gone for good: nothing is left to find.
     assert!(db.expiring_artifacts(now - keep).unwrap().is_empty());
-    let latest = db.latest_run_with_artifact("app", "Test", "old", "app.deb");
+    let latest = db.latest_run_with_artifact("app", "old", "app.deb");
     assert_eq!(latest.unwrap(), None);
 }
 
@@ -336,16 +318,13 @@ fn artifacts_go_once_their_days_are_up() {
 fn running_tasks_are_never_expired() {
     let db = db();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("forever")],
-        }],
+        tasks: vec![task("forever")],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let id = run.stages[0].tasks[0].id;
+    let id = run.tasks[0].id;
     db.start_task(id, "http://worker:7358", START).unwrap();
     let line = LogLine {
         stream: LogStream::Stdout,
@@ -444,58 +423,25 @@ fn a_user_is_added_with_their_password_or_not_at_all() {
     assert_eq!(db.users().unwrap().len(), 3);
 }
 
-/// A snapshot is one query, a row per task joined to its stage and run: a stage with no tasks, and
-/// a run with no stages, are rows with nothing joined, and still read back in their places.
+/// A snapshot is one query, a row per task joined to its run: a run with no tasks is a row with
+/// nothing joined, and still reads back in its place.
 #[test]
-fn stages_without_tasks_and_runs_without_stages_read_back_in_place() {
+fn runs_without_tasks_read_back_in_place() {
     let db = db();
-    let stage = |name: &str, tasks: &[&str]| Stage {
-        name: name.into(),
-        tasks: tasks.iter().map(|name| task(name)).collect(),
+    let insert = |tasks: &[&str]| {
+        let pipeline = Pipeline {
+            tasks: tasks.iter().map(|name| task(name)).collect(),
+            sandboxes: BTreeMap::new(),
+        };
+        db.insert_run("app", &pipeline, None, &BTreeMap::new())
+            .unwrap()
     };
-    let pipeline = Pipeline {
-        stages: vec![
-            stage("Build", &["compile"]),
-            stage("Empty", &[]),
-            stage("Test", &["unit", "e2e"]),
-            stage("Last", &[]),
-        ],
-        sandboxes: BTreeMap::new(),
-    };
-    let none = BTreeMap::new();
-    let first = db.insert_run("app", &pipeline, None, &none).unwrap();
-    let bare = Pipeline {
-        stages: vec![],
-        sandboxes: BTreeMap::new(),
-    };
-    let second = db.insert_run("app", &bare, None, &none).unwrap();
-    let third = db.insert_run("app", &pipeline, None, &none).unwrap();
-
-    let shape = |run: &Run| -> Vec<(String, Vec<String>)> {
-        let tasks = |s: &StageRun| s.tasks.iter().map(|t| t.name.clone()).collect();
-        run.stages
-            .iter()
-            .map(|s| (s.name.clone(), tasks(s)))
-            .collect()
-    };
-    let full = vec![
-        ("Build".to_string(), vec!["compile".to_string()]),
-        ("Empty".to_string(), vec![]),
-        (
-            "Test".to_string(),
-            vec!["unit".to_string(), "e2e".to_string()],
-        ),
-        ("Last".to_string(), vec![]),
-    ];
-    let runs = db.runs("app", 10).unwrap();
-    let ids: Vec<Uuid> = runs.iter().map(|r| r.id).collect();
-    assert_eq!(ids, [third.id, second.id, first.id]);
-    assert_eq!(shape(&runs[0]), full);
-    assert_eq!(shape(&runs[1]), vec![]);
-    assert_eq!(shape(&runs[2]), full);
-    assert_eq!(runs[2], first);
-    assert_eq!(db.run(second.id).unwrap(), Some(second));
-    assert_eq!(db.runs("app", 1).unwrap(), [third]);
+    let first = insert(&["compile", "unit", "e2e"]);
+    let bare = insert(&[]);
+    let third = insert(&["compile", "unit"]);
+    assert_eq!(db.run(bare.id).unwrap().as_ref(), Some(&bare));
+    assert_eq!(db.runs("app", 1).unwrap(), std::slice::from_ref(&third));
+    assert_eq!(db.runs("app", 10).unwrap(), [third, bare, first]);
 }
 
 /// Retention dealt with a task, then a resumed run put it back to pending and ran it again. What
@@ -566,23 +512,20 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs() {
 
     let old = db.runs("sqlite", 50).unwrap();
     assert_eq!(old.len(), 1);
-    let select1 = &old[0].stages[0].tasks[0];
+    let select1 = &old[0].tasks[0];
     assert_eq!(
         (select1.name.as_str(), select1.state),
         ("select1", TaskState::Pass)
     );
 
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("select1")],
-        }],
+        tasks: vec![task("select1")],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let id = run.stages[0].tasks[0].id;
+    let id = run.tasks[0].id;
     let runs = db.runs("sqlite", 50).unwrap();
     assert_eq!(runs.len(), 2);
     // It packs the logs of tasks that end, a table 0.2.0 had not.
@@ -605,6 +548,135 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs() {
     assert_eq!(db.logged_out().unwrap(), Role::Admin);
 }
 
+/// Runs from when their tasks were in stages keep their tasks, logs and artifacts, and the ids that
+/// links and restarts know them by. A name several stages of a run had keeps its stage's in front;
+/// every other task is called what it was.
+#[test]
+fn tasks_of_a_db_with_stages_move_into_their_runs() {
+    let id = |n: u32| format!("00000000-0000-0000-0000-{n:012}");
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("schema-0.2.0.sql"))
+        .unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    // Run 1 built debian and fedora and tested both, under the same names. Run 2 restarted its
+    // Test.fedora, which failed, and carried over the rest. Run 3 has the one stage of a graph, and
+    // is still going. Run 4 has no tasks, and run 5 not even a stage.
+    for (run, state) in [
+        (1, "fail"),
+        (2, "pass"),
+        (3, "running"),
+        (4, "pass"),
+        (5, "pass"),
+    ] {
+        let sql = "INSERT INTO pl_runs (id, pipeline, state) VALUES (?1, 'app', ?2)";
+        conn.execute(sql, (id(run), state)).unwrap();
+    }
+    for (stage, run, name) in [
+        (11, 1, "Prepare"),
+        (12, 1, "Build"),
+        (13, 1, "Test"),
+        (21, 2, "Prepare"),
+        (22, 2, "Build"),
+        (23, 2, "Test"),
+        (31, 3, "tasks"),
+        (41, 4, "tasks"),
+    ] {
+        let sql = "INSERT INTO stage_runs (id, pl_run_id, name) VALUES (?1, ?2, ?3)";
+        conn.execute(sql, (id(stage), id(run), name)).unwrap();
+    }
+    for (task, stage, name, state, carried_from) in [
+        (101, 11, "image", "pass", None),
+        (102, 12, "debian", "pass", None),
+        (103, 12, "fedora", "pass", None),
+        (104, 13, "debian", "pass", None),
+        (105, 13, "fedora", "fail", None),
+        (201, 21, "image", "pass", Some(101)),
+        (202, 22, "debian", "pass", Some(102)),
+        (203, 22, "fedora", "pass", Some(103)),
+        (204, 23, "debian", "pass", Some(104)),
+        (205, 23, "fedora", "pass", None),
+        (301, 31, "debian", "pass", None),
+        (302, 31, "unit", "running", None),
+    ] {
+        conn.execute(
+            "INSERT INTO task_runs (id, stage_run_id, name, state, carried_from, worker, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'http://rig:7358', ?6)",
+            (id(task), id(stage), name, state, carried_from.map(id), task),
+        )
+        .unwrap();
+        let sql = "INSERT INTO log_lines (task_run_id, stream, line) VALUES (?1, 'stdout', ?2)";
+        conn.execute(sql, (id(task), format!("line of {task}")))
+            .unwrap();
+    }
+    for (task, name) in [(102, "app.deb"), (104, "report.html"), (205, "report.html")] {
+        let sql = "INSERT INTO task_artifacts (task_run_id, name, size) VALUES (?1, ?2, 5)";
+        conn.execute(sql, (id(task), name)).unwrap();
+    }
+
+    let uuid = |n: u32| Uuid::parse_str(&id(n)).unwrap();
+    let check = |db: &Db| {
+        let tasks = |run: u32| -> Vec<(String, u32)> {
+            let run = db.run(uuid(run)).unwrap().unwrap();
+            let number = |task: &TaskRun| task.id.simple().to_string().parse().unwrap();
+            (run.tasks.iter())
+                .map(|t| (t.name.clone(), number(t)))
+                .collect()
+        };
+        let named = |tasks: &[(&str, u32)]| -> Vec<(String, u32)> {
+            tasks
+                .iter()
+                .map(|(name, n)| (name.to_string(), *n))
+                .collect()
+        };
+        let first = [
+            ("image", 101),
+            ("Build.debian", 102),
+            ("Build.fedora", 103),
+            ("Test.debian", 104),
+            ("Test.fedora", 105),
+        ];
+        assert_eq!(tasks(1), named(&first));
+        assert_eq!(tasks(2), named(&first.map(|(name, n)| (name, n + 100))));
+        assert_eq!(tasks(3), named(&[("debian", 301), ("unit", 302)]));
+        assert_eq!((tasks(4), tasks(5)), (vec![], vec![]));
+        let newest: Vec<Uuid> = (db.runs("app", 50).unwrap().iter()).map(|r| r.id).collect();
+        assert_eq!(newest, [5, 4, 3, 2, 1].map(uuid));
+
+        // A task's page: its run, its worker, how it went, and its log, a carried one's from the
+        // task that ran.
+        let rig = Some("http://rig:7358".to_string());
+        assert_eq!(db.task(uuid(105)).unwrap(), Some((uuid(1), rig)));
+        assert_eq!(db.run_workers(uuid(2)).unwrap(), ["http://rig:7358"]);
+        let again = db.run(uuid(2)).unwrap().unwrap();
+        let built = again.task("Build.debian").unwrap();
+        assert_eq!(
+            (built.state, built.started, built.carried_from),
+            (TaskState::Pass, Some(202), Some(uuid(102)))
+        );
+        assert_eq!(db.log(uuid(202)).unwrap()[0].line, "line of 102");
+        assert_eq!(db.log(uuid(105)).unwrap()[0].line, "line of 105");
+
+        // Artifacts, by the run's id or as the newest there is, a carried one's too.
+        assert_eq!(db.artifacts(uuid(102)).unwrap()[0].name, "app.deb");
+        let latest = |task, name| db.latest_run_with_artifact("app", task, name).unwrap();
+        assert_eq!(latest("Build.debian", "app.deb"), Some(uuid(2)));
+        assert_eq!(latest("Test.debian", "report.html"), Some(uuid(2)));
+        assert_eq!(latest("Test.fedora", "report.html"), Some(uuid(2)));
+        assert_eq!(latest("debian", "app.deb"), None);
+    };
+    let db = prepare(conn).unwrap();
+    check(&db);
+    // Opened again, it is left as it is.
+    let db = prepare(db.conn).unwrap();
+    check(&db);
+    // A run that goes, goes with its tasks, as in a new db.
+    db.conn
+        .execute("DELETE FROM pl_runs WHERE id = ?1", [id(1)])
+        .unwrap();
+    assert_eq!(db.task(uuid(105)).unwrap(), None);
+    assert!(db.log(uuid(105)).unwrap().is_empty());
+}
+
 #[test]
 fn a_db_with_legacy_test_columns_opens_and_runs_cleanly() {
     let conn = Connection::open_in_memory().unwrap();
@@ -617,20 +689,17 @@ fn a_db_with_legacy_test_columns_opens_and_runs_cleanly() {
     .unwrap();
     let db = prepare(conn).unwrap();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Check".into(),
-            tasks: vec![task("lint")],
-        }],
+        tasks: vec![task("lint")],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let id = run.stages[0].tasks[0].id;
+    let id = run.tasks[0].id;
     db.set_task_state(id, TaskState::Pass, 1000).unwrap();
     db.rewind_task(id).unwrap();
     let loaded = db.run(run.id).unwrap().unwrap();
-    assert_eq!(loaded.stages[0].tasks[0].state, TaskState::Pending);
+    assert_eq!(loaded.tasks[0].state, TaskState::Pending);
 }
 
 /// The trace a task's page opens in its Playwright report goes with its artifacts: when retention
@@ -639,16 +708,13 @@ fn a_db_with_legacy_test_columns_opens_and_runs_cleanly() {
 fn a_playwright_trace_goes_with_the_artifacts() {
     let db = db();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("e2e"), task("unit")],
-        }],
+        tasks: vec![task("e2e"), task("unit")],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let [e2e, unit] = [0, 1].map(|i| run.stages[0].tasks[i].id);
+    let [e2e, unit] = [0, 1].map(|i| run.tasks[i].id);
     db.set_playwright_trace(e2e, "data/b2.zip").unwrap();
     db.set_playwright_trace(unit, "data/c3.zip").unwrap();
     assert_eq!(
@@ -671,16 +737,13 @@ fn a_playwright_trace_goes_with_the_artifacts() {
 fn a_playwright_report_alone_goes_once_its_days_are_up() {
     let db = db();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("e2e")],
-        }],
+        tasks: vec![task("e2e")],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let e2e = run.stages[0].tasks[0].id;
+    let e2e = run.tasks[0].id;
     db.set_playwright_trace(e2e, "").unwrap();
     db.set_task_state(e2e, TaskState::Fail, START).unwrap();
     assert!(db.expiring_artifacts(START).unwrap().is_empty());
@@ -699,16 +762,13 @@ fn a_playwright_report_alone_goes_once_its_days_are_up() {
 fn a_db_opens_again_as_it_is() {
     let db = db();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("select1")],
-        }],
+        tasks: vec![task("select1")],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let id = run.stages[0].tasks[0].id;
+    let id = run.tasks[0].id;
     let line = |line: &str| LogLine {
         stream: LogStream::Stdout,
         line: line.into(),
@@ -723,39 +783,32 @@ fn a_db_opens_again_as_it_is() {
     // The schema again leaves what the db holds as it was: a locked-down boss stays locked down.
     assert_eq!(db.logged_out().unwrap(), Role::None);
     assert_eq!(db.secret_names().unwrap(), ["API_KEY"]);
-    let task = &db.run(run.id).unwrap().unwrap().stages[0].tasks[0];
+    let task = &db.run(run.id).unwrap().unwrap().tasks[0];
     assert_eq!((task.id, task.state), (id, TaskState::Pass));
     assert_eq!(db.log(id).unwrap(), [line("packed"), line("after")]);
 }
 
-/// A run's tasks take consecutive ids, from a random one, across its stages and the tasks a
-/// restart carries over: the pipeline page's snapshot is its runs' task ids over and over, and
+/// A run's tasks take consecutive ids, from a random one, the tasks a restart carries over
+/// included: the pipeline page's snapshot is its runs' task ids over and over, and
 /// random ones were half of it gzipped. Two runs share none.
 #[test]
 fn a_run_s_tasks_take_consecutive_ids() {
     let db = db();
-    let stage = |name: &str, tasks: &[&str]| Stage {
-        name: name.into(),
-        tasks: tasks.iter().map(|t| task(t)).collect(),
-    };
     let pipeline = Pipeline {
-        stages: vec![stage("Build", &["one"]), stage("Test", &["a", "b", "c"])],
+        tasks: ["one", "a", "b", "c"].map(task).into(),
         sandboxes: Default::default(),
     };
     let ids = |run: &Run| -> Vec<u128> {
-        let tasks = run.stages.iter().flat_map(|s| &s.tasks);
+        let tasks = run.tasks.iter();
         tasks.map(|t| t.id.as_u128()).collect()
     };
     let first = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let built = first.stages[0].tasks[0].clone();
-    let carried = BTreeMap::from([(("Build".to_string(), "one".to_string()), built)]);
+    let built = first.tasks[0].clone();
+    let carried = BTreeMap::from([("one".to_string(), built)]);
     let again = db.insert_run("app", &pipeline, None, &carried).unwrap();
-    assert_eq!(
-        again.stages[0].tasks[0].carried_from,
-        Some(first.stages[0].tasks[0].id)
-    );
+    assert_eq!(again.tasks[0].carried_from, Some(first.tasks[0].id));
     for run in [&first, &again] {
         let got = ids(run);
         assert_eq!(got, (got[0]..got[0] + 4).collect::<Vec<_>>());
@@ -772,16 +825,13 @@ fn a_run_s_tasks_take_consecutive_ids() {
 fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
     let db = db();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: vec![task("round1")],
-        }],
+        tasks: vec![task("round1")],
         sandboxes: Default::default(),
     };
     let run = db
         .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let id = run.stages[0].tasks[0].id;
+    let id = run.tasks[0].id;
     let line = |stream, line: String| LogLine { stream, line };
     let test = |i| format!("round1-{i}/4/{}=>{}... Ok", i * 7, i * 7);
     let mut lines: Vec<LogLine> = (0..10_000)
@@ -979,16 +1029,13 @@ fn logged_out_s_role_is_the_one_set_last() {
 fn the_latest_run_with_an_artifact_counts_a_carried_task_s() {
     let db = db();
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Build".into(),
-            tasks: vec![task("deb")],
-        }],
+        tasks: vec![task("deb")],
         sandboxes: Default::default(),
     };
     let ran = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let built = ran.stages[0].tasks[0].id;
+    let built = ran.tasks[0].id;
     let artifact = Artifact {
         name: "app.deb".into(),
         size: 3,
@@ -996,11 +1043,8 @@ fn the_latest_run_with_an_artifact_counts_a_carried_task_s() {
     db.add_artifact(built, &artifact).unwrap();
     db.set_task_state(built, TaskState::Pass, START).unwrap();
     let ran = db.run(ran.id).unwrap().unwrap();
-    let carried = BTreeMap::from([(
-        ("Build".into(), "deb".into()),
-        ran.stages[0].tasks[0].clone(),
-    )]);
+    let carried = BTreeMap::from([("deb".to_string(), ran.tasks[0].clone())]);
     let restart = db.insert_run("app", &pipeline, None, &carried).unwrap();
-    let latest = db.latest_run_with_artifact("app", "Build", "deb", "app.deb");
+    let latest = db.latest_run_with_artifact("app", "deb", "app.deb");
     assert_eq!(latest.unwrap(), Some(restart.id));
 }

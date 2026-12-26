@@ -40,15 +40,13 @@ pub struct PipelinePage {
     no_run: Option<String>,
     // The views of the run whose results show, once the boss has drawn them.
     views: Vec<view::View>,
-    // A new size, font, pipeline or pipedef may move a column; nothing else does. (A run not yet
-    // measured is measured whatever this says: see rendered.)
+    // A new size, font or pipedef may move a column; nothing else does. (A pipeline not yet measured is
+    // measured whatever this says: see rendered.)
     measure: bool,
     grid: NodeRef,
     // The run whose results show instead of the grid.
     run: Option<String>,
-    // The stage of the run's results to open and scroll to once they are drawn.
-    reveal: Option<String>,
-    // Over the packed stage a right click opened it on: its tasks, side by side (see RunRow).
+    // Over the packed run a right click opened it on: its tasks, side by side (see RunRow).
     popup: Rc<Popup>,
     // A press or Escape anywhere may close the popup (see Popup::pressed and Popup::key).
     _press: EventListener,
@@ -105,7 +103,6 @@ impl Component for PipelinePage {
             measure: true,
             grid: NodeRef::default(),
             run: ctx.props().run.clone(),
-            reveal: ctx.props().stage.clone(),
             popup,
             _press: EventListener::new(&document(), "pointerdown", move |e| pressed.pressed(e)),
             _keys: EventListener::new(&document(), "keydown", move |e| keyed.key(e)),
@@ -121,7 +118,7 @@ impl Component for PipelinePage {
             self.all = follow_all(ctx);
         }
         let props = ctx.props();
-        if (&props.id, &props.run, &props.stage) == (&old.id, &old.run, &old.stage) {
+        if (&props.id, &props.run) == (&old.id, &old.run) {
             self.follow_run(ctx);
             // Drawn and measured while hidden, the page shows as it is.
             return false;
@@ -132,7 +129,6 @@ impl Component for PipelinePage {
         if self.shown.as_ref() == Some(&props.id) && self.run != props.run {
             self.open_run(ctx);
         }
-        self.reveal = props.stage.clone();
         true
     }
 
@@ -199,8 +195,8 @@ impl Component for PipelinePage {
             }
             PipelineMsg::Measured(name, layout) => {
                 self.layouts.insert(name, layout);
-                // Measured again once its rows are in. Hidden (see style.css), they would wait to be
-                // laid out until the grid shows; measuring lays them out now.
+                // Measured again: only as wide as it is now may the grid name its tasks. And hidden (see
+                // style.css), its rows would wait to be laid out until it shows; measuring does it now.
                 self.measure = true;
             }
             PipelineMsg::Resized => {
@@ -221,27 +217,14 @@ impl Component for PipelinePage {
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
-        self.show_stage();
         let (Some(grid), Some(name)) = (self.grid.cast::<Element>(), &self.shown) else {
             return;
         };
-        let Some(PipelineSnapshot {
-            pipeline: Ok(pipeline),
-            runs,
-            ..
-        }) = self.pipelines.get(name)
-        else {
-            return;
-        };
         let old = self.layouts.get(name);
-        // A run new since the grid was measured (a new run, a grid kept while hidden) packs by
-        // its own columns.
-        let unmeasured =
-            old.is_none_or(|old| runs.iter().any(|run| !old.runs.contains_key(&run.id)));
-        if !std::mem::take(&mut self.measure) && !unmeasured {
+        if !std::mem::take(&mut self.measure) && old.is_some() {
             return;
         }
-        let layout = measure_grid(&grid, pipeline, runs);
+        let layout = measure_grid(&grid);
         if moved(old, &layout) {
             ctx.link()
                 .send_message(PipelineMsg::Measured(name.clone(), layout));
@@ -337,24 +320,14 @@ impl PipelinePage {
         let layout = self.layouts.get(&snapshot.name);
         let rows = layout.into_iter().flat_map(|layout| {
             snapshot.runs.iter().map(|run| {
-                // Until this row is measured, a run whose stages match the header packs as the
-                // header does; one whose pipedef differs draws a cell a task.
-                let packing = (layout.runs.get(&run.id).cloned()).unwrap_or_else(|| {
-                    let ran = run.stages.iter().map(|stage| stage.tasks.len());
-                    if ran.eq(pipeline.stages.iter().map(|stage| stage.tasks.len())) {
-                        view::RowPacking::Stages(layout.packings.clone())
-                    } else {
-                        view::RowPacking::Stages(vec![view::Packing::Cells; run.stages.len()])
-                    }
-                });
+                let packing = view::packing(layout.width, run.tasks.len());
                 html! {
-                    <RunRow key={run.id.to_string()} run={run.clone()} packing={packing} popup={self.popup.clone()} />
+                    <RunRow key={run.id.to_string()} run={run.clone()} {packing} popup={self.popup.clone()} />
                 }
             })
         });
         view::grid(
             pipeline,
-            &snapshot.runs,
             layout.unwrap_or(&view::GridLayout::default()),
             html! { { for rows } },
             node,
@@ -406,8 +379,7 @@ impl PipelinePage {
     /// Shows the results of the run the URL names, if any, or the grid.
     fn open_run(&mut self, ctx: &Context<Self>) {
         self.run = ctx.props().run.clone();
-        self.reveal = ctx.props().stage.clone();
-        // The pointer that clicked a stage is no longer over it.
+        // The pointer that clicked a run is no longer over it.
         self.popup.hide();
         self.views.clear();
         self.older.clear();
@@ -448,33 +420,15 @@ impl PipelinePage {
             recent => and_before(&self.older, id).or(recent),
         }
     }
-
-    /// Opens the stage of the run's results the URL names, and scrolls to it, once it is drawn.
-    fn show_stage(&mut self) {
-        let Some(stage) = self.run.as_ref().and(self.reveal.as_ref()) else {
-            return;
-        };
-        let anchor = view::stage_anchor(stage);
-        let Some(section) = document().get_element_by_id(&anchor) else {
-            return;
-        };
-        let _ = section.set_attribute("open", "");
-        section.scroll_into_view();
-        self.reveal = None;
-    }
 }
 
 /// Whether the grid lays out as `new` rather than as it did, `old` (None: never measured). Only a
 /// real change renders again, so measuring settles after one round.
 fn moved(old: Option<&view::GridLayout>, new: &view::GridLayout) -> bool {
-    let moved = |a: view::Tilt, b: view::Tilt| {
-        (a.sine - b.sine).abs() > 0.001 || (a.height - b.height).abs() > 1.0
-    };
     old.is_none_or(|old| {
-        moved(new.stages, old.stages)
-            || moved(new.tasks, old.tasks)
-            || new.packings != old.packings
-            || new.runs != old.runs
+        (new.names.sine - old.names.sine).abs() > 0.001
+            || (new.names.height - old.names.height).abs() > 1.0
+            || new.width != old.width
     })
 }
 
@@ -496,103 +450,20 @@ fn lacks(runs: &[Arc<Run>], id: &str) -> bool {
 /// How long live events wait to be drawn, together: a second's worth is one layout of the grid.
 const REDRAW_MS: u32 = 1000;
 
-/// How the grid `root` lays its names out. Rotation leaves offset sizes alone, so these are the
-/// flat sizes whatever the angle.
-fn measure_grid(root: &Element, pipeline: &Pipeline, runs: &[Arc<Run>]) -> view::GridLayout {
-    let sizes = |selector: &str, size: &dyn Fn(&HtmlElement) -> f64| -> Vec<f64> {
-        elements(root, selector).iter().map(size).collect()
-    };
-    // From `from` across each column to the grid's right edge, where a phone's lines of stages end.
-    let edge = root.get_bounding_client_rect().right();
-    let rooms = |selector, from: f64| {
-        sizes(selector, &|e| {
-            let r = e.get_bounding_client_rect();
-            edge - r.left() - r.width() * from
-        })
-    };
-    let columns = sizes(".head .task", &|e| e.get_bounding_client_rect().width());
-    let labels = sizes(".head .task span", &|e| e.offset_width().into());
-    let widths = sizes(".head .stage", &|e| e.get_bounding_client_rect().width());
-    // Stage names are as tall as task names, which a phone hides.
-    let line = sizes(".head span", &|e| e.offset_height().into());
-    let line = line.into_iter().fold(0.0, f64::max);
-    let packings = pack(
-        &widths,
-        pipeline.stages.iter().map(|stage| stage.tasks.len()),
-    );
-    // A packed stage hides its tasks' names.
-    let mut labels = labels.into_iter();
-    let mut shown = vec![];
-    for (stage, packing) in pipeline.stages.iter().zip(&packings) {
-        let names = labels.by_ref().take(stage.tasks.len());
-        let packed = *packing != view::Packing::Cells;
-        shown.extend(names.map(|label| if packed { 0.0 } else { label }));
-    }
-    // Available width for a run's cells past the run id column, used to detect runs whose stages
-    // cannot fit past their 4px stage gaps (e.g. hundreds of stages) and must pack as one bar.
-    let grid_width = root.get_bounding_client_rect().width();
-    let run_col = elements(root, ".head .run")
-        .first()
-        .map_or(56.0, |e| e.get_bounding_client_rect().width());
-    let available = (grid_width - run_col).max(0.0);
-    // Each run's own stages: a branch run's columns are not the header's. Runs whose stages cannot
-    // fit past their 4px gaps pack whole immediately from `available`; others wait for their row.
-    let rows = elements(root, "[role=row]:not(.head)");
-    let mut run_packings = HashMap::new();
-    for (i, run) in runs.iter().enumerate() {
-        let counts = || run.stages.iter().map(|stage| stage.tasks.len());
-        if available > 0.0 && !view::stages_fit(available, counts()) {
-            let total: usize = counts().sum();
-            let p = view::packing((available - view::STAGE_GAP).max(0.0), total);
-            run_packings.insert(run.id, view::RowPacking::Whole(p));
-        } else if let Some(row) = rows.get(i).filter(|_| rows.len() == runs.len()) {
-            let widths: Vec<f64> = (elements(row, "span[aria-colspan]").iter())
-                .map(stage_width)
-                .collect();
-            run_packings.insert(run.id, view::RowPacking::Stages(pack(&widths, counts())));
-        }
-    }
+/// How the grid `root` lays out, from its width and its names' sizes. Rotation leaves offset sizes
+/// alone, so these are the flat sizes whatever the angle.
+fn measure_grid(root: &Element) -> view::GridLayout {
+    let ids: f64 = (elements(root, ".head .run").iter())
+        .map(|ids| ids.get_bounding_client_rect().width())
+        .sum();
+    let width = root.get_bounding_client_rect().width() - ids;
+    let names = elements(root, ".head .task span");
+    let labels: Vec<f64> = (names.iter()).map(|n| n.offset_width().into()).collect();
+    let line = names.first().map_or(0.0, |n| n.offset_height().into());
     view::GridLayout {
-        // A stage's name rises from where the stage starts.
-        stages: view::label_layout(
-            &widths,
-            &rooms(".head .stage", 0.0),
-            &sizes(".head .stage span", &|e| e.offset_width().into()),
-            line,
-        ),
-        tasks: view::label_layout(&columns, &rooms(".head .task", 0.5), &shown, line),
-        packings,
-        runs: run_packings,
+        names: view::label_layout(width, &labels, line),
+        width,
     }
-}
-
-/// How each stage of `tasks` tasks shows at its width of `widths`. One too narrow for a cell a task
-/// 24px wide is one link, and cannot show its tasks' names, even upright: the popup over it names
-/// them.
-fn pack(widths: &[f64], tasks: impl Iterator<Item = usize>) -> Vec<view::Packing> {
-    (tasks.enumerate())
-        .map(|(s, n)| view::packing(widths.get(s).copied().unwrap_or(0.0), n))
-        .collect()
-}
-
-/// How wide a run's stage is on screen. Its `span` is display:contents, so the box is the packed
-/// stage's bar, or the cells from the first shown to the last.
-fn stage_width(stage: &HtmlElement) -> f64 {
-    if let Ok(Some(bar)) = stage.query_selector(".bar")
-        && let Ok(bar) = bar.dyn_into::<HtmlElement>()
-    {
-        return bar.get_bounding_client_rect().width();
-    }
-    let mut left = f64::INFINITY;
-    let mut right = f64::NEG_INFINITY;
-    for cell in elements(stage, ".cell") {
-        let box_ = cell.get_bounding_client_rect();
-        if box_.width() > 0.0 {
-            left = left.min(box_.left());
-            right = right.max(box_.right());
-        }
-    }
-    if right > left { right - left } else { 0.0 }
 }
 
 /// The elements under `root` that `selector` finds.
@@ -674,16 +545,15 @@ struct RunRow;
 #[derive(Properties)]
 struct RunRowProps {
     run: Arc<Run>,
-    // How this run's row packs (stage by stage, or whole-run bar).
-    packing: view::RowPacking,
-    // The page's one popup, which a right click on a packed stage opens.
+    packing: view::Packing,
+    // The page's one popup, which a right click on a packed run opens.
     popup: Rc<Popup>,
 }
 
 impl PartialEq for RunRowProps {
     fn eq(&self, other: &Self) -> bool {
         // The snapshot replaces a run that changes, so the pointer says whether it did.
-        // A new tilt alone draws no row again; a stage packed another way does.
+        // A new tilt alone draws no row again; one packed another way does.
         Arc::ptr_eq(&self.run, &other.run) && self.packing == other.packing
     }
 }
@@ -699,40 +569,35 @@ impl Component for RunRow {
     /// Only a changed run renders: the row's cells are this run's now.
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
-        let (run, popup) = (props.run.clone(), props.popup.clone());
-        // A run packed whole has no stage of its own to open a popup on.
-        let packings = match &props.packing {
-            view::RowPacking::Stages(packings) => packings.clone(),
-            view::RowPacking::Whole(_) => vec![],
-        };
+        let (run, packing, popup) = (props.run.clone(), props.packing, props.popup.clone());
         let pointed = Rc::new(move |event: &MouseEvent, opens: bool| {
-            point(&popup, event, &run, &packings, opens)
+            point(&popup, event, &run, packing, opens)
         });
-        // Over the stage the popup shows, its tasks follow the pointer; it opens nowhere else.
+        // Over the run the popup shows, its tasks follow the pointer; it opens nowhere else.
         let at = pointed.clone();
         let moved = Callback::from(move |event: PointerEvent| {
             at(&event, false);
         });
-        // A right click on a packed stage opens its popup, in place of the browser's menu.
+        // A right click on a packed run opens its popup, in place of the browser's menu.
         let menu = Callback::from(move |event: MouseEvent| {
             if pointed(&event, true) {
                 event.prevent_default();
             }
         });
         html! {
-            <div role="row" data-stages={props.run.stages.len().to_string()} style={view::row_style(&props.run, &props.packing)} onpointermove={moved} oncontextmenu={menu}>
-                { Html::from_html_unchecked(view::run_row(&props.run, &props.packing).into()) }
+            <div role="row" onpointermove={moved} oncontextmenu={menu}>
+                { Html::from_html_unchecked(view::run_row(&props.run, props.packing).into()) }
             </div>
         }
     }
 }
 
-/// The page's one popup over packed stages: the tasks of the one a right click opened it on, side
-/// by side across the window, each a link to its task. It stands flush against the stage, above or
-/// below it, so the pointer goes straight from anywhere on the stage into it. Moving along the
-/// stage glides its tasks along under the pointer; in it, they hold still to be clicked, and the
-/// wheel moves them along. It stays until a press elsewhere, Escape, a scroll or a right click on
-/// another stage, which moves it there.
+/// The page's one popup over packed runs: the tasks of the one a right click opened it on, side by
+/// side across the window, each a link to its task. It stands flush against the run's row, above or
+/// below it, so the pointer goes straight from anywhere on the row into it. Moving along the row
+/// glides its tasks along under the pointer; in it, they hold still to be clicked, and the wheel
+/// moves them along. It stays until a press elsewhere, Escape, a scroll or a right click on another
+/// packed run, which moves it there.
 #[derive(Default)]
 pub struct Popup {
     node: NodeRef,
@@ -755,41 +620,40 @@ struct Scrub {
     at: f64,
     // The tasks in the popup now.
     drawn: Range<usize>,
-    // The longest name of the stage drawn so far, lying flat, in px.
+    // The longest name of the run drawn so far, in px.
     longest: f64,
     // The next frame of a glide, and the time of the last.
     frame: Option<AnimationFrame>,
     last: Option<f64>,
 }
 
-/// The packed stage the popup shows, of which run, laid out how.
+/// The packed run the popup shows, laid out how.
 struct Shows {
     run: Arc<Run>,
-    stage: usize,
     packing: view::Packing,
-    strip: view::Strip,
     wide: f64,
 }
 
 impl Shows {
-    fn stage(&self) -> Option<&StageRun> {
-        self.run.stages.get(self.stage)
+    /// How many tasks the run has.
+    fn tasks(&self) -> usize {
+        self.run.tasks.len()
     }
 
-    /// How many tasks the stage has.
-    fn tasks(&self) -> usize {
-        self.stage().map_or(0, |stage| stage.tasks.len())
+    /// How wide each task is.
+    fn width(&self) -> f64 {
+        view::chip_width(self.wide, self.tasks())
     }
 
     /// How much wider the last task is than the others: where they all fit, the rest of the window.
     fn tail(&self) -> f64 {
-        (self.wide - self.tasks() as f64 * self.strip.width).max(0.0)
+        (self.wide - self.tasks() as f64 * self.width()).max(0.0)
     }
 
     /// The furthest left the track of tasks goes: its end at the window's right edge, or 0 where
     /// they all fit.
     fn least(&self) -> f64 {
-        let length = self.tasks() as f64 * self.strip.width + self.tail();
+        let length = self.tasks() as f64 * self.width() + self.tail();
         (self.wide - length).min(0.0)
     }
 }
@@ -827,8 +691,8 @@ impl Popup {
         scrub.target = scrub.shown;
     }
 
-    /// A press anywhere but in the popup closes it: on its stage too, which then opens the stage's
-    /// results. A right press on a packed stage leaves it to the right click, which moves the popup
+    /// A press anywhere but in the popup closes it: on its run too, which then opens the run's
+    /// results. A right press on a packed run leaves it to the right click, which moves the popup
     /// there, or keeps it where it is.
     fn pressed(&self, event: &web_sys::Event) {
         if self.scrub.borrow().shows.is_none() {
@@ -881,14 +745,14 @@ fn wheel(popup: &Rc<Popup>, event: &WheelEvent) {
     go(popup, &mut scrub, &element, 0.0);
 }
 
-/// Follows the pointer over the packed stage of `run` it is on: a right click (`opens`) shows the
-/// popup over it, and moving along the stage the popup shows glides its tasks to where the pointer
-/// is. Returns whether the popup shows that stage.
+/// Follows the pointer over packed run `run`, if it is on it: a right click (`opens`) shows the popup
+/// over it, and moving along the run the popup shows glides its tasks to where the pointer is.
+/// Returns whether the popup shows that run.
 fn point(
     popup: &Rc<Popup>,
     event: &MouseEvent,
     run: &Arc<Run>,
-    packings: &[view::Packing],
+    packing: view::Packing,
     opens: bool,
 ) -> bool {
     let Some(element) = popup.node.cast::<HtmlElement>() else {
@@ -896,18 +760,13 @@ fn point(
     };
     let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
     let bar = target.and_then(|t| t.closest("a.bar").ok().flatten());
-    let found = bar.and_then(|bar| {
-        let s = bar.get_attribute("data-stage")?.parse::<usize>().ok()?;
-        Some((bar, s, run.stages.get(s)?, *packings.get(s)?))
-    });
-    let Some((bar, s, stage, packing)) = found else {
+    let Some(bar) = bar else {
         return false;
     };
     let mut scrub = popup.scrub.borrow_mut();
-    // Hovering opens nothing, and leaves a popup open on another stage where it is. A run that
-    // changed while its popup was open keeps it, over the stage as drawn now.
-    let showing =
-        (scrub.shows.as_ref()).is_some_and(|shows| shows.run.id == run.id && shows.stage == s);
+    // Hovering opens nothing, and leaves a popup open on another run where it is. A run that
+    // changed while its popup was open keeps it, over the row as drawn now.
+    let showing = (scrub.shows.as_ref()).is_some_and(|shows| shows.run.id == run.id);
     if !opens && !showing {
         return false;
     }
@@ -918,23 +777,18 @@ fn point(
         .and_then(|h| h.as_f64())
         .unwrap_or_default();
     let new = scrub.shows.as_ref().is_none_or(|shows| {
-        !Arc::ptr_eq(&shows.run, run)
-            || shows.stage != s
-            || shows.packing != packing
-            || shows.wide != wide
+        !Arc::ptr_eq(&shows.run, run) || shows.packing != packing || shows.wide != wide
     });
     if new {
         *scrub = Scrub {
             shows: Some(Shows {
                 run: run.clone(),
-                stage: s,
                 packing,
-                strip: view::strip(wide, stage.tasks.len(), 0.0),
                 wide,
             }),
             ..Scrub::default()
         };
-        // Flush against the stage, on the side with more room, and no taller than that room.
+        // Flush against the row, on the side with more room, and no taller than that room.
         let over = bar.get_bounding_client_rect();
         let style = element.style();
         let (edge, room) = match view::side(over.top(), over.bottom(), high) {
@@ -970,23 +824,20 @@ fn point(
             ));
         }
     }
-    // Across what it draws, past the gap before the stage.
+    // Across what it draws, past the gap before it.
     let drawn = bar.first_element_child().unwrap_or_else(|| bar.clone());
     let area = drawn.get_bounding_client_rect();
     // A pointer's position has fractions of a pixel, which web_sys's MouseEvent rounds away: in a
-    // stage of thousands, a pixel is a task or more, and the popup would move in steps.
+    // run of thousands, a pixel is a task or more, and the popup would move in steps.
     let x = js_sys::Reflect::get(event, &"clientX".into())
         .ok()
         .and_then(|x| x.as_f64())
         .unwrap_or_else(|| f64::from(event.client_x()));
     let across = (x - area.left()) / area.width().max(1.0);
     scrub.x = x;
-    scrub.at = view::scrub(across, stage.tasks.len(), packing);
+    scrub.at = view::scrub(across, run.tasks.len(), packing);
     aim(&mut scrub);
     if new {
-        // Drawn once to measure its names, then where they put the tasks.
-        draw(&mut scrub, &element);
-        aim(&mut scrub);
         scrub.shown = scrub.target;
     }
     go(popup, &mut scrub, &element, 0.0);
@@ -998,7 +849,8 @@ fn point(
 /// are there.
 fn go(popup: &Rc<Popup>, scrub: &mut Scrub, element: &HtmlElement, ms: f64) {
     scrub.shown = view::glide(scrub.shown, scrub.target, ms, reduced_motion());
-    draw(scrub, element);
+    make(scrub, element);
+    slide(scrub, element);
     if scrub.shown == scrub.target {
         scrub.frame = None;
         scrub.last = None;
@@ -1028,41 +880,20 @@ fn aim(scrub: &mut Scrub) {
     let Some(shows) = &scrub.shows else {
         return;
     };
-    let (width, wide) = (shows.strip.width, shows.wide);
+    let (width, wide) = (shows.width(), shows.wide);
     scrub.target = (scrub.x - scrub.at * width).clamp(shows.least(), 0.0);
     scrub.shown = scrub.shown.clamp(scrub.target - wide, scrub.target + wide);
 }
 
-/// Draws the popup's tasks where `scrub` has them: makes them anew when the ones between where they
-/// are and where they go are not all there (with half a window more either side, so a glide makes
-/// them anew seldom), then slides the track and marks the task the pointer is over. A name longer
-/// than any before may tilt the names anew (view::strip): then they are made again.
-fn draw(scrub: &mut Scrub, element: &HtmlElement) {
-    make(scrub, element);
-    let Some(shows) = &mut scrub.shows else {
-        return;
-    };
-    let strip = view::strip(shows.wide, shows.tasks(), scrub.longest);
-    if strip != shows.strip {
-        shows.strip = strip;
-        scrub.drawn = 0..0;
-        aim(scrub);
-        make(scrub, element);
-    }
-    slide(scrub, element);
-}
-
-/// Makes the popup's tasks anew when the ones `scrub` needs are not all there, and measures their
-/// names.
+/// Makes the popup's tasks anew when the ones between where `scrub` has them and where they go are not
+/// all there (with half a window more either side, so a glide makes them anew seldom), and measures
+/// their names, for how tall the popup is.
 fn make(scrub: &mut Scrub, element: &HtmlElement) {
     let Some(shows) = &scrub.shows else {
         return;
     };
-    let Some(stage) = shows.stage() else {
-        return;
-    };
-    let (width, wide) = (shows.strip.width, shows.wide);
-    let tasks = stage.tasks.len();
+    let (width, wide) = (shows.width(), shows.wide);
+    let tasks = shows.tasks();
     let (left, right) = (scrub.shown.min(scrub.target), scrub.shown.max(scrub.target));
     let index = |px: f64| ((px / width).max(0.0) as usize).min(tasks);
     let needed = index(-right)..(index(wide - left) + 1).min(tasks);
@@ -1071,21 +902,16 @@ fn make(scrub: &mut Scrub, element: &HtmlElement) {
     }
     let half = index(wide / 2.0);
     let shown = needed.start.saturating_sub(half)..(needed.end + half).min(tasks);
-    let in_order = view::popup_tasks(stage, shows.packing);
-    element.set_inner_html(&view::popup(
-        &stage.name,
-        &in_order,
-        shows.strip,
-        shown.clone(),
-    ));
-    // Rotation leaves offset sizes alone: these are the names' flat lengths.
+    let in_order = view::popup_tasks(&shows.run, shows.packing);
+    element.set_inner_html(&view::popup(&in_order, shows.width(), shown.clone()));
+    // Rotation leaves offset sizes alone: these are the names' lengths.
     let names = elements(element, ".strip span");
     let longest = (names.iter())
         .map(|name| f64::from(name.offset_width()))
         .fold(scrub.longest, f64::max);
     let style = element.style();
     let _ = style.set_property("--tail", &view::px(shows.tail()));
-    let _ = style.set_property("--names", &view::px(shows.strip.height(longest)));
+    let _ = style.set_property("--longest", &view::px(longest));
     scrub.drawn = shown;
     scrub.longest = longest;
 }

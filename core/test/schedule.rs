@@ -5,7 +5,11 @@ use super::*;
 
 /// What happened to the tasks of `run`, in order: "a starts", "a pass".
 fn seen(events: &mut broadcast::Receiver<Event>, run: &Run) -> Vec<String> {
-    let name = |task| run.locate(task).map(|(_, name)| name.to_string()).unwrap();
+    let name = |task| {
+        (run.tasks.iter().find(|t| t.id == task))
+            .map(|t| t.name.clone())
+            .unwrap()
+    };
     let mut seen = vec![];
     while let Ok(event) = events.try_recv() {
         match event {
@@ -58,7 +62,7 @@ async fn timed(slots: u32, source: &str) -> (Run, Vec<String>) {
 }
 
 /// Two builds, one slow, and a slow test of the quick one: it starts while the slow one still
-/// builds, which no order of stages allows without holding something else up.
+/// builds, which no fixed order allows without holding something else up.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_starts_as_soon_as_what_it_depends_on_has_passed() {
     let source = "from bettertest import Labels, task
@@ -128,7 +132,7 @@ def other(): pass
 ";
     let (run, seen) = timed(4, source).await;
     assert_eq!(run.state, RunState::Fail);
-    let states: Vec<TaskState> = run.tasks().map(|t| t.state).collect();
+    let states: Vec<TaskState> = run.tasks.iter().map(|t| t.state).collect();
     assert_eq!(states, [Fail, Pass, Skipped, Skipped, Pass]);
     // Doomed already, it says so without waiting for good_100.
     assert!(at(&seen, "grandchild skipped") < at(&seen, "good_100 pass"));
@@ -212,7 +216,7 @@ async fn a_sandbox_nothing_will_use_any_more_stops() {
         url
     };
     let (boss, run) = run_to_end(&url, &source).await;
-    let states: Vec<TaskState> = run.tasks().map(|t| t.state).collect();
+    let states: Vec<TaskState> = run.tasks.iter().map(|t| t.state).collect();
     assert_eq!(states, [Fail, Pass, Skipped, Skipped, Skipped]);
     assert_eq!(stopped.load(Ordering::SeqCst), 1);
     assert!(lock(&boss.going).is_empty());
@@ -247,7 +251,7 @@ def b(): pass
 "
         );
         let (_, run) = run_to_end(&url, &source).await;
-        let states: Vec<TaskState> = run.tasks().map(|t| t.state).collect();
+        let states: Vec<TaskState> = run.tasks.iter().map(|t| t.state).collect();
         assert_eq!(states, [Fail, Skipped], "{how}");
     }
 }

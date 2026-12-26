@@ -34,22 +34,17 @@ fn task(name: &str) -> Task {
     }
 }
 
-/// Task `name`, which depends on `needs`, each a stage and a name.
-fn task_after(name: &str, needs: &[(&str, &str)]) -> Task {
-    let needs = needs.iter().map(|(s, t)| (s.to_string(), t.to_string()));
+/// Task `name`, which depends on `needs`.
+fn task_after(name: &str, needs: &[&str]) -> Task {
     Task {
-        needs: needs.collect(),
+        needs: needs.iter().map(|name| name.to_string()).collect(),
         ..task(name)
     }
 }
 
-// Build (compile), Test (unit, e2e, which depend on compile), Deploy (push, which depends on both
-// tests, and smoke, which depends on push in the Sandbox they share).
+// compile, then unit and e2e, which depend on it, then push, which depends on both, and smoke, which
+// depends on push in the Sandbox they share.
 fn pipeline() -> Pipeline {
-    let stage = |name: &str, tasks: Vec<Task>| Stage {
-        name: name.into(),
-        tasks,
-    };
     let in_box = |task: Task| Task {
         sandbox: Some("BOX".into()),
         labels: vec![],
@@ -62,17 +57,13 @@ fn pipeline() -> Pipeline {
         arch: None,
         parallel: false,
     };
-    let compiled = [("Build", "compile")];
-    let push = task_after("push", &[("Test", "unit"), ("Test", "e2e")]);
-    let smoke = task_after("smoke", &[("Deploy", "push")]);
     Pipeline {
-        stages: vec![
-            stage("Build", vec![task("compile")]),
-            stage(
-                "Test",
-                vec![task_after("unit", &compiled), task_after("e2e", &compiled)],
-            ),
-            stage("Deploy", vec![in_box(push), in_box(smoke)]),
+        tasks: vec![
+            task("compile"),
+            task_after("unit", &["compile"]),
+            task_after("e2e", &["compile"]),
+            in_box(task_after("push", &["unit", "e2e"])),
+            in_box(task_after("smoke", &["push"])),
         ],
         sandboxes: [("BOX".into(), sandbox)].into(),
     }
@@ -80,41 +71,29 @@ fn pipeline() -> Pipeline {
 
 /// Runs `r`'s run of `pipeline`, and returns whether every task passed.
 async fn run_all(r: &Running, pipeline: &Pipeline) -> bool {
-    let states = r.run.tasks().map(|task| task.state).collect();
+    let states = r.run.tasks.iter().map(|task| task.state).collect();
     let schedule = Schedule::new(r, pipeline, states, String::new());
     let ended = schedule.run().await;
     ended.iter().all(|state| *state == TaskState::Pass)
 }
 
-fn run(states: &[(&str, &[(&str, TaskState)])]) -> Run {
+fn run(states: &[(&str, TaskState)]) -> Run {
     Run {
         id: Uuid::from_u128(0xabcdef),
         pipeline: "app".into(),
         state: RunState::Fail,
-        stages: states
-            .iter()
-            .map(|(stage, tasks)| StageRun {
-                name: stage.to_string(),
-                tasks: tasks
-                    .iter()
-                    .map(|(name, state)| TaskRun {
-                        id: Uuid::new_v4(),
-                        name: name.to_string(),
-                        state: *state,
-                        started: None,
-                        ended: None,
-                        carried_from: None,
-                        disabled: false,
-                    })
-                    .collect(),
+        tasks: (states.iter())
+            .map(|(name, state)| TaskRun {
+                state: *state,
+                ..TaskRun::pending(Uuid::new_v4(), name.to_string())
             })
             .collect(),
         commit: None,
     }
 }
 
-fn names(carried: &BTreeMap<(String, String), TaskRun>) -> Vec<String> {
-    carried.keys().map(|(s, t)| format!("{s}.{t}")).collect()
+fn names(carried: &BTreeMap<String, TaskRun>) -> Vec<&str> {
+    carried.keys().map(String::as_str).collect()
 }
 
 use TaskState::{Fail, Pass, Skipped};
@@ -124,28 +103,29 @@ use TaskState::{Fail, Pass, Skipped};
 #[test]
 fn restarting_a_task_carries_over_what_does_not_depend_on_it() {
     let earlier = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass), ("e2e", Fail)]),
-        ("Deploy", &[("push", Skipped), ("smoke", Skipped)]),
+        ("compile", Pass),
+        ("unit", Pass),
+        ("e2e", Fail),
+        ("push", Skipped),
+        ("smoke", Skipped),
     ]);
-    let carried = carry_over(&earlier, &pipeline(), Some(("Test", "e2e")));
-    assert_eq!(names(&carried.unwrap()), ["Build.compile", "Test.unit"]);
-    let carried = carry_over(&earlier, &pipeline(), Some(("Build", "compile")));
+    let carried = carry_over(&earlier, &pipeline(), Some("e2e"));
+    assert_eq!(names(&carried.unwrap()), ["compile", "unit"]);
+    let carried = carry_over(&earlier, &pipeline(), Some("compile"));
     assert!(carried.unwrap().is_empty());
     // And the whole run.
     let carried = carry_over(&earlier, &pipeline(), None);
     assert!(carried.unwrap().is_empty());
 
     let earlier = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass), ("e2e", Pass)]),
-        ("Deploy", &[("push", Pass), ("smoke", Fail)]),
+        ("compile", Pass),
+        ("unit", Pass),
+        ("e2e", Pass),
+        ("push", Pass),
+        ("smoke", Fail),
     ]);
-    let carried = carry_over(&earlier, &pipeline(), Some(("Deploy", "smoke")));
-    assert_eq!(
-        names(&carried.unwrap()),
-        ["Build.compile", "Test.e2e", "Test.unit"]
-    );
+    let carried = carry_over(&earlier, &pipeline(), Some("smoke"));
+    assert_eq!(names(&carried.unwrap()), ["compile", "e2e", "unit"]);
 }
 
 /// Both tests failed, and one restarts: push, which depends on the other too, will be skipped, but
@@ -153,27 +133,31 @@ fn restarting_a_task_carries_over_what_does_not_depend_on_it() {
 #[test]
 fn a_task_restarts_beside_another_that_failed() {
     let earlier = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Fail), ("e2e", Fail)]),
-        ("Deploy", &[("push", Skipped), ("smoke", Skipped)]),
+        ("compile", Pass),
+        ("unit", Fail),
+        ("e2e", Fail),
+        ("push", Skipped),
+        ("smoke", Skipped),
     ]);
-    let carried = carry_over(&earlier, &pipeline(), Some(("Test", "unit")));
-    assert_eq!(names(&carried.unwrap()), ["Build.compile", "Test.e2e"]);
+    let carried = carry_over(&earlier, &pipeline(), Some("unit"));
+    assert_eq!(names(&carried.unwrap()), ["compile", "e2e"]);
 }
 
 #[test]
 fn a_task_whose_dependency_failed_cannot_restart() {
     let earlier = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass), ("e2e", Fail)]),
-        ("Deploy", &[("push", Skipped), ("smoke", Skipped)]),
+        ("compile", Pass),
+        ("unit", Pass),
+        ("e2e", Fail),
+        ("push", Skipped),
+        ("smoke", Skipped),
     ]);
-    let refused = carry_over(&earlier, &pipeline(), Some(("Deploy", "push")));
+    let refused = carry_over(&earlier, &pipeline(), Some("push"));
     assert_eq!(
         refused.unwrap_err(),
         (
             StatusCode::CONFLICT,
-            "Test.e2e failed in run 000000, so push has nothing to build on. Restart Test.e2e \
+            "e2e failed in run 000000, so push has nothing to build on. Restart e2e \
              instead."
                 .to_string()
         )
@@ -186,44 +170,56 @@ fn an_interrupted_run_goes_on_with_what_has_not_passed() {
     // Each task's place, in the order the pipedef has them.
     let from_e2e = Some(vec![false, false, true, true, true]);
     let interrupted = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass), ("e2e", Running)]),
-        ("Deploy", &[("push", Pending), ("smoke", Pending)]),
+        ("compile", Pass),
+        ("unit", Pass),
+        ("e2e", Running),
+        ("push", Pending),
+        ("smoke", Pending),
     ]);
     assert_eq!(resume_from(&interrupted, &pipeline()), from_e2e);
     // Cut short, its tasks were skipped: the same.
     let interrupted = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass), ("e2e", Skipped)]),
-        ("Deploy", &[("push", Skipped), ("smoke", Skipped)]),
+        ("compile", Pass),
+        ("unit", Pass),
+        ("e2e", Skipped),
+        ("push", Skipped),
+        ("smoke", Skipped),
     ]);
     assert_eq!(resume_from(&interrupted, &pipeline()), from_e2e);
     // A failed task failed the run, restart or not. Every task passed: nothing is left to run.
     let failed = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Fail), ("e2e", Running)]),
-        ("Deploy", &[("push", Pending), ("smoke", Pending)]),
+        ("compile", Pass),
+        ("unit", Fail),
+        ("e2e", Running),
+        ("push", Pending),
+        ("smoke", Pending),
     ]);
     assert_eq!(resume_from(&failed, &pipeline()), None);
     let passed = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass), ("e2e", Pass)]),
-        ("Deploy", &[("push", Pass), ("smoke", Pass)]),
+        ("compile", Pass),
+        ("unit", Pass),
+        ("e2e", Pass),
+        ("push", Pass),
+        ("smoke", Pass),
     ]);
     assert_eq!(resume_from(&passed, &pipeline()), None);
     // A task the run left out, and skipped, does not keep the run from being over.
     let mut passed = run(&[
-        ("Build", &[("compile", Skipped)]),
-        ("Test", &[("unit", Pass), ("e2e", Pass)]),
-        ("Deploy", &[("push", Pass), ("smoke", Pass)]),
+        ("compile", Skipped),
+        ("unit", Pass),
+        ("e2e", Pass),
+        ("push", Pass),
+        ("smoke", Pass),
     ]);
-    passed.stages[0].tasks[0].disabled = true;
+    passed.tasks[0].disabled = true;
     assert_eq!(resume_from(&passed, &pipeline()), None);
     // smoke needs the Sandbox as push left it, gone with the restart: push runs again.
     let interrupted = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass), ("e2e", Pass)]),
-        ("Deploy", &[("push", Pass), ("smoke", Running)]),
+        ("compile", Pass),
+        ("unit", Pass),
+        ("e2e", Pass),
+        ("push", Pass),
+        ("smoke", Running),
     ]);
     assert_eq!(
         resume_from(&interrupted, &pipeline()),
@@ -233,33 +229,37 @@ fn an_interrupted_run_goes_on_with_what_has_not_passed() {
 
 #[test]
 fn tasks_the_pipedef_gained_since_run() {
-    // The earlier run predates Test.e2e.
+    // The earlier run predates e2e.
     let earlier = run(&[
-        ("Build", &[("compile", Pass)]),
-        ("Test", &[("unit", Pass)]),
-        ("Deploy", &[("push", Pass), ("smoke", Fail)]),
+        ("compile", Pass),
+        ("unit", Pass),
+        ("push", Pass),
+        ("smoke", Fail),
     ]);
-    let carried = carry_over(&earlier, &pipeline(), Some(("Deploy", "push")));
-    assert_eq!(names(&carried.unwrap()), ["Build.compile", "Test.unit"]);
+    let carried = carry_over(&earlier, &pipeline(), Some("push"));
+    assert_eq!(names(&carried.unwrap()), ["compile", "unit"]);
 }
 
 #[test]
 fn a_skipped_disabled_task_is_carried_over_as_it_is() {
     let mut pipeline = pipeline();
-    pipeline.stages[0].tasks.push(task("lint"));
+    pipeline.tasks.push(task("lint"));
     let mut earlier = run(&[
-        ("Build", &[("compile", Pass), ("lint", Skipped)]),
-        ("Test", &[("unit", Pass), ("e2e", Pass)]),
-        ("Deploy", &[("push", Pass), ("smoke", Pass)]),
+        ("compile", Pass),
+        ("lint", Skipped),
+        ("unit", Pass),
+        ("e2e", Pass),
+        ("push", Pass),
+        ("smoke", Pass),
     ]);
-    earlier.stages[0].tasks[1].disabled = true;
-    let carried = carry_over(&earlier, &pipeline, Some(("Deploy", "push"))).unwrap();
-    let lint = &carried[&("Build".to_string(), "lint".to_string())];
+    earlier.tasks[1].disabled = true;
+    let carried = carry_over(&earlier, &pipeline, Some("push")).unwrap();
+    let lint = &carried["lint"];
     assert_eq!((lint.state, lint.disabled), (Skipped, true));
     // Restarting the disabled task itself carries over all the others.
-    let carried = carry_over(&earlier, &pipeline, Some(("Build", "lint"))).unwrap();
+    let carried = carry_over(&earlier, &pipeline, Some("lint")).unwrap();
     assert_eq!(carried.len(), 5);
-    assert!(!carried.contains_key(&("Build".to_string(), "lint".to_string())));
+    assert!(!carried.contains_key("lint"));
 }
 
 // Each worker: url, labels, tasks running, tasks it takes.
@@ -270,7 +270,6 @@ fn workers(up: &[(&str, &[&str], usize, u32)]) -> BTreeMap<String, Watched> {
                 id: Uuid::nil(),
                 pipeline: "app".into(),
                 run: Uuid::nil(),
-                stage: "Build".into(),
                 task: "compile".into(),
             };
             let worker = Worker {
@@ -780,11 +779,9 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
 
 #[test]
 fn unknown_tasks() {
-    let earlier = run(&[("Build", &[("compile", Pass)])]);
-    let missing = carry_over(&earlier, &pipeline(), Some((TASKS, "lint")));
+    let earlier = run(&[("compile", Pass)]);
+    let missing = carry_over(&earlier, &pipeline(), Some("lint"));
     assert_eq!(missing.unwrap_err().1, "no task lint in app");
-    let missing = carry_over(&earlier, &pipeline(), Some(("Build", "unit")));
-    assert_eq!(missing.unwrap_err().1, "no task Build.unit in app");
 }
 
 /// A boss with an empty db in memory, which knows the workers `up`.
@@ -852,14 +849,11 @@ async fn parallel_tasks(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
         ..task(&format!("t{i}"))
     };
     let pipeline = Pipeline {
-        stages: vec![Stage {
-            name: "Test".into(),
-            tasks: (0..40).map(in_box).collect(),
-        }],
+        tasks: (0..40).map(in_box).collect(),
         sandboxes: [("box".to_string(), sandbox)].into(),
     };
     let carried = match restart {
-        Some((earlier, name)) => carry_over(earlier, &pipeline, Some(("Test", name))).unwrap(),
+        Some((earlier, name)) => carry_over(earlier, &pipeline, Some(name)).unwrap(),
         None => BTreeMap::new(),
     };
     let run = boss
@@ -878,9 +872,9 @@ async fn parallel_tasks(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
     let mut started = vec![];
     while let Ok(event) = events.try_recv() {
         if let Event::TaskStarted { task, .. } = event
-            && let Some((_, name)) = run.locate(task)
+            && let Some(ran) = run.tasks.iter().find(|t| t.id == task)
         {
-            started.push(name.to_string());
+            started.push(ran.name.clone());
         }
     }
     (passed, started)
@@ -892,7 +886,7 @@ fn t7_failed() -> Run {
     let tasks: Vec<(&str, TaskState)> = (names.iter())
         .map(|n| (n.as_str(), if n == "t7" { Fail } else { Pass }))
         .collect();
-    run(&[("Test", &tasks)])
+    run(&tasks)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -938,12 +932,8 @@ async fn a_sandbox_s_tasks_hand_their_slot_on() {
         labels: vec![],
         ..task(name)
     };
-    let stage = Stage {
-        name: "Test".into(),
-        tasks: vec![in_box("a"), in_box("b"), in_box("c")],
-    };
     let pipeline = Pipeline {
-        stages: vec![stage.clone()],
+        tasks: vec![in_box("a"), in_box("b"), in_box("c")],
         sandboxes: [("box".to_string(), sandbox)].into(),
     };
     let run = boss
@@ -959,7 +949,11 @@ async fn a_sandbox_s_tasks_hand_their_slot_on() {
         holds: Holds::default(),
     };
     assert!(run_all(&r, &pipeline).await);
-    let name = |task| run.locate(task).map(|(_, name)| name.to_string()).unwrap();
+    let name = |task| {
+        (run.tasks.iter().find(|t| t.id == task))
+            .map(|t| t.name.clone())
+            .unwrap()
+    };
     let mut seen = vec![];
     while let Ok(event) = events.try_recv() {
         match event {
@@ -1059,10 +1053,10 @@ async fn until_waiting(boss: &Boss, task: Uuid) {
 /// Task `task` has not started: pending, with no worker and no start time.
 fn assert_unstarted(boss: &Boss, task: Uuid) {
     let db = boss.db();
-    let (run, _, worker) = db.task(task).expect("task").expect("there");
+    let (run, worker) = db.task(task).expect("task").expect("there");
     assert_eq!(worker, None);
     let run = db.run(run).expect("run").expect("there");
-    let found = run.tasks().find(|t| t.id == task).expect("in its run");
+    let found = run.tasks.iter().find(|t| t.id == task).expect("in its run");
     assert_eq!((found.state, found.started), (TaskState::Pending, None));
 }
 
@@ -1097,7 +1091,7 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     boss.worker_stopping(&url);
     // The run goes on, and waits for the worker, down since it said so, until it is back: pending
     // again, its log saying only why, since waiting is no part of running.
-    let twice = run.stages[0].tasks[1].id;
+    let twice = run.tasks[1].id;
     until_waiting(&boss, twice).await;
     let restarting = format!("{url} is restarting");
     let before = [
@@ -1116,7 +1110,7 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     assert_eq!(log_text(&boss, twice), after);
     let kept = boss.db().run(run.id).expect("db").expect("run");
     assert_eq!(kept.state, RunState::Pass);
-    let states: Vec<TaskState> = kept.tasks().map(|t| t.state).collect();
+    let states: Vec<TaskState> = kept.tasks.iter().map(|t| t.state).collect();
     assert_eq!(states, [Pass, Pass]);
 }
 
@@ -1130,7 +1124,7 @@ async fn a_run_the_previous_boss_left_going_goes_on_and_passes() {
         .db()
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .expect("run");
-    let (once, twice) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
+    let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
     {
         let db = boss.db();
         db.start_task(once, &url, 1).expect("start");
@@ -1171,7 +1165,7 @@ async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
             .db()
             .insert_run("app", &pipeline, None, &BTreeMap::new())
             .expect("run");
-        let (once, twice) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
+        let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
         {
             let db = boss.db();
             db.start_task(once, &url, 1).expect("start");
@@ -1190,7 +1184,7 @@ async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
         ));
         assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
         let kept = boss.db().run(run.id).expect("db").expect("run");
-        let states: Vec<TaskState> = kept.tasks().map(|t| t.state).collect();
+        let states: Vec<TaskState> = kept.tasks.iter().map(|t| t.state).collect();
         assert_eq!(states, [Pass, Fail], "cut short as {cut_short:?}");
         assert_eq!(
             log_text(&boss, twice),
@@ -1202,13 +1196,10 @@ async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
     }
 }
 
-/// A pipeline of one stage, Build, with one task, compile, that needs label x86.
+/// A pipeline of one task, compile, that needs label x86.
 fn one_task() -> Pipeline {
     Pipeline {
-        stages: vec![Stage {
-            name: "Build".into(),
-            tasks: vec![task("compile")],
-        }],
+        tasks: vec![task("compile")],
         sandboxes: Default::default(),
     }
 }
@@ -1227,7 +1218,7 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
             .expect("run")
     };
     let (older, newer) = (insert(), insert());
-    let compile = |run: &Run| run.stages[0].tasks[0].id;
+    let compile = |run: &Run| run.tasks[0].id;
     let (_cancel, cancelled) = watch::channel(None);
     let claim = |run: &Run| {
         let running = Running {
@@ -1338,7 +1329,7 @@ async fn an_artifact_names_its_file_and_its_run() {
         .db()
         .insert_run(&name, &pipeline, None, &BTreeMap::new())
         .expect("run");
-    let task = run.stages[0].tasks[0].id;
+    let task = run.tasks[0].id;
     boss.db()
         .set_task_state(task, TaskState::Pass, 1)
         .expect("pass");
@@ -1364,7 +1355,7 @@ async fn an_artifact_names_its_file_and_its_run() {
             .expect("served");
     assert_eq!(header(&served, "content-length").as_deref(), Some("3"));
 
-    let path = [name.as_str(), "latest", TASKS, "task_0_0", "app.deb"].map(str::to_string);
+    let path = [name.as_str(), "latest", "task_0_0", "app.deb"].map(str::to_string);
     let fetched = artifacts::get_pipeline_artifact(State(boss.clone()), AxumPath(path))
         .await
         .expect("fetch");
@@ -1379,18 +1370,17 @@ async fn an_artifact_names_its_file_and_its_run() {
         .unwrap();
     assert_eq!(body, "deb");
 
-    // The same through the router, which fills the handler's path from the url's five parts.
+    // The same through the router, which fills the handler's path from the url's four parts.
     let router = Router::new()
         .route(
-            "/api/pipeline/{name}/run/{run}/artifact/{stage}/{task}/{artifact}",
+            "/api/pipeline/{name}/run/{run}/artifact/{task}/{artifact}",
             get(artifacts::get_pipeline_artifact),
         )
         .with_state(boss.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     spawn(async move { axum::serve(listener, router).await });
-    let url =
-        format!("http://{address}/api/pipeline/{name}/run/latest/artifact/tasks/task_0_0/app.deb");
+    let url = format!("http://{address}/api/pipeline/{name}/run/latest/artifact/task_0_0/app.deb");
     let served = reqwest::get(&url).await.expect("get");
     assert_eq!(served.status(), StatusCode::OK);
     assert_eq!(
@@ -1439,20 +1429,13 @@ async fn a_missing_artifact_lists_what_the_task_published() {
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .expect("run");
-    let task = run.stages[0].tasks[0].id;
+    let task = run.tasks[0].id;
     boss.db()
         .set_task_state(task, TaskState::Pass, 1)
         .expect("pass");
     let run = boss.db().run(run.id).expect("read").expect("run");
     let missing = || {
-        let found = find_artifact(
-            &boss.db(),
-            &run,
-            RunNamed::ThisRun,
-            TASKS,
-            "task_0_0",
-            "app.rpm",
-        );
+        let found = find_artifact(&boss.db(), &run, RunNamed::ThisRun, "task_0_0", "app.rpm");
         found.expect_err("not published")
     };
     assert_eq!(
@@ -1588,7 +1571,7 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
         let run = db
             .insert_run("big", &pipeline, None, &BTreeMap::new())
             .expect("run");
-        for task in run.stages.iter().flat_map(|stage| &stage.tasks) {
+        for task in run.tasks.iter() {
             db.start_task(task.id, "http://worker:7358", i)
                 .expect("start");
             db.set_task_state(task.id, TaskState::Pass, i + 1)
@@ -1608,8 +1591,8 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
         assert!(wire < 400_000, "the snapshot took {wire} bytes on the wire");
         let ids: Vec<Uuid> = snapshot.runs.iter().map(|run| run.id).collect();
         assert_eq!(ids, newest[..RECENT_RUNS], "the newest runs, newest first");
-        assert!(snapshot.runs.iter().all(|run| run.tasks().count() == 200
-            && run.tasks().all(|task| task.state == TaskState::Pass)));
+        assert!(snapshot.runs.iter().all(|run| run.tasks.len() == 200
+            && run.tasks.iter().all(|task| task.state == TaskState::Pass)));
     }
     std::fs::remove_file(&file).expect("remove pipedef");
     assert!(
@@ -1645,7 +1628,7 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         let run = db
             .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
             .expect("run");
-        for (t, task) in run.stages.iter().flat_map(|stage| &stage.tasks).enumerate() {
+        for (t, task) in run.tasks.iter().enumerate() {
             let at = start + i * 600_000 + t as u64 * 37;
             db.start_task(task.id, "http://worker-17.example.com:7358", at)
                 .expect("start");
@@ -1678,11 +1661,11 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         // its id, name, state, started, ended and carried_from, in the snapshot's short
         // form, the id and times as differences (see shared's compact).
         let json: serde_json::Value = serde_json::from_str(&json).expect("json");
-        let task = &json["Snapshot"]["Pipeline"]["runs"][0][4][0][1][2];
+        let task = &json["Snapshot"]["Pipeline"]["runs"][0][4][2];
         let fields = serde_json::json!([1, "sort4", "pass", -1198, 1236, null]);
         assert_eq!(*task, fields);
         assert_eq!(snapshot.runs.len(), RECENT_RUNS);
-        let task = &snapshot.runs[0].stages[0].tasks[1520];
+        let task = &snapshot.runs[0].tasks[1520];
         assert_eq!(task.runtime(0), Some(1234 + 1520));
     }
     std::fs::remove_file(&file).expect("remove pipedef");
@@ -1779,7 +1762,7 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
     }
     let names: Vec<&str> = snapshots.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["second", "first"]);
-    let tasks = |s: &PipelineSnapshot| s.pipeline.as_ref().expect("parses").stages[0].tasks.len();
+    let tasks = |s: &PipelineSnapshot| s.pipeline.as_ref().expect("parses").tasks.len();
     let runs = |s: &PipelineSnapshot| s.runs.iter().map(|run| run.id).collect::<Vec<_>>();
     let (second_snapshot, first_snapshot) = (&snapshots[0], &snapshots[1]);
     assert_eq!((tasks(first_snapshot), runs(first_snapshot)), (1, vec![]));
@@ -1876,12 +1859,11 @@ async fn an_edited_pipedef_shows_up_on_its_page() {
     std::fs::write(&file, big_pipedef(1, 1)).expect("write pipedef");
     let boss = boss(BTreeMap::new());
     lock(&boss.pipedefs).insert("edited".into(), Pipedef::File(file.clone()));
-    let tasks = |pipeline: Pipeline| pipeline.stages.iter().map(|s| s.tasks.len()).sum::<usize>();
     let shown = runs::shown_pipeline(&boss, "edited").await.expect("shown");
-    assert_eq!(tasks(shown.expect("parses")), 1);
+    assert_eq!(shown.expect("parses").tasks.len(), 1);
     std::fs::write(&file, big_pipedef(2, 3)).expect("edit pipedef");
     let shown = runs::shown_pipeline(&boss, "edited").await.expect("shown");
-    assert_eq!(tasks(shown.expect("parses")), 6);
+    assert_eq!(shown.expect("parses").tasks.len(), 6);
     std::fs::remove_file(&file).expect("remove pipedef");
 }
 
@@ -2088,7 +2070,7 @@ async fn saved_settings_delete_what_they_no_longer_keep() {
         let run = (boss.db())
             .insert_run("app", &pipeline(), None, &BTreeMap::new())
             .unwrap();
-        tasks.extend(run.stages.iter().flat_map(|s| s.tasks.iter().map(|t| t.id)));
+        tasks.extend(run.tasks.iter().map(|t| t.id));
     }
     let line = LogLine {
         stream: LogStream::Stdout,
@@ -2144,7 +2126,7 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
         None,
     )
     .unwrap();
-    let once = run.stages[0].tasks[0].id;
+    let once = run.tasks[0].id;
     let running = async {
         loop {
             if let Ok(Event::Log { line, .. }) = events.recv().await
@@ -2162,7 +2144,7 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
     assert_eq!(cancel(run.id.to_string()).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    let states: Vec<TaskState> = kept.tasks().map(|t| t.state).collect();
+    let states: Vec<TaskState> = kept.tasks.iter().map(|t| t.state).collect();
     assert_eq!(states, [Skipped, Skipped]);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "twice never started");
     let log = log_text(&boss, once);
@@ -2621,7 +2603,7 @@ fn retention_goes_on_past_files_that_will_not_go() {
         name: "app.deb".into(),
         size: 3,
     };
-    let tasks: Vec<Uuid> = run.tasks().map(|task| task.id).collect();
+    let tasks: Vec<Uuid> = run.tasks.iter().map(|task| task.id).collect();
     for &task in &tasks {
         let db = boss.db();
         db.start_task(task, "http://worker:7358", 0).unwrap();
@@ -2661,7 +2643,7 @@ async fn a_shorter_retention_deletes_artifacts_on_a_disk_too_full_to_save_it() {
         .db()
         .insert_run("app", &pipeline(), None, &BTreeMap::new())
         .unwrap();
-    let task = run.stages[0].tasks[0].id;
+    let task = run.tasks[0].id;
     let artifact = Artifact {
         name: "app.deb".into(),
         size: 3,

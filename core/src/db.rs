@@ -55,8 +55,27 @@ pub fn open() -> Result<Db, Box<dyn Error>> {
 /// kept through an upgrade, the tables and columns it predates.
 pub(crate) fn prepare(conn: Connection) -> rusqlite::Result<Db> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
     let has = |sql: &str| conn.prepare(sql).is_ok();
+    // A db from when a run's tasks were in stages, which could each have a task of the same name:
+    // those keep their stage's in theirs ("Build.debian"). Before the schema, which has an index on
+    // the new column.
+    if has("SELECT stage_run_id FROM task_runs") {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE task_runs ADD pl_run_id TEXT REFERENCES pl_runs(id) ON DELETE CASCADE;
+             UPDATE task_runs SET pl_run_id = was.run, name = was.known_as FROM (
+                 SELECT t.id, s.pl_run_id AS run,
+                        CASE count(*) OVER (PARTITION BY s.pl_run_id, t.name)
+                            WHEN 1 THEN t.name ELSE s.name || '.' || t.name END AS known_as
+                 FROM task_runs t JOIN stage_runs s ON s.id = t.stage_run_id
+             ) AS was WHERE task_runs.id = was.id;
+             DROP INDEX task_runs_by_stage_run;
+             ALTER TABLE task_runs DROP COLUMN stage_run_id;
+             DROP TABLE stage_runs;
+             COMMIT;",
+        )?;
+    }
+    conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
     if !has("SELECT disabled FROM task_runs") {
         conn.execute(
             "ALTER TABLE task_runs ADD disabled INTEGER NOT NULL DEFAULT 0",
@@ -226,13 +245,13 @@ impl Db {
     }
 
     /// Records a new run of `pipeline` at `commit`, every task pending, except those `carried`
-    /// over from an earlier run, by (stage, task) name.
+    /// over from an earlier run, by name.
     pub fn insert_run(
         &self,
         name: &str,
         pipeline: &Pipeline,
         commit: Option<Commit>,
-        carried: &BTreeMap<(String, String), TaskRun>,
+        carried: &BTreeMap<String, TaskRun>,
     ) -> rusqlite::Result<Run> {
         let tx = self.conn.unchecked_transaction()?;
         // Consecutive ids from a random one: random ids were half the gzipped pipeline page.
@@ -245,30 +264,19 @@ impl Db {
             id: Uuid::new_v4(),
             pipeline: name.to_string(),
             state: RunState::Running,
-            stages: pipeline
-                .stages
-                .iter()
-                .map(|stage| StageRun {
-                    name: stage.name.clone(),
-                    tasks: stage
-                        .tasks
-                        .iter()
-                        .map(|task| {
-                            match carried.get(&(stage.name.clone(), task.name.clone())) {
-                                Some(earlier) => TaskRun {
-                                    id: id(),
-                                    // A carried task points at the one that really ran.
-                                    carried_from: Some(earlier.carried_from.unwrap_or(earlier.id)),
-                                    disabled: task.disabled,
-                                    ..earlier.clone()
-                                },
-                                None => TaskRun {
-                                    disabled: task.disabled,
-                                    ..TaskRun::pending(id(), task.name.clone())
-                                },
-                            }
-                        })
-                        .collect(),
+            tasks: (pipeline.tasks.iter())
+                .map(|task| match carried.get(&task.name) {
+                    Some(earlier) => TaskRun {
+                        id: id(),
+                        // A carried task points at the one that really ran.
+                        carried_from: Some(earlier.carried_from.unwrap_or(earlier.id)),
+                        disabled: task.disabled,
+                        ..earlier.clone()
+                    },
+                    None => TaskRun {
+                        disabled: task.disabled,
+                        ..TaskRun::pending(id(), task.name.clone())
+                    },
                 })
                 .collect(),
             commit,
@@ -280,29 +288,23 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             (run.id.to_string(), name, run.state.as_str(), sha, branch),
         )?;
-        for stage in &run.stages {
-            let stage_id = Uuid::new_v4().to_string();
-            let sql = "INSERT INTO stage_runs (id, pl_run_id, name) VALUES (?1, ?2, ?3)";
-            self.write(sql, (&stage_id, run.id.to_string(), &stage.name))?;
-            for task in &stage.tasks {
-                self.write(
-                    "INSERT INTO task_runs
-                     (id, stage_run_id, name, state, started_at, ended_at, carried_from, worker,
-                      disabled)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                             (SELECT worker FROM task_runs WHERE id = ?7), ?8)",
-                    (
-                        task.id.to_string(),
-                        &stage_id,
-                        &task.name,
-                        task.state.as_str(),
-                        task.started.map(to_sql),
-                        task.ended.map(to_sql),
-                        task.carried_from.map(String::from),
-                        task.disabled,
-                    ),
-                )?;
-            }
+        for task in &run.tasks {
+            self.write(
+                "INSERT INTO task_runs
+                 (id, pl_run_id, name, state, started_at, ended_at, carried_from, worker, disabled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                         (SELECT worker FROM task_runs WHERE id = ?7), ?8)",
+                (
+                    task.id.to_string(),
+                    run.id.to_string(),
+                    &task.name,
+                    task.state.as_str(),
+                    task.started.map(to_sql),
+                    task.ended.map(to_sql),
+                    task.carried_from.map(String::from),
+                    task.disabled,
+                ),
+            )?;
         }
         tx.commit()?;
         Ok(run)
@@ -341,24 +343,22 @@ impl Db {
         ran.map_or(Ok(vec![]), |ran| self.log_of(&ran))
     }
 
-    /// The newest run of `pipeline` in which task `stage.task` passed and published artifact
-    /// `name`, itself or as the task a restart carried it over from.
+    /// The newest run of `pipeline` in which `task` passed and published artifact `name`,
+    /// itself or as the task a restart carried it over from.
     pub fn latest_run_with_artifact(
         &self,
         pipeline: &str,
-        stage: &str,
         task: &str,
         name: &str,
     ) -> rusqlite::Result<Option<Uuid>> {
         let sql = "SELECT pl_runs.id FROM pl_runs
-             JOIN stage_runs ON stage_runs.pl_run_id = pl_runs.id
-             JOIN task_runs ON task_runs.stage_run_id = stage_runs.id
+             JOIN task_runs ON task_runs.pl_run_id = pl_runs.id
              JOIN task_artifacts
                ON task_artifacts.task_run_id = COALESCE(task_runs.carried_from, task_runs.id)
-             WHERE pl_runs.pipeline = ?1 AND stage_runs.name = ?2 AND task_runs.name = ?3
-               AND task_runs.state = 'pass' AND task_artifacts.name = ?4
+             WHERE pl_runs.pipeline = ?1 AND task_runs.name = ?2
+               AND task_runs.state = 'pass' AND task_artifacts.name = ?3
              ORDER BY pl_runs.rowid DESC LIMIT 1";
-        self.one(sql, (pipeline, stage, task, name), |row| text(row, 0, uuid))
+        self.one(sql, (pipeline, task, name), |row| text(row, 0, uuid))
     }
 
     /// Runs of `pipeline` whose id, without dashes, starts with `prefix` (lowercase hex digits).
@@ -425,82 +425,64 @@ impl Db {
         )
     }
 
-    /// The runs `chosen` picks out of pl_runs (their rowids), newest first, with their stages and
-    /// tasks: one query, one row per task, which the rows of a run's stages and tasks join onto. A
-    /// run or stage with no tasks still has its row, with the task's NULL. Joined onto pl_runs
-    /// itself, the rows come in order without sqlite sorting them.
+    /// The runs `chosen` picks out of pl_runs (their rowids), newest first, with their tasks:
+    /// one query, one row per task. A run with no tasks still has its row, with the task's NULL.
+    /// Joined onto pl_runs itself, the rows come in order without sqlite sorting them.
     fn runs_where(
         &self,
         chosen: &str,
         params: impl rusqlite::Params,
     ) -> rusqlite::Result<Vec<Run>> {
         let sql = format!(
-            "SELECT r.rowid, r.id, r.pipeline, r.state, r.commit_sha, r.branch, s.rowid, s.name,
+            "SELECT r.id, r.pipeline, r.state, r.commit_sha, r.branch,
                     t.id, t.name, t.state, t.started_at, t.ended_at, t.carried_from, t.disabled
-             FROM pl_runs r
-             LEFT JOIN stage_runs s ON s.pl_run_id = r.id
-             LEFT JOIN task_runs t ON t.stage_run_id = s.id
+             FROM pl_runs r LEFT JOIN task_runs t ON t.pl_run_id = r.id
              WHERE r.rowid IN ({chosen})
-             ORDER BY r.rowid DESC, s.rowid, t.rowid"
+             ORDER BY r.rowid DESC, t.rowid"
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let mut rows = statement.query(params)?;
         let mut runs: Vec<Run> = vec![];
-        // The rowids of the run and stage of the last row, which the next row may add to.
-        let mut last = (None, None);
         while let Some(row) = rows.next()? {
-            let ids: (Option<i64>, Option<i64>) = (row.get(0)?, row.get(6)?);
-            if last.0 != ids.0 {
+            let id = text(row, 0, uuid)?;
+            if runs.last().is_none_or(|run| run.id != id) {
                 runs.push(Run {
-                    id: text(row, 1, uuid)?,
-                    pipeline: row.get(2)?,
-                    state: text(row, 3, RunState::parse)?,
-                    stages: vec![],
-                    commit: commit(row, 4)?,
+                    id,
+                    pipeline: row.get(1)?,
+                    state: text(row, 2, RunState::parse)?,
+                    tasks: vec![],
+                    commit: commit(row, 3)?,
                 });
             }
             let Some(run) = runs.last_mut() else { continue };
-            if ids.1.is_some() && last != ids {
-                run.stages.push(StageRun {
-                    name: row.get(7)?,
-                    tasks: vec![],
-                });
-            }
-            last = ids;
-            let Some(stage) = run.stages.last_mut() else {
-                continue;
-            };
-            if row.get_ref(8)? == ValueRef::Null {
+            if row.get_ref(5)? == ValueRef::Null {
                 continue;
             }
-            stage.tasks.push(TaskRun {
-                id: text(row, 8, uuid)?,
-                name: row.get(9)?,
-                state: text(row, 10, TaskState::parse)?,
-                started: time(row, 11)?,
-                ended: time(row, 12)?,
-                carried_from: row.get::<_, Option<String>>(13)?.as_deref().and_then(uuid),
-                disabled: row.get::<_, i64>(14)? != 0,
+            run.tasks.push(TaskRun {
+                id: text(row, 5, uuid)?,
+                name: row.get(6)?,
+                state: text(row, 7, TaskState::parse)?,
+                started: time(row, 8)?,
+                ended: time(row, 9)?,
+                carried_from: row.get::<_, Option<String>>(10)?.as_deref().and_then(uuid),
+                disabled: row.get::<_, i64>(11)? != 0,
             });
         }
         Ok(runs)
     }
 
-    /// The id of the run a task belongs to, the name of the task's stage, and the worker it ran on.
-    pub fn task(&self, id: Uuid) -> rusqlite::Result<Option<(Uuid, String, Option<String>)>> {
-        let sql = "SELECT stage_runs.pl_run_id, stage_runs.name, worker FROM task_runs
-             JOIN stage_runs ON stage_runs.id = task_runs.stage_run_id
-             WHERE task_runs.id = ?1";
+    /// The id of the run a task belongs to, and the worker it ran on.
+    pub fn task(&self, id: Uuid) -> rusqlite::Result<Option<(Uuid, Option<String>)>> {
+        let sql = "SELECT pl_run_id, worker FROM task_runs WHERE id = ?1";
         self.one(sql, [id.to_string()], |row| {
-            Ok((text(row, 0, uuid)?, row.get(1)?, row.get(2)?))
+            Ok((text(row, 0, uuid)?, row.get(1)?))
         })
     }
 
     /// The workers tasks of run `run` ran on, carried over ones' included.
     pub fn run_workers(&self, run: Uuid) -> rusqlite::Result<Vec<String>> {
         let sql = "SELECT DISTINCT worker FROM task_runs
-             JOIN stage_runs ON stage_runs.id = task_runs.stage_run_id
-             WHERE stage_runs.pl_run_id = ?1 AND worker IS NOT NULL";
+             WHERE pl_run_id = ?1 AND worker IS NOT NULL";
         self.all(sql, [run.to_string()], |row| row.get(0))
     }
 

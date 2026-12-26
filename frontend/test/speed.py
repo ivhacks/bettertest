@@ -165,7 +165,7 @@ def finished(run):
 
 def a_task():
     run = get("/api/run/" + newest_run("app"))
-    return run["stages"][0]["tasks"][0]["id"]
+    return run["tasks"][0]["id"]
 
 
 def newest_run(pipeline):
