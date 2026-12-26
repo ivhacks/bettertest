@@ -96,8 +96,8 @@ impl Component for TaskPage {
             TaskMsg::Restarted(restart) => {
                 // Play's task is this page's own, which stays.
                 self.restarting = false;
-                if let Some(snapshot) = &self.snapshot {
-                    crate::navigate(&restarted(&restart, &snapshot.task.name));
+                if let Some(task) = self.snapshot.as_ref().and_then(TaskSnapshot::task) {
+                    crate::navigate(&restarted(&restart, &task.name));
                 }
                 return false;
             }
@@ -131,7 +131,7 @@ impl Component for TaskPage {
                 self.notice = Some(text);
             }
             TaskMsg::Tick => {
-                let task = self.snapshot.as_ref().map(|s| &s.task);
+                let task = self.snapshot.as_ref().and_then(TaskSnapshot::task);
                 return counts_up(task, ctx.props().shown);
             }
         }
@@ -150,7 +150,8 @@ impl Component for TaskPage {
     fn view(&self, ctx: &Context<Self>) -> Html {
         let pane = self.pane.cast::<web_sys::Element>();
         self.at_end.set(pane.is_some_and(|p| p.scroll_top() >= -1));
-        let Some(snapshot) = &self.snapshot else {
+        let shown = self.snapshot.as_ref().and_then(|s| Some((s, s.task()?)));
+        let Some((snapshot, task)) = shown else {
             // Under why there is no task to show (there is no such task, or no boss), the way on.
             let body = match self.notice {
                 Some(_) => html! { <a href="/">{ "Back to Pipelines" }</a> },
@@ -160,38 +161,34 @@ impl Component for TaskPage {
         };
         // A disabled task a normal run skipped has not run: Play starts it in this run, and Cancel Run is
         // for a run this page is watching, not one this task never joined.
-        let waiting = snapshot.task.left_out();
+        let waiting = task.left_out();
         let button = match snapshot.run.state {
             RunState::Running if waiting => html! {},
             RunState::Running => view::cancel_button(
                 &snapshot.run,
                 &cancel_run(ctx.link().callback(TaskMsg::Notice)),
             ),
-            _ => view::restart_buttons(
-                &snapshot.run,
-                &snapshot.task,
-                &ctx.link().callback(TaskMsg::Restart),
-            ),
+            _ => view::restart_buttons(&snapshot.run, task, &ctx.link().callback(TaskMsg::Restart)),
         };
-        let files = crate::artifacts_of(&snapshot.task);
+        let files = crate::artifacts_of(task);
         let log = self.log.view();
         let now = self.clock.now();
         let right = html! {
             <>
-                { view::task_facts(snapshot.worker.as_deref(), &snapshot.task, now) }
+                { view::task_facts(snapshot.worker.as_deref(), task, now) }
                 { view::commit(&snapshot.run) }
                 { button }
             </>
         };
         html! {
             <>
-                { top(view::task_crumbs(snapshot), right, self.notice.as_deref()) }
-                { view::carried(snapshot) }
-                { view::retention_note(snapshot) }
+                { top(view::task_crumbs(&snapshot.run, task), right, self.notice.as_deref()) }
+                { view::carried(task, snapshot.carried_from) }
+                { view::retention_note(snapshot, task) }
                 if waiting {
                     <main class="kick">
                         { view::play_button(
-                            format!("/api/start-task/{}", snapshot.task.id),
+                            format!("/api/start-task/{}", task.id),
                             &ctx.link().callback(TaskMsg::Restart),
                         ) }
                     </main>

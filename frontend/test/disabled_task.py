@@ -77,7 +77,7 @@ def snapshot(run, task, lines):
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "task": task,
+        "task": task["id"],
         "worker": None,
         "lines": lines,
         "artifacts": [],
