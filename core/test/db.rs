@@ -111,6 +111,37 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
 }
 
 #[test]
+fn a_run_comes_with_the_newest_older_run_of_its_pipeline_that_is_over() {
+    let db = db();
+    let add = |pipeline: &str, state: RunState| {
+        let empty = Pipeline {
+            stages: vec![],
+            sandboxes: Default::default(),
+        };
+        let run = db.insert_run(pipeline, &empty, None, &BTreeMap::new());
+        let id = run.unwrap().id;
+        db.set_run_state(id, state).unwrap();
+        id
+    };
+    let first = add("app", RunState::Running);
+    let second = add("app", RunState::Fail);
+    let other = add("docs", RunState::Pass);
+    let third = add("app", RunState::Running);
+    let fourth = add("app", RunState::Running);
+    let ids = |pipeline: &str, id: Uuid| -> Vec<Uuid> {
+        let runs = db.run_and_before(pipeline, id).unwrap();
+        runs.iter().map(|run| run.id).collect()
+    };
+    assert_eq!(ids("app", fourth), [fourth, second]);
+    assert_eq!(ids("app", third), [third, second]);
+    // The one older than it is still going: none to compare with.
+    assert_eq!(ids("app", second), [second]);
+    assert_eq!(ids("app", first), [first]);
+    assert!(ids("app", other).is_empty());
+    assert!(ids("app", Uuid::nil()).is_empty());
+}
+
+#[test]
 fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
     let db = db();
     let pipeline = Pipeline {

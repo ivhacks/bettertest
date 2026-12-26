@@ -1203,6 +1203,24 @@ pub(super) async fn run_events(
     live(boss, &headers, snapshot, wanted)
 }
 
+/// A run of a pipeline and the one before it, to compare it with, for the results of a run older
+/// than the newest ones `events` sends.
+pub(super) async fn pipeline_run_events(
+    State(boss): State<Shared>,
+    headers: HeaderMap,
+    AxumPath((pipeline, id)): AxumPath<(String, String)>,
+) -> Result<Response, Failure> {
+    let id = parse_id(&id)?;
+    let snapshot = move |db: &Db| {
+        let runs = db.run_and_before(&pipeline, id)?;
+        Ok(Vec::from_iter((!runs.is_empty()).then_some(runs)))
+    };
+    let wanted = |runs: &Vec<Run>, event: &Event| {
+        (event.run()).is_some_and(|(_, id)| runs.iter().any(|run| run.id == id))
+    };
+    live(boss, &headers, snapshot, wanted)
+}
+
 /// A task's whole log as plain text, for curl.
 pub(super) async fn get_task_log(
     State(boss): State<Shared>,

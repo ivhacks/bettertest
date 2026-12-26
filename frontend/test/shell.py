@@ -287,6 +287,9 @@ SILENT = set()
 HUSHED = set()
 # For a task: the events its stream sends after the snapshot, each a message's body.
 TASK_EVENTS = {}
+# What the stream of a run older than its pipeline's snapshot holds, by path: the run and the one
+# before it, then its events. Any other run's is a 404, as for a run the pipeline does not have.
+OLDER = {}
 TASKS = {
     TASK: snapshot(task_body(TASK, "unit", "app")),
     OTHER: snapshot(task_body(OTHER, "spell", "docs")),
@@ -360,9 +363,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(reply)
 
     def do_HEAD(self):
-        """A task's stream, as the boss answers HEAD: its status alone, 404 for a task it has not."""
-        task = urlparse(self.path).path.split("/")[3]
-        self.send_response(200 if task in TASKS else 404)
+        """A task's or a run's stream, as the boss answers HEAD: its status alone, 404 for one it has
+        not."""
+        path = urlparse(self.path).path
+        self.send_response(200 if path in OLDER or path.split("/")[3] in TASKS else 404)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -409,6 +413,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # A running task's events come one at a time, each in a render of its own.
             self._sse(body, later=TASK_EVENTS.get(task, ()), gap=0.3)
+            return
+        if path.startswith("/api/pipeline/") and path.endswith("/events"):
+            if path not in OLDER:
+                self.send_error(404)
+                return
+            runs, events = OLDER[path]
+            self._sse(snapshot(runs), later=events, gap=1.5)
             return
         if path == f"/api/run/{RUN}/views":
             self._json(VIEWS)

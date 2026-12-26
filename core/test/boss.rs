@@ -1826,6 +1826,68 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
     }
 }
 
+/// A run older than the RECENT_RUNS its pipeline's snapshot holds has a stream of its own: the run
+/// and the newest one before it that is over, then its events. An id that is no run of the pipeline,
+/// another pipeline's run included, is a 404.
+#[tokio::test]
+async fn a_run_older_than_the_newest_loads_with_the_one_before_it() {
+    let (boss, url) = user_tests::served().await;
+    let start = |name: &str, state: RunState| {
+        let db = boss.db();
+        let run = db
+            .insert_run(name, &pipeline(), None, &BTreeMap::new())
+            .expect("run");
+        db.set_run_state(run.id, state).expect("state");
+        run.id
+    };
+    let oldest = start("app", RunState::Pass);
+    let before = start("app", RunState::Fail);
+    // Neither is one to compare with: another pipeline's, and one not over.
+    let other = start("docs", RunState::Pass);
+    start("app", RunState::Running);
+    let old = start("app", RunState::Running);
+    for _ in 0..RECENT_RUNS {
+        start("app", RunState::Pass);
+    }
+    let recent = boss.db().runs("app", RECENT_RUNS).expect("runs");
+    assert!(recent.iter().all(|run| run.id != old));
+
+    let client = reqwest::Client::new();
+    let ask = async |id: Uuid| {
+        let url = format!("{url}/api/pipeline/app/run/{id}/events");
+        client.get(url).send().await.expect("response")
+    };
+    let next = async |stream: &mut reqwest::Response| -> Live<Vec<Run>> {
+        let bytes = stream.chunk().await.expect("bytes").expect("a message");
+        let text = std::str::from_utf8(&bytes).expect("utf-8");
+        let (_, data) = text.split_once("data: ").expect("data");
+        serde_json::from_str(data).expect("json")
+    };
+    let ids = |live: Live<Vec<Run>>| match live {
+        Live::Snapshot(runs) => runs.iter().map(|run| run.id).collect::<Vec<_>>(),
+        Live::Event(event) => panic!("expected the runs first, got {event:?}"),
+    };
+
+    let mut stream = ask(old).await;
+    assert_eq!(ids(next(&mut stream).await), [old, before]);
+    let finish = |pipeline: &str, run| Event::RunFinished {
+        pipeline: pipeline.into(),
+        run,
+        state: RunState::Pass,
+    };
+    // Another run's end says nothing here.
+    for event in [finish("docs", other), finish("app", old)] {
+        boss.record(|_| Ok((event, ()))).expect("record");
+    }
+    assert_eq!(next(&mut stream).await, Live::Event(finish("app", old)));
+
+    assert_eq!(ids(next(&mut ask(oldest).await).await), [oldest]);
+
+    for id in [Uuid::new_v4(), other] {
+        assert_eq!(ask(id).await.status(), StatusCode::NOT_FOUND);
+    }
+}
+
 /// A pipeline page shows the pipeline from memory, and a pipedef file that changed since, as it is
 /// now.
 #[tokio::test]

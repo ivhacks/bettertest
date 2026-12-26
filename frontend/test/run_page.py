@@ -29,7 +29,11 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   limit, each once;
 - no chart text is smaller than its axis labels, at 320, 390 and 1280px (the 12/13 QA found bar
   labels shrunk to 6px on a phone);
-- a link to a run the page no longer holds says so, naming the run;
+- a link to a run older than the 50 its pipeline's snapshot holds shows its results, live, beside
+  the run before it, with its views, and the grid behind them; so does the 50th, whose run before
+  is the one the snapshot lacks; a newer run asks the boss for nothing more;
+- a link to a run the pipeline does not have says so, one of another pipeline's included, and asks
+  the boss once;
 - a chart labels every bar at every width, in Chromium and WebKit, and no label comes within 4px of
   another (the 12/11 QA could not read the names of half the bars on a phone; the 12/20 QA found
   two touching at 1248px);
@@ -105,6 +109,7 @@ import json
 import runpy
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pipeline_page
 import shell
@@ -1128,14 +1133,92 @@ def chart_text_reads_on_a_phone(browser, base):
     assert not failures, "\n".join(failures)
 
 
-def unknown_runs_say_why(browser, base):
-    """A link to a run the page's snapshot no longer holds names the run, not the pipeline."""
-    page = browser.new_page(viewport={"width": 1280, "height": 800})
-    gone = "6dfde700-0000-4000-8000-000000000000"
-    settle(page, f"{base}/pipeline/selftest?run={gone}", "pre.notice")
-    text = page.locator(f"{SHOWN} main pre.notice").text_content()
-    page.close()
-    assert text == f"run {gone} is not one of the 50 newest", text
+def history_id(n):
+    return f"{n:08x}-5555-4000-8000-000000000000"
+
+
+def history_run(n, state="pass"):
+    """Run `n` of pipeline history, the 1st its oldest, of one task."""
+    task = task_run(f"{n:08x}-5555-4000-8000-000000000001", "unit", state)
+    return {
+        "id": history_id(n),
+        "pipeline": "history",
+        "state": state,
+        "commit": None,
+        "stages": [{"name": "tasks", "tasks": [task]}],
+    }
+
+
+def history():
+    """A pipeline of 60 runs, as its snapshot has it: the newest 50, 60 to 11."""
+    body = shell.pipeline_body("history", "unit", shell.TASK)
+    return {**body, "runs": [history_run(n) for n in range(60, 10, -1)]}
+
+
+def older_runs():
+    """The streams of the runs that need one: 5, whose task ends while its page is open, and 11."""
+    task = history_run(5)["stages"][0]["tasks"][0]["id"]
+    about = {"pipeline": "history", "run": history_id(5)}
+    events = [
+        {"TaskState": {**about, "task": task, "state": "pass", "at": 2_000}},
+        {"RunFinished": {**about, "state": "pass"}},
+    ]
+    events = [json.dumps({"Event": event}).encode() for event in events]
+    path = "/api/pipeline/history/run/{}/events"
+    return {
+        path.format(history_id(5)): ([history_run(5, "running"), history_run(4)], events),
+        path.format(history_id(11)): ([history_run(11), history_run(10)], []),
+    }
+
+
+def old_runs_show_their_results(browser, base):
+    failures = []
+    # A run, the one before it, and whether the two take a stream of their own.
+    for n, before, streams in [(5, 4, True), (11, 10, True), (12, 11, False)]:
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        asked = []
+        page.on("request", lambda r: asked.append(urlparse(r.url).path))
+        url = f"{base}/pipeline/history?run={history_id(n)}"
+        settle(page, url, f".previous a[href$='{history_id(before)}']")
+        if n == 5:
+            page.wait_for_selector("button:has-text('Cancel Run')")
+            page.wait_for_selector("button:has-text('Cancel Run')", state="detached")
+        page.wait_for_timeout(300)
+        own = f"/api/pipeline/history/run/{history_id(n)}/events"
+        if asked.count(own) != streams:
+            failures.append(f"run {n}: asked for its own stream {asked.count(own)} times")
+        views = asked.count(f"/api/run/{history_id(n)}/views")
+        if views != 1:
+            failures.append(f"run {n}: asked for its views {views} times")
+        if page.locator(f"{SHOWN} pre.notice").count():
+            failures.append(f"run {n}: {page.inner_text(f'{SHOWN} pre.notice')}")
+        # The grid was there behind them all along, its 50 rows and no more.
+        page.locator('header .links > [aria-label="Pipelines"]:visible').click()
+        page.wait_for_selector(".results", state="detached")
+        rows = page.locator(f"{SHOWN} main:not([hidden]) [role=row]:not(.head)").count()
+        if rows != 50:
+            failures.append(f"run {n}: {rows} rows in the grid behind it")
+        page.close()
+    assert not failures, "\n".join(failures)
+
+
+def unknown_runs_say_so(browser, base):
+    failures = []
+    # No run at all, one of another pipeline, and what is no id.
+    for gone in ["6dfde700-0000-4000-8000-000000000000", RUN, "6dfde7"]:
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        asked = []
+        page.on("request", lambda r: f"/run/{gone}/" in r.url and asked.append(r.method))
+        settle(page, f"{base}/pipeline/history?run={gone}", "pre.notice")
+        page.wait_for_timeout(4_500)
+        notices = page.locator(f"{SHOWN} pre.notice").all_text_contents()
+        if notices != ["There is no such run of this pipeline."]:
+            failures.append(f"{gone}: the page says {notices}")
+        # The stream, and the question why it failed.
+        if asked != ["GET", "HEAD"]:
+            failures.append(f"{gone}: asked the boss {asked}")
+        page.close()
+    assert not failures, "\n".join(failures)
 
 
 # Each results row: where its name and how long it took are, against the row.
@@ -2690,6 +2773,8 @@ def main():
     shell.PIPELINES["selftest"] = shell.part("Pipeline", body())
     shell.PIPELINES["many_stages"] = shell.part("Pipeline", pipeline_page.body())
     shell.PIPELINES["cancelled"] = shell.part("Pipeline", cancelled())
+    shell.PIPELINES["history"] = shell.part("Pipeline", history())
+    shell.OLDER.update(older_runs())
     shell.TASKS[WAITING] = shell.snapshot(waiting_task())
     shell.TASKS[FINISHED] = shell.snapshot(finished_task())
     shell.TASKS[CUT_SHORT] = shell.snapshot(cut_short_task())
@@ -2746,7 +2831,8 @@ def main():
                 (charts_wait_for_their_font, engines),
                 (charts_say_each_time_once, browser),
                 (chart_text_reads_on_a_phone, browser),
-                (unknown_runs_say_why, browser),
+                (old_runs_show_their_results, browser),
+                (unknown_runs_say_so, browser),
                 (task_rows_lay_out_alike, browser),
                 (task_names_stay_whole, engines),
                 (a_tasks_state_is_a_word_of_its_own, engines),
