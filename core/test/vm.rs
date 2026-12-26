@@ -326,7 +326,7 @@ async fn a_reboot_fails_when_its_vm_is_deleted_meanwhile() {
     assert_eq!(rebooted, Err(why.into()));
 }
 
-/// Two tasks of a parallel stage rebooting one vm: neither may say it is back before it is.
+/// Two tasks of a parallel Sandbox rebooting one vm: neither may say it is back before it is.
 #[tokio::test]
 async fn overlapping_reboots_never_say_the_vm_is_back_before_it_is() {
     let vms = Vms::new(0);

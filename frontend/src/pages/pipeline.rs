@@ -320,7 +320,7 @@ impl PipelinePage {
         let layout = self.layouts.get(&snapshot.name);
         let rows = layout.into_iter().flat_map(|layout| {
             snapshot.runs.iter().map(|run| {
-                let packing = view::packing(layout.width, run.tasks().count());
+                let packing = view::packing(layout.width, run.tasks.len());
                 html! {
                     <RunRow key={run.id.to_string()} run={run.clone()} {packing} popup={self.popup.clone()} />
                 }
@@ -637,7 +637,7 @@ struct Shows {
 impl Shows {
     /// How many tasks the run has.
     fn tasks(&self) -> usize {
-        self.run.tasks().count()
+        self.run.tasks.len()
     }
 
     /// How wide each task is.
@@ -835,7 +835,7 @@ fn point(
         .unwrap_or_else(|| f64::from(event.client_x()));
     let across = (x - area.left()) / area.width().max(1.0);
     scrub.x = x;
-    scrub.at = view::scrub(across, run.tasks().count(), packing);
+    scrub.at = view::scrub(across, run.tasks.len(), packing);
     aim(&mut scrub);
     if new {
         scrub.shown = scrub.target;

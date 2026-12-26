@@ -47,10 +47,7 @@ def settle(page: Page, path: str) -> None:
 def main() -> None:
     run = api("/api/start-run/long_names", "POST")
     task = next(
-        t
-        for s in run["stages"]
-        for t in s["tasks"]
-        if t["name"] == "compile_frontend_bundle"
+        t for t in run["tasks"] if t["name"] == "compile_frontend_bundle"
     )
     pages = [f"/pipeline/{name}" for name in api("/api/pipelines")]
     pages += [

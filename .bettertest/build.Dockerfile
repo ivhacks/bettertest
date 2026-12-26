@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # The machine bettertest's own pipeline builds the packages in: what AGENTS.md says a build machine
 # needs, on Fedora. Every run builds in a fresh container of it, so runs at the same time share
-# nothing. The Prepare stage builds it on the worker, from the root of the checkout; docker's cache
+# nothing. The pipeline builds it on the worker, from the root of the checkout; docker's cache
 # makes that instant after the first time.
 FROM fedora:44
 

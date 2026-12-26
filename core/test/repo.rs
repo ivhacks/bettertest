@@ -378,7 +378,7 @@ async fn slow_forge(
     (format!("http://{address}/team/app.git"), root)
 }
 
-const PIPEDEF: &str = "from bettertest import Stage\n";
+const PIPEDEF: &str = "from bettertest import task\n";
 
 /// A forge's token is often the whole credential, as its username (`https://<token>@host/...`).
 /// git's store helper skipped an entry with no password, so git asked nobody for one and fetched

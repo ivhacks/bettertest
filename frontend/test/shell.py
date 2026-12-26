@@ -184,22 +184,8 @@ def task_body(task_id, name, pipeline):
     }
 
 
-def staged(body):
-    """`body` with the tasks of its pipedef and runs in the one stage the messages still have."""
-    if isinstance(body, list):
-        return [staged(value) for value in body]
-    if not isinstance(body, dict):
-        return body
-    body = {key: staged(value) for key, value in body.items()}
-    if "sandboxes" in body or "commit" in body:
-        body["stages"] = [{"name": "tasks", "sandbox": None, "tasks": body.pop("tasks")}]
-    if "task" in body:
-        body["stage"] = "tasks"
-    return body
-
-
 def snapshot(body):
-    return json.dumps({"Snapshot": staged(body)}).encode()
+    return json.dumps({"Snapshot": body}).encode()
 
 
 def part(kind, body):
@@ -207,7 +193,7 @@ def part(kind, body):
     sends them."""
     if kind == "Pipeline":
         body = {**body, "runs": [wire(run) for run in body["runs"]]}
-    return json.dumps({"Snapshot": {kind: staged(body)}}).encode()
+    return json.dumps({"Snapshot": {kind: body}}).encode()
 
 
 def wire(run):
@@ -232,7 +218,7 @@ def wire(run):
         if t.get("disabled"):
             row.append(True)
         tasks.append(row)
-    return [run["id"], run["pipeline"], run["state"], run["commit"], [["tasks", tasks]]]
+    return [run["id"], run["pipeline"], run["state"], run["commit"], tasks]
 
 
 def log_table(x, name, lines):
@@ -276,7 +262,7 @@ VIEWS = json.dumps(
                 "layout": {"height": 300},
             },
         },
-        {"name": "report", "wide": True, "page": f"/api/run/{RUN}/artifact/Test/e2e/report.html"},
+        {"name": "report", "wide": True, "page": f"/api/run/{RUN}/artifact/e2e/report.html"},
     ]
 ).encode()
 # A report draws itself with a script, which the sandbox lets run in an origin of its own.
@@ -442,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
             # it arrived, moving everything below it.
             self._json(b"[]")
             return
-        if path == f"/api/run/{RUN}/artifact/Test/e2e/report.html":
+        if path == f"/api/run/{RUN}/artifact/e2e/report.html":
             # As the boss serves an HTML artifact.
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")

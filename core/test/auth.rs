@@ -57,7 +57,7 @@ fn a_head_request_needs_what_its_get_needs() {
     for path in [
         "/api/pipelines",
         "/api/users",
-        "/api/run/1/artifact/Build/packages/app.deb",
+        "/api/run/1/artifact/packages/app.deb",
         "/login",
     ] {
         assert_eq!(needed("HEAD", path), needed("GET", path), "{path}");

@@ -364,19 +364,16 @@ fn router(boss: Shared) -> Router {
         .route("/api/task/{id}/log", get(get_task_log))
         .route("/api/task/{id}/events", get(task_events))
         .route(
-            "/api/run/{id}/artifact/{stage}/{task}/{name}",
+            "/api/run/{id}/artifact/{task}/{name}",
             get(get_run_artifact),
         )
-        .route(
-            "/api/run/{id}/artifact/{stage}/{task}",
-            get(get_only_artifact),
-        )
+        .route("/api/run/{id}/artifact/{task}", get(get_only_artifact))
         .route(
             "/api/pipeline/{name}/run/{run}/events",
             get(pipeline_run_events),
         )
         .route(
-            "/api/pipeline/{name}/run/{run}/artifact/{stage}/{task}/{artifact}",
+            "/api/pipeline/{name}/run/{run}/artifact/{task}/{artifact}",
             get(get_pipeline_artifact),
         )
         // The homepage's "Try now": one curl|sh, then these bytes. The files themselves are copied

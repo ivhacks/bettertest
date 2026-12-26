@@ -221,7 +221,7 @@ pub fn label_layout(width: f64, labels: &[f64], line: f64) -> Tilt {
 /// row is the pipedef that run ran, so a branch run shows its own tasks, not empty slots of
 /// master's. `rows` are rows whose cells `run_row` makes.
 pub fn grid(pipeline: &Pipeline, layout: &GridLayout, rows: Html, node: &NodeRef) -> Html {
-    let tasks: Vec<&Task> = pipeline.stages.iter().flat_map(|s| &s.tasks).collect();
+    let tasks = &pipeline.tasks;
     let named = packing(layout.width, tasks.len()) == Packing::Cells;
     let names = layout.names;
     html! {
@@ -273,7 +273,7 @@ pub fn run_row(run: &Run, packing: Packing) -> String {
     }
     row.push_str(r#"><a href=""#);
     escape(&mut row, &run_href(run));
-    let tasks: Vec<&TaskRun> = run.tasks().collect();
+    let tasks = &run.tasks;
     let _ = write!(
         row,
         r#"">{}</a></div><div class="tasks" role="cell" aria-colspan="{}">"#,
@@ -290,7 +290,7 @@ pub fn run_row(run: &Run, packing: Packing) -> String {
             cell(&mut row, task, most == Some(t));
         }
     } else {
-        bar(&mut row, run, &tasks, packing);
+        bar(&mut row, run, packing);
         // Hidden but on a phone.
         if let Some(task) = most.and_then(|t| tasks.get(t)) {
             cell(&mut row, task, true);
@@ -360,14 +360,15 @@ fn carried_class(task_run: &TaskRun) -> &'static str {
 /// failed, then what has not run.
 const SUMMARY: [&str; 5] = ["pass", "running", "fail", "pending", "skipped"];
 
-/// Appends the link packed run `run` is, to its results, its `tasks` drawn in it as `packing` says:
+/// Appends the link packed run `run` is, to its results, its tasks drawn in it as `packing` says:
 /// tiles, a rectangle for each stretch of tasks alike, or a summary, a bar each state as wide as its
 /// share of the tasks.
-fn bar(row: &mut String, run: &Run, tasks: &[&TaskRun], packing: Packing) {
+fn bar(row: &mut String, run: &Run, packing: Packing) {
+    let tasks: Vec<&TaskRun> = run.tasks.iter().collect();
     row.push_str(r#"<a class="bar" href=""#);
     escape(row, &run_href(run));
     let _ = write!(row, r#"" aria-label="{}"#, short_id(run.id));
-    for counted in counts(tasks) {
+    for counted in counts(&tasks) {
         let _ = write!(row, ", {counted}");
     }
     row.push_str(r#"" draggable="false">"#);
@@ -499,7 +500,7 @@ pub fn wheeled(target: f64, forward: f64, least: f64) -> f64 {
 /// The tasks of packed run `run` in the order the popup shows them, and the pointer goes through
 /// them (see `scrub`): the run's, or a summary's, by state.
 pub fn popup_tasks(run: &Run, packing: Packing) -> Vec<&TaskRun> {
-    let mut tasks: Vec<_> = run.tasks().collect();
+    let mut tasks: Vec<_> = run.tasks.iter().collect();
     if packing == Packing::Summary {
         tasks.sort_by_key(|t| SUMMARY.iter().position(|s| *s == t.state.as_str()));
     }
@@ -657,7 +658,7 @@ fn run_href(run: &Run) -> String {
 /// next.
 /// Cancel Run heads a running run's: the header has no room for it at 320px.
 pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views: Html) -> Html {
-    let mut tasks: Vec<&TaskRun> = run.tasks().collect();
+    let mut tasks: Vec<&TaskRun> = run.tasks.iter().collect();
     tasks.sort_by_key(|t| (t.state, std::cmp::Reverse(took(t))));
     let rows = tasks.iter().map(|task| {
         html! {
@@ -668,7 +669,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
             </tr>
         }
     });
-    let of = |o: &str| run.tasks().filter(|task| outcome(task) == o).count();
+    let of = |o: &str| run.tasks.iter().filter(|task| outcome(task) == o).count();
     // Passed tasks lead, as how far the run got; the rest say what needs a look.
     let others = ["failed", "running", "pending", "cancelled", "skipped"].map(|o| {
         let n = of(o) as u64;
@@ -712,10 +713,13 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
     // A cancel cuts the tasks running short. With none running, it leaves a failed run with no
     // failed task, which a failure always has.
     let cancelled = run.state == RunState::Fail
-        && (run.tasks().any(|task| state_name(task) == "cancelled")
-            || run.tasks().all(|task| task.state != TaskState::Fail));
-    let passed = run.tasks().filter(|task| task.state == TaskState::Pass);
-    let ran = || run.tasks().filter(|task| task.carried_from.is_none());
+        && (run.tasks.iter().any(|task| state_name(task) == "cancelled")
+            || run.tasks.iter().all(|task| task.state != TaskState::Fail));
+    let passed = run
+        .tasks
+        .iter()
+        .filter(|task| task.state == TaskState::Pass);
+    let ran = || run.tasks.iter().filter(|task| task.carried_from.is_none());
     let started = ran().filter_map(|task| task.started).min();
     let ended = ran().filter_map(|task| task.ended).max();
     let took = started
@@ -727,7 +731,7 @@ fn totals(run: &Run, lead: Html, others: Html) -> Html {
             if cancelled {
                 <span class="state run-cancelled">{ "run cancelled" }</span>
             }
-            { tally(passed.count() as u64, run.tasks().count() as u64, "task", "passed") }
+            { tally(passed.count() as u64, run.tasks.len() as u64, "task", "passed") }
             { others }
             if let Some((started, ended)) = took {
                 <span>{ "took " }{ duration(ended.saturating_sub(started)) }</span>
@@ -833,7 +837,7 @@ pub fn restart_buttons(run: &Run, task: &TaskRun, restart: &Callback<String>) ->
     html! {
         <span class="restart" role="group" aria-label="Restart">
             { "Restart" }
-            { button(format!("{whole}/{TASKS}/{}", task.name), "Task", primary) }
+            { button(format!("{whole}/{}", task.name), "Task", primary) }
             { button(whole, "Run", false) }
         </span>
     }
@@ -1261,14 +1265,7 @@ fn worker_row(
     };
     let state = if worker.info.is_some() { "up" } else { "down" };
     let running = (worker.tasks.iter())
-        .map(|t| {
-            format!(
-                "{} {} {}",
-                t.pipeline,
-                short_id(t.run),
-                task_label(&t.stage, &t.task)
-            )
-        })
+        .map(|t| format!("{} {} {}", t.pipeline, short_id(t.run), t.task))
         .collect::<Vec<_>>();
     html! {
         <tr class={state}>

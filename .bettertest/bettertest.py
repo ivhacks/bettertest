@@ -418,10 +418,9 @@ for line in urllib.request.urlopen(f"{boss}/api/run/{run['id']}/events"):
     if b"RunFinished" in line:
         break
 run = json.load(urllib.request.urlopen(f"{boss}/api/run/{run['id']}"))
-for stage in run["stages"]:
-    for task in stage["tasks"]:
-        print(f"--- {task['name']}: {task['state']}")
-        print(urllib.request.urlopen(f"{boss}/api/task/{task['id']}/log").read().decode(), end="")
+for task in run["tasks"]:
+    print(f"--- {task['name']}: {task['state']}")
+    print(urllib.request.urlopen(f"{boss}/api/task/{task['id']}/log").read().decode(), end="")
 assert run["state"] == "pass", run["state"]
 """
     )

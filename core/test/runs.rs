@@ -1,6 +1,5 @@
-// Tests of boss/runs.rs: stages whose tasks share a sandbox, a pipeline's sandboxes that live across
-// stages, and runs a forge's pushes start, against stand-in workers and a stand-in forge. A child of
-// the boss's tests (see the #[path] in test/boss.rs), so it reaches what the boss keeps private.
+// Tests of boss/runs.rs: tasks that share a sandbox, and runs a forge's pushes start, against
+// stand-in workers and a stand-in forge. A child of the boss's tests (see the #[path] in test/boss.rs), so it reaches what the boss keeps private.
 
 use super::*;
 use axum::extract::Multipart;
@@ -93,12 +92,9 @@ async fn run_with(boss: &Shared, source: &str) -> Run {
 }
 
 fn states(run: &Run) -> Vec<(String, TaskState)> {
-    let tasks = run
-        .stages
+    run.tasks
         .iter()
-        .flat_map(|s| s.tasks.iter().map(move |t| (s, t)));
-    tasks
-        .map(|(s, t)| (task_label(&s.name, &t.name), t.state))
+        .map(|t| (t.name.clone(), t.state))
         .collect()
 }
 
@@ -152,7 +148,7 @@ async fn a_shared_sandbox_runs_every_task_after_a_failure() {
         ]
     );
     // Starting the sandbox shows in the first task's log.
-    let push = log_text(&boss, run.stages[0].tasks[0].id);
+    let push = log_text(&boss, run.tasks[0].id);
     assert_eq!(
         push[..2],
         ["starting container debian", "started container c1"]
@@ -240,14 +236,14 @@ async fn cancelling_a_shared_sandbox_s_task_skips_the_rest() {
         None,
     )
     .unwrap();
-    until_logged(&mut events, run.stages[0].tasks[0].id, "stuck").await;
+    until_logged(&mut events, run.tasks[0].id, "stuck").await;
 
     assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
     fs::remove_file(&file).unwrap();
     assert_eq!(*lock(&calls), ["push", "stop"]);
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    let started: Vec<_> = (kept.tasks())
+    let started: Vec<_> = (kept.tasks.iter())
         .map(|t| (t.name.as_str(), t.state, t.started.is_some()))
         .collect();
     assert_eq!(
@@ -273,7 +269,7 @@ async fn a_task_s_stream_says_whether_there_is_such_a_task() {
     let client = reqwest::Client::new();
     let mut answers = vec![];
     for id in [
-        run.stages[0].tasks[0].id.to_string(),
+        run.tasks[0].id.to_string(),
         Uuid::nil().to_string(),
         "nonsense".into(),
     ] {
@@ -301,7 +297,7 @@ async fn a_shared_sandbox_that_will_not_stop_fails_its_last_task() {
         named(&[("push", Pass), ("smoke", Pass), ("check", Fail)])
     );
     assert_eq!(lock(&calls).last().map(String::as_str), Some("stop c1"));
-    let check = log_text(&boss, run.stages[0].tasks[2].id);
+    let check = log_text(&boss, run.tasks[2].id);
     let said = format!("{url}/container/c1 said 500 Internal Server Error: docker rm failed");
     assert!(check.contains(&said), "{check:?}");
 }
@@ -732,7 +728,7 @@ async fn a_push_runs_its_commit_and_a_newer_one_replaces_it() {
     };
     timeout(Duration::from_secs(20), both).await.unwrap();
     assert_eq!(ended[&replaced.id], RunState::Fail);
-    let newer_unit = newer.stages[0].tasks[0].id;
+    let newer_unit = newer.tasks[0].id;
     assert_eq!(
         ended[&newer.id],
         RunState::Pass,
@@ -741,7 +737,7 @@ async fn a_push_runs_its_commit_and_a_newer_one_replaces_it() {
     );
     let label = format!("main @ {}", &second[..7]);
     let cancelled = format!("cancelled: {label} replaced it");
-    let unit = replaced.stages[0].tasks[0].id;
+    let unit = replaced.tasks[0].id;
     let log = log_text(&boss, unit);
     assert!(log.contains(&cancelled), "{log:?}");
 
@@ -878,7 +874,7 @@ async fn a_deleted_branch_s_runs_are_cancelled() {
     let reason = "cancelled: its branch was deleted".to_string();
     for branch in ["gitea", "forgejo", "github"] {
         let run = boss.db().run(runs[branch]).unwrap().unwrap();
-        let log = log_text(&boss, run.stages[0].tasks[0].id);
+        let log = log_text(&boss, run.tasks[0].id);
         assert!(log.contains(&reason), "{log:?}");
     }
     for branch in ["kept", "main"] {
@@ -931,7 +927,7 @@ async fn the_boss_keeps_what_a_task_publishes() {
     let url = worker_publishing(format!("{id}/app.deb")).await;
     let (boss, run) = run_to_end(&url, ONE_TASK).await;
     assert_eq!(run.state, RunState::Pass);
-    let task = run.stages[0].tasks[0].id;
+    let task = run.tasks[0].id;
     let artifact = Artifact {
         name: "app.deb".into(),
         size: 4,
@@ -960,14 +956,14 @@ async fn the_boss_keeps_what_a_task_publishes() {
         let url = worker_publishing(published).await;
         let (boss, run) = run_to_end(&url, ONE_TASK).await;
         assert_eq!(run.state, RunState::Fail);
-        let log = log_text(&boss, run.stages[0].tasks[0].id);
+        let log = log_text(&boss, run.tasks[0].id);
         assert_eq!(log.last(), Some(&said), "{log:?}");
     }
 
     let url = worker_publishing(format!("{id}/app.rpm")).await;
     let (boss, run) = run_to_end(&url, ONE_TASK).await;
     assert_eq!(run.state, RunState::Fail);
-    let task = run.stages[0].tasks[0].id;
+    let task = run.tasks[0].id;
     let log = log_text(&boss, task);
     let said = format!("{url}/output/{id}/app.rpm said 404 Not Found: no such file");
     assert_eq!(log.last(), Some(&said), "{log:?}");
@@ -1016,7 +1012,7 @@ async fn a_task_that_ends_on_a_full_disk_is_recorded_once_there_is_room() {
     let run = run_with(&boss, ONE_TASK).await;
     assert!(started.elapsed() >= Duration::from_millis(2000));
     assert_eq!(run.state, RunState::Fail);
-    let task = &run.stages[0].tasks[0];
+    let task = &run.tasks[0];
     assert_eq!(task.state, TaskState::Fail);
     let log = log_text(&boss, task.id);
     assert_eq!(log[0].lines().count(), 100);
@@ -1024,8 +1020,8 @@ async fn a_task_that_ends_on_a_full_disk_is_recorded_once_there_is_room() {
     assert_eq!(log[1..], ["exit code 0", lost], "{log:?}");
 }
 
-/// `POST /api/restart/{run}[/{stage}[/{task}]]`: never while the run runs, never from after a stage
-/// that did not pass, and otherwise a new run that carries over what came before.
+/// `POST /api/restart/{run}[/{task}]`: never while the run runs, never a task whose dependencies did
+/// not pass, and otherwise a new run that carries over what came before.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_restarts_once_over_carrying_over_what_passed() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1061,12 +1057,12 @@ async fn a_run_restarts_once_over_carrying_over_what_passed() {
         .cancel
         .send_replace(Some("enough".into()));
     assert_eq!(finished(&mut events, first.id).await, RunState::Fail);
-    let refused = restart(format!("{}/tasks/twice", first.id)).await;
+    let refused = restart(format!("{}/twice", first.id)).await;
     let why = format!(
         "once did not run in run {short}, so twice has nothing to build on. Restart once instead."
     );
     assert_eq!(refused.map(|_| ()).unwrap_err(), conflict(why));
-    let unknown = restart(format!("{}/tasks/thrice", first.id)).await;
+    let unknown = restart(format!("{}/thrice", first.id)).await;
     assert_eq!(unknown.map(|_| ()).unwrap_err().1, "no task thrice in app");
     let nonsense = restart("6dfde7".into()).await.map(|_| ()).unwrap_err();
     assert_eq!(nonsense, bad_request("\"6dfde7\" is not a uuid"));
@@ -1075,32 +1071,23 @@ async fn a_run_restarts_once_over_carrying_over_what_passed() {
     let Json(whole) = restart(first.id.to_string()).await.unwrap();
     assert_eq!(finished(&mut events, whole.id).await, RunState::Pass);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-    assert!(
-        whole
-            .stages
-            .iter()
-            .flat_map(|s| &s.tasks)
-            .all(|t| t.carried_from.is_none())
-    );
+    assert!(whole.tasks.iter().all(|t| t.carried_from.is_none()));
 
-    // A stage alone is nothing to restart, rather than the whole run.
-    let stage = restart(format!("{}/tasks", whole.id)).await;
-    let why = not_found("task in tasks to restart");
-    assert_eq!(stage.map(|_| ()).unwrap_err(), why);
+    // A path that goes on past the task names none, rather than the whole run.
+    let nested = restart(format!("{}/tasks/twice", whole.id)).await;
+    let why = not_found("task tasks/twice in app");
+    assert_eq!(nested.map(|_| ()).unwrap_err(), why);
     // Only twice: once is carried over, pointing at the task that really ran.
-    let Json(second) = restart(format!("{}/tasks/twice", whole.id)).await.unwrap();
+    let Json(second) = restart(format!("{}/twice", whole.id)).await.unwrap();
     assert_eq!(finished(&mut events, second.id).await, RunState::Pass);
     assert_eq!(calls.load(Ordering::SeqCst), 4, "only twice ran");
-    let once = &second.stages[0].tasks[0];
-    assert_eq!(once.carried_from, Some(whole.stages[0].tasks[0].id));
+    let once = &second.tasks[0];
+    assert_eq!(once.carried_from, Some(whole.tasks[0].id));
     assert_eq!(once.state, Pass);
     // And a restart of that carries over the same task, not the carried copy.
-    let Json(third) = restart(format!("{}/tasks/twice", second.id)).await.unwrap();
+    let Json(third) = restart(format!("{}/twice", second.id)).await.unwrap();
     assert_eq!(finished(&mut events, third.id).await, RunState::Pass);
-    assert_eq!(
-        third.stages[0].tasks[0].carried_from,
-        Some(whole.stages[0].tasks[0].id)
-    );
+    assert_eq!(third.tasks[0].carried_from, Some(whole.tasks[0].id));
 }
 
 /// Cancels run `id` as the red X on its page does.
@@ -1154,7 +1141,7 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
         .unwrap()
     };
     let run = start(&source);
-    let once = run.stages[0].tasks[0].id;
+    let once = run.tasks[0].id;
     until_waiting(&boss, once).await;
     assert_eq!(lock(&boss.waiting).len(), 1);
 
@@ -1210,7 +1197,7 @@ async fn a_task_s_timeout_counts_only_once_it_has_started() {
     let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let run = start(&boss, "app").await;
-    let slow = run.stages[0].tasks[0].id;
+    let slow = run.tasks[0].id;
 
     until_waiting(&boss, slow).await;
     // Twice its timeout, and more.
@@ -1292,7 +1279,7 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
     )
     .unwrap();
     fs::remove_file(&file).unwrap();
-    let push = run.stages[0].tasks[0].id;
+    let push = run.tasks[0].id;
     let asked = async {
         while lock(&calls).is_empty() {
             sleep(Duration::from_millis(10)).await;
@@ -1329,7 +1316,7 @@ async fn restarting_or_cancelling_answers_why_not_when_it_cannot() {
         .db()
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let (once, twice) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
+    let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
     let restart_at = |path: String| {
         let boss = boss.clone();
         async move {
@@ -1358,11 +1345,11 @@ async fn restarting_or_cancelling_answers_why_not_when_it_cannot() {
         "once failed in run {short}, so twice has nothing to build on. Restart once instead."
     );
     assert_eq!(
-        restart_at(format!("{}/tasks/twice", run.id)).await,
+        restart_at(format!("{}/twice", run.id)).await,
         (StatusCode::CONFLICT, nothing_to_build_on)
     );
     assert_eq!(
-        restart_at(format!("{}/tasks/thrice", run.id)).await,
+        restart_at(format!("{}/thrice", run.id)).await,
         (StatusCode::NOT_FOUND, "no task thrice in app".to_string())
     );
     assert_eq!(
@@ -1395,7 +1382,7 @@ async fn a_run_whose_pipeline_is_gone_after_a_restart_fails_saying_so() {
         .db()
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let (once, twice) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
+    let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
     {
         let db = boss.db();
         db.start_task(once, &url, 1).unwrap();
@@ -1460,7 +1447,7 @@ def unit():
     )
     .unwrap();
     assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
-    let path = AxumPath(format!("{}/tasks/unit", first.id));
+    let path = AxumPath(format!("{}/unit", first.id));
     let Json(again) = restart(State(boss.clone()), path, HeaderMap::new())
         .await
         .unwrap();
@@ -1472,8 +1459,8 @@ def unit():
             .await
             .unwrap()
     };
-    let compiled = first.stages[0].tasks[0].id;
-    let carried = &again.stages[0].tasks[0];
+    let compiled = first.tasks[0].id;
+    let carried = &again.tasks[0];
     assert_eq!(carried.carried_from, Some(compiled));
     assert_eq!(plain(compiled).await, "exit code 0\n");
     assert_eq!(plain(carried.id).await, "exit code 0\n");
@@ -1509,7 +1496,7 @@ async fn forgetting_the_worker_a_task_waits_for_fails_the_task() {
         None,
     )
     .unwrap();
-    let task = run.stages[0].tasks[0].id;
+    let task = run.tasks[0].id;
     until_waiting(&boss, task).await;
     assert_eq!(log_text(&boss, task), Vec::<String>::new());
 
@@ -1577,7 +1564,7 @@ def btree02():
     let run = (boss.db())
         .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let id = |task: usize| run.stages[0].tasks[task].id;
+    let id = |task: usize| run.tasks[task].id;
     {
         let db = boss.db();
         db.start_task(id(0), &url, 1).unwrap();
@@ -1609,11 +1596,11 @@ def btree02():
         ]
     );
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    assert_eq!(kept.stages[0].tasks[0], run_task_as(&run, 0, 0, 1, 2));
-    let (.., worker) = boss.db().task(run.stages[0].tasks[0].id).unwrap().unwrap();
+    assert_eq!(kept.tasks[0], run_task_as(&run, 0, 1, 2));
+    let (.., worker) = boss.db().task(run.tasks[0].id).unwrap().unwrap();
     assert_eq!(worker, Some(url.clone()));
-    assert_eq!(kept.stages[0].tasks[1], run_task_as(&run, 0, 1, 3, 4));
-    let ran = &kept.stages[0].tasks[2..];
+    assert_eq!(kept.tasks[1], run_task_as(&run, 1, 3, 4));
+    let ran = &kept.tasks[2..];
     assert!(ran.iter().all(|t| t.state == Pass));
     let again = "the boss restarted: running this again";
     for (task, cut_short) in [(2, true), (3, false), (4, false)] {
@@ -1631,13 +1618,13 @@ def btree02():
     }
 }
 
-/// Task `task` of stage `stage` of `run`, as it is once it passed from `started` to `ended`.
-fn run_task_as(run: &Run, stage: usize, task: usize, started: u64, ended: u64) -> TaskRun {
+/// Task `task` of `run`, as it is once it passed from `started` to `ended`.
+fn run_task_as(run: &Run, task: usize, started: u64, ended: u64) -> TaskRun {
     TaskRun {
         state: Pass,
         started: Some(started),
         ended: Some(ended),
-        ..run.stages[stage].tasks[task].clone()
+        ..run.tasks[task].clone()
     }
 }
 
@@ -1668,12 +1655,12 @@ def unit():
         .unwrap();
     {
         let db = boss.db();
-        for (at, task) in run.stages[0].tasks[..3].iter().enumerate() {
+        for (at, task) in run.tasks[..3].iter().enumerate() {
             let at = at as u64 * 2;
             db.start_task(task.id, &url, at + 1).unwrap();
             db.set_task_state(task.id, Pass, at + 2).unwrap();
         }
-        db.start_task(run.stages[0].tasks[3].id, &url, 7).unwrap();
+        db.start_task(run.tasks[3].id, &url, 7).unwrap();
     }
     let mut events = boss.events.subscribe();
     spawn(resume(
@@ -1689,11 +1676,11 @@ def unit():
         ["start c1", "unit in container:c1", "stop c1"]
     );
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    for (task, boxed) in kept.stages[0].tasks[..3].iter().enumerate() {
+    for (task, boxed) in kept.tasks[..3].iter().enumerate() {
         let ended = 2 * task as u64 + 2;
-        assert_eq!(*boxed, run_task_as(&run, 0, task, ended - 1, ended));
+        assert_eq!(*boxed, run_task_as(&run, task, ended - 1, ended));
     }
-    assert_eq!(kept.stages[0].tasks[3].state, Pass);
+    assert_eq!(kept.tasks[3].state, Pass);
 }
 
 /// Restart Task of a carried over b, which passed in the earlier run. The boss died while a ran, so
@@ -1730,19 +1717,19 @@ def b():
         let earlier = db
             .insert_run("app", &pipeline, None, &BTreeMap::new())
             .unwrap();
-        for task in &earlier.stages[0].tasks {
+        for task in &earlier.tasks {
             db.start_task(task.id, &url, 1).unwrap();
             db.set_task_state(task.id, Pass, 2).unwrap();
         }
         let earlier = db.run(earlier.id).unwrap().unwrap();
-        let b = earlier.stages[0].tasks[1].clone();
-        BTreeMap::from([((TASKS.to_string(), "b".to_string()), b)])
+        let b = earlier.tasks[1].clone();
+        BTreeMap::from([("b".to_string(), b)])
     };
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &carried)
         .unwrap();
-    let (a, b) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
-    assert!(run.stages[0].tasks[1].carried_from.is_some());
+    let (a, b) = (run.tasks[0].id, run.tasks[1].id);
+    assert!(run.tasks[1].carried_from.is_some());
     boss.db().start_task(a, &url, 3).unwrap();
     let mut events = boss.events.subscribe();
     spawn(resume(
@@ -1756,8 +1743,8 @@ def b():
     let again = "the boss restarted: running this again";
     assert_eq!(log_text(&boss, a), [again, "exit code 0"]);
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    assert_eq!(kept.stages[0].tasks[1], run.stages[0].tasks[1]);
-    assert_eq!(kept.stages[0].tasks[1].id, b);
+    assert_eq!(kept.tasks[1], run.tasks[1]);
+    assert_eq!(kept.tasks[1].id, b);
 }
 
 /// The boss died once every task had ended, before it recorded the run as over: compile passed and
@@ -1793,7 +1780,7 @@ def lint():
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &BTreeMap::new())
         .unwrap();
-    let (compile, lint) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
+    let (compile, lint) = (run.tasks[0].id, run.tasks[1].id);
     {
         let db = boss.db();
         db.start_task(compile, &url, 1).unwrap();
@@ -1818,7 +1805,7 @@ def lint():
     assert!(log_text(&boss, compile).is_empty());
 }
 
-/// Restarting the one task of a parallel shared stage that passed, beside a sibling that failed:
+/// Restarting the one task of a parallel Sandbox that passed, beside a sibling that failed:
 /// only that task runs again, in a new container, and the run still fails for the sibling it
 /// carried over.
 #[tokio::test(flavor = "multi_thread")]
@@ -1855,7 +1842,7 @@ def good():
         .unwrap();
     {
         let db = boss.db();
-        let (bad, good) = (first.stages[0].tasks[0].id, first.stages[0].tasks[1].id);
+        let (bad, good) = (first.tasks[0].id, first.tasks[1].id);
         db.start_task(bad, &url, 1).unwrap();
         db.set_task_state(bad, Fail, 2).unwrap();
         db.start_task(good, &url, 1).unwrap();
@@ -1863,18 +1850,15 @@ def good():
         db.set_run_state(first.id, RunState::Fail).unwrap();
     }
     let mut events = boss.events.subscribe();
-    let path = format!("{}/tasks/good", first.id);
+    let path = format!("{}/good", first.id);
     let Json(again) = restart(State(boss.clone()), AxumPath(path), HeaderMap::new())
         .await
         .unwrap();
     assert_eq!(finished(&mut events, again.id).await, RunState::Fail);
     let kept = boss.db().run(again.id).unwrap().unwrap();
     assert_eq!(states(&kept), named(&[("bad", Fail), ("good", Pass)]));
-    assert_eq!(
-        kept.stages[0].tasks[0].carried_from,
-        Some(first.stages[0].tasks[0].id)
-    );
-    assert_eq!(kept.stages[0].tasks[1].carried_from, None);
+    assert_eq!(kept.tasks[0].carried_from, Some(first.tasks[0].id));
+    assert_eq!(kept.tasks[1].carried_from, None);
     fs::remove_file(&file).unwrap();
     assert_eq!(
         *lock(&calls),
@@ -1882,7 +1866,7 @@ def good():
     );
 }
 
-/// Cancelling a run of a parallel stage whose tasks wait for slots (SQLite's 1,520 scripts on a
+/// Cancelling a run of a parallel Sandbox whose tasks wait for slots (SQLite's 1,520 scripts on a
 /// worker that takes 8) starts none of the tasks still to come: each is skipped without ever
 /// starting, so the results tell the tasks the cancel cut short from those it skipped. Before, each
 /// one waiting took the slot the cancel freed, was recorded as started, and ended at once: a cancel
@@ -1951,22 +1935,22 @@ async fn a_cancelled_run_starts_no_more_of_its_tasks() {
         None,
     )
     .unwrap();
-    until_logged(&mut events, run.stages[0].tasks[0].id, "stuck").await;
-    until_waiting(&boss, run.stages[0].tasks[1].id).await;
+    until_logged(&mut events, run.tasks[0].id, "stuck").await;
+    until_waiting(&boss, run.tasks[1].id).await;
 
     assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(finished(&mut events, run.id).await, RunState::Fail);
     fs::remove_file(&file).unwrap();
     assert_eq!(*lock(&calls), ["hang"]);
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    let started: Vec<_> = (kept.tasks())
+    let started: Vec<_> = (kept.tasks.iter())
         .map(|t| (t.name.as_str(), t.state, t.started.is_some()))
         .collect();
     let mut want = vec![("hang", Skipped, true)];
     want.extend(tasks[1..].iter().map(|&name| (name, Skipped, false)));
     assert_eq!(started, want);
     // Those that never started say nothing, the one that waited for the slot included.
-    for task in kept.tasks().skip(1) {
+    for task in kept.tasks.iter().skip(1) {
         assert_eq!(
             log_text(&boss, task.id),
             Vec::<String>::new(),
@@ -1977,7 +1961,7 @@ async fn a_cancelled_run_starts_no_more_of_its_tasks() {
     assert!(lock(&boss.waiting).is_empty());
 }
 
-/// A stand-in worker whose task Build.app_image publishes app.tar, when `publish` says so, and
+/// A stand-in worker whose task app_image publishes app.tar, when `publish` says so, and
 /// whose other tasks publish nothing. Every start-container request it was sent is in the second.
 async fn image_worker(publish: bool) -> (String, Arc<Mutex<Vec<Value>>>) {
     let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -2065,7 +2049,7 @@ async fn an_artifact_of_another_task_is_where_containers_start_from() {
     // own, BOX, TOGETHER.
     assert_eq!(asked.len(), 3, "{asked:?}");
     let sha = auth::hex(&openssl::sha::sha256(b"tarball!"));
-    let path = format!("/api/run/{}/artifact/tasks/app_image/app.tar", run.id);
+    let path = format!("/api/run/{}/artifact/app_image/app.tar", run.id);
     let mut tokens = BTreeSet::new();
     for request in &asked {
         assert_eq!(request["image"], path.as_str(), "{request}");
@@ -2077,12 +2061,12 @@ async fn an_artifact_of_another_task_is_where_containers_start_from() {
     }
     assert_eq!(tokens.len(), 3, "a token for each");
     assert!(lock(&boss.task_tokens).is_disjoint(&tokens.into_iter().collect()));
-    let own = run.task(TASKS, "own").unwrap().id;
+    let own = run.task("own").unwrap().id;
     assert_eq!(
         log_text(&boss, own).first().map(String::as_str),
         Some("starting container artifact app.tar of app_image")
     );
-    let built = run.task(TASKS, "app_image").unwrap().id;
+    let built = run.task("app_image").unwrap().id;
     fs::remove_dir_all(task_artifacts_dir(built).unwrap()).unwrap();
 }
 
@@ -2095,7 +2079,7 @@ async fn an_artifact_image_that_was_never_published_fails_the_task_saying_why() 
     assert_eq!(run.state, RunState::Fail);
     assert!(lock(&asked).is_empty(), "{:?}", lock(&asked));
     for task in ["own", "boxed"] {
-        let id = run.task(TASKS, task).unwrap().id;
+        let id = run.task(task).unwrap().id;
         assert_eq!(
             log_text(&boss, id),
             [
@@ -2124,11 +2108,11 @@ async fn start(boss: &Shared, name: &str) -> Run {
     begin_run(boss, name, (source, pipeline), None, &BTreeMap::new(), None).unwrap()
 }
 
-/// A `parallel` stage's sandbox holds a slot of its worker until it has stopped, as a shared stage's
+/// A `parallel` Sandbox holds a slot of its worker until it has stopped, as any other
 /// does: a task of another run waiting for that worker (it takes one task at a time) starts only
 /// once the sandbox is gone, not while the worker is still removing it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_parallel_stage_keeps_its_slot_until_its_sandbox_has_stopped() {
+async fn a_parallel_sandbox_keeps_its_slot_until_it_has_stopped() {
     let calls: Calls = Arc::default();
     let release = Arc::new(Notify::new());
     let (heard, heard_stop, let_go) = (calls.clone(), calls.clone(), release.clone());
@@ -2198,14 +2182,9 @@ def b():
     ];
     let (mut events, mut waits) = (boss.events.subscribe(), boss.events.subscribe());
     let first = start(&boss, "app").await;
-    until_logged(
-        &mut events,
-        first.stages[0].tasks[0].id,
-        "started container",
-    )
-    .await;
+    until_logged(&mut events, first.tasks[0].id, "started container").await;
     let second = start(&boss, "other").await;
-    until_waiting(&boss, second.stages[0].tasks[0].id).await;
+    until_waiting(&boss, second.tasks[0].id).await;
     release.notify_one();
     assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
     assert_eq!(finished(&mut waits, second.id).await, RunState::Pass);
@@ -2214,14 +2193,13 @@ def b():
 }
 
 /// A task in a Sandbox the pipeline does not have (no pipedef parses so, but the boss does not
-/// count on it) fails saying so, and so does its stage; the stage's other tasks still run to their
+/// count on it) fails saying so; the other tasks still run to their
 /// end rather than being dropped half way.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
     let url = quick_worker().await;
     let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
-    let stage = Stage {
-        name: "Test".into(),
+    let pipeline = Pipeline {
         tasks: vec![
             task("plain"),
             Task {
@@ -2230,9 +2208,6 @@ async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
                 ..task("boxed")
             },
         ],
-    };
-    let pipeline = Pipeline {
-        stages: vec![stage.clone()],
         sandboxes: Default::default(),
     };
     let run = (boss.db())
@@ -2248,12 +2223,9 @@ async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
     };
     assert!(!run_all(&r, &pipeline).await);
     let kept = boss.db().run(run.id).unwrap().unwrap();
+    assert_eq!(states(&kept), named(&[("plain", Pass), ("boxed", Fail)]));
     assert_eq!(
-        states(&kept),
-        named(&[("Test.plain", Pass), ("Test.boxed", Fail)])
-    );
-    assert_eq!(
-        log_text(&boss, run.stages[0].tasks[1].id),
+        log_text(&boss, run.tasks[1].id),
         ["the pipeline has no sandbox gone"]
     );
 }
@@ -2284,16 +2256,16 @@ def check():
 
 /// How many of `run`'s tasks are in each state: passed, failed, other.
 fn tally(run: &Run) -> (usize, usize, usize) {
-    let count = |state| run.tasks().filter(|t| t.state == state).count();
+    let count = |state| run.tasks.iter().filter(|t| t.state == state).count();
     let (passed, failed) = (count(Pass), count(Fail));
-    (passed, failed, run.tasks().count() - passed - failed)
+    (passed, failed, run.tasks.len() - passed - failed)
 }
 
-/// A parallel stage on a worker that takes one task at a time runs its tasks one after another in
+/// A parallel Sandbox on a worker that takes one task at a time runs its tasks one after another in
 /// its one sandbox, each taking the slot the one before freed, and the last ends once the sandbox
-/// has stopped: no task waits for a slot that only the stage's end would free.
+/// has stopped: no task waits for a slot that only the Sandbox's end would free.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_parallel_stage_on_a_worker_of_one_slot_runs_its_tasks_in_turn() {
+async fn a_parallel_sandbox_on_a_worker_of_one_slot_runs_its_tasks_in_turn() {
     let (url, calls) = sandbox_worker(vec![0, 0, 0], StatusCode::NO_CONTENT).await;
     let (_boss, run) = run_to_end_on(&url, 1, PARALLEL).await;
     assert_eq!(run.state, RunState::Pass);
@@ -2310,10 +2282,9 @@ async fn a_parallel_stage_on_a_worker_of_one_slot_runs_its_tasks_in_turn() {
     );
 }
 
-/// A failed task of a parallel stage fails the stage, but the others still pass, in the one
-/// sandbox, stopped once they all have ended.
+/// A task of a parallel Sandbox fails, but the others still pass, in the one container, stopped once they all have ended.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_task_of_a_parallel_stage_stops_none_of_the_others() {
+async fn a_failed_task_of_a_parallel_sandbox_stops_none_of_the_others() {
     let (url, calls) = sandbox_worker(vec![0, 1, 0], StatusCode::NO_CONTENT).await;
     let (_boss, run) = run_to_end(&url, PARALLEL).await;
     assert_eq!(run.state, RunState::Fail);
@@ -2324,19 +2295,19 @@ async fn a_failed_task_of_a_parallel_stage_stops_none_of_the_others() {
     assert_eq!(calls.len(), 5, "{calls:?}");
 }
 
-/// A parallel stage's sandbox that does not stop fails the task that ended last, whose log says
+/// A parallel Sandbox that does not stop fails the task that ended last, whose log says
 /// why, and the run with it; the others keep their pass.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_parallel_stage_s_sandbox_that_will_not_stop_fails_its_last_task() {
+async fn a_parallel_sandbox_that_will_not_stop_fails_its_last_task() {
     let (url, _) = sandbox_worker(vec![0, 0, 0], StatusCode::INTERNAL_SERVER_ERROR).await;
     let (boss, run) = run_to_end(&url, PARALLEL).await;
     assert_eq!(run.state, RunState::Fail);
     assert_eq!(tally(&run), (2, 1, 0));
-    let failed = run.tasks().find(|t| t.state == Fail).unwrap();
+    let failed = run.tasks.iter().find(|t| t.state == Fail).unwrap();
     let said = format!("{url}/container/c1 said 500 Internal Server Error: docker rm failed");
     assert_eq!(log_text(&boss, failed.id).last(), Some(&said));
     // The others ended before it, and say nothing of the sandbox stopping.
-    for task in run.tasks().filter(|t| t.state == Pass) {
+    for task in run.tasks.iter().filter(|t| t.state == Pass) {
         assert!(
             failed.ended >= task.ended,
             "{failed:?} ended before {task:?}"
@@ -2423,7 +2394,7 @@ async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
     assert!(lock(&forms).is_empty(), "the disabled task never ran");
 
     lock(&boss.workers).extend(workers(&[(&x86, &["x86"], 0, 2)]));
-    let path = format!("{}/tasks/x86", first.id);
+    let path = format!("{}/x86", first.id);
     let Json(second) = restart(State(boss.clone()), AxumPath(path), HeaderMap::new())
         .await
         .unwrap();
@@ -2433,11 +2404,8 @@ async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
         states(&second),
         named(&[("arm", Pass), ("x86", Pass), ("ok", Pass)])
     );
-    assert_eq!(
-        second.stages[0].tasks[0].carried_from,
-        Some(first.stages[0].tasks[0].id)
-    );
-    let ran = second.stages[0].tasks[1].id;
+    assert_eq!(second.tasks[0].carried_from, Some(first.tasks[0].id));
+    let ran = second.tasks[1].id;
     assert_eq!(
         *lock(&forms),
         [json!({"ghcr_token": "ghp_secret"}).to_string()]
@@ -2471,7 +2439,7 @@ async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
         named(&[("arm", Pass), ("x86", Skipped), ("ok", Pass)])
     );
     // Restarting another task carries it over as it ran.
-    let path = format!("{}/tasks/arm", second.id);
+    let path = format!("{}/arm", second.id);
     let Json(fourth) = restart(State(boss.clone()), AxumPath(path), HeaderMap::new())
         .await
         .unwrap();
@@ -2481,7 +2449,7 @@ async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
         states(&fourth),
         named(&[("arm", Pass), ("x86", Pass), ("ok", Pass)])
     );
-    assert_eq!(fourth.stages[0].tasks[1].carried_from, Some(ran));
+    assert_eq!(fourth.tasks[1].carried_from, Some(ran));
     assert_eq!(lock(&forms).len(), 1, "x86 ran once, when it was asked for");
     fs::remove_file(&file).unwrap();
 }
@@ -2510,11 +2478,11 @@ def off():
         .unwrap();
     // As Restart Task inserts the run that runs it, and the boss restarted once it started.
     let mut asked = pipeline.clone();
-    asked.stages[0].tasks[0].disabled = false;
+    asked.tasks[0].disabled = false;
     let kicked = (boss.db())
         .insert_run("app", &asked, None, &BTreeMap::new())
         .unwrap();
-    let off = kicked.stages[0].tasks[0].id;
+    let off = kicked.tasks[0].id;
     boss.db().start_task(off, &url, 1).unwrap();
     let mut events = boss.events.subscribe();
     let why = "the boss restarted";
@@ -2561,28 +2529,26 @@ def off():
         let boss = boss.clone();
         async move { restart(State(boss), AxumPath(path), HeaderMap::new()).await }
     };
-    let Json(second) = restart_at(format!("{}/tasks/off", first.id)).await.unwrap();
-    let off = second.stages[0].tasks[0].id;
+    let Json(second) = restart_at(format!("{}/off", first.id)).await.unwrap();
+    let off = second.tasks[0].id;
     until_logged(&mut events, off, "first try").await;
     assert_eq!(cancel(&boss, second.id).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(finished(&mut events, second.id).await, RunState::Fail);
     let cancelled = boss.db().run(second.id).unwrap().unwrap();
-    let ran = &cancelled.stages[0].tasks[0];
+    let ran = &cancelled.tasks[0];
     assert_eq!((ran.state, ran.disabled), (Skipped, false));
     assert!(ran.started.is_some());
 
-    let Json(third) = restart_at(format!("{}/tasks/off", second.id))
-        .await
-        .unwrap();
-    let again = third.stages[0].tasks[0].id;
-    assert!(!third.stages[0].tasks[0].disabled);
+    let Json(third) = restart_at(format!("{}/off", second.id)).await.unwrap();
+    let again = third.tasks[0].id;
+    assert!(!third.tasks[0].disabled);
     until_logged(&mut events, again, "first try").await;
     assert_eq!(cancel(&boss, third.id).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(finished(&mut events, third.id).await, RunState::Fail);
     fs::remove_file(&file).unwrap();
 }
 
-/// Play on a skipped disabled task's page is Restart Task, even while a later stage is still
+/// Play on a skipped disabled task's page is Restart Task, even while another task is still
 /// running: waiting for the run to end would leave that page with nothing to press. Restarting
 /// the run itself still waits until it is over.
 #[tokio::test(flavor = "multi_thread")]
@@ -2630,7 +2596,7 @@ def hold():
     let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let first = start(&boss, "app").await;
-    let off = first.stages[0].tasks[0].id;
+    let off = first.tasks[0].id;
     assert_eq!(until_ended(&mut events, off).await, Skipped);
     assert_eq!(
         boss.db().run(first.id).unwrap().unwrap().state,
@@ -2648,14 +2614,12 @@ def hold():
         (StatusCode::CONFLICT, running.clone())
     );
     assert_eq!(
-        restart_at(format!("{}/tasks/hold", first.id))
-            .await
-            .unwrap_err(),
+        restart_at(format!("{}/hold", first.id)).await.unwrap_err(),
         (StatusCode::CONFLICT, running)
     );
 
-    let Json(second) = restart_at(format!("{}/tasks/off", first.id)).await.unwrap();
-    let kicked = second.stages[0].tasks[0].id;
+    let Json(second) = restart_at(format!("{}/off", first.id)).await.unwrap();
+    let kicked = second.tasks[0].id;
     let ended = until_ended(&mut events, kicked).await;
     assert_eq!(ended, Pass, "{:?}", log_text(&boss, kicked));
     assert!(
@@ -2672,7 +2636,7 @@ def hold():
     fs::remove_file(&file).unwrap();
 }
 
-/// Play on a skipped disabled task starts it in place, in its own run, while a later stage of that
+/// Play on a skipped disabled task starts it in place, in its own run, while another task of that
 /// run is still going: no new run, the same task runs and passes, and its run goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn play_starts_a_skipped_disabled_task_in_its_own_run() {
@@ -2718,7 +2682,7 @@ def hold():
     let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let first = start(&boss, "app").await;
-    let off = first.stages[0].tasks[0].id;
+    let off = first.tasks[0].id;
     assert_eq!(until_ended(&mut events, off).await, Skipped);
 
     let Json(run) = start_disabled(State(boss.clone()), AxumPath(off.to_string()))
@@ -2743,7 +2707,7 @@ def hold():
     assert_eq!(runs.len(), 1, "Play made {} runs", runs.len());
     let run = boss.db().run(first.id).unwrap().unwrap();
     assert_eq!(run.state, RunState::Running, "the run stopped going");
-    assert!(!run.stages[0].tasks[0].disabled);
+    assert!(!run.tasks[0].disabled);
 
     assert_eq!(cancel(&boss, first.id).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(finished(&mut events, first.id).await, RunState::Fail);
@@ -2821,7 +2785,7 @@ def report():
     let file = pipedef_file(&boss, "app", source);
     assert_eq!(run.state, RunState::Pass);
     let play = |task: usize| {
-        let id = run.stages[0].tasks[task].id.to_string();
+        let id = run.tasks[task].id.to_string();
         let started = start_disabled(State(boss.clone()), AxumPath(id));
         async { started.await.map(|_| ()).unwrap_err() }
     };
@@ -2970,7 +2934,7 @@ def b():
     let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let run = start(&boss, "app").await;
-    let (a, b) = (run.stages[0].tasks[0].id, run.stages[0].tasks[1].id);
+    let (a, b) = (run.tasks[0].id, run.tasks[1].id);
     until_waiting(&boss, b).await;
     updating(&boss, &url);
     release.notify_one();
@@ -3021,7 +2985,7 @@ def verify():
     let file = pipedef_file(&boss, "app", source);
     let mut events = boss.events.subscribe();
     let run = start(&boss, "app").await;
-    let [setup, between, verify] = [0, 1, 2].map(|task| run.stages[0].tasks[task].id);
+    let [setup, between, verify] = [0, 1, 2].map(|task| run.tasks[task].id);
     until_logged(&mut events, setup, "started container").await;
     updating(&boss, &url);
     release.notify_one();
@@ -3040,19 +3004,15 @@ def verify():
     assert_eq!(log_text(&boss, verify), Vec::<String>::new());
 }
 
-/// Starting a task of a big stage costs it the same however many siblings it has: each copies its
-/// own task, never the whole stage (2,000 tasks each copying 2,000 was 4 million copies a stage).
+/// Starting a task of a big run costs it the same however many siblings it has: each copies its
+/// own task, never the whole run (2,000 tasks each copying 2,000 was 4 million copies).
 /// One thread does all of it, so its time leaves out its waiting for a CPU: the machine's load,
 /// such as the vms other tests boot, does not count.
 #[tokio::test]
-async fn a_big_stage_starts_its_tasks_without_copying_the_stage_for_each() {
+async fn a_big_run_starts_its_tasks_without_copying_them_all_for_each() {
     let boss = boss(BTreeMap::new());
-    let stage = Stage {
-        name: "Test".into(),
-        tasks: (0..2000).map(|i| task(&format!("t{i}"))).collect(),
-    };
     let pipeline = Pipeline {
-        stages: vec![stage.clone()],
+        tasks: (0..2000).map(|i| task(&format!("t{i}"))).collect(),
         sandboxes: Default::default(),
     };
     let run = (boss.db())
@@ -3072,7 +3032,7 @@ async fn a_big_stage_starts_its_tasks_without_copying_the_stage_for_each() {
     let took = started.elapsed().saturating_sub(waited_for_cpu() - waited);
     println!("2000 tasks refused in {took:?}");
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    assert!(kept.tasks().all(|t| t.state == Fail));
+    assert!(kept.tasks.iter().all(|t| t.state == Fail));
     assert!(took < Duration::from_millis(750), "took {took:?}");
 }
 
@@ -3147,10 +3107,9 @@ async fn resuming_slowly() -> (Shared, Run, (String, Pipeline)) {
         .unwrap();
     {
         let db = boss.db();
-        db.start_task(run.stages[0].tasks[0].id, &url, 1).unwrap();
-        db.set_task_state(run.stages[0].tasks[0].id, Pass, 2)
-            .unwrap();
-        db.start_task(run.stages[0].tasks[1].id, &url, 3).unwrap();
+        db.start_task(run.tasks[0].id, &url, 1).unwrap();
+        db.set_task_state(run.tasks[0].id, Pass, 2).unwrap();
+        db.start_task(run.tasks[1].id, &url, 3).unwrap();
     }
     spawn(resume(
         boss.clone(),

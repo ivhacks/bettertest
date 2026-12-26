@@ -81,7 +81,7 @@ fn memo(wait: bool) -> Memo {
             id: uuid::Uuid::new_v4(),
             pipeline: "p".to_string(),
             state: bettertest_shared::RunState::Running,
-            stages: vec![],
+            tasks: vec![],
             commit: Some(bettertest_shared::Commit {
                 sha: "3fe66e3".to_string(),
                 branch: "main".to_string(),
@@ -168,7 +168,7 @@ async fn the_boss_retries_when_the_worker_is_briefly_busy() {
         http_reply("200 OK", "event: exit\ndata: 0\n\n"),
     ]);
     let mut io = memo(true);
-    let passed = run_task(&worker_at(&url), "", "T", &task(), &Target::None, &mut io).await;
+    let passed = run_task(&worker_at(&url), "", &task(), &Target::None, &mut io).await;
     // Waiting for the worker's slot says nothing: the task had not started.
     assert!(passed, "{:?}", io.lines);
     assert_eq!(io.lines, ["exit code 0"]);
@@ -224,15 +224,7 @@ async fn waiting_for_the_worker_s_slot_does_not_count_toward_the_timeout() {
     let (url, _) = worker_busy_then(5, "event: exit\ndata: 0\n\n".into()).await;
     let mut io = memo(true);
     let begun = std::time::Instant::now();
-    let passed = run_task(
-        &worker_at(&url),
-        "",
-        "T",
-        &timed(0.3),
-        &Target::None,
-        &mut io,
-    )
-    .await;
+    let passed = run_task(&worker_at(&url), "", &timed(0.3), &Target::None, &mut io).await;
     assert!(begun.elapsed() >= 4 * BUSY_AGAIN, "{:?}", begun.elapsed());
     assert!(passed, "{:?}", io.lines);
     assert_eq!(io.lines, ["exit code 0"]);
@@ -247,15 +239,7 @@ async fn the_timeout_counts_from_when_the_worker_starts_the_task() {
     let (url, accepted) = worker_busy_then(5, axum::body::Body::from_stream(forever)).await;
     let mut io = memo(true);
     let begun = std::time::Instant::now();
-    let passed = run_task(
-        &worker_at(&url),
-        "",
-        "T",
-        &timed(0.5),
-        &Target::None,
-        &mut io,
-    )
-    .await;
+    let passed = run_task(&worker_at(&url), "", &timed(0.5), &Target::None, &mut io).await;
     let (ended, accepted) = (std::time::Instant::now(), accepted.await.unwrap());
     assert!(!passed);
     assert_eq!(io.lines, [format!("timed out after {}", duration(500))]);
@@ -277,15 +261,7 @@ async fn a_cancel_ends_the_wait_for_a_full_worker() {
         cancel.send_replace(Some("cancelled".to_string()));
     });
     let begun = std::time::Instant::now();
-    let passed = run_task(
-        &worker_at(&url),
-        "",
-        "T",
-        &timed(60.0),
-        &Target::None,
-        &mut io,
-    )
-    .await;
+    let passed = run_task(&worker_at(&url), "", &timed(60.0), &Target::None, &mut io).await;
     assert!(!passed);
     assert!(
         begun.elapsed() < Duration::from_secs(2),
@@ -302,7 +278,7 @@ async fn dispatch_does_not_retry_a_busy_worker() {
         "this worker is busy: it runs as many tasks at once as it was started to (worker --tasks)";
     let (url, seen) = serve(vec![http_reply("409 Conflict", busy)]);
     let mut io = memo(false);
-    let passed = run_task(&worker_at(&url), "", "T", &task(), &Target::None, &mut io).await;
+    let passed = run_task(&worker_at(&url), "", &task(), &Target::None, &mut io).await;
     assert!(!passed);
     assert!(
         io.lines.iter().any(|line| line.contains(busy)),
@@ -338,7 +314,7 @@ async fn an_event_s_lines_are_one_entry_of_the_log() {
         "event: stdout\ndata: test 1... Ok\ndata: test 2... Ok\n\nevent: stderr\ndata: warning\n\nevent: exit\ndata: 0\n\n",
     )]);
     let mut io = memo(false);
-    let passed = run_task(&worker_at(&url), "", "T", &task(), &Target::None, &mut io).await;
+    let passed = run_task(&worker_at(&url), "", &task(), &Target::None, &mut io).await;
     assert!(passed, "{:?}", io.lines);
     assert_eq!(
         io.lines,
@@ -369,13 +345,12 @@ async fn a_task_of_a_run_tells_the_worker_about_its_boss_and_dispatch_does_not()
         kind: "container",
         id: "c1".to_string(),
     });
-    assert!(run_task(&worker_at(&url), "P", "T", &task(), &target, &mut of_run).await);
+    assert!(run_task(&worker_at(&url), "P", &task(), &target, &mut of_run).await);
     let mut dispatched = memo(false);
     assert!(
         run_task(
             &worker_at(&url),
             "P",
-            "T",
             &task(),
             &Target::None,
             &mut dispatched
@@ -394,17 +369,12 @@ async fn a_task_of_a_run_tells_the_worker_about_its_boss_and_dispatch_does_not()
         pair("pipedef", "P"),
         pair("pipeline", "p"),
         pair("run", &run_id),
-        pair("stage", "T"),
         pair("target", "container:c1"),
         pair("task", "noop"),
     ];
     expected.sort();
     assert_eq!(sent, expected);
-    let dispatch = vec![
-        pair("pipedef", "P"),
-        pair("stage", "T"),
-        pair("task", "noop"),
-    ];
+    let dispatch = vec![pair("pipedef", "P"), pair("task", "noop")];
     assert_eq!(form_fields(&seen[1]), dispatch);
 }
 
@@ -504,7 +474,7 @@ async fn the_last_lines_before_a_timeout_stay_in_the_log() {
             std::thread::sleep(Duration::from_secs(5));
         });
         let mut io = memo(false);
-        let passed = run_task(&worker_at(&url), "", "T", &task, &Target::None, &mut io).await;
+        let passed = run_task(&worker_at(&url), "", &task, &Target::None, &mut io).await;
         assert!(!passed);
         assert_eq!(
             io.lines.last().map(String::as_str),
@@ -527,7 +497,6 @@ async fn the_last_lines_before_a_timeout_stay_in_the_log() {
 #[tokio::test]
 async fn dispatch_cannot_start_a_container_from_an_artifact() {
     let image = bettertest_shared::ArtifactImage {
-        stage: "Build".into(),
         task: "app_image".into(),
         name: "app.tar".into(),
     };
@@ -538,13 +507,13 @@ async fn dispatch_cannot_start_a_container_from_an_artifact() {
     let mut dispatched = memo(false);
     // Nothing listens there: asking would fail otherwise.
     let worker = "http://127.0.0.1:9";
-    let passed = execute_task(&worker_at(worker), "P", "Use", None, &task, &mut dispatched).await;
+    let passed = execute_task(&worker_at(worker), "P", None, &task, &mut dispatched).await;
     assert!(!passed);
     assert_eq!(
         dispatched.lines,
         [
-            "starting container artifact app.tar of Build.app_image",
-            "the image is artifact app.tar of Build.app_image, another task of the run, and \
+            "starting container artifact app.tar of app_image",
+            "the image is artifact app.tar of app_image, another task of the run, and \
              dispatch has no run: start a run of the pipeline instead",
         ]
     );
@@ -620,7 +589,7 @@ async fn followed(stream: &str) -> (bool, Vec<String>) {
     let (url, _) = serve(vec![http_reply("200 OK", stream)]);
     let mut io = memo(false);
     let target = Target::None;
-    let passed = run_task(&worker_at(&url), "", "T", &task(), &target, &mut io).await;
+    let passed = run_task(&worker_at(&url), "", &task(), &target, &mut io).await;
     (passed, io.lines)
 }
 

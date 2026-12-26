@@ -33,7 +33,7 @@ def debian():
     pass
 "#;
     let pipeline = run(parse(source)).expect("pipedef");
-    assert_eq!(pipeline.stages[0].tasks[0].labels, ["x86"]);
+    assert_eq!(pipeline.tasks[0].labels, ["x86"]);
     assert_eq!(pipeline.sandboxes["DEBIAN"].labels, ["x86".to_string()]);
 }
 
@@ -93,13 +93,10 @@ fn a_run() -> Run {
         id: Uuid::from_u128(1),
         pipeline: "app".into(),
         state: RunState::Pass,
-        stages: vec![StageRun {
-            name: TASKS.into(),
-            tasks: vec![
-                task(2, "unit", None),
-                task(3, "e2e", Some(Uuid::from_u128(9))),
-            ],
-        }],
+        tasks: vec![
+            task(2, "unit", None),
+            task(3, "e2e", Some(Uuid::from_u128(9))),
+        ],
         commit: None,
     }
 }
@@ -125,7 +122,7 @@ def e2e():
 @view()
 def passed(run):
     print("so may a view")
-    passed = sum(1 for s in run["stages"] for t in s["tasks"] if t["state"] == "pass")
+    passed = sum(1 for t in run["tasks"] if t["state"] == "pass")
     return {"data": [{"type": "indicator", "value": passed}]}
 
 # Nothing to chart: it shows nothing at all, rather than empty axes.
@@ -183,10 +180,7 @@ def broken(run):
         *asked.lock().expect("asked"),
         [Uuid::from_u128(2), Uuid::from_u128(3)]
     );
-    let page = format!(
-        "/api/run/{}/artifact/tasks/e2e/report.html",
-        Uuid::from_u128(1)
-    );
+    let page = format!("/api/run/{}/artifact/e2e/report.html", Uuid::from_u128(1));
     assert_eq!(
         views[2],
         serde_json::json!({"name": "report", "wide": true, "page": page})
@@ -270,7 +264,7 @@ def world():
     print("only when it runs")
 "#;
     let pipeline = run(parse(source)).expect("parses");
-    let tasks: Vec<&str> = pipeline.stages[0].tasks.iter().map(|t| &*t.name).collect();
+    let tasks: Vec<&str> = pipeline.tasks.iter().map(|t| &*t.name).collect();
     assert_eq!(tasks, ["world"]);
 }
 
@@ -300,7 +294,7 @@ def logs(run):
     return {"data": [{"type": "table", "cells": {"values": [[text]]}}]}
 "#;
     let pipeline = run(parse(source)).expect("parses");
-    assert_eq!(pipeline.stages[0].tasks[0].name, "unit");
+    assert_eq!(pipeline.tasks[0].name, "unit");
     let views = run(ask("views", source, Some(&a_run()), |_| {
         Ok("the log".into())
     }));
@@ -330,7 +324,7 @@ def unit():
 "#;
     let started = std::time::Instant::now();
     let pipeline = run(parse(source)).expect("parses");
-    assert_eq!(pipeline.stages[0].tasks[0].name, "unit");
+    assert_eq!(pipeline.tasks[0].name, "unit");
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
@@ -429,10 +423,9 @@ fn a_task_without_a_name_of_its_own_does_not_parse() {
     }
 }
 
-/// Every task is in the one stage, in the order the pipedef defines them, which free slots go by.
-/// Without tasks there is no stage: an empty one would show as a column of nothing.
+/// Tasks come in the order the pipedef defines them, which free slots go by.
 #[test]
-fn every_task_is_in_one_stage_in_the_order_of_the_pipedef() {
+fn tasks_are_in_the_order_of_the_pipedef() {
     let source = r#"
 from bettertest import Labels, task
 
@@ -448,13 +441,11 @@ def first():
     pass
 "#;
     let pipeline = run(parse(source)).expect("parses");
-    let stages: Vec<(&str, Vec<&str>)> = (pipeline.stages.iter())
-        .map(|s| (&*s.name, s.tasks.iter().map(|t| &*t.name).collect()))
-        .collect();
-    assert_eq!(stages, [(TASKS, vec!["second", "first"])]);
+    let tasks: Vec<&str> = pipeline.tasks.iter().map(|t| &*t.name).collect();
+    assert_eq!(tasks, ["second", "first"]);
 
     let pipeline = run(parse("import bettertest\n")).expect("parses");
-    assert_eq!(pipeline.stages, []);
+    assert_eq!(pipeline.tasks, []);
 }
 
 /// A task needs the tasks it lists, those whose files its parameters ask for, and the one that
@@ -504,12 +495,8 @@ def all_of_them(deb: Path = depends(app, "app.deb"), rpm: Path = depends(app, "a
     pass
 "#;
     let pipeline = run(parse(source)).expect("parses");
-    let needs: Vec<(&str, Vec<&str>)> = (pipeline.stages[0].tasks.iter())
-        .map(|task| {
-            assert!(task.needs.iter().all(|(stage, _)| stage == TASKS));
-            let needs = task.needs.iter().map(|(_, needed)| &**needed).collect();
-            (&*task.name, needs)
-        })
+    let needs: Vec<(&str, Vec<&str>)> = (pipeline.tasks.iter())
+        .map(|task| (&*task.name, task.needs.iter().map(|n| &**n).collect()))
         .collect();
     assert_eq!(
         needs,
@@ -622,7 +609,7 @@ def c():
 "#;
     let pipeline = run(parse(source)).expect("in line");
     assert!(!pipeline.sandboxes["BOX"].parallel);
-    let sandboxes: Vec<Option<&str>> = (pipeline.stages[0].tasks.iter())
+    let sandboxes: Vec<Option<&str>> = (pipeline.tasks.iter())
         .map(|t| t.sandbox.as_deref())
         .collect();
     assert_eq!(sandboxes, [Some("BOX"), None, Some("BOX"), Some("BOX")]);
@@ -782,7 +769,7 @@ class Figure:
 
 @view(wide=True)
 def bars(run):
-    return Figure([{"type": "bar", "x": ["unit"], "y": [len(run["stages"])]}])
+    return Figure([{"type": "bar", "x": ["unit"], "y": [len(run["tasks"])]}])
 
 @view()
 def no_bars(run):
@@ -791,7 +778,7 @@ def no_bars(run):
     let views = run(ask("views", source, Some(&a_run()), |_| Ok(String::new()))).expect("views");
     let views: Value = serde_json::from_str(&views).expect("json");
     let figure = serde_json::json!({
-        "data": [{"type": "bar", "x": ["unit"], "y": [a_run().stages.len()]}],
+        "data": [{"type": "bar", "x": ["unit"], "y": [a_run().tasks.len()]}],
         "layout": {"title": {"text": "tests"}},
     });
     assert_eq!(
@@ -808,15 +795,12 @@ def no_bars(run):
 fn the_sqlite_pipedef_has_a_task_per_script_in_testrunner_s_order() {
     let source = include_str!("../../pipedefs/sqlite.py");
     let pipeline = run(parse(source)).expect("pipedef");
-    let [stage] = &pipeline.stages[..] else {
-        panic!("{:?}", pipeline.stages);
-    };
-    let [testfixture, tests @ ..] = &stage.tasks[..] else {
+    let [testfixture, tests @ ..] = &pipeline.tasks[..] else {
         panic!("no tasks");
     };
     assert_eq!(testfixture.name, "testfixture");
     assert_eq!(testfixture.sandbox, None);
-    assert_eq!(testfixture.needs, []);
+    assert!(testfixture.needs.is_empty());
     assert_eq!(pipeline.sandboxes.len(), 1);
     let sandbox = &pipeline.sandboxes["SQLITE"];
     assert_eq!(
@@ -843,11 +827,10 @@ fn the_sqlite_pipedef_has_a_task_per_script_in_testrunner_s_order() {
     assert_eq!(expected[..2], ["shared3", "sort4"]);
     let unique: std::collections::BTreeSet<_> = expected.iter().collect();
     assert_eq!(unique.len(), expected.len());
-    let needs = [(TASKS.to_string(), "testfixture".to_string())];
     assert!(tests.iter().all(|t| t.timeout == Some(1200.0)
         && t.image.is_none()
         && t.sandbox.as_deref() == Some("SQLITE")
-        && t.needs == needs));
+        && t.needs == ["testfixture"]));
 }
 
 /// What a task's depends() and get_artifact() ask of the boss, and what they make of its answers:
@@ -929,8 +912,8 @@ print(json.dumps({"asked": asked, "got": got, "texts": texts, "missing": missing
     // Only the run it named once it is from another run: this run's needs no saying.
     assert_eq!(said, "got made.txt of app packages from run 6dfde7");
     let result: Value = serde_json::from_str(result).unwrap();
-    let artifact = "/api/run/r1/artifact/tasks";
-    let latest = "/api/pipeline/app/run/latest/artifact/tasks/packages";
+    let artifact = "/api/run/r1/artifact";
+    let latest = "/api/pipeline/app/run/latest/artifact/packages";
     let alone = "this task runs alone, outside any run (dispatch), so there is no boss to ask.";
     assert_eq!(
         result,
@@ -995,10 +978,10 @@ library._files = files()
 def build():
     pass
 library._pipedef = globals()
-named = f"{library._files['boss']}/api/run/{run}/artifact/tasks/build/tests.tgz"
-only = f"{library._files['boss']}/api/run/{run}/artifact/tasks/build"
-other = f"{library._files['boss']}/api/pipeline/app/run/6dfde7aa-0000-4000-8000-000000000000/artifact/tasks/build/tests.tgz"
-latest = f"{library._files['boss']}/api/pipeline/app/run/latest/artifact/tasks/build/tests.tgz"
+named = f"{library._files['boss']}/api/run/{run}/artifact/build/tests.tgz"
+only = f"{library._files['boss']}/api/run/{run}/artifact/build"
+other = f"{library._files['boss']}/api/pipeline/app/run/6dfde7aa-0000-4000-8000-000000000000/artifact/build/tests.tgz"
+latest = f"{library._files['boss']}/api/pipeline/app/run/latest/artifact/build/tests.tgz"
 counts = []
 got = []
 for url, source_, name in [(named, ["this-run", "build"], "tests.tgz"), (only, ["this-run", "build"], None), (other, ["app", "6dfde7aa-0000-4000-8000-000000000000", "build"], "tests.tgz"), (latest, ["app", "latest", "build"], "tests.tgz")]:
@@ -1009,7 +992,7 @@ for url, source_, name in [(named, ["this-run", "build"], "tests.tgz"), (only, [
     counts.append(len(asked) - before)
 # Tasks on other slots, each its own python, asking at once for one artifact none has.
 library._files = files()
-url = f"{library._files['boss']}/api/run/{run}/artifact/tasks/build/concurrent.tgz"
+url = f"{library._files['boss']}/api/run/{run}/artifact/build/concurrent.tgz"
 child = """
 import sys, types, json
 library = types.ModuleType("bettertest")
@@ -1181,7 +1164,7 @@ def neither():
 "#;
     let secrets = |source: &str| -> Vec<Vec<String>> {
         let pipeline = run(parse(source)).expect("pipedef");
-        let tasks = pipeline.stages[0].tasks.iter();
+        let tasks = pipeline.tasks.iter();
         tasks.map(|t| t.secrets.clone()).collect()
     };
     let expected = [vec!["TOKEN", "KEY", "CLIENT_ID"], vec!["TOKEN"], vec![]];
@@ -1229,24 +1212,23 @@ def shared():
 "#;
     let pipeline = run(parse(source)).expect("pipedef");
     let app = Some(Image::Artifact(ArtifactImage {
-        stage: TASKS.into(),
         task: "app_image".into(),
         name: "app.tar".into(),
     }));
-    let [app_image, own, shared] = &pipeline.stages[0].tasks[..] else {
-        panic!("{:?}", pipeline.stages);
+    let [app_image, own, shared] = &pipeline.tasks[..] else {
+        panic!("{:?}", pipeline.tasks);
     };
     assert_eq!(app_image.image, Some(Image::Name("debian:trixie".into())));
     assert_eq!(own.image, app);
     assert_eq!(shared.image, None);
     assert_eq!(pipeline.sandboxes["BOX"].image, app);
 
-    // As JSON, a name is a string and an artifact the stage, task and name.
+    // As JSON, a name is a string and an artifact the task and name.
     let json: Value = serde_json::to_value(&pipeline).unwrap();
-    assert_eq!(json["stages"][0]["tasks"][0]["image"], "debian:trixie");
+    assert_eq!(json["tasks"][0]["image"], "debian:trixie");
     assert_eq!(
         json["sandboxes"]["BOX"]["image"],
-        serde_json::json!({"stage": "tasks", "task": "app_image", "name": "app.tar"})
+        serde_json::json!({"task": "app_image", "name": "app.tar"})
     );
 }
 
@@ -1324,7 +1306,7 @@ say(lambda: library._start("check"))
 say(lambda: library.get_artifact(pipeline="app", task="packages", name="app.deb", run="latest"))
 for name in ["../app.deb", ".hidden", 5, "playwright-report"]:
     say(lambda: library.artifact("app.deb", name=name))
-library._run = {"id": "r1", "stages": [{"name": "tasks", "tasks": [{"id": "t1", "name": "packages"}]}]}
+library._run = {"id": "r1", "tasks": [{"id": "t1", "name": "packages"}]}
 say(lambda: library.embed(packages, name="playwright-report"))
 say(lambda: library.embed(check, name="report.html"))
 print(json.dumps([said, library.embed(packages, name="report.html")]))
@@ -1363,7 +1345,7 @@ print(json.dumps([said, library.embed(packages, name="report.html")]))
                 "ValueError: embed(): playwright-report is the task page's, not an artifact",
                 "LookupError: run r1 has no task check",
             ],
-            {"page": "/api/run/r1/artifact/tasks/packages/report.html"},
+            {"page": "/api/run/r1/artifact/packages/report.html"},
         ])
     );
 }
@@ -1470,7 +1452,7 @@ def both():
     pass
 "#;
     let pipeline = run(parse(source)).expect("pipedef");
-    let tasks = &pipeline.stages[0].tasks;
+    let tasks = &pipeline.tasks;
     assert!(!tasks[0].disabled);
     assert!(tasks[1].disabled);
     assert!(tasks[2].disabled);
@@ -1603,7 +1585,7 @@ def t():
             "secrets": null,
             "target": null,
             "files": {"dir": dir, "boss": null, "run": null},
-            "task": [TASKS, "t"],
+            "task": "t",
         }))
     };
     let (code, stdout) = run(async {

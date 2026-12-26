@@ -35,35 +35,6 @@ fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
 }
 
-fn one<T: Named>(tasks: Vec<T>) -> Vec<T::Stage> {
-    vec![T::stage(tasks)]
-}
-
-trait Named: Sized {
-    type Stage;
-    fn stage(tasks: Vec<Self>) -> Self::Stage;
-}
-
-impl Named for Task {
-    type Stage = Stage;
-    fn stage(tasks: Vec<Self>) -> Stage {
-        Stage {
-            name: TASKS.into(),
-            tasks,
-        }
-    }
-}
-
-impl Named for TaskRun {
-    type Stage = StageRun;
-    fn stage(tasks: Vec<Self>) -> StageRun {
-        StageRun {
-            name: TASKS.into(),
-            tasks,
-        }
-    }
-}
-
 /// A grid 1000px wide, its names flat.
 fn wide() -> GridLayout {
     GridLayout {
@@ -89,7 +60,7 @@ fn task(name: &str) -> Task {
 
 fn pipeline() -> Pipeline {
     Pipeline {
-        stages: one(vec![task("compile"), task("unit"), task("e2e")]),
+        tasks: vec![task("compile"), task("unit"), task("e2e")],
         sandboxes: Default::default(),
     }
 }
@@ -101,7 +72,7 @@ fn grid_matches_tasks_by_name() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Running,
-        stages: one(vec![
+        tasks: vec![
             TaskRun {
                 id: id(2),
                 name: "compile".into(),
@@ -120,7 +91,7 @@ fn grid_matches_tasks_by_name() {
                 carried_from: None,
                 disabled: false,
             },
-        ]),
+        ],
         commit: None,
     };
     assert_eq!(
@@ -154,14 +125,14 @@ fn grid_matches_tasks_by_name() {
 #[test]
 fn a_run_draws_the_pipedef_it_ran() {
     let master = Pipeline {
-        stages: one(vec![task("python_a"), task("python_b"), task("shared")]),
+        tasks: vec![task("python_a"), task("python_b"), task("shared")],
         sandboxes: Default::default(),
     };
     let branch = Run {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Pass,
-        stages: one(vec![
+        tasks: vec![
             TaskRun {
                 id: id(2),
                 name: "rust_a".into(),
@@ -181,7 +152,7 @@ fn a_run_draws_the_pipedef_it_ran() {
                 disabled: true,
                 ..TaskRun::default()
             },
-        ]),
+        ],
         commit: None,
     };
     let html = to_html(&grid(&master, &wide(), html! {}, &NodeRef::default()));
@@ -248,7 +219,7 @@ fn one_task_stands_for_a_run_on_a_phone() {
             id: id(1),
             pipeline: "app".into(),
             state: RunState::Running,
-            stages: one(tasks),
+            tasks,
             commit: None,
         };
         let row = run_row(&run, packing);
@@ -297,11 +268,11 @@ fn a_failed_run_names_what_failed() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Fail,
-        stages: one(vec![
+        tasks: vec![
             task(2, "compile", TaskState::Pass),
             task(3, "unit", TaskState::Fail),
             task(4, "e2e<b>", TaskState::Fail),
-        ]),
+        ],
         commit: None,
     };
     assert_eq!(
@@ -354,7 +325,7 @@ fn runs_show_their_commit() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Pass,
-        stages: vec![],
+        tasks: vec![],
         commit: Some(Commit {
             sha: "3fe66e3c0ffee".into(),
             branch: "main".into(),
@@ -390,7 +361,6 @@ fn runs_show_their_commit() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        stage: TASKS.into(),
         task: TaskRun {
             id: id(2),
             name: "compile".into(),
@@ -518,7 +488,7 @@ fn finished_tasks_keep_their_runtime() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Fail,
-        stages: one(vec![compile]),
+        tasks: vec![compile],
         commit: None,
     };
     assert_eq!(
@@ -549,7 +519,7 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Fail,
-        stages: one(vec![packages.clone()]),
+        tasks: vec![packages.clone()],
         commit: None,
     };
     assert_eq!(
@@ -565,7 +535,6 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        stage: TASKS.into(),
         task: packages,
         worker: None,
         lines: vec![],
@@ -596,7 +565,7 @@ fn skipped_tasks_are_no_link() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Fail,
-        stages: one(vec![compile]),
+        tasks: vec![compile],
         commit: None,
     };
     assert_eq!(
@@ -623,7 +592,7 @@ fn a_skipped_disabled_task_is_a_link_to_its_page() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Pass,
-        stages: one(vec![compile]),
+        tasks: vec![compile],
         commit: None,
     };
     assert_eq!(
@@ -643,7 +612,7 @@ fn restart_buttons_offer_the_task_and_the_run() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Fail,
-        stages: vec![],
+        tasks: vec![],
         commit: None,
     };
     let restart = |state, disabled, started| {
@@ -714,7 +683,7 @@ fn carried_over_tasks_say_where_from() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Pass,
-        stages: one(vec![task.clone()]),
+        tasks: vec![task.clone()],
         commit: None,
     };
     assert_eq!(
@@ -731,7 +700,6 @@ fn carried_over_tasks_say_where_from() {
         carried_from: Some(Uuid::from_u128(0x6dfde7 << 104)),
         log_deleted: None,
         artifacts_deleted: None,
-        stage: TASKS.into(),
         task,
         worker: None,
         lines: vec![],
@@ -765,13 +733,12 @@ fn retention_says_what_it_deleted() {
             id: id(1),
             pipeline: "app".into(),
             state: RunState::Pass,
-            stages: vec![],
+            tasks: vec![],
             commit: None,
         },
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        stage: TASKS.into(),
         task,
         worker: None,
         lines: vec![],
@@ -872,11 +839,11 @@ fn a_cancelled_run_says_so() {
         id: id(1),
         pipeline: "sqlite".into(),
         state: RunState::Fail,
-        stages: one(vec![
+        tasks: vec![
             task(2, "quick", TaskState::Pass, Some(1_000)),
             task(3, "walthread", TaskState::Skipped, Some(1_000)),
             task(4, "round1", TaskState::Skipped, None),
-        ]),
+        ],
         commit: None,
     };
     let html = to_html(&results(
@@ -905,14 +872,14 @@ fn a_cancelled_run_says_so() {
     );
     // A task failed, then the run was cancelled: it cut another short.
     let mut failed = cancelled.clone();
-    failed.stages[0].tasks[0].state = TaskState::Fail;
+    failed.tasks[0].state = TaskState::Fail;
     let html = to_html(&results(&failed, None, &Callback::noop(), html! {}));
     assert!(
         html.starts_with(r#"<p class="totals"><span class="state run-cancelled">"#),
         "{html}"
     );
     // A task failed, and the run stopped there: nothing was cut short.
-    failed.stages[0].tasks[1].state = TaskState::Fail;
+    failed.tasks[1].state = TaskState::Fail;
     let html = to_html(&results(&failed, None, &Callback::noop(), html! {}));
     assert!(!html.contains("run cancelled"), "{html}");
     let mut running = cancelled;
@@ -1034,7 +1001,6 @@ fn workers_show_what_runs_where() {
                 id: id(3),
                 pipeline: "app".into(),
                 run: id(1),
-                stage: TASKS.into(),
                 task: "unit".into(),
             }],
             stats: Some(WorkerStats {
@@ -1570,7 +1536,7 @@ fn results_put_failures_first_then_the_slowest() {
         id: id(1),
         pipeline: "sqlite".into(),
         state: RunState::Fail,
-        stages: one(vec![
+        tasks: vec![
             task(2, "testfixture", TaskState::Pass, 90),
             task(3, "quick", TaskState::Pass, 2),
             task(4, "crash", TaskState::Fail, 5),
@@ -1583,7 +1549,7 @@ fn results_put_failures_first_then_the_slowest() {
                 ended: Some(1_003_000),
                 ..task(8, "upload", TaskState::Skipped, 0)
             },
-        ]),
+        ],
         commit: None,
     };
     // The run before it, to compare with: its time leaves out a task a restart carried over, which
@@ -1591,7 +1557,7 @@ fn results_put_failures_first_then_the_slowest() {
     let before = Run {
         id: id(0xe2d36a << 104),
         state: RunState::Pass,
-        stages: one(vec![
+        tasks: vec![
             TaskRun {
                 carried_from: Some(id(9)),
                 ..task(10, "quick", TaskState::Pass, 4000)
@@ -1601,7 +1567,7 @@ fn results_put_failures_first_then_the_slowest() {
                 ended: Some(4_295_000),
                 ..task(11, "fts", TaskState::Pass, 0)
             },
-        ]),
+        ],
         ..run.clone()
     };
     let row = |o: &str, n: u128, name: &str, took: &str| {
@@ -1728,7 +1694,7 @@ fn results_of_one_task() {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Pass,
-        stages: one(vec![task]),
+        tasks: vec![task],
         commit: None,
     };
     let html = to_html(&results(&run, None, &Callback::noop(), html! {}));
@@ -1758,7 +1724,7 @@ fn run_page_path_is_the_run() {
         id: id(1),
         pipeline: "sqlite".into(),
         state: RunState::Pass,
-        stages: vec![],
+        tasks: vec![],
         commit: None,
     };
     assert_eq!(
@@ -1778,7 +1744,7 @@ fn a_running_run_can_be_cancelled() {
         id: id(0xabcdef << 104),
         pipeline: "sqlite".into(),
         state: RunState::Running,
-        stages: vec![],
+        tasks: vec![],
         commit: Some(Commit {
             sha: "3fe66e3a1b".into(),
             branch: "main".into(),
@@ -1829,13 +1795,12 @@ fn retention_names_only_what_it_deleted() {
             id: id(1),
             pipeline: "app".into(),
             state: RunState::Pass,
-            stages: vec![],
+            tasks: vec![],
             commit: None,
         },
         carried_from: None,
         log_deleted: Some(9_000),
         artifacts_deleted: None,
-        stage: TASKS.into(),
         task,
         worker: None,
         lines: vec![],
@@ -2094,7 +2059,7 @@ fn packed_run() -> Run {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Running,
-        stages: one(vec![
+        tasks: vec![
             task_run(0, Pass, false),
             task_run(1, Pass, false),
             task_run(2, Fail, false),
@@ -2102,7 +2067,7 @@ fn packed_run() -> Run {
             task_run(4, Pass, true),
             task_run(5, Pass, true),
             task_run(6, Pass, false),
-        ]),
+        ],
         commit: None,
     }
 }
@@ -2238,7 +2203,7 @@ fn every_state() -> Run {
         id: id(1),
         pipeline: "app".into(),
         state: RunState::Running,
-        stages: one(tasks),
+        tasks,
         commit: None,
     }
 }

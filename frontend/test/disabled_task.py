@@ -248,7 +248,7 @@ def a_cancelled_kicked_task_starts_again(browser, base):
         route.fulfill(
             status=200,
             content_type="application/json",
-            body=json.dumps(shell.staged(kicked_run())),
+            body=json.dumps(kicked_run()),
         )
 
     page.route("**/api/restart/**", restart)
@@ -261,7 +261,7 @@ def a_cancelled_kicked_task_starts_again(browser, base):
         failures.append(f"restart buttons {buttons}")
     page.locator(f"{SHOWN} header .restart button", has_text="Task").click()
     page.wait_for_url(f"**/task/{KICKED}")
-    if asked != [f"{base}/api/restart/{STOPPED}/tasks/off"]:
+    if asked != [f"{base}/api/restart/{STOPPED}/off"]:
         failures.append(f"Task asked {asked}")
     page.close()
     assert not failures, "\n".join(failures)

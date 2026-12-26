@@ -109,7 +109,7 @@ def a_task(boss):
         assert time.monotonic() < deadline, f"run {run['id']} never ended"
         time.sleep(0.2)
         run = json.load(urllib.request.urlopen(f"{boss}/api/run/{run['id']}"))
-    return run["stages"][0]["tasks"][0]["id"]
+    return run["tasks"][0]["id"]
 
 
 def wire_bytes(url, headers):

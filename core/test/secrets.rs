@@ -145,15 +145,11 @@ async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them()
         secrets: secrets.iter().map(|s| s.to_string()).collect(),
         ..task(name)
     };
-    let stage = Stage {
-        name: "Deploy".into(),
+    let pipeline = Pipeline {
         tasks: vec![
             declaring("upload", &["API_KEY", "PEM", "EMPTY"]),
             declaring("check", &["API_KEY", "MISSING", "GONE"]),
         ],
-    };
-    let pipeline = Pipeline {
-        stages: vec![stage.clone()],
         sandboxes: Default::default(),
     };
     let run = (boss.db())
@@ -170,7 +166,7 @@ async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them()
     let passed = run_all(&r, &pipeline).await;
     assert!(!passed, "check has secrets the boss does not");
 
-    let [upload, check] = [0, 1].map(|i| log_text(&boss, run.stages[0].tasks[i].id));
+    let [upload, check] = [0, 1].map(|i| log_text(&boss, run.tasks[i].id));
     assert_eq!(upload, ["key=***\n***\n***", "***\n***", "exit code 0",]);
     assert_eq!(
         check,

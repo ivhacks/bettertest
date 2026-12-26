@@ -131,8 +131,7 @@ else:
     library._secrets_file = payload["secrets"]
     if payload["secrets"] and payload["target"] is None:
         os.environ["BETTERTEST_SECRETS"] = payload["secrets"]
-    _, task = payload["task"]  # Its stage, and its name.
-    library._start(task)
+    library._start(payload["task"])
     # sys.exit frees each object, copying shared pages: most of a task. Its threads and atexit
     # still run.
     threading._shutdown()

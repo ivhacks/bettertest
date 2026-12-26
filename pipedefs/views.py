@@ -174,7 +174,7 @@ COLORS = {"pass": "#2ea44f", "fail": "#e5484d", "running": "#1f4fe0"}
 
 
 def tasks(run):
-    return [(t["name"], t) for s in run["stages"] for t in s["tasks"]]
+    return [(t["name"], t) for t in run["tasks"]]
 
 
 @view()

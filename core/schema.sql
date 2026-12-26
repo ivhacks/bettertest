@@ -2,8 +2,8 @@
 -- gets the tables it predates. A change to a table here is a breaking one: delete the old db (see
 -- AGENTS.md).
 --
--- Rows come back in insertion order (rowid): runs oldest first, stages and tasks in the order they
--- run. Times are milliseconds since 1970 by the boss's clock. UUIDs are TEXT.
+-- Rows come back in insertion order (rowid): runs oldest first, a run's tasks in the order the
+-- pipedef defines them. Times are milliseconds since 1970 by the boss's clock. UUIDs are TEXT.
 
 CREATE TABLE IF NOT EXISTS pl_runs (
     id               TEXT PRIMARY KEY,
@@ -15,16 +15,9 @@ CREATE TABLE IF NOT EXISTS pl_runs (
 );
 CREATE INDEX IF NOT EXISTS pl_runs_by_pipeline ON pl_runs(pipeline);
 
-CREATE TABLE IF NOT EXISTS stage_runs (
-    id               TEXT PRIMARY KEY,
-    pl_run_id        TEXT NOT NULL REFERENCES pl_runs(id) ON DELETE CASCADE,
-    name             TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS stage_runs_by_pl_run ON stage_runs(pl_run_id);
-
 CREATE TABLE IF NOT EXISTS task_runs (
     id               TEXT PRIMARY KEY,
-    stage_run_id     TEXT NOT NULL REFERENCES stage_runs(id) ON DELETE CASCADE,
+    pl_run_id        TEXT NOT NULL REFERENCES pl_runs(id) ON DELETE CASCADE,
     name             TEXT NOT NULL,
     state            TEXT NOT NULL CHECK (state IN ('pending', 'running', 'pass', 'fail', 'skipped')),
     -- The worker it ran on, and when it started and ended. NULL until it does.
@@ -41,7 +34,7 @@ CREATE TABLE IF NOT EXISTS task_runs (
     log_deleted_at   INTEGER,
     artifacts_deleted_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS task_runs_by_stage_run ON task_runs(stage_run_id);
+CREATE INDEX IF NOT EXISTS task_runs_by_pl_run ON task_runs(pl_run_id);
 -- Only the tasks whose logs retention has yet to look at, so each sweep reads just those.
 CREATE INDEX IF NOT EXISTS task_runs_keeping_logs ON task_runs(ended_at) WHERE log_deleted_at IS NULL;
 

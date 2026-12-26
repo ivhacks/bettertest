@@ -1,5 +1,4 @@
-// Runs: starting them (by hand, by push, as restarts), running their stages and tasks, cancelling
-// them, and what the pages ask about runs and tasks.
+// Runs: starting them (by hand, by push, as restarts), running their tasks, cancelling them, and what the pages ask about runs and tasks.
 
 use super::*;
 
@@ -14,8 +13,8 @@ pub(super) struct Going {
     pub(super) kicks: usize,
     // Changes whenever one of them ends.
     pub(super) kicked: watch::Sender<usize>,
-    // Whether the run's stages are all done, so the last kick ends the run.
-    pub(super) stages_done: bool,
+    // Whether the run's other tasks are all done, so the last kick ends the run.
+    pub(super) rest_done: bool,
 }
 
 impl Going {
@@ -27,7 +26,7 @@ impl Going {
             spanning: Spanning::default(),
             kicks: 0,
             kicked: watch::channel(0).0,
-            stages_done: false,
+            rest_done: false,
         }
     }
 
@@ -195,7 +194,7 @@ pub(super) fn begin_run(
     name: &str,
     (source, pipeline): (String, Pipeline),
     commit: Option<Commit>,
-    carried: &BTreeMap<(String, String), TaskRun>,
+    carried: &BTreeMap<String, TaskRun>,
     link: Option<String>,
 ) -> Result<Run, Failure> {
     let run = boss
@@ -289,7 +288,7 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
     };
     if let Some(reason) = cancelled {
         // What the restart cut short, and what was still to come, the cancel ends.
-        for task in run.tasks() {
+        for task in &run.tasks {
             if matches!(task.state, TaskState::Running | TaskState::Pending) {
                 boss.set_task_state(&run, task.id, TaskState::Skipped).await;
             }
@@ -303,7 +302,7 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
             return end_run(&boss, &run, &why, link.as_deref()).await;
         }
     };
-    for (ran, _) in run.tasks().zip(again).filter(|(_, again)| *again) {
+    for (ran, _) in run.tasks.iter().zip(again).filter(|(_, again)| *again) {
         // A task the run leaves out never ran.
         let left_out = ran.disabled && ran.state == TaskState::Skipped;
         if ran.state != TaskState::Pending && !left_out {
@@ -314,23 +313,22 @@ pub(super) async fn resume(boss: Shared, id: Uuid, why: String, link: Option<Str
     go(&boss, &mut lock(&boss.going), run, pipeline, source, link);
 }
 
-/// Whether `run` has the stages and tasks `pipeline` has, in the same order.
+/// Whether `run` has the tasks `pipeline` has, in the same order.
 fn lines_up(run: &Run, pipeline: &Pipeline) -> bool {
-    let same = |(ran, defined): (&StageRun, &Stage)| {
-        let names = ran.tasks.iter().map(|t| &t.name);
-        ran.name == defined.name && names.eq(defined.tasks.iter().map(|t| &t.name))
-    };
-    run.stages.len() == pipeline.stages.len() && run.stages.iter().zip(&pipeline.stages).all(same)
+    let ran = run.tasks.iter().map(|t| &t.name);
+    ran.eq(pipeline.tasks.iter().map(|t| &t.name))
 }
 
 /// Which tasks of an interrupted run run again, by their place in it: those that have not passed,
 /// and what goes with them (see Graph::runs_again). None once a task has failed, or every one has
 /// passed: then the run is over.
 pub(super) fn resume_from(run: &Run, pipeline: &Pipeline) -> Option<Vec<bool>> {
-    if run.tasks().any(|t| t.state == TaskState::Fail) || run.tasks().all(TaskRun::settled) {
+    if run.tasks.iter().any(|t| t.state == TaskState::Fail)
+        || run.tasks.iter().all(TaskRun::settled)
+    {
         return None;
     }
-    let unsettled = run.tasks().map(|ran| !ran.settled()).collect();
+    let unsettled = run.tasks.iter().map(|ran| !ran.settled()).collect();
     Some(Graph::new(pipeline).runs_again(unsettled))
 }
 
@@ -361,7 +359,7 @@ async fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
 /// a failed run shows where it failed; the tasks still to come are skipped. The run passed if every
 /// task did, or the run left it out.
 async fn end_run(boss: &Boss, run: &Run, why: &str, link: Option<&str>) {
-    for task in run.tasks() {
+    for task in &run.tasks {
         // Started here, and neither passed nor failed: running, or skipped once a worker restarted.
         let cut_short = matches!(task.state, TaskState::Running | TaskState::Skipped)
             && task.started.is_some()
@@ -373,7 +371,7 @@ async fn end_run(boss: &Boss, run: &Run, why: &str, link: Option<&str>) {
             boss.set_task_state(run, task.id, TaskState::Skipped).await;
         }
     }
-    let passed = run.tasks().all(TaskRun::settled);
+    let passed = run.tasks.iter().all(TaskRun::settled);
     finish(boss, run, None, passed, link).await;
 }
 
@@ -548,7 +546,7 @@ pub(super) async fn cancel_run(
     }
 }
 
-/// `/api/restart/{run}[/{stage}/{task}]`: starts a new run of the pipeline at the commit `run`
+/// `/api/restart/{run}[/{task}]`: starts a new run of the pipeline at the commit `run`
 /// tested, which runs `task` and every task that depends on it again, and carries over the results
 /// of the rest (see `carry_over`). No task restarts all of it. Returns the new run.
 pub(super) async fn restart(
@@ -556,13 +554,11 @@ pub(super) async fn restart(
     AxumPath(restart): AxumPath<String>,
     headers: HeaderMap,
 ) -> Result<Json<Run>, Failure> {
-    let mut parts = restart.split('/');
-    let earlier = find_run(&boss.db(), parts.next().unwrap_or_default())?;
-    let asked = match (parts.next(), parts.next()) {
-        (None, _) => None,
-        (Some(stage), Some(task)) => Some((stage, task)),
-        (Some(stage), None) => return Err(not_found(format!("task in {stage} to restart"))),
+    let (run, asked) = match restart.split_once('/') {
+        Some((run, task)) => (run, Some(task)),
+        None => (restart.as_str(), None),
     };
+    let earlier = find_run(&boss.db(), run)?;
     let name = &earlier.pipeline;
     let (source, mut pipeline) = load_pipeline(&boss, name, earlier.commit.as_ref())
         .await?
@@ -570,7 +566,7 @@ pub(super) async fn restart(
     // Restart Task of a task the run left out is how it is run, even while the rest of the run is
     // still going: its page offers Play then, and waiting for the run to end would leave it with
     // nothing to press. Any other restart still waits until the run is over.
-    let left_out = asked.and_then(|(stage, task)| earlier.task(stage, task));
+    let left_out = asked.and_then(|task| earlier.task(task));
     let kicking = left_out.is_some_and(|ran| ran.disabled && ran.state == TaskState::Skipped);
     if earlier.state == RunState::Running && !kicking {
         let short = short_id(earlier.id);
@@ -579,7 +575,7 @@ pub(super) async fn restart(
     }
     let carried = carry_over(&earlier, &pipeline, asked)?;
     // The task Restart Task asks for, disabled or not, the new run does not leave out.
-    if let Some(asked) = asked.and_then(|(stage, task)| pipeline.task_mut(stage, task)) {
+    if let Some(asked) = asked.and_then(|task| pipeline.task_mut(task)) {
         asked.disabled = false;
     }
     let link = link(&boss, &headers, name);
@@ -602,19 +598,18 @@ pub(super) async fn start_disabled(
     AxumPath(task): AxumPath<String>,
 ) -> Result<Json<Run>, Failure> {
     let id = parse_id(&task)?;
-    let (run_id, stage, _) = boss
+    let (run_id, _) = boss
         .db()
         .task(id)
         .map_err(internal)?
         .ok_or_else(|| not_found(format!("task {task}")))?;
     let run = find_run(&boss.db(), &run_id.to_string())?;
-    let ran = run
-        .tasks()
+    let ran = (run.tasks.iter())
         .find(|t| t.id == id)
         .cloned()
         .ok_or_else(|| not_found(format!("task {task}")))?;
     if !(ran.disabled && ran.state == TaskState::Skipped) {
-        let name = task_label(&stage, &ran.name);
+        let name = &ran.name;
         return Err(conflict(format!("{name} is not a skipped disabled task")));
     }
     let (source, pipeline) = load_pipeline(&boss, &run.pipeline, run.commit.as_ref())
@@ -626,10 +621,13 @@ pub(super) async fn start_disabled(
     }
     {
         let graph = Graph::new(&pipeline);
-        let tasks: Vec<&TaskRun> = run.tasks().collect();
-        let at = tasks.iter().position(|t| t.id == id).unwrap_or_default();
+        let at = run
+            .tasks
+            .iter()
+            .position(|t| t.id == id)
+            .unwrap_or_default();
         let needs = graph.needs.get(at).into_iter().flatten();
-        let mut needed = needs.filter_map(|&n| tasks.get(n));
+        let mut needed = needs.filter_map(|&n| run.tasks.get(n));
         if let Some(missing) = needed.find(|t| t.state != TaskState::Pass) {
             return Err(conflict(format!(
                 "{} depends on {}, which has not passed",
@@ -654,7 +652,7 @@ pub(super) async fn start_disabled(
             .entry(run.id)
             .or_insert_with(|| Going::new(Arc::new(run.clone())));
         this.kicks += 1;
-        this.stages_done |= reopened;
+        this.rest_done |= reopened;
     }
     if reopened {
         // Running again, as a run the boss restarted is until it goes on.
@@ -707,7 +705,7 @@ async fn run_kicked(boss: Shared, run: Run, pipeline: Pipeline, source: String, 
         holds: Holds::default(),
     };
     // The run's other tasks are not this schedule's to start.
-    let states = run.tasks().map(|task| match task.state {
+    let states = run.tasks.iter().map(|task| match task.state {
         TaskState::Pending if task.id != id => TaskState::Skipped,
         state => state,
     });
@@ -723,7 +721,7 @@ async fn run_kicked(boss: Shared, run: Run, pipeline: Pipeline, source: String, 
         };
         this.kicks -= 1;
         this.kicked.send_modify(|n| *n += 1);
-        let done = this.stages_done && this.kicks == 0;
+        let done = this.rest_done && this.kicks == 0;
         let interrupted = this.interrupted;
         if done && !interrupted {
             going.remove(&run.id);
@@ -746,36 +744,33 @@ async fn run_kicked(boss: Shared, run: Run, pipeline: Pipeline, source: String, 
     let Some(run) = boss.db().run(run.id).ok().flatten() else {
         return;
     };
-    let passed = run.tasks().all(TaskRun::settled);
+    let passed = run.tasks.iter().all(TaskRun::settled);
     finish(&boss, &run, reason.as_deref(), passed, None).await;
 }
 
-/// The tasks of `earlier` a restart of only task `asked`, by (stage, task), carries over instead of
-/// running again: all but the ones that run again with it (see Graph::runs_again). What it depends
-/// on must have passed. A task the pipedef has gained since runs. Without `asked`, nothing is
+/// The tasks of `earlier` a restart of only task `asked` carries over, by name, instead of running
+/// again: all but the ones that run again with it (see Graph::runs_again). What it depends on must
+/// have passed. A task the pipedef has gained since runs. Without `asked`, nothing is
 /// carried over.
 pub(super) fn carry_over(
     earlier: &Run,
     pipeline: &Pipeline,
-    asked: Option<(&str, &str)>,
-) -> Result<BTreeMap<(String, String), TaskRun>, Failure> {
+    asked: Option<&str>,
+) -> Result<BTreeMap<String, TaskRun>, Failure> {
     let mut carried = BTreeMap::new();
-    let Some((stage, task)) = asked else {
+    let Some(task) = asked else {
         return Ok(carried);
     };
-    let graph = Graph::new(pipeline);
-    let named: Vec<(&str, &str)> = (pipeline.stages.iter())
-        .flat_map(|s| s.tasks.iter().map(|t| (s.name.as_str(), t.name.as_str())))
-        .collect();
-    if !named.contains(&(stage, task)) {
-        let what = task_label(stage, task);
-        return Err(not_found(format!("task {what} in {}", earlier.pipeline)));
+    if pipeline.task(task).is_none() {
+        return Err(not_found(format!("task {task} in {}", earlier.pipeline)));
     }
-    let asked: Vec<bool> = named.iter().map(|name| *name == (stage, task)).collect();
+    let graph = Graph::new(pipeline);
+    let asked: Vec<bool> = pipeline.tasks.iter().map(|t| t.name == task).collect();
     let behind = graph.behind(&asked);
     let again = graph.runs_again(asked);
-    for ((stage, name), (again, behind)) in named.iter().zip(again.iter().zip(behind)) {
-        let Some(was) = earlier.task(stage, name).filter(|_| !again) else {
+    for (Task { name, .. }, (again, behind)) in pipeline.tasks.iter().zip(again.iter().zip(behind))
+    {
+        let Some(was) = earlier.task(name).filter(|_| !again) else {
             continue;
         };
         if behind && was.state != TaskState::Pass {
@@ -783,15 +778,15 @@ pub(super) fn carry_over(
                 TaskState::Fail => "failed",
                 _ => "did not run",
             };
-            let (label, run) = (task_label(stage, name), short_id(earlier.id));
+            let run = short_id(earlier.id);
             let why = format!(
-                "{label} {what} in run {run}, so {task} has nothing to build on. Restart {label} \
+                "{name} {what} in run {run}, so {task} has nothing to build on. Restart {name} \
                  instead."
             );
             return Err(conflict(why));
         }
         if was.state.is_over() {
-            carried.insert((stage.to_string(), name.to_string()), was.clone());
+            carried.insert(name.clone(), was.clone());
         }
     }
     Ok(carried)
@@ -805,7 +800,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         .report(name, commit, "pending", "running", link.as_deref())
         .await;
     let mut states = vec![];
-    for task in r.run.tasks() {
+    for task in &r.run.tasks {
         // Tasks the run leaves out are skipped at once, no worker, no failure.
         let left_out = task.disabled && task.state == TaskState::Pending;
         if left_out {
@@ -822,7 +817,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
     let settled = |(task, state): (&TaskRun, TaskState)| {
         state == TaskState::Pass || (task.disabled && state == TaskState::Skipped)
     };
-    let mut failed = !r.run.tasks().zip(ended).all(settled);
+    let mut failed = !r.run.tasks.iter().zip(ended).all(settled);
     let (boss, run) = (&r.boss, &*r.run);
     // A disabled task Play started in this run may still be going: the run ends with it.
     let mut kicked = lock(&boss.going)
@@ -832,7 +827,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         {
             let mut going = lock(&boss.going);
             match going.get_mut(&run.id) {
-                Some(this) if this.kicks > 0 && !this.interrupted => this.stages_done = true,
+                Some(this) if this.kicks > 0 && !this.interrupted => this.rest_done = true,
                 _ => break,
             }
         }
@@ -861,7 +856,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
     }
     // A disabled task Play started here counts, once it has ended, as any task that ran.
     if let Some(run) = boss.db().run(run.id).ok().flatten() {
-        failed |= !run.tasks().all(TaskRun::settled);
+        failed |= !run.tasks.iter().all(TaskRun::settled);
     }
     finish(boss, run, reason.as_deref(), !failed, link.as_deref()).await;
 }
@@ -932,13 +927,13 @@ impl Running {
 
     /// Runs task `id`, which shares no Sandbox, in one of its own if it asks for one, and returns
     /// how it ended.
-    pub(super) async fn run_alone(&self, id: Uuid, stage: &str, task: &Task) -> TaskState {
+    pub(super) async fn run_alone(&self, id: Uuid, task: &Task) -> TaskState {
         let worker = match self.claim(id, None, &task.labels).await {
             Ok(worker) => worker,
             Err(why) => return self.unclaimed(id, why).await,
         };
         let mut io = BossTask::new(self, id);
-        let ran = client::execute_task(&worker, &self.source, stage, None, task, &mut io);
+        let ran = client::execute_task(&worker, &self.source, None, task, &mut io);
         let passed = ran.await && self.kept(id);
         drop(io);
         let state = self.outcome(passed);
@@ -1002,12 +997,11 @@ impl Running {
         &self,
         id: Uuid,
         worker: &WorkerClient,
-        stage: &str,
         task: &Task,
         target: &client::Target,
     ) -> TaskState {
         let mut io = BossTask::new(self, id);
-        let passed = client::run_task(worker, &self.source, stage, task, target, &mut io).await;
+        let passed = client::run_task(worker, &self.source, task, target, &mut io).await;
         self.outcome(passed && self.kept(id))
     }
 }
@@ -1090,8 +1084,8 @@ impl client::TaskIo for BossTask<'_> {
         let db = self.r.boss.db();
         let run = db.run(self.r.run.id).map_err(text)?;
         let run = run.ok_or_else(|| format!("run {} vanished", self.r.run.id))?;
-        let ArtifactImage { stage, task, name } = image;
-        find_artifact(&db, &run, RunNamed::ThisRun, stage, task, name)
+        let ArtifactImage { task, name } = image;
+        find_artifact(&db, &run, RunNamed::ThisRun, task, name)
     }
 
     fn outputs(&self) -> Result<PathBuf, String> {
@@ -1227,13 +1221,13 @@ pub(super) async fn task_events(
 ) -> Result<Response, Failure> {
     let id = parse_id(&id)?;
     let snapshot = move |db: &Db| {
-        let Some((run, stage, worker)) = db.task(id)? else {
+        let Some((run, worker)) = db.task(id)? else {
             return Ok(vec![]);
         };
         let Some(run) = db.run(run)? else {
             return Ok(vec![]);
         };
-        let Some(task) = run.tasks().find(|t| t.id == id).cloned() else {
+        let Some(task) = run.tasks.iter().find(|t| t.id == id).cloned() else {
             return Ok(vec![]);
         };
         // A task a restart carried over shows the log and artifacts of the run that ran it.
@@ -1247,7 +1241,6 @@ pub(super) async fn task_events(
             carried_from,
             log_deleted: deleted.log,
             artifacts_deleted: deleted.artifacts,
-            stage,
             task,
             worker,
             lines: db.log(ran)?,

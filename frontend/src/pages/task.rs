@@ -287,7 +287,7 @@ impl Component for LogChunk {
 /// Where to go once `restart` has started: `task` in the new run, to watch it run
 /// again, or the grid of the new run's pipeline where the run has no such task.
 fn restarted(restart: &Run, task: &str) -> String {
-    match restart.tasks().find(|t| t.name == task) {
+    match restart.tasks.iter().find(|t| t.name == task) {
         Some(t) => format!("/task/{}", t.id),
         None => format!("/pipeline/{}", restart.pipeline),
     }

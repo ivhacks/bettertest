@@ -9,7 +9,7 @@ fn run(n: u128, state: RunState) -> Arc<Run> {
         id: Uuid::from_u128(n),
         pipeline: "app".into(),
         state,
-        stages: vec![],
+        tasks: vec![],
         commit: None,
     })
 }

@@ -8,17 +8,14 @@ fn run(n: u128) -> Run {
         id: Uuid::from_u128(n),
         pipeline: "app".into(),
         state: RunState::Running,
-        stages: vec![StageRun {
-            name: "Test".into(),
-            tasks: vec![TaskRun {
-                id: Uuid::from_u128(n + 100),
-                name: "unit".into(),
-                state: TaskState::Pending,
-                started: None,
-                ended: None,
-                carried_from: None,
-                disabled: false,
-            }],
+        tasks: vec![TaskRun {
+            id: Uuid::from_u128(n + 100),
+            name: "unit".into(),
+            state: TaskState::Pending,
+            started: None,
+            ended: None,
+            carried_from: None,
+            disabled: false,
         }],
         commit: None,
     }
@@ -43,8 +40,8 @@ fn an_event_replaces_only_the_run_it_changes() {
     let [newer, older] = [&snapshot.runs[0], &snapshot.runs[1]];
     assert!(Arc::ptr_eq(newer, &before[0]));
     assert!(!Arc::ptr_eq(older, &before[1]));
-    assert_eq!(older.stages[0].tasks[0].state, TaskState::Running);
-    assert_eq!(older.stages[0].tasks[0].started, Some(5));
+    assert_eq!(older.tasks[0].state, TaskState::Running);
+    assert_eq!(older.tasks[0].started, Some(5));
     // An event about no run here changes nothing, not even a pointer.
     let before = snapshot.runs.clone();
     snapshot.apply(&Event::RunFinished {
@@ -93,8 +90,8 @@ fn a_run_takes_only_events_about_itself() {
         assert_eq!(one, run(1));
     }
     one.apply(&state(Uuid::from_u128(1), Uuid::from_u128(101)));
-    assert_eq!(one.stages[0].tasks[0].state, TaskState::Pass);
-    assert_eq!(one.stages[0].tasks[0].ended, Some(7));
+    assert_eq!(one.tasks[0].state, TaskState::Pass);
+    assert_eq!(one.tasks[0].ended, Some(7));
     assert_eq!(one.state, RunState::Running);
     one.apply(&finished(Uuid::from_u128(1)));
     assert_eq!(one.state, RunState::Pass);
@@ -109,8 +106,7 @@ fn a_task_s_playwright_trace_comes_to_its_page() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        stage: "Test".into(),
-        task: run(1).stages[0].tasks[0].clone(),
+        task: run(1).tasks[0].clone(),
         worker: None,
         lines: vec![],
         artifacts: vec![],
@@ -142,8 +138,7 @@ fn a_task_s_page_follows_one_try_of_it() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        stage: "Test".into(),
-        task: run(1).stages[0].tasks[0].clone(),
+        task: run(1).tasks[0].clone(),
         worker: None,
         lines: vec![],
         artifacts: vec![],
@@ -201,7 +196,7 @@ fn a_task_s_page_follows_one_try_of_it() {
         snapshot.task.ended,
     );
     assert_eq!(ended, (TaskState::Pass, Some(5), Some(9)));
-    assert_eq!(snapshot.run.stages[0].tasks[0], snapshot.task);
+    assert_eq!(snapshot.run.tasks[0], snapshot.task);
 }
 
 #[test]
@@ -252,12 +247,12 @@ fn workers_stay_sorted_by_url_one_each() {
 fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
     let mut ran = run(1);
     let earlier = Uuid::from_u128(7);
-    ran.stages[0].tasks[0] = TaskRun {
+    ran.tasks[0] = TaskRun {
         state: TaskState::Skipped,
         started: Some(5),
         ended: Some(9),
         carried_from: Some(Uuid::from_u128(77)),
-        ..run(1).stages[0].tasks[0].clone()
+        ..run(1).tasks[0].clone()
     };
     let rewound = Event::TaskState {
         pipeline: "app".into(),
@@ -281,8 +276,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         carried_from: Some(earlier),
         log_deleted: None,
         artifacts_deleted: None,
-        stage: "Test".into(),
-        task: ran.stages[0].tasks[0].clone(),
+        task: ran.tasks[0].clone(),
         worker: Some("http://w:7358".into()),
         lines: vec![LogLine {
             stream: LogStream::Stdout,
@@ -309,8 +303,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        stage: "Test".into(),
-        task: run(1).stages[0].tasks[0].clone(),
+        task: run(1).tasks[0].clone(),
         worker: None,
         lines: vec![again],
         artifacts: vec![],
@@ -362,8 +355,7 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        stage: "Test".into(),
-        task: run(1).stages[0].tasks[0].clone(),
+        task: run(1).tasks[0].clone(),
         worker: None,
         lines: vec![],
         artifacts: vec![],
@@ -404,22 +396,13 @@ fn an_architecture_has_a_label() {
 }
 
 #[test]
-fn a_task_is_found_by_its_stage_and_name() {
+fn a_task_is_found_by_its_name() {
     let mut run = run(1);
-    let mut build = run.stages[0].clone();
-    build.name = "Build".into();
-    build.tasks[0].id = Uuid::from_u128(7);
-    run.stages.insert(0, build);
-    assert_eq!(
-        run.task("Test", "unit").map(|t| t.id),
-        Some(Uuid::from_u128(101))
-    );
-    assert_eq!(
-        run.task("Build", "unit").map(|t| t.id),
-        Some(Uuid::from_u128(7))
-    );
-    assert!(run.task("Test", "lint").is_none());
-    assert!(run.task("Deploy", "unit").is_none());
+    (run.tasks).push(TaskRun::pending(Uuid::from_u128(7), "e2e".into()));
+    let id = |name| run.task(name).map(|t| t.id);
+    assert_eq!(id("unit"), Some(Uuid::from_u128(101)));
+    assert_eq!(id("e2e"), Some(Uuid::from_u128(7)));
+    assert_eq!(id("lint"), None);
 }
 
 #[test]
@@ -434,7 +417,7 @@ fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
         disabled: false,
     };
     // Ids counting up from one random id, as the boss makes them, and ids that do not; times
-    // going back (tasks of a stage run at once), none at all, and the ends of the clock.
+    // going back (tasks run at once), none at all, and the ends of the clock.
     let base = u128::MAX - 2;
     let mut odd = task(7, Some(u64::MAX), Some(0));
     odd.carried_from = Some(Uuid::from_u128(base));
@@ -452,12 +435,7 @@ fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
         sha: "3fe66e3".into(),
         branch: "main".into(),
     });
-    first.stages.push(StageRun {
-        name: "Build".into(),
-        tasks: many
-            .chain([odd, task(5, Some(9), None), task(6, None, None)])
-            .collect(),
-    });
+    (first.tasks).extend(many.chain([odd, task(5, Some(9), None), task(6, None, None)]));
     let snapshot = PipelineSnapshot {
         name: "app".into(),
         pipelines: vec!["app".into()],
@@ -649,27 +627,22 @@ fn names_are_the_wire_s_and_read_back() {
 fn an_image_is_a_name_or_an_artifact_on_the_wire() {
     let name = Image::Name("debian:trixie".into());
     let artifact = Image::Artifact(ArtifactImage {
-        stage: "Build".into(),
         task: "app_image".into(),
         name: "app.tar".into(),
     });
     assert_eq!(serde_json::to_string(&name).unwrap(), "\"debian:trixie\"");
     let wire = serde_json::to_string(&artifact).unwrap();
-    assert_eq!(
-        wire,
-        r#"{"stage":"Build","task":"app_image","name":"app.tar"}"#
-    );
+    assert_eq!(wire, r#"{"task":"app_image","name":"app.tar"}"#);
     for image in [name, artifact] {
         let wire = serde_json::to_string(&image).unwrap();
         assert_eq!(serde_json::from_str::<Image>(&wire).unwrap(), image);
     }
     let url = Image::Name("https://example.com/app.tar".into());
     assert_eq!(url.to_string(), "https://example.com/app.tar");
-    let artifact: Image =
-        serde_json::from_str(r#"{"stage":"Build","task":"app_image","name":"app.tar"}"#).unwrap();
-    assert_eq!(artifact.to_string(), "artifact app.tar of Build.app_image");
+    let artifact: Image = serde_json::from_str(r#"{"task":"app_image","name":"app.tar"}"#).unwrap();
+    assert_eq!(artifact.to_string(), "artifact app.tar of app_image");
     // An object missing a field is no image, rather than a name.
-    assert!(serde_json::from_str::<Image>(r#"{"stage":"Build"}"#).is_err());
+    assert!(serde_json::from_str::<Image>(r#"{"task":"app_image"}"#).is_err());
 }
 
 /// A pipedef of an older boss, with no `disabled`, reads as every task enabled.
@@ -683,8 +656,8 @@ fn a_task_without_disabled_is_enabled() {
     assert!(!task.disabled);
 }
 
-/// A stage counts as done when each task passed, or the run left it out and skipped it. A task that
-/// failed or was skipped for a failure, or one left out that ran and failed, holds it back.
+/// A run passes when each task passed, or the run left it out and skipped it. A task that
+/// failed or was skipped for a failure, or one left out that ran and failed, fails it.
 #[test]
 fn a_task_is_settled_when_it_passed_or_was_left_out_and_skipped() {
     let ran = |disabled, state| TaskRun {
@@ -816,9 +789,9 @@ fn an_event_names_the_run_and_the_task_it_is_about() {
     }
 }
 
-/// A run ends in the state its last event says, and a task finds its stage by its id.
+/// A run ends in the state its last event says, and keeps its tasks.
 #[test]
-fn a_run_finishes_and_locates_its_tasks() {
+fn a_run_finishes() {
     let mut run = run(1);
     run.apply(&Event::RunFinished {
         pipeline: "app".into(),
@@ -826,25 +799,21 @@ fn a_run_finishes_and_locates_its_tasks() {
         state: RunState::Fail,
     });
     assert_eq!(run.state, RunState::Fail);
-    assert_eq!(run.locate(Uuid::from_u128(101)), Some(("Test", "unit")));
-    assert_eq!(run.locate(Uuid::from_u128(1)), None);
-    let names: Vec<&str> = run.tasks().map(|t| t.name.as_str()).collect();
+    let names: Vec<&str> = run.tasks.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["unit"]);
 }
 
-/// A snapshot with no runs, and runs with no stages or a stage with no tasks, travel too.
+/// A snapshot with no runs, and runs with no tasks, travel too.
 #[test]
 fn an_empty_snapshot_comes_back_from_the_wire() {
     let mut bare = run(1);
-    bare.stages = vec![];
-    let mut empty_stage = run(2);
-    empty_stage.stages[0].tasks.clear();
-    for runs in [vec![], vec![Arc::new(bare), Arc::new(empty_stage)]] {
+    bare.tasks = vec![];
+    for runs in [vec![], vec![Arc::new(bare), Arc::new(run(2))]] {
         let snapshot = PipelineSnapshot {
             name: "app".into(),
             pipelines: vec![],
             pipeline: Ok(Arc::new(Pipeline {
-                stages: vec![],
+                tasks: vec![],
                 sandboxes: BTreeMap::new(),
             })),
             runs,

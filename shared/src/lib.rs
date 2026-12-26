@@ -17,9 +17,9 @@ pub struct Task {
     pub timeout: Option<f64>,
     // The name of the pipeline's sandbox it runs in, one other tasks share too.
     pub sandbox: Option<String>,
-    // The tasks it depends on, as (stage, task): it starts once all of them have passed, and is
-    // skipped if one does not. Each is defined before it.
-    pub needs: Vec<(String, String)>,
+    // The tasks it depends on, by name: it starts once all of them have passed, and is skipped if
+    // one does not. Each is defined before it.
+    pub needs: Vec<String>,
     // The names of the secrets it gets: the boss's values for them, in a read-only file its
     // commands find at BETTERTEST_SECRETS.
     pub secrets: Vec<String>,
@@ -38,10 +38,9 @@ pub enum Image {
     Artifact(ArtifactImage),
 }
 
-/// Artifact `name` of task `stage.task`, as an image.
+/// Artifact `name` of task `task`, as an image.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ArtifactImage {
-    pub stage: String,
     pub task: String,
     pub name: String,
 }
@@ -50,9 +49,7 @@ impl std::fmt::Display for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Image::Name(name) => f.write_str(name),
-            Image::Artifact(ArtifactImage { stage, task, name }) => {
-                write!(f, "artifact {name} of {}", task_label(stage, task))
-            }
+            Image::Artifact(ArtifactImage { task, name }) => write!(f, "artifact {name} of {task}"),
         }
     }
 }
@@ -75,12 +72,6 @@ impl Arch {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Stage {
-    pub name: String,
-    pub tasks: Vec<Task>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sandbox {
     // As in Task.
@@ -94,14 +85,14 @@ pub struct Sandbox {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pipeline {
-    pub stages: Vec<Stage>,
+    pub tasks: Vec<Task>,
     // Sandboxes that several tasks share, by name. Each lives from the first task that uses it to
     // the last.
     pub sandboxes: BTreeMap<String, Sandbox>,
 }
 
-// One execution of a pipeline. A run captures its own stage/task structure when it is created,
-// so history stays intact when the pipedef changes later.
+// One execution of a pipeline. A run captures its own tasks when it is created, so
+// history stays intact when the pipedef changes later.
 
 /// Most in need of a look first: the grid and a run's results sort tasks by it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -211,17 +202,11 @@ pub fn duration(ms: u64) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StageRun {
-    pub name: String,
-    pub tasks: Vec<TaskRun>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: Uuid,
     pub pipeline: String,
     pub state: RunState,
-    pub stages: Vec<StageRun>,
+    pub tasks: Vec<TaskRun>,
     // What the run tested, when its pipeline lives in a git repo.
     pub commit: Option<Commit>,
 }
@@ -379,36 +364,31 @@ mod compact {
         }
     }
 
-    type Wire<S> = (Uuid, S, RunState, Option<Commit>, Vec<(S, Vec<Task<S>>)>);
+    type Wire<S> = (Uuid, S, RunState, Option<Commit>, Vec<Task<S>>);
 
     pub fn serialize<S: Serializer>(runs: &[Arc<Run>], to: S) -> Result<S::Ok, S::Error> {
         let wire = runs.iter().map(|run| {
             let (mut last, mut at) = (0, 0);
             let mut time =
                 |t: Option<u64>| t.map(|t| t.wrapping_sub(std::mem::replace(&mut at, t)) as i64);
-            let stages = run.stages.iter().map(|stage| {
-                let tasks = stage.tasks.iter().map(|t| {
-                    let id =
-                        t.id.as_u128()
-                            .wrapping_sub(std::mem::replace(&mut last, t.id.as_u128()));
-                    Task {
-                        id,
-                        name: t.name.as_str(),
-                        state: t.state,
-                        started: time(t.started),
-                        ended: time(t.ended),
-                        carried_from: t.carried_from,
-                        disabled: t.disabled,
-                    }
-                });
-                (stage.name.as_str(), tasks.collect())
+            let tasks = run.tasks.iter().map(|t| {
+                let id = t.id.as_u128();
+                Task {
+                    id: id.wrapping_sub(std::mem::replace(&mut last, id)),
+                    name: t.name.as_str(),
+                    state: t.state,
+                    started: time(t.started),
+                    ended: time(t.ended),
+                    carried_from: t.carried_from,
+                    disabled: t.disabled,
+                }
             });
             (
                 run.id,
                 run.pipeline.as_str(),
                 run.state,
                 run.commit.clone(),
-                stages.collect(),
+                tasks.collect(),
             )
         });
         to.collect_seq(wire.collect::<Vec<Wire<&str>>>())
@@ -418,7 +398,7 @@ mod compact {
         let wire: Vec<Wire<String>> = Deserialize::deserialize(from)?;
         let runs = wire
             .into_iter()
-            .map(|(id, pipeline, state, commit, stages)| {
+            .map(|(id, pipeline, state, commit, tasks)| {
                 let (mut last, mut at) = (0u128, 0u64);
                 let mut time = |t: Option<i64>| {
                     t.map(|t| {
@@ -426,29 +406,23 @@ mod compact {
                         at
                     })
                 };
-                let stages = stages.into_iter().map(|(name, tasks)| {
-                    let tasks = tasks.into_iter().map(|task| {
-                        last = last.wrapping_add(task.id);
-                        TaskRun {
-                            id: Uuid::from_u128(last),
-                            name: task.name,
-                            state: task.state,
-                            started: time(task.started),
-                            ended: time(task.ended),
-                            carried_from: task.carried_from,
-                            disabled: task.disabled,
-                        }
-                    });
-                    StageRun {
-                        name,
-                        tasks: tasks.collect(),
+                let tasks = tasks.into_iter().map(|task| {
+                    last = last.wrapping_add(task.id);
+                    TaskRun {
+                        id: Uuid::from_u128(last),
+                        name: task.name,
+                        state: task.state,
+                        started: time(task.started),
+                        ended: time(task.ended),
+                        carried_from: task.carried_from,
+                        disabled: task.disabled,
                     }
                 });
                 Arc::new(Run {
                     id,
                     pipeline,
                     state,
-                    stages: stages.collect(),
+                    tasks: tasks.collect(),
                     commit,
                 })
             });
@@ -467,7 +441,6 @@ pub struct TaskSnapshot {
     // When retention deleted the task's log and its artifacts, if it has.
     pub log_deleted: Option<u64>,
     pub artifacts_deleted: Option<u64>,
-    pub stage: String,
     pub task: TaskRun,
     // The worker it ran on. None until it starts.
     pub worker: Option<String>,
@@ -669,7 +642,6 @@ pub struct WorkerTask {
     pub id: Uuid,
     pub pipeline: String,
     pub run: Uuid,
-    pub stage: String,
     pub task: String,
 }
 
@@ -781,18 +753,6 @@ impl Event {
     }
 }
 
-/// The stage that holds every task of a pipeline. Pipedefs have no stages, only tasks and what they
-/// depend on; runs, the db and the API still put tasks in one, and runs from before had several.
-pub const TASKS: &str = "tasks";
-
-/// What people call task `task` of `stage`.
-pub fn task_label(stage: &str, task: &str) -> String {
-    match stage {
-        TASKS => task.to_string(),
-        _ => format!("{stage}.{task}"),
-    }
-}
-
 /// The first 6 hex digits of a run's id, the way git abbreviates commit hashes. For people to read;
 /// links and the API use the full id.
 pub fn short_id(id: Uuid) -> String {
@@ -807,41 +767,24 @@ impl Run {
         if let Event::RunFinished { state, .. } = event {
             self.state = *state;
         }
-        let mut tasks = self.stages.iter_mut().flat_map(|s| &mut s.tasks);
+        let mut tasks = self.tasks.iter_mut();
         if let Some(t) = tasks.find(|t| Some(t.id) == event.task()) {
             t.apply(event);
         }
     }
 
-    /// Every task of every stage, in order.
-    pub fn tasks(&self) -> impl Iterator<Item = &TaskRun> {
-        self.stages.iter().flat_map(|stage| &stage.tasks)
-    }
-
-    pub fn task(&self, stage: &str, task: &str) -> Option<&TaskRun> {
-        let stage = self.stages.iter().find(|s| s.name == stage)?;
-        stage.tasks.iter().find(|t| t.name == task)
-    }
-
-    /// The names of task `id` and of its stage.
-    pub fn locate(&self, id: Uuid) -> Option<(&str, &str)> {
-        self.stages.iter().find_map(|stage| {
-            let task = stage.tasks.iter().find(|task| task.id == id)?;
-            Some((stage.name.as_str(), task.name.as_str()))
-        })
+    pub fn task(&self, name: &str) -> Option<&TaskRun> {
+        self.tasks.iter().find(|t| t.name == name)
     }
 }
 
 impl Pipeline {
-    /// The task named `stage.task`, if the pipedef has it.
-    pub fn task(&self, stage: &str, task: &str) -> Option<&Task> {
-        let stage = self.stages.iter().find(|s| s.name == stage)?;
-        stage.tasks.iter().find(|t| t.name == task)
+    pub fn task(&self, name: &str) -> Option<&Task> {
+        self.tasks.iter().find(|t| t.name == name)
     }
 
-    pub fn task_mut(&mut self, stage: &str, task: &str) -> Option<&mut Task> {
-        let stage = self.stages.iter_mut().find(|s| s.name == stage)?;
-        stage.tasks.iter_mut().find(|t| t.name == task)
+    pub fn task_mut(&mut self, name: &str) -> Option<&mut Task> {
+        self.tasks.iter_mut().find(|t| t.name == name)
     }
 }
 

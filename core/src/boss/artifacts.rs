@@ -9,18 +9,16 @@ pub(super) enum RunNamed {
     ById,
 }
 
-/// Where artifact `name` of task `stage.task` in `run` is, or why there is none, in words for the
+/// Where artifact `name` of `task` in `run` is, or why there is none, in words for the
 /// log of the task that asked for it, which named `run` as `named` says.
 pub(super) fn find_artifact(
     db: &Db,
     run: &Run,
     named: RunNamed,
-    stage: &str,
     task: &str,
     name: &str,
 ) -> Result<PathBuf, String> {
-    let producer = task_label(stage, task);
-    let cant = format!("Can't get artifact {name} of {producer}");
+    let cant = format!("Can't get artifact {name} of {task}");
     let (run_name, in_run) = match named {
         RunNamed::ThisRun => ("this run".to_string(), String::new()),
         RunNamed::ById => {
@@ -29,8 +27,8 @@ pub(super) fn find_artifact(
         }
     };
     // A task a restart carried over published nothing itself: the run it came from did.
-    let Some(found) = run.task(stage, task) else {
-        return Err(format!("{cant}: {run_name} has no task {producer}."));
+    let Some(found) = run.task(task) else {
+        return Err(format!("{cant}: {run_name} has no task {task}."));
     };
     let id = found.carried_from.unwrap_or(found.id);
     let unfinished = match found.state {
@@ -40,11 +38,11 @@ pub(super) fn find_artifact(
         TaskState::Pass | TaskState::Fail => None,
     };
     if let Some(why) = unfinished {
-        return Err(format!("{cant} because {producer} {why}"));
+        return Err(format!("{cant} because {task} {why}"));
     }
     if db.deleted(id).map_err(text)?.artifacts.is_some() {
         return Err(format!(
-            "{cant}: retention deleted the artifacts of {producer}{in_run}. The settings page \
+            "{cant}: retention deleted the artifacts of {task}{in_run}. The settings page \
              says how long they are kept."
         ));
     }
@@ -55,7 +53,7 @@ pub(super) fn find_artifact(
             names.push("nothing");
         }
         return Err(format!(
-            "{producer} published no artifact named '{name}'{in_run}. It published: {}.",
+            "{task} published no artifact named '{name}'{in_run}. It published: {}.",
             names.join(", ")
         ));
     }
@@ -63,18 +61,16 @@ pub(super) fn find_artifact(
 }
 
 impl Boss {
-    /// The run of `pipeline` that `run` names: `latest`, the newest one in which `stage.task`
-    /// passed and published artifact `name`, or a run id, whole or its first few hex digits.
+    /// The run of `pipeline` that `run` names: `latest`, the newest one in which `task` passed
+    /// and published artifact `name`, or a run id, whole or its first few hex digits.
     pub(super) fn resolve_run(
         &self,
         pipeline: &str,
         run: &str,
-        stage: &str,
         task: &str,
         name: &str,
     ) -> Result<Run, String> {
-        let producer = task_label(stage, task);
-        let cant = format!("Can't get artifact {name} of {pipeline} {producer}");
+        let cant = format!("Can't get artifact {name} of {pipeline} {task}");
         let db = self.db();
         let known =
             self.pipedef(pipeline).is_ok() || !db.runs(pipeline, 1).map_err(text)?.is_empty();
@@ -82,8 +78,8 @@ impl Boss {
             return Err(format!("{cant}: there is no pipeline named '{pipeline}'."));
         }
         let id = if run == "latest" {
-            let latest = db.latest_run_with_artifact(pipeline, stage, task, name);
-            let passing = format!("{producer} passing with an artifact named '{name}'");
+            let latest = db.latest_run_with_artifact(pipeline, task, name);
+            let passing = format!("{task} passing with an artifact named '{name}'");
             let none = || format!("{cant}: no run of {pipeline} has {passing}.");
             latest.map_err(text)?.ok_or_else(none)?
         } else {
@@ -147,30 +143,30 @@ pub(super) fn delete_artifact_files(task: Uuid) {
     }
 }
 
-/// Artifact `name` of task `stage.task` in run `id`, for a later task of that run. 404 says why
+/// Artifact `name` of `task` in run `id`, for a later task of that run. 404 says why
 /// there is none, in words for that task's log.
 pub(super) async fn get_run_artifact(
     State(boss): State<Shared>,
-    AxumPath((id, stage, task, name)): AxumPath<(String, String, String, String)>,
+    AxumPath((id, task, name)): AxumPath<(String, String, String)>,
 ) -> Result<Response, Failure> {
     check_artifact_name(&name)?;
     let run = find_run(&boss.db(), &id)?;
-    let path = find_artifact(&boss.db(), &run, RunNamed::ThisRun, &stage, &task, &name)
+    let path = find_artifact(&boss.db(), &run, RunNamed::ThisRun, &task, &name)
         .map_err(|reason| (StatusCode::NOT_FOUND, reason))?;
     file_response(&path, &name).await
 }
 
-/// The one artifact of task `stage.task` in run `id`, whose name is in the `bettertest-artifact`
+/// The one artifact of `task` in run `id`, whose name is in the `bettertest-artifact`
 /// header, for a task that depends on it without saying which. 404 says why, when it published
 /// none, or several.
 pub(super) async fn get_only_artifact(
     State(boss): State<Shared>,
-    AxumPath((id, stage, task)): AxumPath<(String, String, String)>,
+    AxumPath((id, task)): AxumPath<(String, String)>,
 ) -> Result<Response, Failure> {
     let run = find_run(&boss.db(), &id)?;
     let found = {
         let db = boss.db();
-        let ran = run.task(&stage, &task);
+        let ran = run.task(&task);
         let published = match ran.map(|ran| ran.carried_from.unwrap_or(ran.id)) {
             Some(id) => db.artifacts(id).map_err(internal)?,
             None => vec![],
@@ -179,8 +175,7 @@ pub(super) async fn get_only_artifact(
             [first, _, ..] => {
                 let names: Vec<&str> = published.iter().map(|a| a.name.as_str()).collect();
                 Err(format!(
-                    "{} published several artifacts: {}. Say which: depends({task}, \"{}\").",
-                    task_label(&stage, &task),
+                    "{task} published several artifacts: {}. Say which: depends({task}, \"{}\").",
                     names.join(", "),
                     first.name
                 ))
@@ -188,7 +183,7 @@ pub(super) async fn get_only_artifact(
             // Of none, this says why.
             _ => {
                 let name = published.first().map_or("(any)", |only| only.name.as_str());
-                find_artifact(&db, &run, RunNamed::ThisRun, &stage, &task, name)
+                find_artifact(&db, &run, RunNamed::ThisRun, &task, name)
                     .map(|path| (path, name.to_string()))
             }
         }
@@ -198,19 +193,19 @@ pub(super) async fn get_only_artifact(
     Ok(([("bettertest-artifact", name)], file).into_response())
 }
 
-/// Artifact `name` of task `stage.task` in a run of `pipeline`: `latest` (the newest run in which
+/// Artifact `name` of `task` in a run of `pipeline`: `latest` (the newest run in which
 /// the task passed and published it) or a run id, whole or its first few hex digits. The run it
 /// came from is in the `bettertest-run` header. 404 says why there is none.
 pub(super) async fn get_pipeline_artifact(
     State(boss): State<Shared>,
-    AxumPath([pipeline, run, stage, task, name]): AxumPath<[String; 5]>,
+    AxumPath([pipeline, run, task, name]): AxumPath<[String; 4]>,
 ) -> Result<Response, Failure> {
     check_artifact_name(&name)?;
     let not_there = |reason| (StatusCode::NOT_FOUND, reason);
     let run = boss
-        .resolve_run(&pipeline, &run, &stage, &task, &name)
+        .resolve_run(&pipeline, &run, &task, &name)
         .map_err(not_there)?;
-    let path = find_artifact(&boss.db(), &run, RunNamed::ById, &stage, &task, &name);
+    let path = find_artifact(&boss.db(), &run, RunNamed::ById, &task, &name);
     let path = path.map_err(not_there)?;
     let file = file_response(&path, &name).await?;
     Ok(([("bettertest-run", run.id.to_string())], file).into_response())

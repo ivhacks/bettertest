@@ -38,7 +38,7 @@ pub fn glue(command: &str) -> Result<Child, String> {
         .map_err(|e| format!("could not start python3: {e}"))
 }
 
-/// Runs the pipedef in python and reads back its stages and tasks. Err is python's complaint.
+/// Runs the pipedef in python and reads back its tasks. Err is python's complaint.
 pub async fn parse(pipedef: &str) -> Result<Pipeline, String> {
     let json = ask("parse", pipedef, None, |_| Err(String::new())).await?;
     serde_json::from_str(&json).map_err(|e| format!("pipedef dumped bad json: {e}"))

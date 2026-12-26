@@ -11,10 +11,7 @@ fn a_restart_goes_to_the_same_task_in_the_new_run() {
         id: Uuid::from_u128(9),
         pipeline: "app".into(),
         state: RunState::Running,
-        stages: vec![StageRun {
-            name: TASKS.into(),
-            tasks: vec![task(1, "compile"), task(2, "unit")],
-        }],
+        tasks: vec![task(1, "compile"), task(2, "unit")],
         commit: None,
     };
     assert_eq!(

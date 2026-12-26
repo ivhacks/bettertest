@@ -219,7 +219,7 @@ pub struct Started {
     pub id: String,
 }
 
-/// The fields of a `start-task` form, but for the pipedef, stage and task.
+/// The fields of a `start-task` form, but for the pipedef and task.
 #[derive(Default)]
 struct StartTask {
     // "container:<id>" or "vm:<id>". Absent for a task without a sandbox.
@@ -567,7 +567,7 @@ async fn run_container(id: &str, image: &str) -> Result<(), String> {
 }
 
 /// The container's main process, from start to delete: it runs each command run() names in
-/// `commands` in the background, so a parallel stage's tasks run at once, with no docker exec each
+/// `commands` in the background, so a parallel Sandbox's tasks run at once, with no docker exec each
 /// (60 ms). The outer subshell exits at once, so tini reaps the command. Open for writing too, the
 /// FIFO never reads as ended: reopening it would lose a name written in between. A second tini gives
 /// the command a process group, killed once its task dies (see run()). The shell holds `exit` open
@@ -606,7 +606,7 @@ const SECRETS_DIR: &str = if cfg!(test) {
 };
 
 /// Where task `task`'s commands find its secrets, in its container or vm: a file of its own, since
-/// a parallel stage's tasks share the sandbox at once.
+/// a parallel Sandbox's tasks share it at once.
 fn sandbox_secrets(task: Uuid) -> String {
     format!("/run/secrets/{task}.yaml")
 }
@@ -984,14 +984,13 @@ async fn start_task(
         ));
     };
     let bad = |e: MultipartError| bad_request(e.body_text());
-    let (mut pipedef, mut stage, mut task) = (None, None, None);
+    let (mut pipedef, mut task) = (None, None);
     let mut req = StartTask::default();
     while let Some(field) = form.next_field().await.map_err(bad)? {
         let name = field.name().unwrap_or_default().to_string();
         let text = field.text().await.map_err(bad)?;
         match name.as_str() {
             "pipedef" => pipedef = Some(text),
-            "stage" => stage = Some(text),
             "task" => task = Some(text),
             "target" => req.target = Some(text),
             "pipeline" => req.pipeline = Some(text),
@@ -1016,7 +1015,6 @@ async fn start_task(
     }
     let missing = |field: &str| bad_request(format!("{field} is missing"));
     let pipedef = pipedef.ok_or_else(|| missing("pipedef"))?;
-    let stage = stage.ok_or_else(|| missing("stage"))?;
     let task = task.ok_or_else(|| missing("task"))?;
     let files = TaskFiles::create().map_err(internal)?;
 
@@ -1081,7 +1079,7 @@ async fn start_task(
             "commit": req.commit,
             "repo": req.repo,
         },
-        "task": [stage, task],
+        "task": task,
     }));
     // The python of the pipeline's last task forks this one, if it ran this pipedef. Another's
     // stdin closes, and it forks what it was given, then exits. A pipedef whose top level hangs
@@ -1391,7 +1389,7 @@ impl Shared {
     /// rest goes on.
     async fn sweep(self, why: &'static str) {
         // A run in progress may need again what it left here, an image it built in an earlier
-        // stage say, which pruning removes.
+        // task say, which pruning removes.
         unheld(self.holds.subscribe()).await;
         self.stats
             .send_modify(|stats| stats.sweep = SweepState::Sweeping);
