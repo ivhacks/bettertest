@@ -897,12 +897,6 @@ impl Running {
         self.end(id, TaskState::Skipped).await;
     }
 
-    /// Ends task `id`, which could not run, saying why in its log.
-    pub(super) async fn refuse(&self, id: Uuid, why: String) {
-        self.boss.log(id, why);
-        self.end(id, self.outcome(false)).await;
-    }
-
     /// Ends task `id`, which got no worker, and returns as what: skipped without a word if the run
     /// was cancelled while it waited, since it never started; else failed, saying why.
     pub(super) async fn unclaimed(&self, id: Uuid, why: Unclaimed) -> TaskState {

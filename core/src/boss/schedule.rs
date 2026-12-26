@@ -41,7 +41,6 @@ pub(super) struct Schedule<'a> {
     r: &'a Running,
     pipeline: &'a Pipeline,
     graph: Graph<'a>,
-    ids: Vec<Uuid>,
     states: Vec<TaskState>,
     lanes: BTreeMap<String, Lane>,
     // Before the name of each Sandbox it starts, so none is taken for another schedule's.
@@ -62,7 +61,6 @@ impl<'a> Schedule<'a> {
             r,
             pipeline,
             graph: Graph::new(pipeline),
-            ids: r.run.tasks.iter().map(|task| task.id).collect(),
             states,
             lanes: BTreeMap::new(),
             prefix,
@@ -123,8 +121,8 @@ impl<'a> Schedule<'a> {
         };
         let Some(sandbox) = self.pipeline.sandboxes.get(name) else {
             let why = format!("the pipeline has no sandbox {name}");
-            self.r.refuse(id, why).await;
-            return self.set(i, self.r.outcome(false));
+            let state = self.r.unclaimed(id, Unclaimed::Refused(why)).await;
+            return self.set(i, state);
         };
         // One claim at a time, so slots go to the tasks in order, and only one starts the Sandbox.
         let lane = self.lanes.entry(name.to_string()).or_default();
@@ -248,7 +246,7 @@ impl<'a> Schedule<'a> {
     }
 
     fn id(&self, i: usize) -> Uuid {
-        self.ids.get(i).copied().unwrap_or_default()
+        (self.r.run.tasks.get(i)).map_or_else(Uuid::default, |task| task.id)
     }
 
     fn set(&mut self, i: usize, state: TaskState) {
