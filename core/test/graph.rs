@@ -20,10 +20,12 @@ fn pipeline(tasks: &[(&str, &str, &[&str])]) -> Pipeline {
         needs: needs.iter().map(|n| n.to_string()).collect(),
         secrets: vec![],
         disabled: false,
+        group: None,
     });
     Pipeline {
         tasks: tasks.collect(),
         sandboxes: BTreeMap::new(),
+        groups: Default::default(),
     }
 }
 

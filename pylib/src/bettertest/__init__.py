@@ -153,6 +153,52 @@ _declared: list[Callable[..., None]] = []
 # What the pipedef calls each of them, by id. See _name().
 _names: dict[int, list[str]] = {}
 
+# Groups declared with @group, by name: their hex color.
+_groups: dict[str, str] = {}
+
+_HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}){1,2}")
+
+
+def _normalize_hex(color: str) -> str:
+    """Normalizes #RGB to #RRGGBB, lowercase."""
+    color = color.lower()
+    if len(color) == 4:
+        return "#" + color[1] * 2 + color[2] * 2 + color[3] * 2
+    return color
+
+
+def group(name: str, color: str):
+    """Mark a task as belonging to a named group with a hex color, shown as a colored box in the
+    run page's graph view. Tasks in the same group are drawn together.
+
+        @group("unit", "#3b82f6")
+        @task(image="python:3.13", labels=[Label.x86])
+        def test_unit():
+            run("pytest tests/unit")
+
+    Stacks with @task in either order. The color is #RGB or #RRGGBB. Every use of the same group
+    name must give the same color.
+    """
+    if not isinstance(name, str) or not name:
+        raise ValueError("group name must be a non-empty string")
+    if not isinstance(color, str) or not _HEX_COLOR.fullmatch(color):
+        raise ValueError(
+            f"group {name!r}: color must be #RGB or #RRGGBB, not {color!r}"
+        )
+    color = _normalize_hex(color)
+    if name in _groups and _groups[name] != color:
+        raise ValueError(
+            f"group {name!r} was already declared with color {_groups[name]},"
+            f" not {color}"
+        )
+    _groups[name] = color
+
+    def decorator(fn: _Task) -> _Task:
+        fn.bettertest_group = name  # ty: ignore[missing-attribute]
+        return fn
+
+    return decorator
+
 
 LATEST = "latest"
 """get_artifact(run=LATEST): the newest run in which the task passed and published the artifact."""
@@ -349,7 +395,8 @@ def dump_json() -> str:
                     f" {sandbox_name} if it does not matter which goes first"
                 )
             last_in[sandbox_name] = name
-        tasks[name] = {
+        task_group = getattr(fn, "bettertest_group", None)
+        task_dict: dict[str, Any] = {
             "name": name,
             "labels": labels,
             "image": _image(name, own["image"]),
@@ -361,10 +408,19 @@ def dump_json() -> str:
             "secrets": list(dict.fromkeys(_secrets(name, own["secrets"]))),
             "disabled": own["disabled"],
         }
+        if task_group is not None:
+            task_dict["group"] = task_group
+        tasks[name] = task_dict
     unused = sorted(set(sandbox_names.values()) - set(used))
     if unused:
         raise ValueError(f"no task runs in Sandbox {', '.join(unused)}")
-    return json.dumps({"tasks": list(tasks.values()), "sandboxes": used})
+    result: dict[str, Any] = {
+        "tasks": list(tasks.values()),
+        "sandboxes": used,
+    }
+    if _groups:
+        result["groups"] = _groups
+    return json.dumps(result)
 
 
 # What a secret's name is: the boss checks the same rule.

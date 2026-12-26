@@ -1822,6 +1822,7 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
         needs: vec![],
         secrets: vec![],
         disabled: false,
+        group: None,
     };
     let mut lines = Lines(vec![]);
     let target = client::Target::None;
@@ -1877,6 +1878,7 @@ def prints():
         needs: vec![],
         secrets: vec![],
         disabled: false,
+        group: None,
     };
     let mut lines = Lines(vec![]);
     let started = std::time::Instant::now();
@@ -2106,6 +2108,7 @@ def report():
         needs: vec![],
         secrets: vec![],
         disabled: false,
+        group: None,
     };
     let url = worker(1).await;
     let passed = client::execute_task(&worker_at(&url), pipedef, None, &task, &mut kept).await;
@@ -2183,6 +2186,7 @@ def report():
         needs: vec![],
         secrets: vec![],
         disabled: false,
+        group: None,
     };
     let url = worker(1).await;
     let passed = client::execute_task(&worker_at(&url), pipedef, None, &task, &mut kept).await;

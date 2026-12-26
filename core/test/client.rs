@@ -103,6 +103,7 @@ fn task() -> Task {
         needs: vec![],
         secrets: vec![],
         disabled: false,
+        group: None,
     }
 }
 

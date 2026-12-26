@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
 // Pipeline structure, as dumped by the pipedef. This is the definition, not an instance.
@@ -26,6 +26,9 @@ pub struct Task {
     // Out of a normal run: skipped without a worker, unless Restart Task asks for it.
     #[serde(default)]
     pub disabled: bool,
+    // The group this task belongs to, if any: shown as a colored box in the graph view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// What a container starts from.
@@ -89,6 +92,9 @@ pub struct Pipeline {
     // Sandboxes that several tasks share, by name. Each lives from the first task that uses it to
     // the last.
     pub sandboxes: BTreeMap<String, Sandbox>,
+    // Groups that tasks belong to, by name: each a hex color (#rrggbb).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub groups: HashMap<String, String>,
 }
 
 // One execution of a pipeline. A run captures its own tasks when it is created, so
@@ -802,6 +808,28 @@ impl Pipeline {
 
     pub fn task_mut(&mut self, name: &str) -> Option<&mut Task> {
         self.tasks.iter_mut().find(|t| t.name == name)
+    }
+
+    /// Topological layer of each task (index into self.tasks): 0 for roots, max(deps) + 1 for
+    /// others. Deterministic: depends only on the pipedef's declaration order and dependency edges.
+    pub fn layers(&self) -> Vec<usize> {
+        let index: HashMap<&str, usize> = self
+            .tasks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.name.as_str(), i))
+            .collect();
+        let mut layers = vec![0usize; self.tasks.len()];
+        for (i, task) in self.tasks.iter().enumerate() {
+            let depth = task
+                .needs
+                .iter()
+                .filter_map(|n| index.get(n.as_str()).map(|&j| layers[j] + 1))
+                .max()
+                .unwrap_or(0);
+            layers[i] = depth;
+        }
+        layers
     }
 }
 

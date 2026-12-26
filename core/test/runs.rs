@@ -2232,6 +2232,7 @@ async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
             },
         ],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -3429,6 +3430,7 @@ async fn a_big_run_starts_its_tasks_without_copying_them_all_for_each() {
     let pipeline = Pipeline {
         tasks: (0..2000).map(|i| task(&format!("t{i}"))).collect(),
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &BTreeMap::new())

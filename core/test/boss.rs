@@ -31,6 +31,7 @@ fn task(name: &str) -> Task {
         needs: vec![],
         secrets: vec![],
         disabled: false,
+        group: None,
     }
 }
 
@@ -66,6 +67,7 @@ fn pipeline() -> Pipeline {
             in_box(task_after("smoke", &["push"])),
         ],
         sandboxes: [("BOX".into(), sandbox)].into(),
+        groups: Default::default(),
     }
 }
 
@@ -857,6 +859,7 @@ async fn parallel_tasks(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
     let pipeline = Pipeline {
         tasks: (0..40).map(in_box).collect(),
         sandboxes: [("box".to_string(), sandbox)].into(),
+        groups: Default::default(),
     };
     let carried = match restart {
         Some((earlier, name)) => carry_over(earlier, &pipeline, Some(name)).unwrap(),
@@ -941,6 +944,7 @@ async fn a_sandbox_s_tasks_hand_their_slot_on() {
     let pipeline = Pipeline {
         tasks: vec![in_box("a"), in_box("b"), in_box("c")],
         sandboxes: [("box".to_string(), sandbox)].into(),
+        groups: Default::default(),
     };
     let run = boss
         .db()
@@ -1201,6 +1205,7 @@ fn one_task() -> Pipeline {
     Pipeline {
         tasks: vec![task("compile")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     }
 }
 
