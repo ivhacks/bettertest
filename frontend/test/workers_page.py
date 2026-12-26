@@ -207,11 +207,14 @@ MEASURE = """(whole) => {
                 const range = document.createRange();
                 range.selectNodeContents(cell);
                 const text = range.getBoundingClientRect();
+                const links = [...cell.querySelectorAll('a')];
                 return {
-                    text: cell.textContent, links: [...cell.querySelectorAll('a')].map(a => a.textContent),
+                    text: cell.textContent, links: links.map(a => a.textContent),
                     class: cell.className, title: cell.getAttribute('title'), shown,
                     left: box.left, right: box.right, width: box.width, colspan: cell.colSpan,
                     lines: shown ? lines(cell) : 0,
+                    // How much of its first link shows, less an ellipsis where the text goes on.
+                    link: links.length ? Math.min(links[0].getBoundingClientRect().right, edge - (goesOn ? ellipsis(cell) : 0)) - links[0].getBoundingClientRect().left : null,
                     // Cut short: its text reaches past the room its padding leaves.
                     cut: shown && (goesOn || text.right > edge),
                     whole: Object.fromEntries(whole[r].map(w => {
@@ -272,6 +275,17 @@ def free_text_titled(got, where):
             if not all(part in title for part in cell["links"] or [cell["text"]]):
                 failures.append(f"{where}: {w['url']}: {cell['text']!r} is cut short, titled {title!r}")
     return failures
+
+
+def tasks_clickable(got, where):
+    """The first task a worker runs shows enough to click, 24px of it, beside a sweep under way
+    too: at 1250px, "waiting to sweep" once left it no room at all."""
+    return [
+        f"{where}: {w['url']} shows {cell['link']:.0f}px of {cell['links'][0]!r}"
+        for (w, _), row in zip(EXTREMES, got["rows"])
+        for cell in row["cells"]
+        if cell["links"] and cell["link"] < 24
+    ]
 
 
 def one_table(got, where):
@@ -340,6 +354,7 @@ def on_a_line(engines, base):
             where = f"{name} {width}px"
             failures += short_facts_whole(got, where) + free_text_titled(got, where)
             failures += one_table(got, where) + fits(got, where) + no_idle_sweep(got, where)
+            failures += tasks_clickable(got, where)
             context.close()
     assert not failures, "\n".join(failures)
 
