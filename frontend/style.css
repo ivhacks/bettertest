@@ -32,8 +32,7 @@
        a cancel came before it started) and cancelled (cut short by a cancel), which looks the same.
        Pass green, fail red, queued light blue, running a darker, deeper blue that pulses, disabled
        black. Every state is a solid fill, never an outline. On the black ground, where black would
-       vanish, disabled is a dark gray, 3:1 from the ground and well apart from the near-black of a
-       task the run predates (--surface), so it reads as neither a gap nor a missing task. */
+       vanish, disabled is a dark gray, 3:1 from the ground, so it does not read as a gap. */
     --pending: #7cc4ff;
     --running: #1f4fe0;
     --skipped: #5c5c5c;
@@ -546,7 +545,7 @@ main {
     inset: 0;
 }
 
-/* No ground of its own but when lit up. Its name is in its state's color, or muted for none, with as
+/* No ground of its own but when lit up. Its name is in its state's color, muted when disabled, with as
    much of the text's color (--ink, --lit when lit up) as keeps it 4.5:1 to its ground (see below). */
 .chip {
     --fill: var(--muted);
@@ -623,17 +622,13 @@ a.chip:focus-visible,
 /* Running's deep blue is too dark to read as text on the dark ground, and lightened by the text's
    color it reads as queued's sky blue. So a running task's place is filled with it, solid, and its
    name is white on it, lit up or not. Black cannot be read there at all, so a disabled task's name
-   is the muted gray of names that have nothing to show: no hue, so never a queued one's blue. */
+   stays muted gray: no hue, so never a queued one's blue. */
 .chip.running,
 a.chip.running:hover,
 a.chip.running:focus-visible,
 .popup:not(:hover) .chip.running.at {
     background: var(--running);
     color: #ffffff;
-}
-
-.chip:is(.skipped, .cancelled) {
-    --fill: var(--muted);
 }
 
 /* On a light ground pass green reads too faint as text: darkened by the text's
@@ -735,8 +730,7 @@ header .runtime.running {
     color: var(--running);
 }
 
-header .runtime.cancelled,
-header .runtime.skipped {
+header .runtime.cancelled {
     color: var(--skipped);
 }
 
