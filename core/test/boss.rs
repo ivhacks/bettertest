@@ -300,7 +300,7 @@ fn picked(up: &BTreeMap<String, Watched>, labels: &[&str]) -> String {
 
 fn picked_on(up: &BTreeMap<String, Watched>, up_on: Option<&str>, labels: &[&str]) -> String {
     let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
-    match pick_worker(up, up_on, &labels, now(), &[], &BTreeSet::new()) {
+    match pick_worker(up, up_on, &labels, now(), &BTreeSet::new()) {
         Ok(Some(url)) => url,
         Ok(None) => "busy".to_string(),
         Err(why) => format!("none: {why}"),
@@ -1214,8 +1214,8 @@ fn one_task() -> Pipeline {
 }
 
 /// When the worker's one slot frees, the oldest run waiting for it gets it, even when a newer run
-/// asks before that run's task has woken up. Otherwise a run the boss went on with after a restart
-/// waits behind every run started since, its tasks pending for hours.
+/// asked first. Otherwise a run the boss went on with after a restart waits behind every run
+/// started since, its tasks pending for hours.
 #[tokio::test]
 async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
     // The worker takes one task, and runs one.
@@ -1229,36 +1229,34 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
     let (older, newer) = (insert(), insert());
     let compile = |run: &Run| run.stages[0].tasks[0].id;
     let (_cancel, cancelled) = watch::channel(None);
-    let running = |run: &Run| Running {
-        boss: boss.clone(),
-        run: Arc::new(run.clone()),
-        source: "".into(),
-        cancelled: cancelled.clone(),
-        spanning: Spanning::default(),
-        holds: Holds::default(),
+    let claim = |run: &Run| {
+        let running = Running {
+            boss: boss.clone(),
+            run: Arc::new(run.clone()),
+            source: "".into(),
+            cancelled: cancelled.clone(),
+            spanning: Spanning::default(),
+            holds: Holds::default(),
+        };
+        let task = compile(run);
+        spawn(async move { running.claim(task, None, &["x86".to_string()]).await })
     };
-    let labels = vec!["x86".to_string()];
 
-    let waiting = {
-        let (older, labels) = (running(&older), labels.clone());
-        spawn(async move { older.claim(compile(&older.run), None, &labels).await })
-    };
+    let newer_claim = claim(&newer);
+    until_waiting(&boss, compile(&newer)).await;
+    let older_claim = claim(&older);
     until_waiting(&boss, compile(&older)).await;
     assert_eq!(log_text(&boss, compile(&older)), Vec::<String>::new());
 
-    // The slot frees, and the newer run asks for it before the older one's task has run again.
-    boss.task_ended(Uuid::nil());
-    let newer = running(&newer);
-    let asking = newer.claim(compile(&newer.run), None, &labels);
-    let got = tokio::select! {
-        biased;
-        got = asking => Some(got),
-        () = std::future::ready(()) => None,
-    };
-    assert!(got.is_none(), "the newer run waits");
-    let got = timeout(Duration::from_secs(5), waiting).await;
-    let got = got.expect("in time").expect("joined");
-    assert_eq!(got.map(|worker| worker.url), Ok("http://w".into()));
+    let mut ending = Uuid::nil();
+    for (claimed, run) in [(older_claim, &older), (newer_claim, &newer)] {
+        assert_unstarted(&boss, compile(run));
+        boss.task_ended(ending);
+        let got = timeout(Duration::from_secs(5), claimed).await;
+        let got = got.expect("in time").expect("joined");
+        assert_eq!(got.map(|worker| worker.url), Ok("http://w".into()));
+        ending = compile(run);
+    }
 }
 
 /// A file streams with its length. A directory, which opens like a file and fails only once read,

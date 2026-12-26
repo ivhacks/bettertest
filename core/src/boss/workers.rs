@@ -219,14 +219,8 @@ impl Boss {
                     continue;
                 }
                 let held: BTreeSet<String> = lock(&waiter.holds).keys().cloned().collect();
-                let picked = pick_worker(
-                    workers,
-                    waiter.worker.as_deref(),
-                    &waiter.labels,
-                    at,
-                    &[],
-                    &held,
-                );
+                let picked =
+                    pick_worker(workers, waiter.worker.as_deref(), &waiter.labels, at, &held);
                 match picked {
                     Ok(Some(url)) => {
                         let Some(waiter) = queue.remove(&key) else {
@@ -378,15 +372,6 @@ pub(super) enum Unclaimed {
     Refused(String),
 }
 
-/// What a waiting task needs: the worker its Sandbox is up on, or the labels a worker must have.
-/// `held` are the workers its run holds, the only ones a worker waiting to sweep takes its tasks
-/// from.
-pub(super) struct Wants {
-    pub(super) worker: Option<String>,
-    pub(super) labels: Vec<String>,
-    pub(super) held: BTreeSet<String>,
-}
-
 /// A queued task waiting in Boss::waiting for a matching worker with a free slot.
 pub(super) struct Waiter {
     run: Arc<Run>,
@@ -432,32 +417,21 @@ fn worker_key(url: &str) -> &str {
 /// slot, any one, uniformly at random. None while every one that would do is busy (full, connecting,
 /// sweeping or updating): the task waits. Err says why no connected worker matches, for the task's
 /// log. A worker the task did not ask for is never returned. `now` is the time, for workers that
-/// went away (see back_by). A worker that the tasks of `older` runs are waiting for is theirs first.
-/// `held` are the workers the run holds (see `sweeping`).
+/// went away (see back_by). `held` are the workers the run holds (see `sweeping`).
 pub(super) fn pick_worker(
     workers: &BTreeMap<String, Watched>,
     up_on: Option<&str>,
     labels: &[String],
     now: u64,
-    older: &[&Wants],
     held: &BTreeSet<String>,
 ) -> Result<Option<String>, String> {
-    let has = |w: &Worker, labels: &[String]| {
+    let fits = |w: &Worker| {
         let info = w.info.as_ref();
         info.is_some_and(|info| labels.iter().all(|l| info.labels.contains(l)))
     };
     let full = |w: &Worker| {
         let capacity = w.info.as_ref().map_or(0, |i| i.capacity as usize);
-        // Kept for an older run's task only if it would take that task: waiting to sweep, it takes
-        // none of a run that does not hold it, and a run that does would wait for that one forever.
-        let wanted = older.iter().any(|wants| {
-            let fits = match &wants.worker {
-                Some(url) => *url == w.url,
-                None => has(w, &wants.labels),
-            };
-            fits && !sweeping(w, &wants.held)
-        });
-        w.tasks.len() >= capacity || wanted || sweeping(w, held) || w.updating
+        w.tasks.len() >= capacity || sweeping(w, held) || w.updating
     };
     // The boss's first try at reaching a worker is still under way (it takes at most QUIET), or the
     // worker went away so recently it may be restarting: until it says how many tasks it takes, or
@@ -473,7 +447,7 @@ pub(super) fn pick_worker(
             .is_some_and(|w| connecting(w) || w.updating || (w.info.is_some() && full(w)));
         return Ok((!busy).then(|| url.to_string()));
     }
-    let mut fitting = all().filter(|w| has(w, labels)).peekable();
+    let mut fitting = all().filter(|w| fits(w)).peekable();
     if fitting.peek().is_some() {
         let free: Vec<&Worker> = fitting.filter(|w| !full(w)).collect();
         return Ok(fastrand::choice(free).map(|worker| worker.url.clone()));
