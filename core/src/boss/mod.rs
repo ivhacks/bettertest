@@ -971,20 +971,26 @@ impl Boss {
     }
 
     /// Records the state task `task` ended in: passed, failed or skipped, and what the db lost of it.
+    /// An interrupted run skips none: it goes on with the tasks that have not ended.
     async fn set_task_state(&self, run: &Run, task: Uuid, state: TaskState) {
-        let what = format!("task {task} as {}", state.as_str());
-        self.record_surely(&what, |db| {
-            let at = now();
-            db.set_task_state(task, state, at)?;
-            Ok(Event::TaskState {
-                pipeline: run.pipeline.clone(),
-                run: run.id,
-                task,
-                state,
-                at,
+        let interrupted = lock(&self.going)
+            .get(&run.id)
+            .is_some_and(|this| this.interrupted);
+        if state != TaskState::Skipped || !interrupted {
+            let what = format!("task {task} as {}", state.as_str());
+            self.record_surely(&what, |db| {
+                let at = now();
+                db.set_task_state(task, state, at)?;
+                Ok(Event::TaskState {
+                    pipeline: run.pipeline.clone(),
+                    run: run.id,
+                    task,
+                    state,
+                    at,
+                })
             })
-        })
-        .await;
+            .await;
+        }
         let lost = lock(&self.lost).remove(&task);
         if let Some(lost) = lost {
             let lost: Vec<String> = lost.into_iter().collect();
