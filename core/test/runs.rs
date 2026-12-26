@@ -2946,9 +2946,17 @@ async fn a_played_task_runs_again_after_the_boss_restarted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_a_run_ends_the_task_play_started_in_it() {
     let mut p = Playing::new(&["base"]).await;
+    // A page open since before Play.
+    let mut shown = p.boss.db().run(p.run.id).unwrap().unwrap();
+    let mut heard = p.events.resubscribe();
     p.play_held(BASE).await;
     assert_eq!(cancel(&p.boss, p.run.id).await, Ok(StatusCode::NO_CONTENT));
     assert_eq!(p.ends().await, RunState::Fail);
+    while let Ok(event) = heard.try_recv() {
+        shown.apply(&event);
+    }
+    let kept = p.boss.db().run(p.run.id).unwrap().unwrap();
+    assert_eq!(shown, kept, "the page shows what the db has");
     assert_eq!(p.now().1, [Pass, Pass, Skipped, Skipped, Skipped]);
     let refused = conflict("base is not a skipped disabled task");
     assert_eq!(p.play(BASE).await.unwrap_err(), refused);

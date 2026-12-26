@@ -94,6 +94,8 @@ impl Component for TaskPage {
                 return false;
             }
             TaskMsg::Restarted(restart) => {
+                // Play's task is this page's own, which stays.
+                self.restarting = false;
                 if let Some(snapshot) = &self.snapshot {
                     crate::navigate(&restarted(&restart, &snapshot.task.name));
                 }

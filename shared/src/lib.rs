@@ -125,7 +125,8 @@ pub struct TaskRun {
     // In a restart, a task it did not start again: the task run whose result it carries over.
     pub carried_from: Option<Uuid>,
     // This run leaves it out, skipped without a worker: disabled in the pipedef that started the
-    // run, unless Restart Task started it. Kept on the run so a later pipedef cannot rewrite history.
+    // run, unless Restart Task or Play started it. Kept on the run so a later pipedef cannot rewrite
+    // history.
     #[serde(default)]
     pub disabled: bool,
 }
