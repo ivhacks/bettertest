@@ -405,3 +405,70 @@ async fn a_later_task_gets_an_artifact_of_its_run_or_why_not() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Publishes `bytes` as artifact `name` of a new task that ended at `ended_at`, as the boss does.
+/// Returns the task and where the file is.
+fn publish(boss: &Boss, name: &str, bytes: &str, ended_at: u64) -> (Uuid, PathBuf) {
+    let task = task_id(&inserted(boss, "app"), "compile");
+    let dir = task_artifacts_dir(task).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), bytes).unwrap();
+    let artifact = Artifact {
+        name: name.into(),
+        size: bytes.len() as u64,
+    };
+    boss.db().add_artifact(task, &artifact).unwrap();
+    boss.db()
+        .set_task_state(task, TaskState::Pass, ended_at)
+        .unwrap();
+    boss.share_artifact(task, &artifact).unwrap();
+    (task, dir.join(name))
+}
+
+fn inode(path: &Path) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap())
+}
+
+/// Artifacts with the same bytes are one file on disk, whatever their names, and other bytes of the
+/// same size and name another. One whose earlier copy is gone keeps its own.
+#[test]
+fn artifacts_with_the_same_bytes_are_one_file() {
+    let boss = boss(BTreeMap::new());
+    let (first, app) = publish(&boss, "app.tar", "same bytes", 1);
+    let (other, changed) = publish(&boss, "app.tar", "other byte", 1);
+    let (second, again) = publish(&boss, "again.tar", "same bytes", 1);
+    assert_eq!(inode(&app), inode(&again));
+    assert_ne!(inode(&app), inode(&changed));
+    assert_eq!(fs::read_to_string(&changed).unwrap(), "other byte");
+    // Nothing is left beside them.
+    for file in [&app, &changed, &again] {
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    // Deleted, though the db still has them, as while retention is at it.
+    delete_artifact_files(first);
+    delete_artifact_files(second);
+    let (third, alone) = publish(&boss, "app.tar", "same bytes", 1);
+    assert_eq!(fs::read_to_string(&alone).unwrap(), "same bytes");
+    delete_artifact_files(third);
+    delete_artifact_files(other);
+}
+
+/// Retention deletes an artifact from the task it is through with, and a later task's of the same
+/// bytes stays.
+#[test]
+fn retention_leaves_a_later_artifact_of_the_same_bytes() {
+    let boss = boss(BTreeMap::new());
+    let (old, expired) = publish(&boss, "app.tar", "same bytes", 1);
+    let (new, kept) = publish(&boss, "app.tar", "same bytes", now());
+    assert_eq!(inode(&expired), inode(&kept));
+    let settings = Settings {
+        artifact_days: Some(1),
+        log_days: None,
+    };
+    assert_eq!(boss.sweep(&settings).unwrap().artifacts, 1);
+    assert!(!expired.exists());
+    assert!(boss.db().artifacts(old).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "same bytes");
+    delete_artifact_files(new);
+}

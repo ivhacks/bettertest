@@ -273,7 +273,7 @@ fn no_run(image: &ArtifactImage) -> String {
 }
 
 /// The sha256 of the file at `path`, in hex, read a piece at a time: a tarball can be gigabytes.
-fn sha256(path: &Path) -> std::io::Result<String> {
+pub fn sha256(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other(

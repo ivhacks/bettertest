@@ -970,6 +970,29 @@ async fn the_boss_keeps_what_a_task_publishes() {
     assert!(boss.db().artifacts(task).unwrap().is_empty());
 }
 
+/// The same bytes published by two runs take the disk once, soon after the second is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_runs_that_publish_the_same_bytes_share_one_file() {
+    use std::os::unix::fs::MetadataExt;
+
+    let url = worker_publishing(format!("{}/app.deb", Uuid::new_v4())).await;
+    let (boss, first) = run_to_end(&url, ONE_TASK).await;
+    let second = run_with(&boss, ONE_TASK).await;
+    let dirs = [&first, &second].map(|run| task_artifacts_dir(run.tasks[0].id).unwrap());
+    let inode = |dir: &PathBuf| fs::metadata(dir.join("app.deb")).unwrap().ino();
+    let shared = async {
+        while inode(&dirs[0]) != inode(&dirs[1]) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(10), shared).await;
+    assert!(waited.is_ok(), "two files still");
+    for dir in dirs {
+        assert_eq!(fs::read_to_string(dir.join("app.deb")).unwrap(), "deb!");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// Lines of `size` hex digits each, as one SSE event of `stream`: what deflate cannot shrink, so
 /// they take as much room in the db packed as they do on the wire.
 fn noise(stream: &str, lines: usize, size: usize) -> String {

@@ -8,7 +8,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -978,26 +978,7 @@ async fn the_first_burst_paints_the_shell_before_the_app_and_its_fonts() {
     );
     // The script runs hello for a task's page, so its worker has to be up.
     workers_once(&unified, |workers| workers.iter().any(up_with_label)).await;
-    let mount = format!("{}:/repo:ro,z", repo_root());
-    let status = Command::new("timeout")
-        .args([
-            "300",
-            "docker",
-            "run",
-            "--rm",
-            "--init",
-            "--network",
-            "host",
-        ])
-        .args(["--volume", &mount, "--workdir", "/repo"])
-        .args([
-            "bettertest-test-playwright",
-            "python3",
-            "frontend/test/first_paint.py",
-            &unified.boss(),
-        ])
-        .status()
-        .unwrap();
+    let status = browser(&network, "first_paint.py", "unified");
     let _ = fs::remove_dir_all(&pipedefs);
     assert!(
         status.success(),
@@ -1014,6 +995,21 @@ fn repo_root() -> String {
         .to_str()
         .unwrap()
         .to_string()
+}
+
+/// Runs a script of frontend/test in Playwright's image, against the boss `network` knows as `boss`.
+/// Not on the host's network: Chromium drops its requests (ERR_NETWORK_CHANGED) when an address
+/// there comes or goes, as one does with every docker network and container of another test.
+fn browser(network: &Network, script: &str, boss: &str) -> ExitStatus {
+    Command::new("timeout")
+        .args(["300", "docker", "run", "--rm", "--init"])
+        .args(["--network", &network.0])
+        .args(["--volume", &format!("{}:/repo:ro,z", repo_root())])
+        .args(["--workdir", "/repo", "bettertest-test-playwright"])
+        .args(["python3", &format!("frontend/test/{script}")])
+        .arg(format!("http://{boss}:7357"))
+        .status()
+        .unwrap()
 }
 
 /// Playwright's image, the one the frontend's browser tests use.
@@ -1143,28 +1139,7 @@ async fn the_page_reads_an_artifact_image_from_the_boss() {
         events.contains(NAME_IMAGE),
         "the boss did not send a plain image name\n{events}"
     );
-    // The boss is published on the host's loopback. The browser runs in its own container and
-    // reaches that port on the host's network.
-    let mount = format!("{}:/repo:ro,z", repo_root());
-    let status = Command::new("timeout")
-        .args([
-            "180",
-            "docker",
-            "run",
-            "--rm",
-            "--init",
-            "--network",
-            "host",
-        ])
-        .args(["--volume", &mount, "--workdir", "/repo"])
-        .args([
-            "bettertest-test-playwright",
-            "python3",
-            "frontend/test/artifact_image.py",
-            &url,
-        ])
-        .status()
-        .unwrap();
+    let status = browser(&network, "artifact_image.py", "artifact");
     let _ = fs::remove_dir_all(&pipedefs);
     assert!(
         status.success(),

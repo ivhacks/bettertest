@@ -389,6 +389,15 @@ impl Db {
         })
     }
 
+    /// The tasks and names of the newest 3 artifacts of `size` bytes.
+    pub fn artifacts_of_size(&self, size: u64) -> rusqlite::Result<Vec<(Uuid, String)>> {
+        let sql = "SELECT task_run_id, name FROM task_artifacts WHERE size = ?1
+             ORDER BY rowid DESC LIMIT 3";
+        self.all(sql, [to_sql(size)], |row| {
+            Ok((text(row, 0, uuid)?, row.get(1)?))
+        })
+    }
+
     pub fn set_playwright_trace(&self, task: Uuid, trace: &str) -> rusqlite::Result<()> {
         let sql = "INSERT OR REPLACE INTO playwright_traces (task_run_id, trace) VALUES (?1, ?2)";
         self.write(sql, (task.to_string(), trace))

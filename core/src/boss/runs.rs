@@ -956,11 +956,14 @@ impl client::TaskIo for BossTask<'_> {
     }
 
     fn saved(&mut self, artifact: Artifact) {
-        let task = self.id;
-        self.r.boss.record_or_log(task, "artifacts", |db| {
+        let (task, boss) = (self.id, self.r.boss.clone());
+        boss.record_or_log(task, "artifacts", |db| {
             db.add_artifact(task, &artifact)?;
+            let artifact = artifact.clone();
             Ok(Event::Artifact { task, artifact })
         });
+        // Reading gigabytes takes seconds, which the task does not wait for.
+        tokio::task::spawn_blocking(move || boss.share_artifact(task, &artifact));
     }
 
     fn boss(&self) -> Option<client::FromBoss<'_>> {
