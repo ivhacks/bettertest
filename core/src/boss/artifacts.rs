@@ -1,6 +1,7 @@
 // Artifacts: files tasks published.
 
 use super::*;
+use crate::{client::sha256, workdir::RemoveOnDrop};
 
 /// How the task that asks for an artifact named the run it is in: its own run (depends()), or a run
 /// of a pipeline by its id (get_artifact).
@@ -108,6 +109,24 @@ impl Boss {
         };
         let run = db.run(id).map_err(text)?;
         run.ok_or_else(|| format!("{cant}: run {id} vanished."))
+    }
+
+    /// Makes `artifact` of `task` one file with another of the same bytes, if it can.
+    pub(super) fn share_artifact(&self, task: Uuid, artifact: &Artifact) -> std::io::Result<()> {
+        let path = task_artifacts_dir(task)?.join(&artifact.name);
+        let as_big = self.db().artifacts_of_size(artifact.size);
+        for (task, name) in as_big.unwrap_or_default() {
+            let kept = task_artifacts_dir(task)?.join(name);
+            // Linked, then read: what was compared stays, whatever becomes of `kept`.
+            let link = RemoveOnDrop(workdir::sibling(&path, &Uuid::new_v4().to_string()));
+            if kept != path
+                && fs::hard_link(kept, &link.0).is_ok()
+                && sha256(&link.0)? == sha256(&path)?
+            {
+                return fs::rename(&link.0, &path);
+            }
+        }
+        Ok(())
     }
 }
 
