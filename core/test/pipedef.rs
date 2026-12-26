@@ -729,11 +729,11 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
         ),
         (
             "@task(labels=[Label.x86], disabled=1)\ndef t():\n    pass\n",
-            "disabled is True or False, not 1",
+            "TypeError: disabled is True or False, not 1",
         ),
         (
             "@task(labels=[Label.x86], disabled=\"yes\")\ndef t():\n    pass\n",
-            "disabled is True or False, not 'yes'",
+            "TypeError: disabled is True or False, not 'yes'",
         ),
     ];
     for (body, why) in cases {
