@@ -12,7 +12,6 @@ use TaskState::{Fail, Pass, Pending, Running, Skipped};
 fn pipeline(tasks: &[(&str, &str, &[&str])]) -> Pipeline {
     let tasks = tasks.iter().map(|(name, sandbox, needs)| Task {
         name: name.to_string(),
-        worker: None,
         labels: vec![],
         image: None,
         vm: None,

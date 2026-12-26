@@ -1,39 +1,48 @@
 """The pipeline narrow.py checks the pages with: long names, and too many tasks to name. Every task
-runs on the worker of `bettertest unified`, without a sandbox."""
+runs on the worker of `bettertest unified`, without a sandbox: they ask for the label of this
+machine's architecture, which that worker has."""
 
-from bettertest import artifact, task
+import platform
 
-WORKER = "http://[::1]:7358"
+from bettertest import Labels, artifact, task
 
 
-@task(WORKER)
+class Label(Labels):
+    x86 = "x86"
+    arm = "arm"
+
+
+HERE = [Label.arm if platform.machine() == "aarch64" else Label.x86]
+
+
+@task(labels=HERE)
 def terraform():
     print("planned 12 resources")
 
 
-@task(WORKER, depends=[terraform])
+@task(labels=HERE, depends=[terraform])
 def compile_frontend_bundle():
     with open("bundle.js", "w") as bundle:
         bundle.write("x" * 4000)
     artifact("bundle.js", name="bundle-with-a-rather-long-name-for-downloading.js")
 
 
-@task(WORKER, depends=[terraform])
+@task(labels=HERE, depends=[terraform])
 def compile_backend_services():
     print("a very long log line " * 30)
 
 
-@task(WORKER, depends=[compile_backend_services])
+@task(labels=HERE, depends=[compile_backend_services])
 def linux():
     print("linux ok")
 
 
-@task(WORKER, depends=[compile_backend_services])
+@task(labels=HERE, depends=[compile_backend_services])
 def windows():
     print("windows ok")
 
 
-@task(WORKER, depends=[linux, windows])
+@task(labels=HERE, depends=[linux, windows])
 def ship():
     print("shipped")
 
@@ -46,9 +55,9 @@ def script(n: int):
 
 
 for n in range(150):
-    globals()[f"script{n}"] = task(WORKER, depends=[ship])(script(n))
+    globals()[f"script{n}"] = task(labels=HERE, depends=[ship])(script(n))
 
 
-@task(WORKER, depends=[ship])
+@task(labels=HERE, depends=[ship])
 def email_the_whole_team():
     print("sent")

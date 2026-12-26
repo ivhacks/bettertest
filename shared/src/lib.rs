@@ -7,8 +7,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub name: String,
-    // The worker's url, or None to have the boss pick a worker with every one of `labels`.
-    pub worker: Option<String>,
+    // What a worker must have: the boss picks one that has every one of them.
     pub labels: Vec<String>,
     pub image: Option<Image>,
     pub vm: Option<String>,
@@ -85,7 +84,6 @@ pub struct Stage {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sandbox {
     // As in Task.
-    pub worker: Option<String>,
     pub labels: Vec<String>,
     pub image: Option<Image>,
     pub vm: Option<String>,
@@ -586,7 +584,7 @@ pub struct NewCertificate {
     pub password: String,
 }
 
-/// A worker the boss knows: one a pipedef named, or one added on the workers page. The boss keeps
+/// A worker the boss knows: one added on the workers page, or `unified`'s own. The boss keeps
 /// a connection to each (the worker's `/events` stream) for as long as it can, which is what makes
 /// it connected.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -835,16 +833,6 @@ impl Run {
 }
 
 impl Pipeline {
-    /// Worker urls the pipedef names. The boss enrolls each one when the pipeline is loaded. A
-    /// stage's sandbox needs no look: parse gives each of its tasks the stage's worker.
-    pub fn workers(&self) -> Vec<&str> {
-        let sandboxes = self.sandboxes.values().filter_map(|s| s.worker.as_deref());
-        let tasks = self.stages.iter().flat_map(|stage| &stage.tasks);
-        sandboxes
-            .chain(tasks.filter_map(|task| task.worker.as_deref()))
-            .collect()
-    }
-
     /// The task named `stage.task`, if the pipedef has it.
     pub fn task(&self, stage: &str, task: &str) -> Option<&Task> {
         let stage = self.stages.iter().find(|s| s.name == stage)?;

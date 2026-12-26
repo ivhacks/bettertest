@@ -142,8 +142,6 @@ async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them()
     // Nothing to hide of an empty one.
     boss.db().set_secret("EMPTY", "").unwrap();
     let declaring = |name: &str, secrets: &[&str]| Task {
-        worker: Some(url.clone()),
-        labels: vec![],
         secrets: secrets.iter().map(|s| s.to_string()).collect(),
         ..task(name)
     };

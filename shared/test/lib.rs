@@ -396,54 +396,9 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
     assert_eq!(snapshot.run.state, RunState::Fail);
 }
 
-/// The workers a pipedef names by url, sandboxes first: the boss enrolls each.
+/// The label every worker of an architecture has.
 #[test]
-fn a_pipedef_names_its_workers() {
-    let task = |name: &str, worker: Option<&str>| Task {
-        name: name.into(),
-        worker: worker.map(Into::into),
-        labels: vec![],
-        image: None,
-        vm: None,
-        arch: None,
-        timeout: None,
-        sandbox: None,
-        needs: vec![],
-        secrets: vec![],
-        disabled: false,
-    };
-    let sandbox = |worker: Option<&str>| Sandbox {
-        worker: worker.map(Into::into),
-        labels: vec!["x86".into()],
-        image: Some(Image::Name("debian".into())),
-        vm: None,
-        arch: Some(Arch::Aarch64),
-        parallel: false,
-    };
-    let pipeline = Pipeline {
-        stages: vec![
-            Stage {
-                name: "Build".into(),
-                tasks: vec![
-                    task("a", Some("http://b:7358")),
-                    task("b", None),
-                    task("c", None),
-                ],
-            },
-            Stage {
-                name: "Deploy".into(),
-                tasks: vec![task("d", Some("http://a:7358"))],
-            },
-        ],
-        sandboxes: BTreeMap::from([
-            ("ARM".to_string(), sandbox(Some("http://c:7358"))),
-            ("ANY".to_string(), sandbox(None)),
-        ]),
-    };
-    assert_eq!(
-        pipeline.workers(),
-        ["http://c:7358", "http://b:7358", "http://a:7358"]
-    );
+fn an_architecture_has_a_label() {
     assert_eq!(Arch::Aarch64.label(), "arm");
     assert_eq!(Arch::X86_64.label(), "x86");
 }
@@ -721,7 +676,7 @@ fn an_image_is_a_name_or_an_artifact_on_the_wire() {
 #[test]
 fn a_task_without_disabled_is_enabled() {
     let task: Task = serde_json::from_str(
-        r#"{"name":"unit","worker":null,"labels":["x86"],"image":null,"vm":null,"arch":null,
+        r#"{"name":"unit","labels":["x86"],"image":null,"vm":null,"arch":null,
             "timeout":null,"sandbox":null,"needs":[],"secrets":[]}"#,
     )
     .unwrap();

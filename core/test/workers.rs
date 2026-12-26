@@ -222,7 +222,7 @@ async fn worker_with_key(key: &'static str) -> String {
     url
 }
 
-/// A worker the boss has no key for, such as one a db from before keys holds, or a pipedef names,
+/// A worker the boss has no key for, such as one a db from before keys holds,
 /// refuses it, and its row says what to do: give its key with New Worker. A wrong key says the
 /// same. Given the right one, it is up at once, and the key shows nowhere.
 #[tokio::test]
@@ -478,11 +478,7 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
     connected(&boss, &url);
     let stage = |name: &str| Stage {
         name: name.into(),
-        tasks: vec![Task {
-            worker: Some(url.clone()),
-            labels: vec![],
-            ..task("t")
-        }],
+        tasks: vec![task("t")],
     };
     let mut build = stage("Build");
     build.tasks[0].needs = vec![("Prepare".into(), "t".into())];
@@ -673,20 +669,19 @@ async fn an_updating_worker_gets_no_task() {
     while lock(&sent).is_empty() {
         sleep(Duration::from_millis(10)).await;
     }
-    let pick = |named: Option<&str>| {
+    let pick = |up_on: Option<&str>| {
         let labels = ["x86".to_string()];
-        let labels: &[String] = if named.is_some() { &[] } else { &labels };
+        let labels: &[String] = if up_on.is_some() { &[] } else { &labels };
         pick_worker(
             &lock(&boss.workers),
-            named,
+            up_on,
             labels,
             now(),
             &[],
             &BTreeSet::new(),
         )
     };
-    let named = pick(Some(&rig));
-    assert!(matches!(named, Ok(None)));
+    assert!(matches!(pick(Some(&rig)), Ok(None)));
     assert!(matches!(pick(None), Ok(None)));
     let again = anyone.post("/api/update-worker", body.clone()).await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
@@ -977,16 +972,14 @@ async fn following(url: &str) -> Shared {
     boss
 }
 
-/// Runs a task on the worker at `url`, in a container of `image` if any, and says whether it
+/// Runs a task on the worker `boss` follows, in a container of `image` if any, and says whether it
 /// passed, what its log says, and how long it took. Never more than three times QUIET: a run that
 /// waits on a frozen worker forever fails the test instead.
-async fn set_up_on(boss: &Shared, url: &str, image: Option<&str>) -> (bool, Vec<String>, Duration) {
+async fn set_up_on(boss: &Shared, image: Option<&str>) -> (bool, Vec<String>, Duration) {
     let pipeline = Pipeline {
         stages: vec![Stage {
             name: "Build".into(),
             tasks: vec![Task {
-                worker: Some(url.into()),
-                labels: vec![],
                 image: image.map(|image| Image::Name(image.into())),
                 ..task("t")
             }],
@@ -1028,7 +1021,7 @@ fn lost(url: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_frozen_while_it_starts_a_sandbox_is_lost() {
     let url = worker_slow_at(&["/start-container"], true).await;
-    let (passed, log, _) = set_up_on(&following(&url).await, &url, Some("debian:trixie")).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, Some("debian:trixie")).await;
     assert!(!passed);
     assert_eq!(
         log,
@@ -1040,7 +1033,7 @@ async fn a_worker_frozen_while_it_starts_a_sandbox_is_lost() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_frozen_while_it_starts_a_task_is_lost() {
     let url = worker_slow_at(&["/start-task"], true).await;
-    let (passed, log, _) = set_up_on(&following(&url).await, &url, None).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, None).await;
     assert!(!passed);
     assert_eq!(log, [lost(&url)]);
 }
@@ -1049,7 +1042,7 @@ async fn a_worker_frozen_while_it_starts_a_task_is_lost() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_frozen_while_it_hands_over_an_artifact_is_lost() {
     let url = worker_slow_at(&["/output"], true).await;
-    let (passed, log, _) = set_up_on(&following(&url).await, &url, None).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, None).await;
     assert!(!passed);
     assert_eq!(log, [lost(&url)]);
 }
@@ -1059,7 +1052,7 @@ async fn a_worker_frozen_while_it_hands_over_an_artifact_is_lost() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_frozen_while_it_stops_a_sandbox_is_lost() {
     let url = worker_slow_at(&["/container"], true).await;
-    let (passed, log, _) = set_up_on(&following(&url).await, &url, Some("debian:trixie")).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, Some("debian:trixie")).await;
     assert!(!passed);
     let said = [
         "starting container debian:trixie".to_string(),
@@ -1077,7 +1070,7 @@ async fn a_worker_frozen_while_it_stops_a_sandbox_is_lost() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sandbox_on_a_lost_worker_is_let_go() {
     let url = worker_slow_at(&["/start-task"], true).await;
-    let (passed, log, _) = set_up_on(&following(&url).await, &url, Some("debian:trixie")).await;
+    let (passed, log, _) = set_up_on(&following(&url).await, Some("debian:trixie")).await;
     assert!(!passed);
     let said = [
         "starting container debian:trixie".to_string(),
@@ -1128,7 +1121,7 @@ async fn a_call_under_way_hears_of_its_worker_after_a_new_key() {
                 boss.enroll(&url, Some("new key")).unwrap();
             })
         };
-        let set_up = set_up_on(&boss, &url, Some("debian:trixie")).await;
+        let set_up = set_up_on(&boss, Some("debian:trixie")).await;
         rekey.await.unwrap();
         set_up
     };
@@ -1152,7 +1145,7 @@ async fn a_call_under_way_hears_of_its_worker_after_a_new_key() {
 async fn slow_calls_on_a_living_worker_are_never_cut_off() {
     let task = |slow: &'static [&'static str]| async move {
         let url = worker_slow_at(slow, false).await;
-        set_up_on(&following(&url).await, &url, Some("debian:trixie")).await
+        set_up_on(&following(&url).await, Some("debian:trixie")).await
     };
     let admin = async {
         let url = worker_slow_at(&["/sweep", "/update"], false).await;

@@ -8,12 +8,12 @@ use std::{
 
 /// Runs one task straight on its worker, no boss involved, and prints its log to the terminal.
 /// The worker cannot tell the difference: it is the same code path the boss uses.
-/// `worker` is for a task that picks its worker by labels: dispatch has no workers to pick from.
-/// It also overrides a worker url the pipedef names. `key` is the file holding the worker's key.
+/// `worker` is that worker's url: dispatch has no workers to pick from by labels. `key` is the file
+/// holding the worker's key.
 pub async fn entry(
     path: &Path,
     task_name: &str,
-    worker: Option<String>,
+    worker: &str,
     key: &Path,
 ) -> Result<ExitCode, Box<dyn Error>> {
     let source = read(path)?;
@@ -23,9 +23,6 @@ pub async fn entry(
 
     // A task in one of the pipeline's sandboxes gets one of its own.
     let sandbox = (task.sandbox.as_ref()).and_then(|name| pipeline.sandboxes.get(name));
-    let named = sandbox.map_or(&task.worker, |s| &s.worker);
-    let worker = worker.or_else(|| named.clone());
-    let worker = worker.ok_or("this task picks its worker by labels: name one with --worker")?;
 
     let key = std::fs::read_to_string(key).map_err(|e| {
         format!(
@@ -34,7 +31,7 @@ pub async fn entry(
             key.display()
         )
     })?;
-    let worker = client::WorkerClient::new(&worker, Some(key.trim()))?;
+    let worker = client::WorkerClient::new(worker, Some(key.trim()))?;
     let io = &mut Terminal;
     let passed = client::execute_task(&worker, &source, TASKS, sandbox, task, io).await;
     Ok(ExitCode::from(u8::from(!passed)))

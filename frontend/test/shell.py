@@ -130,7 +130,6 @@ def task_run(task_id, name):
 def pipeline_body(name, task_name, task_id):
     task = {
         "name": task_name,
-        "worker": None,
         "labels": ["x86"],
         "image": None,
         "vm": None,

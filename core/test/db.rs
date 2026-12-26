@@ -44,7 +44,6 @@ fn deleted(log: Option<u64>, artifacts: Option<u64>) -> Deleted {
 fn task(name: &str) -> Task {
     Task {
         name: name.into(),
-        worker: None,
         labels: vec!["x86".into()],
         image: None,
         vm: None,

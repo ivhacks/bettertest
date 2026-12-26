@@ -1361,11 +1361,7 @@ pub fn ask_window(
     confirm: Callback<MouseEvent>,
 ) -> Html {
     let (title, text, action) = match ask {
-        Ask::Forget => (
-            "Forget Worker?",
-            "stops getting tasks. A pipedef that names it will add it back.",
-            "Forget",
-        ),
+        Ask::Forget => ("Forget Worker?", "stops getting tasks.", "Forget"),
         Ask::Update => (
             "Update and Reboot Worker?",
             "gets this boss's bettertest binary and upgrades its system packages once its \
@@ -1433,7 +1429,7 @@ pub fn workers(
 ) -> Html {
     if workers.is_empty() {
         return html! {
-            <p class="empty">{ "No workers yet. A pipedef that names one adds it." }</p>
+            <p class="empty">{ "No workers yet." }</p>
         };
     }
     html! {

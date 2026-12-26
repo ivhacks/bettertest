@@ -28,8 +28,7 @@ class Labels(enum.Enum):
 
     Then `@task(labels=[Label.arm])` runs the task on whichever connected worker has every label
     it lists (the boss picks one at random), and the IDE flags a label the pipedef did not declare
-    (`Label.amr`). Each worker has the label of its architecture: x86 or arm. A task can instead
-    name one worker by url.
+    (`Label.amr`). Each worker has the label of its architecture: x86 or arm.
     """
 
 
@@ -79,8 +78,8 @@ class Sandbox:
     Then `@task(sandbox=DEBIAN)` runs a task in it. The boss starts it for the first task that uses
     it, and stops it after the last, so what one task does to it, the next one finds: install a
     package in one, reboot in the next, check it in a third. Its tasks take turns; different
-    sandboxes run at the same time. It takes a `worker` url or `labels`, and an `image` or a `vm`
-    (with `arch`, as in task()). The vm url is the image's own, not the boss.
+    sandboxes run at the same time. It takes `labels`, and an `image` or a `vm` (with `arch`, as
+    in task()). The vm url is the image's own, not the boss.
 
     A Sandbox only says where its tasks run. Their order comes from what they depend on, so each
     has to depend on the one before it, or the pipedef does not parse. `independent=True` says that
@@ -91,7 +90,7 @@ class Sandbox:
 
     def __init__(
         self,
-        worker: str | None = None,
+        *,
         image: str | Artifact | None = None,
         vm: str | None = None,
         arch: Arch | None = None,
@@ -99,14 +98,11 @@ class Sandbox:
         independent: bool = False,
         parallel: bool = False,
     ):
-        _one_place("a Sandbox", worker, labels, image, vm, arch)
+        _one_place("a Sandbox", image, vm, arch)
         if image is None and vm is None:
             raise ValueError("a Sandbox is an image or a vm: give it one of them")
-        if worker is None and not labels:
-            raise ValueError(
-                "a Sandbox names its worker or picks one by labels: give it one"
-            )
-        self.worker = worker
+        if not labels:
+            raise ValueError("a Sandbox needs labels")
         self.image = image
         self.vm = vm
         self.arch = arch
@@ -174,8 +170,6 @@ _RUN_ID = re.compile(r"[0-9a-fA-F-]{32,36}")
 
 def _one_place(
     who: str,
-    worker: str | None,
-    labels: Sequence,
     image: str | Artifact | None,
     vm: str | None,
     arch: Arch | None,
@@ -184,14 +178,12 @@ def _one_place(
     without a vm."""
     if image is not None and vm is not None:
         raise ValueError(f"{who} gets an image or a vm, not both")
-    if worker is not None and labels:
-        raise ValueError(f"{who} names its worker or picks one by labels, not both")
     if arch is not None and vm is None:
         raise ValueError(f"{who}: arch is the architecture of a vm: give it a vm too")
 
 
 def task(
-    worker: str | None = None,
+    *,
     image: str | Artifact | None = None,
     vm: str | None = None,
     arch: Arch | None = None,
@@ -210,18 +202,17 @@ def task(
     `depends` lists, whose files it does not need: the one that installed what it tests, say, in
     the Sandbox they share.
 
-    The task runs on `worker` (its url), or on whichever connected worker has every one of `labels`
-    (see Labels). With labels and no url, the boss picks one of those at random. `image` gives the
-    task its own docker container (an image name, the URL of a `docker save` tarball, or an Artifact
-    of another task), `vm` its own virtual machine (a URL to a qcow2 image, the image's own).
-    run() executes commands inside it. With neither, the task body still runs on the
-    worker, but run() is unavailable.
+    The task runs on whichever connected worker has every one of `labels` (see Labels). The boss
+    picks one of those at random. `image` gives the task its own docker container (an image name,
+    the URL of a `docker save` tarball, or an Artifact of another task), `vm` its own virtual
+    machine (a URL to a qcow2 image, the image's own). run() executes commands inside it. With
+    neither, the task body still runs on the worker, but run() is unavailable.
 
     `arch` is the vm's architecture: the worker's own when left out, which it runs at full speed
     (kvm), or another, which it emulates, slowly.
 
-    `sandbox` runs it in a Sandbox that other tasks share too (see Sandbox), instead of worker,
-    labels, image, vm and arch.
+    `sandbox` runs it in a Sandbox that other tasks share too (see Sandbox), instead of labels,
+    image, vm and arch.
 
     `timeout` is how many seconds the task body may take. Once they are up, the task is killed,
     along with everything it started, and fails. Starting its sandbox does not count.
@@ -235,11 +226,10 @@ def task(
     boss skips it at once, without a worker, and the skip does not fail the run. Restart Task on
     that task runs it, with its secrets, artifacts and logs. Only disabled tasks may depend on it.
     """
-    _one_place("a task", worker, labels, image, vm, arch)
-    if sandbox is not None and (labels or (worker, image, vm, arch) != (None,) * 4):
+    _one_place("a task", image, vm, arch)
+    if sandbox is not None and (labels or (image, vm, arch) != (None,) * 3):
         raise ValueError(
-            "a task in a Sandbox runs where the Sandbox is: leave out worker, labels, image, vm"
-            " and arch"
+            "a task in a Sandbox runs where the Sandbox is: leave out labels, image, vm and arch"
         )
     # Infinity is no JSON, and would not parse: no timeout is None.
     if timeout is not None and (
@@ -256,7 +246,6 @@ def task(
     def decorator(fn: _Task) -> _Task:
         _declared.append(fn)
         fn.bettertest_task = {  # ty: ignore[missing-attribute]
-            "worker": worker,
             "labels": labels,
             "image": image,
             "vm": vm,
@@ -274,7 +263,6 @@ def task(
 
 def _sandbox_json(who: str, sandbox: Sandbox) -> dict:
     return {
-        "worker": sandbox.worker,
         "labels": _label_values(who, sandbox.labels),
         "image": _image(who, sandbox.image),
         "vm": sandbox.vm,
@@ -340,8 +328,8 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             if sandbox_name not in used:
                 used[sandbox_name] = _sandbox_json(f"Sandbox {sandbox_name}", sandbox)
         labels = _label_values(name, own["labels"])
-        if own["worker"] is None and not labels and sandbox is None:
-            raise ValueError(f"{name} needs a worker or labels")
+        if not labels and sandbox is None:
+            raise ValueError(f"{name} needs labels")
 
         needs = _needs(name, fn)
         for needed in needs:
@@ -365,7 +353,6 @@ def dump_json(pipedef: dict[str, Any]) -> str:
             last_in[sandbox_name] = name
         tasks[name] = {
             "name": name,
-            "worker": own["worker"],
             "labels": labels,
             "image": _image(name, own["image"]),
             "vm": own["vm"],
