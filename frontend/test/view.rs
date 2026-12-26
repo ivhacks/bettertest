@@ -354,25 +354,14 @@ fn runs_show_their_commit() {
             r#"<div class="tasks" role="cell" aria-colspan="0"></div>"#,
         )
     );
-    let snapshot = TaskSnapshot {
-        playwright_trace: None,
-        now: 0,
-        run,
+    let compile = TaskRun {
+        id: id(2),
+        name: "compile".into(),
+        state: TaskState::Pass,
+        started: None,
+        ended: None,
         carried_from: None,
-        log_deleted: None,
-        artifacts_deleted: None,
-        task: TaskRun {
-            id: id(2),
-            name: "compile".into(),
-            state: TaskState::Pass,
-            started: None,
-            ended: None,
-            carried_from: None,
-            disabled: false,
-        },
-        worker: None,
-        lines: vec![],
-        artifacts: vec![],
+        disabled: false,
     };
     // The path is pipeline, run and task: the commit is a fact beside the worker, and a
     // pass, the usual end, goes unsaid (the 12/7 QA found the path in three lines at 390px).
@@ -380,17 +369,20 @@ fn runs_show_their_commit() {
         r#"<a href="/pipeline/app">app</a><span class="run"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
         r#"<span>compile"#,
     );
-    assert_eq!(to_html(&task_crumbs(&snapshot)), format!("{path}</span>"));
+    let crumbs = to_html(&task_crumbs(&run, &compile));
+    assert_eq!(crumbs, format!("{path}</span>"));
     assert_eq!(
-        to_html(&commit(&snapshot.run)),
+        to_html(&commit(&run)),
         r#"<span class="commit">main @ 3fe66e3</span>"#
     );
     // Any other state shares its name's crumb, so it never starts a line of the path, a word of its
     // own after the name: the 12/20 QA read "build_imagepending", the margin between them no text.
-    let mut failed = snapshot.clone();
-    failed.task.state = TaskState::Fail;
+    let failed = TaskRun {
+        state: TaskState::Fail,
+        ..compile
+    };
     assert_eq!(
-        to_html(&task_crumbs(&failed)),
+        to_html(&task_crumbs(&run, &failed)),
         format!(r#"{path} <span class="state fail">fail</span></span>"#)
     );
 }
@@ -529,20 +521,8 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
             r#"<div class="tasks" role="cell" aria-colspan="1"><a class="cell skipped most" href="/task/00000000-0000-0000-0000-000000000002" title="packages: cancelled in 5m 36s" draggable="false"></a></div>"#,
         )
     );
-    let snapshot = TaskSnapshot {
-        now: 400_000,
-        run,
-        carried_from: None,
-        log_deleted: None,
-        artifacts_deleted: None,
-        task: packages,
-        worker: None,
-        lines: vec![],
-        artifacts: vec![],
-        playwright_trace: None,
-    };
     assert_eq!(
-        to_html(&task_crumbs(&snapshot)),
+        to_html(&task_crumbs(&run, &packages)),
         concat!(
             r#"<a href="/pipeline/app">app</a><span class="run"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></span>"#,
             r#"<span>packages <span class="state cancelled">cancelled</span></span>"#,
@@ -679,20 +659,8 @@ fn carried_over_tasks_say_where_from() {
             r#"<div class="tasks" role="cell" aria-colspan="1"><a class="cell pass carried most" href="/task/00000000-0000-0000-0000-000000000005" title="unit: pass, carried over" draggable="false"></a></div>"#,
         )
     );
-    let snapshot = TaskSnapshot {
-        playwright_trace: None,
-        now: 0,
-        run,
-        carried_from: Some(Uuid::from_u128(0x6dfde7 << 104)),
-        log_deleted: None,
-        artifacts_deleted: None,
-        task,
-        worker: None,
-        lines: vec![],
-        artifacts: vec![],
-    };
     assert_eq!(
-        to_html(&carried(&snapshot)),
+        to_html(&carried(&task, Some(Uuid::from_u128(0x6dfde7 << 104)))),
         concat!(
             r#"<p class="note">Carried over from run "#,
             r#"<a href="/task/00000000-0000-0000-0000-000000000004">6dfde7</a>"#,
@@ -703,7 +671,7 @@ fn carried_over_tasks_say_where_from() {
 
 #[test]
 fn retention_says_what_it_deleted() {
-    let task = TaskRun {
+    let mut task = TaskRun {
         id: id(2),
         name: "compile".into(),
         state: TaskState::Pass,
@@ -719,31 +687,31 @@ fn retention_says_what_it_deleted() {
             id: id(1),
             pipeline: "app".into(),
             state: RunState::Pass,
-            tasks: vec![],
+            tasks: vec![task.clone()],
             commit: None,
         },
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        task,
+        task: task.id,
         worker: None,
         lines: vec![],
         artifacts: vec![],
     };
-    assert_eq!(to_html(&retention_note(&snapshot)), "");
+    assert_eq!(to_html(&retention_note(&snapshot, &task)), "");
     snapshot.log_deleted = Some(9_000);
     snapshot.artifacts_deleted = Some(9_000);
     assert_eq!(
-        to_html(&retention_note(&snapshot)),
+        to_html(&retention_note(&snapshot, &task)),
         concat!(
             r#"<p class="note">Retention deleted this task's log and artifacts. "#,
             r#"<a href="/settings">Settings</a> say how long they are kept.</p>"#,
         )
     );
     // A task that never started had no log, so there is none to have deleted.
-    snapshot.task.started = None;
+    task.started = None;
     snapshot.artifacts_deleted = None;
-    assert_eq!(to_html(&retention_note(&snapshot)), "");
+    assert_eq!(to_html(&retention_note(&snapshot, &task)), "");
 }
 
 #[test]
@@ -1767,13 +1735,13 @@ fn retention_names_only_what_it_deleted() {
             id: id(1),
             pipeline: "app".into(),
             state: RunState::Pass,
-            tasks: vec![],
+            tasks: vec![task.clone()],
             commit: None,
         },
         carried_from: None,
         log_deleted: Some(9_000),
         artifacts_deleted: None,
-        task,
+        task: task.id,
         worker: None,
         lines: vec![],
         artifacts: vec![],
@@ -1783,10 +1751,13 @@ fn retention_names_only_what_it_deleted() {
             r#"<p class="note">Retention deleted this task's {what}. <a href="/settings">Settings</a> say how long they are kept.</p>"#
         )
     };
-    assert_eq!(to_html(&retention_note(&snapshot)), note("log"));
+    assert_eq!(to_html(&retention_note(&snapshot, &task)), note("log"));
     snapshot.log_deleted = None;
     snapshot.artifacts_deleted = Some(9_000);
-    assert_eq!(to_html(&retention_note(&snapshot)), note("artifacts"));
+    assert_eq!(
+        to_html(&retention_note(&snapshot, &task)),
+        note("artifacts")
+    );
 }
 
 /// A run shows a cell a task while each is 24px wide or more. Narrower, it is one link, its tasks
