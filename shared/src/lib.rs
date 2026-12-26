@@ -170,12 +170,7 @@ impl TaskRun {
             Event::TaskState {
                 state: TaskState::Pending,
                 ..
-            } => {
-                *self = TaskRun {
-                    disabled: self.disabled,
-                    ..TaskRun::pending(self.id, std::mem::take(&mut self.name))
-                }
-            }
+            } => *self = TaskRun::pending(self.id, std::mem::take(&mut self.name)),
             Event::TaskState { state, at, .. } => {
                 self.state = *state;
                 if state.is_over() {
@@ -769,8 +764,14 @@ impl Run {
         if event.run().is_none_or(|(_, run)| run != self.id) {
             return;
         }
-        if let Event::RunFinished { state, .. } = event {
-            self.state = *state;
+        match event {
+            Event::RunFinished { state, .. } => self.state = *state,
+            // A run with a task put back to pending goes on, though it was over.
+            Event::TaskState {
+                state: TaskState::Pending,
+                ..
+            } => self.state = RunState::Running,
+            _ => {}
         }
         let mut tasks = self.tasks.iter_mut();
         if let Some(t) = tasks.find(|t| Some(t.id) == event.task()) {

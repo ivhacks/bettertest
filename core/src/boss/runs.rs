@@ -9,12 +9,9 @@ pub(super) struct Going {
     // Cancelled because a worker it uses is restarting: once stopped, it resumes (see resume).
     pub(super) interrupted: bool,
     pub(super) spanning: Spanning,
-    // Disabled tasks Play started in this run, still to end. The run is not over while one is.
-    pub(super) kicks: usize,
-    // Changes whenever one of them ends.
-    pub(super) kicked: watch::Sender<usize>,
-    // Whether the run's other tasks are all done, so the last kick ends the run.
-    pub(super) rest_done: bool,
+    // To its schedule: the disabled tasks Play starts, by their place in the run. Closed while it
+    // has no schedule: before its first, or once that is over.
+    pub(super) played: mpsc::UnboundedSender<usize>,
 }
 
 impl Going {
@@ -24,9 +21,7 @@ impl Going {
             cancel: watch::channel(None).0,
             interrupted: false,
             spanning: Spanning::default(),
-            kicks: 0,
-            kicked: watch::channel(0).0,
-            rest_done: false,
+            played: mpsc::unbounded_channel().0,
         }
     }
 
@@ -239,6 +234,8 @@ fn go(
     let this = going
         .entry(run.id)
         .or_insert_with(|| Going::new(run.clone()));
+    let (played, plays) = mpsc::unbounded_channel();
+    this.played = played;
     let running = Running {
         boss: boss.clone(),
         cancelled: this.cancel.subscribe(),
@@ -248,7 +245,7 @@ fn go(
         holds: Holds::default(),
     };
     running.hold_where_it_ran();
-    spawn(execute_run(running, pipeline, link));
+    spawn(execute_run(running, pipeline, plays, link));
 }
 
 /// Goes on with run `id` after `why` (a restart of the boss, or of a worker it uses) cut it
@@ -337,14 +334,7 @@ async fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
     // Files first, as retention does: should forgetting them fail, nothing refers to them anyway.
     delete_artifact_files(task.id);
     boss.record_surely(&format!("task {} as pending", task.id), |db| {
-        db.rewind_task(task.id)?;
-        Ok(Event::TaskState {
-            pipeline: run.pipeline.clone(),
-            run: run.id,
-            task: task.id,
-            state: TaskState::Pending,
-            at: now(),
-        })
+        put_back(db, run, task.id)
     })
     .await;
     // A carried task's start is the earlier run's: here it never ran.
@@ -352,6 +342,18 @@ async fn rewind(boss: &Boss, run: &Run, task: &TaskRun, why: &str) {
         let line = format!("{why}: running this again");
         boss.log(task.id, line);
     }
+}
+
+/// Has the db put task `id` of `run` back to pending. Returns the event that says so.
+fn put_back(db: &Db, run: &Run, id: Uuid) -> rusqlite::Result<Event> {
+    db.rewind_task(id)?;
+    Ok(Event::TaskState {
+        pipeline: run.pipeline.clone(),
+        run: run.id,
+        task: id,
+        state: TaskState::Pending,
+        at: now(),
+    })
 }
 
 /// Ends `run`, which will not go on. A task the restart cut short fails, its log saying `why`, so
@@ -590,161 +592,80 @@ pub(super) async fn restart(
 }
 
 /// Play on a skipped disabled task's page, POST /api/start-task/{task}: starts that task in place,
-/// in its own run, whether or not the run is still going, instead of starting a new run. Returns
-/// the run.
+/// in its own run, instead of starting a new run. It goes to the run's schedule, or, once the run is
+/// over, to one the run gets again, as a resumed run does. Returns the run.
 pub(super) async fn start_disabled(
     State(boss): State<Shared>,
     AxumPath(task): AxumPath<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Run>, Failure> {
     let id = parse_id(&task)?;
-    let (run_id, _) = boss
-        .db()
-        .task(id)
-        .map_err(internal)?
-        .ok_or_else(|| not_found(format!("task {task}")))?;
-    let run = find_run(&boss.db(), &run_id.to_string())?;
-    let ran = (run.tasks.iter())
-        .find(|t| t.id == id)
-        .cloned()
-        .ok_or_else(|| not_found(format!("task {task}")))?;
-    if !ran.left_out() {
-        let name = &ran.name;
-        return Err(conflict(format!("{name} is not a skipped disabled task")));
-    }
+    let find = || {
+        let db = boss.db();
+        let found = db.task(id).map_err(internal)?;
+        let (run, _) = found.ok_or_else(|| not_found(format!("task {task}")))?;
+        find_run(&db, &run.to_string())
+    };
+    let run = find()?;
     let (source, pipeline) = load_pipeline(&boss, &run.pipeline, run.commit.as_ref())
         .await?
         .map_err(unprocessable)?;
-    if !lines_up(&run, &pipeline) {
-        let why = "its pipedef no longer has the tasks it had";
-        return Err(unprocessable(why));
+    let link = link(&boss, &headers, &run.pipeline);
+    let mut going = lock(&boss.going);
+    // As it is now: it may have changed while its pipedef loaded.
+    let mut run = find()?;
+    let at = playable(&run, &pipeline, id)?;
+    let played = going.get(&run.id).map(|this| this.played.clone());
+    if run.state == RunState::Running && played.as_ref().is_none_or(|played| played.is_closed()) {
+        let short = short_id(run.id);
+        let why = format!("run {short} is ending or restarting: try again in a moment");
+        return Err(conflict(why));
     }
-    {
-        let graph = Graph::new(&pipeline);
-        let at = run
-            .tasks
-            .iter()
-            .position(|t| t.id == id)
-            .unwrap_or_default();
-        let needs = graph.needs.get(at).into_iter().flatten();
-        let mut needed = needs.filter_map(|&n| run.tasks.get(n));
-        if let Some(missing) = needed.find(|t| t.state != TaskState::Pass) {
-            return Err(conflict(format!(
-                "{} depends on {}, which has not passed",
-                ran.name, missing.name
-            )));
-        }
-        // Its own sandbox would lack what they did to the one they ran in.
-        if !graph.built_on(at).is_empty() {
-            return Err(conflict(format!(
-                "{} builds on what other tasks did in its Sandbox: Restart Task runs them all",
-                ran.name
-            )));
-        }
-    }
-    let reopened = run.state != RunState::Running;
-    {
-        let mut going = lock(&boss.going);
-        if !reopened && !going.contains_key(&run.id) {
-            return Err(conflict(format!("run {} is ending", short_id(run.id))));
-        }
-        let this = going
-            .entry(run.id)
-            .or_insert_with(|| Going::new(Arc::new(run.clone())));
-        this.kicks += 1;
-        this.rest_done |= reopened;
-    }
-    if reopened {
-        // Running again, as a run the boss restarted is until it goes on.
-        boss.record_surely(&format!("run {} as running", run.id), |db| {
-            db.set_run_state(run.id, RunState::Running)?;
-            Ok(Event::RunFinished {
-                pipeline: run.pipeline.clone(),
-                run: run.id,
-                state: RunState::Running,
-            })
+    let run = boss
+        .record(|db| {
+            let event = put_back(db, &run, id)?;
+            run.apply(&event);
+            Ok((event, run))
         })
-        .await;
+        .map_err(internal)?;
+    match played {
+        // Open, and so it stays while `going` is locked.
+        Some(played) => _ = played.send(at),
+        None => go(&boss, &mut going, run.clone(), pipeline, source, link),
     }
-    // Pending, and no longer left out: a boss restart meanwhile runs it, as one it started.
-    boss.record_surely(&format!("task {id} as pending"), |db| {
-        db.rewind_task(id)?;
-        db.enable_task(id)?;
-        Ok(Event::TaskState {
-            pipeline: run.pipeline.clone(),
-            run: run.id,
-            task: id,
-            state: TaskState::Pending,
-            at: now(),
-        })
-    })
-    .await;
-    let run = find_run(&boss.db(), &run_id.to_string())?;
-    spawn(run_kicked(boss.clone(), run.clone(), pipeline, source, id));
     Ok(Json(run))
 }
 
-/// Runs task `id`, which Play started in `run`, then notes it ended: once the run's other tasks
-/// are done and no other such task is left, the run ends. It runs as it would have in the run, but
-/// for a Sandbox, of which it gets one of its own.
-async fn run_kicked(boss: Shared, run: Run, pipeline: Pipeline, source: String, id: Uuid) {
-    let (cancelled, spanning) = {
-        let going = lock(&boss.going);
-        let this = going.get(&run.id);
-        (
-            this.map(|g| g.cancel.subscribe()),
-            this.map(|g| g.spanning.clone()).unwrap_or_default(),
-        )
+/// The place in `run` of task `id`, which Play can start there, or why it cannot.
+fn playable(run: &Run, pipeline: &Pipeline, id: Uuid) -> Result<usize, Failure> {
+    let mut tasks = run.tasks.iter().enumerate();
+    let Some((at, task)) = tasks.find(|(_, task)| task.id == id) else {
+        return Err(not_found(format!("task {id}")));
     };
-    let r = Running {
-        boss: boss.clone(),
-        cancelled: cancelled.unwrap_or_else(|| watch::channel(None).1),
-        spanning,
-        run: Arc::new(run.clone()),
-        source: source.into(),
-        holds: Holds::default(),
-    };
-    // The run's other tasks are not this schedule's to start.
-    let states = run.tasks.iter().map(|task| match task.state {
-        TaskState::Pending if task.id != id => TaskState::Skipped,
-        state => state,
-    });
-    let prefix = format!("play {id} ");
-    Schedule::new(&r, &pipeline, states.collect(), prefix)
-        .run()
-        .await;
-
-    let (done, interrupted) = {
-        let mut going = lock(&boss.going);
-        let Some(this) = going.get_mut(&run.id) else {
-            return;
-        };
-        this.kicks -= 1;
-        this.kicked.send_modify(|n| *n += 1);
-        let done = this.rest_done && this.kicks == 0;
-        let interrupted = this.interrupted;
-        if done && !interrupted {
-            going.remove(&run.id);
-        }
-        (done, interrupted)
-    };
-    if !done {
-        return;
+    let name = &task.name;
+    if !task.left_out() {
+        return Err(conflict(format!("{name} is not a skipped disabled task")));
     }
-    let reason = r.cancelled.borrow().clone();
-    if interrupted {
-        spawn(resume(
-            boss.clone(),
-            run.id,
-            reason.unwrap_or_default(),
-            None,
-        ));
-        return;
+    if !lines_up(run, pipeline) {
+        let why = "its pipedef no longer has the tasks it had";
+        return Err(unprocessable(why));
     }
-    let Some(run) = boss.db().run(run.id).ok().flatten() else {
-        return;
-    };
-    let passed = run.tasks.iter().all(TaskRun::settled);
-    finish(&boss, &run, reason.as_deref(), passed, None).await;
+    let graph = Graph::new(pipeline);
+    let needs = graph.needs.get(at).into_iter().flatten();
+    let mut needed = needs.filter_map(|&n| run.tasks.get(n));
+    if let Some(missing) = needed.find(|t| t.state != TaskState::Pass) {
+        let missing = &missing.name;
+        let why = format!("{name} depends on {missing}, which has not passed");
+        return Err(conflict(why));
+    }
+    // A Sandbox started for it would lack what they did to the one they ran in.
+    if !graph.built_on(at).is_empty() {
+        let why = format!(
+            "{name} builds on what other tasks did in its Sandbox: Restart Task runs them all"
+        );
+        return Err(conflict(why));
+    }
+    Ok(at)
 }
 
 /// The tasks of `earlier` a restart of only task `asked` carries over, by name, instead of running
@@ -793,43 +714,18 @@ pub(super) fn carry_over(
 
 /// Runs the run's tasks (see Schedule), but for the ones a restart carried over, or that ran before
 /// the run was resumed: they keep their result, and it counts. Then ends the run.
-async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
+async fn execute_run(
+    r: Running,
+    pipeline: Pipeline,
+    played: mpsc::UnboundedReceiver<usize>,
+    link: Option<String>,
+) {
     let (name, commit) = (&r.run.pipeline, r.run.commit.as_ref());
     r.boss
         .report(name, commit, "pending", "running", link.as_deref())
         .await;
-    let mut states = vec![];
-    for task in &r.run.tasks {
-        // Tasks the run leaves out are skipped at once, no worker, no failure.
-        let left_out = task.disabled && task.state == TaskState::Pending;
-        if left_out {
-            r.skip(task.id).await;
-        }
-        states.push(match left_out {
-            true => TaskState::Skipped,
-            false => task.state,
-        });
-    }
-    Schedule::new(&r, &pipeline, states, String::new())
-        .run()
-        .await;
+    Schedule::new(&r, &pipeline, played).run().await;
     let (boss, run) = (&r.boss, &*r.run);
-    // A disabled task Play started in this run may still be going: the run ends with it.
-    let mut kicked = lock(&boss.going)
-        .get(&run.id)
-        .map(|this| this.kicked.subscribe());
-    while let Some(ends) = &mut kicked {
-        {
-            let mut going = lock(&boss.going);
-            match going.get_mut(&run.id) {
-                Some(this) if this.kicks > 0 && !this.interrupted => this.rest_done = true,
-                _ => break,
-            }
-        }
-        if ends.changed().await.is_err() {
-            break;
-        }
-    }
     let interrupted = {
         let mut going = lock(&boss.going);
         let interrupted = going.remove(&run.id).is_some_and(|going| going.interrupted);
@@ -849,7 +745,7 @@ async fn execute_run(r: Running, pipeline: Pipeline, link: Option<String>) {
         ));
         return;
     }
-    // As the db has them: a disabled task Play started here counts, as any task that ran.
+    // As the db has them: this run is as it was when it started.
     let ended = boss.db().run(run.id).ok().flatten();
     let passed = ended.is_some_and(|run| run.tasks.iter().all(TaskRun::settled));
     finish(boss, run, reason.as_deref(), passed, link.as_deref()).await;
@@ -1237,7 +1133,13 @@ pub(super) async fn task_events(
         }])
     };
     let wanted = |snapshot: &TaskSnapshot, event: &Event| match event {
-        Event::RunFinished { run, .. } => *run == snapshot.run.id,
+        // Its run ends, or goes on: a task of it is put back to pending.
+        Event::RunFinished { run, .. }
+        | Event::TaskState {
+            run,
+            state: TaskState::Pending,
+            ..
+        } => *run == snapshot.run.id,
         _ => event.task() == Some(snapshot.task.id),
     };
     live(boss, &headers, snapshot, wanted)

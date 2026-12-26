@@ -43,42 +43,69 @@ pub(super) struct Schedule<'a> {
     graph: Graph<'a>,
     states: Vec<TaskState>,
     lanes: BTreeMap<String, Lane>,
-    // Before the name of each Sandbox it starts, so none is taken for another schedule's.
-    prefix: String,
     going: JoinSet<Done>,
+    // The tasks Play starts meanwhile, by their place in the pipeline.
+    played: mpsc::UnboundedReceiver<usize>,
 }
 
 impl<'a> Schedule<'a> {
-    /// A schedule of the tasks `states` has as pending, of `r`'s run of `pipeline`. The others
-    /// are as they ended. The run was created from this pipeline, so its tasks line up one to one.
+    /// A schedule of the pending tasks of `r`'s run of `pipeline`, and of the ones `played`. The
+    /// others are as they ended. The run was created from this pipeline, so its tasks line up one to
+    /// one.
     pub(super) fn new(
         r: &'a Running,
         pipeline: &'a Pipeline,
-        states: Vec<TaskState>,
-        prefix: String,
+        played: mpsc::UnboundedReceiver<usize>,
     ) -> Schedule<'a> {
         Schedule {
             r,
             pipeline,
             graph: Graph::new(pipeline),
-            states,
+            states: r.run.tasks.iter().map(|task| task.state).collect(),
             lanes: BTreeMap::new(),
-            prefix,
             going: JoinSet::new(),
+            played,
         }
     }
 
     /// Runs them all, each recorded as it ends.
     pub(super) async fn run(mut self) {
+        self.leave_out().await;
         loop {
             self.start().await;
-            match self.going.join_next().await {
-                Some(Ok(done)) => self.done(done).await,
-                // It panicked, which only a test build survives: whatever waits for it never runs.
-                Some(Err(e)) => eprintln!("run {}: {e}", self.r.run.id),
-                None => return,
+            if self.going.is_empty() && self.is_over() {
+                return;
+            }
+            tokio::select! {
+                Some(done) = self.going.join_next() => match done {
+                    Ok(done) => self.done(done).await,
+                    // It panicked, which only a test build survives: whatever waits for it never runs.
+                    Err(e) => eprintln!("run {}: {e}", self.r.run.id),
+                },
+                Some(i) = self.played.recv() => self.set(i, TaskState::Pending),
             }
         }
+    }
+
+    /// Skips the disabled tasks at once, no worker, no failure.
+    async fn leave_out(&mut self) {
+        for (i, task) in self.r.run.tasks.iter().enumerate() {
+            if task.disabled && task.state == TaskState::Pending {
+                self.r.skip(task.id).await;
+                self.set(i, TaskState::Skipped);
+            }
+        }
+    }
+
+    /// Whether Play has started nothing more. Then it can no longer: decided under the lock Play
+    /// takes, so no task goes to a schedule that is over.
+    fn is_over(&mut self) -> bool {
+        let _going = lock(&self.r.boss.going);
+        let over = self.played.is_empty();
+        if over {
+            self.played.close();
+        }
+        over
     }
 
     /// Starts every task that can start now, and skips every one that never will: something it
@@ -131,9 +158,9 @@ impl<'a> Schedule<'a> {
         }
         lane.claiming = true;
         self.set(i, TaskState::Running);
-        let (key, sandbox) = (self.key(name), sandbox.clone());
+        let (name, sandbox) = (name.to_string(), sandbox.clone());
         self.going
-            .spawn(async move { Done::Claimed(i, r.bring_up(id, &key, &sandbox).await) });
+            .spawn(async move { Done::Claimed(i, r.bring_up(id, &name, &sandbox).await) });
     }
 
     async fn done(&mut self, done: Done) {
@@ -144,7 +171,7 @@ impl<'a> Schedule<'a> {
                 let Some(name) = self.sandbox_of(i) else {
                     return;
                 };
-                let is_up = lock(&self.r.spanning).contains_key(&self.key(name));
+                let is_up = lock(&self.r.spanning).contains_key(name);
                 let lane = self.lanes.entry(name.to_string()).or_default();
                 lane.claiming = false;
                 match claimed {
@@ -182,12 +209,11 @@ impl<'a> Schedule<'a> {
         let (id, Some(name)) = (self.id(i), self.sandbox_of(i)) else {
             return;
         };
-        let key = self.key(name);
         let lane = self.lanes.entry(name.to_string()).or_default();
         lane.running = lane.running.saturating_sub(1);
         let idle = lane.running == 0 && !lane.claiming;
         self.set(i, state);
-        let up = lock(&self.r.spanning).get_mut(&key).map(|up| {
+        let up = lock(&self.r.spanning).get_mut(name).map(|up| {
             up.last = id;
             up.clone()
         });
@@ -201,7 +227,7 @@ impl<'a> Schedule<'a> {
             .filter_map(|(j, fate)| Some((j, fate.filter(|fate| *fate != Fate::Doomed)?)))
             .collect();
         if users.is_empty() {
-            lock(&self.r.spanning).remove(&key);
+            lock(&self.r.spanning).remove(name);
             // Nothing that depends on it starts before it is known to have stopped.
             self.set(i, TaskState::Running);
             let r = self.r.clone();
@@ -235,7 +261,7 @@ impl<'a> Schedule<'a> {
             if lane.claiming || lane.running > 0 || self.states.iter().enumerate().any(used) {
                 continue;
             }
-            if let Some(up) = lock(&self.r.spanning).remove(&self.key(name)) {
+            if let Some(up) = lock(&self.r.spanning).remove(name) {
                 let r = self.r.clone();
                 self.going.spawn(async move {
                     r.stop_sandbox(&up, None).await;
@@ -258,9 +284,5 @@ impl<'a> Schedule<'a> {
     fn sandbox_of(&self, i: usize) -> Option<&'a str> {
         let task: &'a Task = self.graph.tasks.get(i)?;
         task.sandbox.as_deref()
-    }
-
-    fn key(&self, sandbox: &str) -> String {
-        format!("{}{sandbox}", self.prefix)
     }
 }

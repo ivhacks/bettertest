@@ -2685,9 +2685,13 @@ def hold():
     let off = first.tasks[0].id;
     assert_eq!(until_ended(&mut events, off).await, Skipped);
 
-    let Json(run) = start_disabled(State(boss.clone()), AxumPath(off.to_string()))
-        .await
-        .unwrap();
+    let Json(run) = start_disabled(
+        State(boss.clone()),
+        AxumPath(off.to_string()),
+        HeaderMap::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(run.id, first.id, "Play started another run");
     let ended = loop {
         let state = until_ended(&mut events, off).await;
@@ -2788,7 +2792,7 @@ impl Playing {
 
     async fn play(&self, task: usize) -> Result<Run, Failure> {
         let id = AxumPath(self.run.tasks[task].id.to_string());
-        let started = start_disabled(State(self.boss.clone()), id).await;
+        let started = start_disabled(State(self.boss.clone()), id, HeaderMap::new()).await;
         started.map(|Json(run)| run)
     }
 
@@ -2874,8 +2878,28 @@ async fn holding_worker(held: Arc<Mutex<BTreeSet<&'static str>>>, calls: Calls) 
     url
 }
 
-/// The worker restarts while a task Play started runs beside the rest of its run: what the restart
-/// cut short all runs again.
+/// The worker restarts while a task Play started in a finished run is on it: the run goes on, and
+/// runs that task again, and nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_played_task_runs_again_after_its_worker_restarted() {
+    let mut p = Playing::new(&["base"]).await;
+    p.play_held(BASE).await;
+    p.boss.worker_stopping(&p.url);
+    let cut_short = until_ended(&mut p.events, p.run.tasks[BASE].id).await;
+    assert_eq!(cut_short, Skipped);
+    p.release("base");
+    let info = workers(&[(&p.url, &["x86"], 0, 8)])[&p.url]
+        .worker
+        .info
+        .clone();
+    p.boss
+        .change_worker(&p.url, |w| (w.info, w.problem) = (info, None));
+    assert_eq!(p.ends().await, RunState::Pass);
+    assert_eq!(p.now().1, [Pass, Pass, Skipped, Pass, Skipped]);
+    assert_eq!((p.ran("ok"), p.ran("hold"), p.ran("base")), (1, 1, 2));
+}
+
+/// The same, with the rest of the run still going: what the restart cut short all runs again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_played_beside_its_run_runs_again_after_its_worker_restarted() {
     let mut p = Playing::new(&["hold", "base"]).await;
@@ -2952,6 +2976,32 @@ async fn a_run_ends_with_the_last_task_played_in_it() {
     assert_eq!(p.ends().await, RunState::Pass);
     assert_eq!(p.now().1, [Pass, Pass, Pass, Pass, Skipped]);
     assert!(lock(&p.boss.going).is_empty());
+}
+
+/// A task played while the Sandbox it shares is up runs in it, and the Sandbox stops once both its
+/// tasks have ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_played_task_shares_the_sandbox_that_is_up() {
+    let mut p = Playing::new(&["hold", "off"]).await;
+    p.play_held(OFF).await;
+    p.release("hold");
+    let hold = until_ended(&mut p.events, p.run.tasks[HOLD].id).await;
+    assert_eq!(hold, Pass);
+    p.release("off");
+    assert_eq!(p.ends().await, RunState::Pass);
+    let calls = lock(&p.calls).clone();
+    let of_the_box = calls
+        .iter()
+        .filter(|call| call.contains("c1") || call.contains("c2"));
+    assert_eq!(
+        of_the_box.collect::<Vec<_>>(),
+        [
+            "start c1",
+            "hold in container:c1",
+            "off in container:c1",
+            "stop c1"
+        ]
+    );
 }
 
 /// A task that depends on one Play started stays left out, and does not fail the run. Play starts it
@@ -3045,7 +3095,7 @@ def report():
     assert_eq!(run.state, RunState::Pass);
     let play = |task: usize| {
         let id = run.tasks[task].id.to_string();
-        let started = start_disabled(State(boss.clone()), AxumPath(id));
+        let started = start_disabled(State(boss.clone()), AxumPath(id), HeaderMap::new());
         async { started.await.map(|_| ()).unwrap_err() }
     };
     let builds_on = "inspect builds on what other tasks did in its Sandbox: Restart Task runs them \

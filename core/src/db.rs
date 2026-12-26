@@ -837,22 +837,22 @@ impl Db {
         statement.query_row([id.to_string()], |row| row.get(0))
     }
 
-    /// Play started a disabled task: its run no longer leaves it out.
-    pub fn enable_task(&self, task: Uuid) -> rusqlite::Result<()> {
-        let sql = "UPDATE task_runs SET disabled = 0 WHERE id = ?1";
-        self.write(sql, [task.to_string()])
-    }
-
     /// Puts a task back to pending, as if it had never run, but for its log: a resumed run runs it
-    /// again. Its artifacts' files are the caller's to delete.
+    /// again, or Play does. So its run goes on, and does not leave it out. Its artifacts' files are the
+    /// caller's to delete.
     pub fn rewind_task(&self, task: Uuid) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let task = task.to_string();
         self.delete_artifacts(&task)?;
         self.write(
             "UPDATE task_runs SET state = 'pending', worker = NULL, started_at = NULL,
-             ended_at = NULL, carried_from = NULL,
+             ended_at = NULL, carried_from = NULL, disabled = 0,
              log_deleted_at = NULL, artifacts_deleted_at = NULL WHERE id = ?1",
+            [&task],
+        )?;
+        self.write(
+            "UPDATE pl_runs SET state = 'running'
+             WHERE id = (SELECT pl_run_id FROM task_runs WHERE id = ?1)",
             [&task],
         )?;
         tx.commit()

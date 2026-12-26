@@ -84,9 +84,7 @@ async fn following_a_worker_says_why_it_ended() {
         cancel,
         interrupted: false,
         spanning: Default::default(),
-        kicks: 0,
-        kicked: watch::channel(0).0,
-        rest_done: false,
+        played: mpsc::unbounded_channel().0,
     };
     lock(&boss.going).insert(running.run, going);
     lock(&boss.workers)
