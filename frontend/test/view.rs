@@ -55,6 +55,7 @@ fn task(name: &str) -> Task {
         needs: vec![],
         secrets: vec![],
         disabled: false,
+        group: None,
     }
 }
 
@@ -62,6 +63,7 @@ fn pipeline() -> Pipeline {
     Pipeline {
         tasks: vec![task("compile"), task("unit"), task("e2e")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     }
 }
 
@@ -127,6 +129,7 @@ fn a_run_draws_the_pipedef_it_ran() {
     let master = Pipeline {
         tasks: vec![task("python_a"), task("python_b"), task("shared")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let branch = Run {
         id: id(1),
@@ -805,6 +808,7 @@ fn a_cancelled_run_says_so() {
         Some(&cancelled),
         &Callback::noop(),
         html! {},
+        None,
     ));
     let totals = html.split("<table").next();
     let link = r#"<a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001">000000</a>"#;
@@ -827,18 +831,18 @@ fn a_cancelled_run_says_so() {
     // A task failed, then the run was cancelled: it cut another short.
     let mut failed = cancelled.clone();
     failed.tasks[0].state = TaskState::Fail;
-    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}));
+    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}, None));
     assert!(
         html.starts_with(r#"<p class="totals"><span class="state run-cancelled">"#),
         "{html}"
     );
     // A task failed, and the run stopped there: nothing was cut short.
     failed.tasks[1].state = TaskState::Fail;
-    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}));
+    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}, None));
     assert!(!html.contains("run cancelled"), "{html}");
     let mut running = cancelled;
     running.state = RunState::Running;
-    let html = to_html(&results(&running, None, &Callback::noop(), html! {}));
+    let html = to_html(&results(&running, None, &Callback::noop(), html! {}, None));
     assert!(!html.contains("run cancelled"), "{html}");
 }
 
@@ -1606,7 +1610,13 @@ fn results_put_failures_first_then_the_slowest() {
         "</tbody></table>".to_string(),
     ];
     assert_eq!(
-        to_html(&results(&run, Some(&before), &Callback::noop(), html! {})),
+        to_html(&results(
+            &run,
+            Some(&before),
+            &Callback::noop(),
+            html! {},
+            None
+        )),
         expected.concat()
     );
 }
@@ -1689,7 +1699,7 @@ fn results_of_one_task() {
         tasks: vec![task],
         commit: None,
     };
-    let html = to_html(&results(&run, None, &Callback::noop(), html! {}));
+    let html = to_html(&results(&run, None, &Callback::noop(), html! {}, None));
     let totals = html.split("<table").next();
     assert_eq!(
         totals,
@@ -1750,7 +1760,7 @@ fn a_running_run_can_be_cancelled() {
     let totals = r#"<p class="totals"></p>"#;
     let table = r#"<table class="results"><thead><tr><th></th><th>Task</th><th>Took</th></tr></thead><tbody></tbody></table>"#;
     assert_eq!(
-        to_html(&results(&run, None, &cancel, html! {})),
+        to_html(&results(&run, None, &cancel, html! {}, None)),
         format!(r#"<div class="add"><button>Cancel Run</button></div>{totals}{table}"#)
     );
     assert_eq!(
@@ -1763,7 +1773,7 @@ fn a_running_run_can_be_cancelled() {
     );
     run.state = RunState::Pass;
     assert_eq!(
-        to_html(&results(&run, None, &cancel, html! {})),
+        to_html(&results(&run, None, &cancel, html! {}, None)),
         format!("{totals}{table}")
     );
     assert!(cancelled.borrow().is_empty());

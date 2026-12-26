@@ -255,7 +255,17 @@ impl Component for PipelinePage {
                         html! { <Figure figure={figure.to_string()} /> }
                     };
                     let cancel = cancel_run(ctx.link().callback(PipelineMsg::Notice));
-                    view::results(run, before, &cancel, view::views(&self.views, figure))
+                    let pipeline = self
+                        .pipelines
+                        .get(self.shown.as_deref().unwrap_or(""))
+                        .and_then(|s| s.pipeline.as_deref().ok());
+                    view::results(
+                        run,
+                        before,
+                        &cancel,
+                        view::views(&self.views, figure),
+                        pipeline,
+                    )
                 }
                 None => self
                     .no_run

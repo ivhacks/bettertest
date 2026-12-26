@@ -868,6 +868,124 @@ input:focus {
     border-color: var(--text);
 }
 
+/* The DAG graph on the run results page: tasks as dots, grouped in colored boxes, with dependency
+   edges between them. The SVG scales to the container's width. */
+.graph-view {
+    width: 100%;
+    overflow-x: auto;
+    margin-bottom: 16px;
+}
+
+.graph-view svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-height: 80px;
+    max-height: 400px;
+}
+
+.graph-view .edge {
+    fill: none;
+    stroke: var(--muted);
+    stroke-width: 1.5;
+    opacity: 0.5;
+}
+
+.graph-view .group-box {
+    fill: none;
+    stroke-width: 2;
+    opacity: 0.7;
+}
+
+.graph-view .group-bar {
+    opacity: 0.3;
+    cursor: pointer;
+}
+
+.graph-view .group-label {
+    font: 500 11px var(--font);
+    text-anchor: middle;
+    opacity: 0.8;
+}
+
+.graph-view .dot {
+    cursor: pointer;
+    stroke: var(--background);
+    stroke-width: 1;
+}
+
+.graph-view .dot.passed { fill: var(--pass); }
+.graph-view .dot.failed { fill: var(--fail); }
+.graph-view .dot.running { fill: var(--running); animation: pulse 1.5s ease-in-out infinite; }
+.graph-view .dot.pending { fill: var(--pending); }
+.graph-view .dot.skipped { fill: var(--skipped); }
+.graph-view .dot.cancelled { fill: var(--skipped); }
+.graph-view .dot.carried { opacity: 0.4; }
+
+.graph-view .dot-label {
+    font: 400 9px var(--mono);
+    fill: var(--muted);
+    text-anchor: middle;
+}
+
+.graph-groups {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.graph-group {
+    flex: 0 1 auto;
+    min-width: 120px;
+    max-width: 240px;
+}
+
+.graph-group summary {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-left: 3px solid;
+    font: 500 13px var(--font);
+    list-style: none;
+}
+
+.graph-group summary::-webkit-details-marker { display: none; }
+
+.graph-group .group-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.graph-group .group-count {
+    color: var(--muted);
+    font: 400 11px var(--mono);
+    margin-left: auto;
+}
+
+.task-scroller {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 300px;
+    overflow-y: auto;
+}
+
+.task-scroller .chip {
+    display: block;
+    padding: 4px 8px;
+    border-radius: 2px;
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
    below, each row is a block of labelled values instead, so no text is cut off; a worker is one
    below 1250px. Wider, the workers keep to a line a row, see below. */

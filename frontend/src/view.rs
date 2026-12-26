@@ -651,11 +651,400 @@ fn run_href(run: &Run) -> String {
     format!("/pipeline/{}?run={}", run.pipeline, run.id)
 }
 
+// --- Graph view: a DAG of task dots, grouped in colored boxes, on the run results page ---
+
+/// A node in the graph: either a single ungrouped task or all tasks of one group at one layer.
+struct GraphNode {
+    /// Tasks in this node, by index into Pipeline::tasks.
+    tasks: Vec<usize>,
+    /// Group name (None for ungrouped tasks).
+    group: Option<String>,
+    /// Topological layer (column in the left-to-right layout).
+    layer: usize,
+    /// Computed position (center x, center y) and size (width, height).
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// The graph view of a run's tasks as an SVG DAG: groups as colored boxes, tasks as status-colored
+/// dots, edges following dependencies left to right. Deterministic layout from the pipedef alone.
+pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
+    if pipeline.tasks.is_empty() {
+        return html! {};
+    }
+    let layers = pipeline.layers();
+    let num_layers = layers.iter().copied().max().unwrap_or(0) + 1;
+
+    // Build graph nodes: group tasks by (layer, group_name). Ungrouped tasks are each their own
+    // node. Within each layer, groups come in the order of their first task (pipedef order).
+    let mut nodes: Vec<GraphNode> = Vec::new();
+    // Key: (layer, group_name) -> index into nodes
+    let mut group_nodes: std::collections::BTreeMap<(usize, String), usize> =
+        std::collections::BTreeMap::new();
+    // Map from task index to node index.
+    let mut task_node: Vec<usize> = vec![0; pipeline.tasks.len()];
+
+    for (i, task) in pipeline.tasks.iter().enumerate() {
+        let layer = layers[i];
+        match &task.group {
+            Some(g) => {
+                let key = (layer, g.clone());
+                if let Some(&ni) = group_nodes.get(&key) {
+                    nodes[ni].tasks.push(i);
+                    task_node[i] = ni;
+                } else {
+                    let ni = nodes.len();
+                    group_nodes.insert(key, ni);
+                    nodes.push(GraphNode {
+                        tasks: vec![i],
+                        group: Some(g.clone()),
+                        layer,
+                        x: 0.0,
+                        y: 0.0,
+                        w: 0.0,
+                        h: 0.0,
+                    });
+                    task_node[i] = ni;
+                }
+            }
+            None => {
+                let ni = nodes.len();
+                nodes.push(GraphNode {
+                    tasks: vec![i],
+                    group: None,
+                    layer,
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.0,
+                    h: 0.0,
+                });
+                task_node[i] = ni;
+            }
+        }
+    }
+
+    // Layout constants
+    let dot_r: f64 = 6.0;
+    let dot_spacing: f64 = 18.0;
+    let group_pad: f64 = 10.0;
+    let layer_gap: f64 = 100.0;
+    let node_gap: f64 = 24.0;
+    let label_height: f64 = 14.0;
+    let rect_height: f64 = 10.0;
+
+    // Compute node sizes
+    for node in &mut nodes {
+        let n = node.tasks.len();
+        if n == 1 && node.group.is_none() {
+            node.w = dot_r * 2.0 + 4.0;
+            node.h = dot_r * 2.0 + label_height + 4.0;
+        } else {
+            // Grid layout for grouped tasks: aim for roughly square
+            let cols = (n as f64).sqrt().ceil() as usize;
+            let rows = n.div_ceil(cols);
+            node.w = (cols as f64 * dot_spacing).max(dot_spacing) + group_pad * 2.0;
+            node.h = (rows as f64 * dot_spacing).max(dot_spacing) + group_pad * 2.0 + rect_height;
+        }
+    }
+
+    // Assign positions: layer by layer, left to right
+    // Collect nodes per layer, in pipedef order
+    let mut layer_nodes: Vec<Vec<usize>> = vec![vec![]; num_layers];
+    for (ni, node) in nodes.iter().enumerate() {
+        layer_nodes[node.layer].push(ni);
+    }
+
+    let mut layer_x: f64 = 30.0;
+    for nis in &layer_nodes {
+        if nis.is_empty() {
+            continue;
+        }
+        let max_w = nis.iter().map(|&ni| nodes[ni].w).fold(0.0, f64::max);
+        let total_h: f64 = nis.iter().map(|&ni| nodes[ni].h).sum::<f64>()
+            + (nis.len().saturating_sub(1)) as f64 * node_gap;
+        let cx = layer_x + max_w / 2.0;
+        let mut y = -total_h / 2.0;
+        for &ni in nis {
+            let node = &mut nodes[ni];
+            node.x = cx;
+            node.y = y + node.h / 2.0;
+            y += node.h + node_gap;
+        }
+        layer_x += max_w + layer_gap;
+    }
+
+    // Compute viewBox
+    let min_x = nodes
+        .iter()
+        .map(|n| n.x - n.w / 2.0)
+        .fold(f64::INFINITY, f64::min)
+        - 20.0;
+    let max_x = nodes
+        .iter()
+        .map(|n| n.x + n.w / 2.0)
+        .fold(f64::NEG_INFINITY, f64::max)
+        + 20.0;
+    let min_y = nodes
+        .iter()
+        .map(|n| n.y - n.h / 2.0)
+        .fold(f64::INFINITY, f64::min)
+        - 20.0;
+    let max_y = nodes
+        .iter()
+        .map(|n| n.y + n.h / 2.0)
+        .fold(f64::NEG_INFINITY, f64::max)
+        + 20.0;
+    let vw = max_x - min_x;
+    let vh = max_y - min_y;
+
+    // Build the SVG as a string for efficiency (many elements)
+    let mut svg = String::new();
+
+    // Edges: for each task, draw a line from each dependency to it
+    let task_positions = graph_task_positions(&nodes, &pipeline.tasks, dot_spacing, group_pad);
+
+    for (i, task) in pipeline.tasks.iter().enumerate() {
+        let (tx, ty) = task_positions[i];
+        for dep_name in &task.needs {
+            if let Some(di) = pipeline.tasks.iter().position(|t| t.name == *dep_name) {
+                let (dx, dy) = task_positions[di];
+                let _ = write!(
+                    svg,
+                    r#"<path d="M{} {}C{} {},{} {},{} {}" class="edge"/>"#,
+                    decimal(dx + dot_r, 1),
+                    decimal(dy, 1),
+                    decimal(dx + dot_r + 30.0, 1),
+                    decimal(dy, 1),
+                    decimal(tx - dot_r - 30.0, 1),
+                    decimal(ty, 1),
+                    decimal(tx - dot_r, 1),
+                    decimal(ty, 1),
+                );
+            }
+        }
+    }
+
+    // Group boxes and colored rectangles
+    for node in &nodes {
+        if let Some(group_name) = &node.group {
+            let color = pipeline
+                .groups
+                .get(group_name)
+                .map(String::as_str)
+                .unwrap_or("#666666");
+            let bx = node.x - node.w / 2.0;
+            let by = node.y - node.h / 2.0;
+            let box_h = node.h - rect_height;
+            let _ = write!(
+                svg,
+                r#"<rect x="{}" y="{}" width="{}" height="{}" rx="4" class="group-box" style="stroke:{}"/>"#,
+                decimal(bx, 1),
+                decimal(by, 1),
+                decimal(node.w, 1),
+                decimal(box_h, 1),
+                color,
+            );
+            // Colored rectangle under the box (clickable to open scroller)
+            let _ = write!(
+                svg,
+                r#"<rect x="{}" y="{}" width="{}" height="{}" rx="2" class="group-bar" style="fill:{}" data-group="{}"/>"#,
+                decimal(bx, 1),
+                decimal(by + box_h + 2.0, 1),
+                decimal(node.w, 1),
+                decimal(rect_height - 2.0, 1),
+                color,
+                group_name,
+            );
+            // Group label
+            let _ = write!(
+                svg,
+                r#"<text x="{}" y="{}" class="group-label" style="fill:{}">{}</text>"#,
+                decimal(node.x, 1),
+                decimal(by - 4.0, 1),
+                color,
+                group_name,
+            );
+        }
+    }
+
+    // Task dots
+    for (i, task_def) in pipeline.tasks.iter().enumerate() {
+        let (cx, cy) = task_positions[i];
+        let task_run = run.task(&task_def.name);
+        let state = task_run.map_or("pending", |t| t.state.as_str());
+        let carried = task_run.is_some_and(|t| t.carried_from.is_some());
+        let id = task_run.map(|t| t.id);
+        let show_name = nodes[task_node[i]].tasks.len() <= 4 || nodes[task_node[i]].group.is_none();
+
+        // Dot
+        if let Some(id) = id {
+            let _ = write!(
+                svg,
+                r#"<a href="/task/{}"><circle cx="{}" cy="{}" r="{}" class="dot {}{}" data-task="{}"><title>{}: {}</title></circle></a>"#,
+                id,
+                decimal(cx, 1),
+                decimal(cy, 1),
+                decimal(dot_r, 1),
+                state,
+                if carried { " carried" } else { "" },
+                task_def.name,
+                task_def.name,
+                state,
+            );
+        } else {
+            let _ = write!(
+                svg,
+                r#"<circle cx="{}" cy="{}" r="{}" class="dot {}" data-task="{}"><title>{}: {}</title></circle>"#,
+                decimal(cx, 1),
+                decimal(cy, 1),
+                decimal(dot_r, 1),
+                state,
+                task_def.name,
+                task_def.name,
+                state,
+            );
+        }
+
+        // Name label for standalone or small-group tasks
+        if show_name {
+            let _ = write!(
+                svg,
+                r#"<text x="{}" y="{}" class="dot-label">{}</text>"#,
+                decimal(cx, 1),
+                decimal(cy + dot_r + 12.0, 1),
+                task_def.name,
+            );
+        }
+    }
+
+    let viewbox = format!(
+        "{} {} {} {}",
+        decimal(min_x, 1),
+        decimal(min_y, 1),
+        decimal(vw, 1),
+        decimal(vh, 1),
+    );
+
+    // Group legends below the SVG: each group's tasks as a vertical scroller.
+    let mut seen_groups: Vec<String> = Vec::new();
+    for node in &nodes {
+        if let Some(g) = &node.group {
+            if !seen_groups.contains(g) {
+                seen_groups.push(g.clone());
+            }
+        }
+    }
+    let group_sections = seen_groups.iter().map(|group_name| {
+        let color = pipeline
+            .groups
+            .get(group_name)
+            .map(String::as_str)
+            .unwrap_or("#666666");
+        let group_tasks: Vec<&TaskRun> = pipeline
+            .tasks
+            .iter()
+            .filter(|t| t.group.as_deref() == Some(group_name))
+            .filter_map(|t| run.task(&t.name))
+            .collect();
+        let scroller = task_scroller(&group_tasks);
+        html! {
+            <details class="graph-group">
+                <summary style={format!("border-color: {color}")}>
+                    <span class="group-dot" style={format!("background: {color}")}></span>
+                    { group_name }
+                    <span class="group-count">{ group_tasks.len() }</span>
+                </summary>
+                { scroller }
+            </details>
+        }
+    });
+
+    html! {
+        <div class="graph-view">
+            <svg viewBox={viewbox} xmlns="http://www.w3.org/2000/svg">
+                { Html::from_html_unchecked(svg.into()) }
+            </svg>
+            <div class="graph-groups">
+                { for group_sections }
+            </div>
+        </div>
+    }
+}
+
+/// Compute the absolute (x, y) position of each task dot.
+fn graph_task_positions(
+    nodes: &[GraphNode],
+    tasks: &[Task],
+    dot_spacing: f64,
+    group_pad: f64,
+) -> Vec<(f64, f64)> {
+    let mut positions = vec![(0.0, 0.0); tasks.len()];
+
+    for node in nodes {
+        let n = node.tasks.len();
+        if n == 1 && node.group.is_none() {
+            positions[node.tasks[0]] = (node.x, node.y - 4.0);
+        } else {
+            let cols = (n as f64).sqrt().ceil() as usize;
+            let rows = n.div_ceil(cols);
+            let grid_w = (cols as f64 - 1.0) * dot_spacing;
+            let grid_h = (rows as f64 - 1.0) * dot_spacing;
+            let start_x = node.x - grid_w / 2.0;
+            let start_y = node.y - node.h / 2.0 + group_pad + grid_h / 2.0
+                - (rows as f64 - 1.0) * dot_spacing / 2.0;
+            for (idx, &ti) in node.tasks.iter().enumerate() {
+                let col = idx % cols;
+                let row = idx / cols;
+                positions[ti] = (
+                    start_x + col as f64 * dot_spacing,
+                    start_y + row as f64 * dot_spacing,
+                );
+            }
+        }
+    }
+    positions
+}
+
+/// A vertical task scroller: a column of task chips, each a link to its task page, in its state's
+/// color. Used for graph group clicks and reusable anywhere a vertical list of tasks is shown.
+pub fn task_scroller(tasks: &[&TaskRun]) -> Html {
+    if tasks.is_empty() {
+        return html! {};
+    }
+    let items = tasks.iter().map(|task| {
+        let state = state_name(task);
+        let carried = carried_class(task);
+        let name = short_name(&task.name);
+        let classes = format!("chip {state}{carried}");
+        match cell_link(task) {
+            Some((href, title)) => html! {
+                <a class={classes} href={href} title={title}><span>{ name }</span></a>
+            },
+            None => html! {
+                <span class={classes} title={task.name.clone()}><span>{ name }</span></span>
+            },
+        }
+    });
+    html! {
+        <div class="task-scroller">
+            { for items }
+        </div>
+    }
+}
+
 /// What the tasks of a run came to: how many of them passed, failed and so on, and how long the
 /// run took, beside the same of the run `before` it, then each task, failures first and the slowest
 /// next.
 /// Cancel Run heads a running run's: the header has no room for it at 320px.
-pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views: Html) -> Html {
+pub fn results(
+    run: &Run,
+    before: Option<&Run>,
+    cancel: &Callback<String>,
+    views: Html,
+    pipeline: Option<&Pipeline>,
+) -> Html {
     let mut tasks: Vec<&TaskRun> = run.tasks.iter().collect();
     tasks.sort_by_key(|t| (t.state, std::cmp::Reverse(took(t))));
     let rows = tasks.iter().map(|task| {
@@ -668,7 +1057,6 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
         }
     });
     let of = |o: &str| run.tasks.iter().filter(|task| outcome(task) == o).count();
-    // Passed tasks lead, as how far the run got; the rest say what needs a look.
     let others = ["failed", "running", "pending", "cancelled", "skipped"].map(|o| {
         let n = of(o) as u64;
         html! { if n > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", count(n)) }</span> } }
@@ -679,6 +1067,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
         };
         html! { <p class="totals previous">{ totals(before, lead, html! {}) }</p> }
     });
+    let graph = pipeline.map(|p| graph_view(p, run));
     html! {
         <>
             if run.state == RunState::Running {
@@ -686,6 +1075,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
             }
             <p class="totals">{ totals(run, html! {}, html! { { for others } }) }</p>
             { for previous }
+            { for graph }
             { views }
             <table class="results">
                 { head(&["", "Task", "Took"]) }
