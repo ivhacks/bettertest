@@ -141,6 +141,11 @@ impl TaskRun {
         }
     }
 
+    /// The task run that ran, and has the log and artifacts: its own, unless a restart carried it over.
+    pub fn ran(&self) -> Uuid {
+        self.carried_from.unwrap_or(self.id)
+    }
+
     /// Whether its run can pass: it passed, or the run left it out.
     pub fn settled(&self) -> bool {
         self.state == TaskState::Pass || self.left_out()
@@ -442,7 +447,8 @@ pub struct TaskSnapshot {
     // When retention deleted the task's log and its artifacts, if it has.
     pub log_deleted: Option<u64>,
     pub artifacts_deleted: Option<u64>,
-    pub task: TaskRun,
+    // The task of the run it is about.
+    pub task: Uuid,
     // The worker it ran on. None until it starts.
     pub worker: Option<String>,
     pub lines: Vec<LogLine>,
@@ -814,13 +820,16 @@ impl PipelineSnapshot {
 }
 
 impl TaskSnapshot {
+    pub fn task(&self) -> Option<&TaskRun> {
+        self.run.tasks.iter().find(|t| t.id == self.task)
+    }
+
     /// Taken whole, so what it says (a log line, most often) moves in rather than being copied.
     pub fn apply(&mut self, event: Event) {
         self.run.apply(&event);
-        if event.task() != Some(self.task.id) {
+        if event.task() != Some(self.task) {
             return;
         }
-        self.task.apply(&event);
         match event {
             Event::Log { line, .. } => self.lines.push(line),
             Event::Artifact { artifact, .. } => self.artifacts.push(artifact),

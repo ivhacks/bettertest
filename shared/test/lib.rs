@@ -106,7 +106,7 @@ fn a_task_s_playwright_trace_comes_to_its_page() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        task: run(1).tasks[0].clone(),
+        task: Uuid::from_u128(101),
         worker: None,
         lines: vec![],
         artifacts: vec![],
@@ -119,7 +119,7 @@ fn a_task_s_playwright_trace_comes_to_its_page() {
         trace: trace.clone(),
     });
     assert_eq!(snapshot.playwright_trace, None);
-    let task = snapshot.task.id;
+    let task = snapshot.task;
     snapshot.apply(Event::PlaywrightTrace {
         task,
         trace: trace.clone(),
@@ -138,13 +138,13 @@ fn a_task_s_page_follows_one_try_of_it() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        task: run(1).tasks[0].clone(),
+        task: Uuid::from_u128(101),
         worker: None,
         lines: vec![],
         artifacts: vec![],
         playwright_trace: None,
     };
-    let task = snapshot.task.id;
+    let task = snapshot.task;
     let waiting = LogLine {
         stream: LogStream::Bettertest,
         line: "waiting for a free slot".into(),
@@ -190,13 +190,9 @@ fn a_task_s_page_follows_one_try_of_it() {
     assert_eq!(snapshot.lines, [waiting]);
     assert_eq!(snapshot.worker.as_deref(), Some("http://w:7358"));
     assert_eq!(snapshot.artifacts, [artifact]);
-    let ended = (
-        snapshot.task.state,
-        snapshot.task.started,
-        snapshot.task.ended,
-    );
+    let ran = snapshot.task().unwrap();
+    let ended = (ran.state, ran.started, ran.ended);
     assert_eq!(ended, (TaskState::Pass, Some(5), Some(9)));
-    assert_eq!(snapshot.run.tasks[0], snapshot.task);
 }
 
 #[test]
@@ -276,7 +272,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         carried_from: Some(earlier),
         log_deleted: None,
         artifacts_deleted: None,
-        task: ran.tasks[0].clone(),
+        task: Uuid::from_u128(101),
         worker: Some("http://w:7358".into()),
         lines: vec![LogLine {
             stream: LogStream::Stdout,
@@ -303,7 +299,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        task: run(1).tasks[0].clone(),
+        task: Uuid::from_u128(101),
         worker: None,
         lines: vec![again],
         artifacts: vec![],
@@ -377,7 +373,7 @@ fn a_task_page_takes_only_its_own_tasks_lines_and_artifacts() {
         carried_from: None,
         log_deleted: None,
         artifacts_deleted: None,
-        task: run(1).tasks[0].clone(),
+        task: Uuid::from_u128(101),
         worker: None,
         lines: vec![],
         artifacts: vec![],
