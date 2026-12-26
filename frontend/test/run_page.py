@@ -248,8 +248,9 @@ def drawn_views():
 
     # Before the pipedef imports it.
     bettertest.log = log
-    pipedef = runpy.run_path(str(repo / ".bettertest" / "bettertest.py"))
-    return json.loads(bettertest.views_json(pipedef))
+    # What the boss's glue script does for them.
+    bettertest._pipedef = runpy.run_path(str(repo / ".bettertest" / "bettertest.py"))
+    return json.loads(bettertest.views_json())
 
 
 VIEWS = drawn_views()

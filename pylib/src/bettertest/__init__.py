@@ -288,11 +288,11 @@ def _label_values(owner: str, labels: Sequence[Labels]) -> list[str]:
     return values
 
 
-def dump_json(pipedef: dict[str, Any]) -> str:
-    """The pipeline the pipedef (its module's namespace) defines, as JSON for the boss."""
+def dump_json() -> str:
+    """The pipeline the pipedef defines, as JSON for the boss."""
     # The name of each Sandbox the pipedef declares, by id: the name it is assigned to.
     sandbox_names: dict[int, str] = {}
-    for name, value in pipedef.items():
+    for name, value in _pipedef.items():
         if isinstance(value, Sandbox):
             if id(value) in sandbox_names:
                 raise ValueError(
@@ -979,13 +979,13 @@ def _download(
         print(f"got {announce} from run {run}", flush=True)
     return path
 
-def views_json(pipedef: dict[str, Any]) -> str:
+def views_json() -> str:
     """What every view of the pipedef shows of the run, as JSON for the results page. A view that
     fails shows why instead, and the others still show."""
     import traceback  # here, not at the top: tasks never need it
 
     views = []
-    for name, fn in pipedef.items():
+    for name, fn in _pipedef.items():
         if not callable(fn) or not hasattr(fn, "bettertest_view"):
             continue
         shown = {"name": name, "wide": fn.bettertest_view}
