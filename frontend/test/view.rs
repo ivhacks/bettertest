@@ -2408,3 +2408,171 @@ fn the_wheel_moves_the_popup_along() {
     assert_eq!(wheeled(0.0, -300.0, 0.0), 0.0);
     assert_eq!(wheeled(0.0, 300.0, f64::NAN), 0.0);
 }
+
+/// The graph view draws grouped tasks in colored boxes, ungrouped tasks as standalone dots, and
+/// edges from dependencies to dependents.
+#[test]
+fn graph_view_draws_groups_and_edges() {
+    use std::collections::HashMap;
+    let mut build = task("build");
+    build.group = Some("compile".into());
+    let mut lint = task("lint");
+    lint.group = Some("compile".into());
+    let mut test = task("test");
+    test.needs = vec!["build".into()];
+    test.group = Some("verify".into());
+    let deploy = Task {
+        name: "deploy".into(),
+        needs: vec!["test".into()],
+        ..task("deploy")
+    };
+    let pipeline = Pipeline {
+        tasks: vec![build, lint, test, deploy],
+        sandboxes: Default::default(),
+        groups: HashMap::from([
+            ("compile".into(), "#3b82f6".into()),
+            ("verify".into(), "#ef4444".into()),
+        ]),
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Pass,
+        tasks: vec![
+            TaskRun {
+                id: id(10),
+                name: "build".into(),
+                state: TaskState::Pass,
+                started: Some(1_000),
+                ended: Some(2_000),
+                carried_from: None,
+                disabled: false,
+            },
+            TaskRun {
+                id: id(11),
+                name: "lint".into(),
+                state: TaskState::Pass,
+                started: Some(1_000),
+                ended: Some(1_500),
+                carried_from: None,
+                disabled: false,
+            },
+            TaskRun {
+                id: id(12),
+                name: "test".into(),
+                state: TaskState::Fail,
+                started: Some(2_000),
+                ended: Some(3_000),
+                carried_from: None,
+                disabled: false,
+            },
+            TaskRun {
+                id: id(13),
+                name: "deploy".into(),
+                state: TaskState::Skipped,
+                started: None,
+                ended: None,
+                carried_from: None,
+                disabled: false,
+            },
+        ],
+        commit: None,
+    };
+    let html = to_html(&graph_view(&pipeline, &run));
+
+    // The graph wraps in a div.graph-view; the SVG is raw HTML so to_html gives "" for it,
+    // but the outer structure and group detail sections are testable.
+    assert!(html.contains(r#"<div class="graph-view">"#));
+    assert!(html.contains(r#"<div class="graph-groups">"#));
+
+    // Group details sections with their colors.
+    assert!(html.contains(r#"<details class="graph-group">"#));
+    assert!(html.contains(r#"background: #3b82f6"#));
+    assert!(html.contains(r#"background: #ef4444"#));
+    assert!(html.contains("compile"));
+    assert!(html.contains("verify"));
+}
+
+/// An empty pipeline draws nothing.
+#[test]
+fn graph_view_of_empty_pipeline_is_empty() {
+    let pipeline = Pipeline {
+        tasks: vec![],
+        sandboxes: Default::default(),
+        groups: Default::default(),
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Pass,
+        tasks: vec![],
+        commit: None,
+    };
+    assert_eq!(to_html(&graph_view(&pipeline, &run)), "");
+}
+
+/// The task scroller lists tasks vertically as chips with their state class.
+#[test]
+fn task_scroller_lists_tasks_vertically() {
+    let tasks = vec![
+        TaskRun {
+            id: id(10),
+            name: "build".into(),
+            state: TaskState::Pass,
+            started: Some(1_000),
+            ended: Some(2_000),
+            carried_from: None,
+            disabled: false,
+        },
+        TaskRun {
+            id: id(11),
+            name: "test".into(),
+            state: TaskState::Fail,
+            started: Some(2_000),
+            ended: Some(3_000),
+            carried_from: None,
+            disabled: false,
+        },
+    ];
+    let refs: Vec<&TaskRun> = tasks.iter().collect();
+    let html = to_html(&task_scroller(&refs));
+    assert_eq!(
+        html,
+        concat!(
+            r#"<div class="task-scroller">"#,
+            r#"<a href="/task/00000000-0000-0000-0000-00000000000a" title="build: pass in 1.0s" class="chip pass"><span>build</span></a>"#,
+            r#"<a href="/task/00000000-0000-0000-0000-00000000000b" title="test: fail in 1.0s" class="chip fail"><span>test</span></a>"#,
+            r#"</div>"#,
+        )
+    );
+}
+
+/// A scroller with no tasks draws nothing.
+#[test]
+fn task_scroller_empty_is_empty() {
+    assert_eq!(to_html(&task_scroller(&[])), "");
+}
+
+#[test]
+fn layers_computes_topological_depth() {
+    let pipeline = Pipeline {
+        tasks: vec![
+            task("a"),
+            Task {
+                needs: vec!["a".into()],
+                ..task("b")
+            },
+            Task {
+                needs: vec!["a".into()],
+                ..task("c")
+            },
+            Task {
+                needs: vec!["b".into(), "c".into()],
+                ..task("d")
+            },
+        ],
+        sandboxes: Default::default(),
+        groups: Default::default(),
+    };
+    assert_eq!(pipeline.layers(), vec![0, 1, 1, 2]);
+}

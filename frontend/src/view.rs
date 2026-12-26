@@ -930,10 +930,10 @@ pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
     // Group legends below the SVG: each group's tasks as a vertical scroller.
     let mut seen_groups: Vec<String> = Vec::new();
     for node in &nodes {
-        if let Some(g) = &node.group {
-            if !seen_groups.contains(g) {
-                seen_groups.push(g.clone());
-            }
+        if let Some(g) = &node.group
+            && !seen_groups.contains(g)
+        {
+            seen_groups.push(g.clone());
         }
     }
     let group_sections = seen_groups.iter().map(|group_name| {
