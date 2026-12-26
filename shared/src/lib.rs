@@ -578,6 +578,10 @@ pub struct Worker {
     // reboots. Meanwhile it gets no task.
     #[serde(default)]
     pub updating: bool,
+    // Turned off on the workers page: stays connected and visible, but gets no new tasks until
+    // turned back on.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 /// What a worker measures of its machine, every minute and after each sweep, in bytes.

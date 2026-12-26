@@ -971,6 +971,7 @@ fn workers_show_what_runs_where() {
             tasks: vec![],
             stats: None,
             updating: false,
+            disabled: false,
         },
         Worker {
             url: "http://worker-a:7358".into(),
@@ -1001,6 +1002,7 @@ fn workers_show_what_runs_where() {
                 }),
             }),
             updating: false,
+            disabled: false,
         },
     ];
     // Each heading an icon, named; uptime and the buttons have none.
@@ -1052,6 +1054,8 @@ fn workers_show_what_runs_where() {
         r#"<td class="buttons">"#,
     );
     let end = "</td></tr></tbody></table>";
+    let switch_on = r#"<button role="switch" aria-checked="true" title="Disable" aria-label="Disable" class="switch on"><span class="track"><span class="knob"></span></span></button>"#;
+    let switch_off = r#"<button role="switch" aria-checked="false" title="Enable" aria-label="Enable" class="switch"><span class="track"><span class="knob"></span></span></button>"#;
     // Not an admin: no Sweep, no Update and Reboot, and nothing of the last sweep, an idle state.
     let disk = r#"<td title="194 GiB of 233 GiB used" data-label="disk">194/233 GiB</td>"#;
     assert_eq!(
@@ -1059,11 +1063,15 @@ fn workers_show_what_runs_where() {
             &workers,
             1_083_000,
             &Callback::noop(),
+            &Callback::noop(),
             None,
             None,
             None
         )),
-        [&head, rows, &forget, up, disk, tail, &forget, end].concat()
+        [
+            &head, rows, switch_on, &forget, up, disk, tail, switch_on, &forget, end
+        ]
+        .concat()
     );
     // An admin sweeps a worker that is up and not sweeping already, and updates one that is up.
     let (sweep, update, terminal) = (Callback::noop(), Callback::noop(), Callback::noop());
@@ -1071,6 +1079,7 @@ fn workers_show_what_runs_where() {
         to_html(&super::workers(
             workers,
             1_083_000,
+            &Callback::noop(),
             &Callback::noop(),
             Some(&sweep),
             Some(&update),
@@ -1082,10 +1091,12 @@ fn workers_show_what_runs_where() {
         [
             &head,
             rows,
+            switch_on,
             &forget,
             up,
             disk,
             tail,
+            switch_on,
             &terminal_button,
             &sweep_button,
             &update_button,
@@ -1094,8 +1105,31 @@ fn workers_show_what_runs_where() {
         ]
         .concat()
     );
-    // While it updates, it says so, and there is nothing to do with it but forget it; down, its
-    // reboot under way, it still says so.
+    // A disabled worker gets the disabled row class and an off switch.
+    let mut disabled = workers.clone();
+    disabled[1].disabled = true;
+    let up_disabled = up.replace(r#"<tr class="up">"#, r#"<tr class="up disabled">"#);
+    assert_eq!(
+        admin(&disabled),
+        [
+            &head,
+            rows,
+            switch_on,
+            &forget,
+            &up_disabled,
+            disk,
+            tail,
+            switch_off,
+            &terminal_button,
+            &sweep_button,
+            &update_button,
+            &forget,
+            end
+        ]
+        .concat()
+    );
+    // While it updates, it says so, and there is nothing to do with it but toggle or forget it;
+    // down, its reboot under way, it still says so.
     let mut updating = workers.clone();
     for worker in &mut updating {
         worker.updating = true;
@@ -1104,7 +1138,7 @@ fn workers_show_what_runs_where() {
     assert_eq!(
         admin(&updating),
         [
-            &head, rows, says, &forget, up, disk, tail, says, &forget, end
+            &head, rows, says, switch_on, &forget, up, disk, tail, says, switch_on, &forget, end
         ]
         .concat()
     );
@@ -1124,10 +1158,12 @@ fn workers_show_what_runs_where() {
         [
             &head,
             rows,
+            switch_on,
             &forget,
             up,
             r#"<td title="224 GiB of 233 GiB used" data-label="disk"><span class="state low">low</span> 224/233 GiB</td>"#,
             &sweeping("sweeping"),
+            switch_on,
             &terminal_button,
             &update_button,
             &forget,
@@ -1142,10 +1178,12 @@ fn workers_show_what_runs_where() {
         [
             &head,
             rows,
+            switch_on,
             &forget,
             up,
             r#"<td title="224 GiB of 233 GiB used" data-label="disk"><span class="state low">low</span> 224/233 GiB</td>"#,
             &sweeping("waiting to sweep"),
+            switch_on,
             &terminal_button,
             &update_button,
             &forget,
@@ -1161,10 +1199,12 @@ fn workers_show_what_runs_where() {
         [
             &head,
             rows,
+            switch_on,
             &forget,
             up,
             disk,
             tail,
+            switch_on,
             &terminal_button,
             &button("Sweep", super::BROOM),
             &update_button,
@@ -1185,14 +1225,26 @@ fn workers_show_what_runs_where() {
             &nameless,
             1_083_000,
             &Callback::noop(),
+            &Callback::noop(),
             None,
             None,
             None
         )),
-        [&head, rows, &forget, &up, disk, tail, &forget, end].concat()
+        [
+            &head, rows, switch_on, &forget, &up, disk, tail, switch_on, &forget, end
+        ]
+        .concat()
     );
     assert_eq!(
-        to_html(&super::workers(&[], 0, &Callback::noop(), None, None, None)),
+        to_html(&super::workers(
+            &[],
+            0,
+            &Callback::noop(),
+            &Callback::noop(),
+            None,
+            None,
+            None
+        )),
         r#"<p class="empty">No workers yet.</p>"#
     );
 }

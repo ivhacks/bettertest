@@ -40,6 +40,7 @@ fn known(boss: &Boss, url: &str) {
         tasks: vec![],
         stats: None,
         updating: false,
+        disabled: false,
     };
     let watched = watched(worker);
     lock(&boss.workers).insert(url.into(), watched);
@@ -1115,4 +1116,133 @@ async fn slow_calls_on_a_living_worker_are_never_cut_off() {
     assert_eq!(swept, Ok(StatusCode::ACCEPTED));
     assert_eq!(updated, Ok(StatusCode::OK));
     assert!(took > client::QUIET, "{took:?}");
+}
+
+/// Disabling a worker persists to SQLite, broadcasts the change over SSE, keeps the worker in the
+/// pool, skips it when assigning tasks (picking another enabled worker or waiting when none are
+/// enabled), and immediately dispatches waiting tasks when re-enabled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_worker_gets_no_task_until_re_enabled() {
+    let (boss, url) = served().await;
+    let worker_a = "http://worker-a:7358";
+    let worker_b = "http://worker-b:7358";
+    boss.db().add_worker(worker_a).unwrap();
+    boss.db().add_worker(worker_b).unwrap();
+    connected(&boss, worker_a);
+    connected(&boss, worker_b);
+
+    let anyone = Caller::anyone(&url);
+    let mut events = boss.events.subscribe();
+
+    // Unknown worker returns 404.
+    let missing = anyone
+        .post(
+            "/api/set-worker-disabled",
+            json!({ "url": "http://unknown:7358", "disabled": true }),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+
+    // Disable worker_a via API.
+    let res = anyone
+        .post(
+            "/api/set-worker-disabled",
+            json!({ "url": worker_a, "disabled": true }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT, "{}", res.body);
+    assert!(worker(&boss, worker_a).disabled);
+    assert!(boss.db().worker_disabled(worker_a).unwrap());
+
+    let ev = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Worker(w)) = events.recv().await
+                && w.url == worker_a
+            {
+                return w;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(ev.disabled);
+
+    // Scheduler skips disabled worker_a and picks enabled worker_b.
+    let pick = |up_on: Option<&str>| {
+        let labels = ["x86".to_string()];
+        let labels: &[String] = if up_on.is_some() { &[] } else { &labels };
+        pick_worker(&lock(&boss.workers), up_on, labels, now(), &BTreeSet::new())
+    };
+    for _ in 0..10 {
+        assert_eq!(pick(None).unwrap().as_deref(), Some(worker_b));
+    }
+    assert_eq!(pick(Some(worker_a)).unwrap(), None);
+
+    // Disable worker_b too: now no enabled worker is available, so pick returns Ok(None) (wait).
+    let res = anyone
+        .post(
+            "/api/set-worker-disabled",
+            json!({ "url": worker_b, "disabled": true }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT, "{}", res.body);
+    assert_eq!(pick(None).unwrap(), None);
+
+    // A pending task waits while both workers are disabled, then is immediately dispatched when
+    // worker_a is re-enabled.
+    let pipeline = Pipeline {
+        tasks: vec![task("build")],
+        sandboxes: Default::default(),
+    };
+    let run = Arc::new(
+        boss.db()
+            .insert_run("app", &pipeline, None, &BTreeMap::new())
+            .unwrap(),
+    );
+    let task_id = run.tasks[0].id;
+    let (_, cancelled) = watch::channel(None);
+    let running = Arc::new(Running {
+        boss: boss.clone(),
+        run: run.clone(),
+        source: "".into(),
+        cancelled,
+        spanning: Spanning::default(),
+        holds: Holds::default(),
+    });
+    let claiming = spawn({
+        let running = running.clone();
+        async move { running.claim(task_id, None, &["x86".into()]).await }
+    });
+    // Wait until the task is queued in boss.waiting.
+    timeout(Duration::from_secs(5), async {
+        while lock(&boss.waiting).is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!claiming.is_finished());
+
+    // Re-enable worker_a: claiming completes immediately and assigns worker_a.
+    let res = anyone
+        .post(
+            "/api/set-worker-disabled",
+            json!({ "url": worker_a, "disabled": false }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT, "{}", res.body);
+    assert!(!worker(&boss, worker_a).disabled);
+    assert!(!boss.db().worker_disabled(worker_a).unwrap());
+
+    let claimed = timeout(Duration::from_secs(5), claiming)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.url, worker_a);
+
+    // Simulating boss restart: enrolling worker_b from DB restores disabled = true.
+    lock(&boss.workers).remove(worker_b);
+    boss.enroll(worker_b, None).unwrap();
+    assert!(worker(&boss, worker_b).disabled);
 }

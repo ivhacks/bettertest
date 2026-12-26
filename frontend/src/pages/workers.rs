@@ -32,6 +32,7 @@ pub enum WorkersMsg {
     Answered(String),
     Tick,
     Add,
+    Toggle(String, bool),
     Sweep(String),
     Ask(Option<(Ask, String)>),
     Terminal(Option<String>),
@@ -96,6 +97,15 @@ impl Component for WorkersPage {
                 let added = json!({ "url": url, "key": key });
                 self.post_body(ctx, "/api/add-worker", added, url, "could not add it");
             }
+            WorkersMsg::Toggle(url, disabled) => {
+                let body = json!({ "url": url, "disabled": disabled });
+                let failed = if disabled {
+                    "could not disable it"
+                } else {
+                    "could not enable it"
+                };
+                self.post_body(ctx, "/api/set-worker-disabled", body, url, failed);
+            }
             WorkersMsg::Sweep(url) if self.sweeps.contains(&url) => return false,
             WorkersMsg::Sweep(url) => {
                 self.sweeps.insert(url.clone());
@@ -125,6 +135,7 @@ impl Component for WorkersPage {
             let confirm = link.callback(|_| WorkersMsg::Confirm);
             view::ask_window(*ask, url, cancel, confirm)
         });
+        let toggle = link.callback(|(url, disabled)| WorkersMsg::Toggle(url, disabled));
         let forget = link.callback(|url| WorkersMsg::Ask(Some((Ask::Forget, url))));
         let admin = crate::me().is_some_and(|me| me.role == Role::Admin);
         let sweep = admin.then(|| link.callback(WorkersMsg::Sweep));
@@ -134,6 +145,7 @@ impl Component for WorkersPage {
             view::workers(
                 &s.workers,
                 now,
+                &toggle,
                 &forget,
                 sweep.as_ref(),
                 update.as_ref(),

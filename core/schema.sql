@@ -73,7 +73,8 @@ CREATE TABLE IF NOT EXISTS playwright_traces (
 -- The workers the boss keeps a connection to: ones added on the workers page, and unified's own.
 CREATE TABLE IF NOT EXISTS workers (
     url              TEXT PRIMARY KEY,
-    key              TEXT                -- what the boss shows it: its worker-key; NULL until given
+    key              TEXT,               -- what the boss shows it: its worker-key; NULL until given
+    disabled         INTEGER NOT NULL DEFAULT 0
 );
 
 -- When each worker was last known to be alive. The boss writes it whenever the worker's /events

@@ -1048,3 +1048,21 @@ fn the_latest_run_with_an_artifact_counts_a_carried_task_s() {
     let latest = db.latest_run_with_artifact("app", "deb", "app.deb");
     assert_eq!(latest.unwrap(), Some(restart.id));
 }
+
+#[test]
+fn worker_disabled_persists_and_migrates() {
+    // Old schema without disabled column migrates cleanly with workers defaulting to enabled.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE workers (url TEXT PRIMARY KEY, key TEXT);
+         INSERT INTO workers (url, key) VALUES ('http://old:7358', 'abc');",
+    )
+    .unwrap();
+    let db = prepare(conn).unwrap();
+    assert!(!db.worker_disabled("http://old:7358").unwrap());
+    assert!(db.set_worker_disabled("http://old:7358", true).unwrap());
+    assert!(db.worker_disabled("http://old:7358").unwrap());
+    assert!(db.set_worker_disabled("http://old:7358", false).unwrap());
+    assert!(!db.worker_disabled("http://old:7358").unwrap());
+    assert!(!db.set_worker_disabled("http://missing:7358", true).unwrap());
+}

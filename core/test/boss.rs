@@ -288,6 +288,7 @@ fn workers(up: &[(&str, &[&str], usize, u32)]) -> BTreeMap<String, Watched> {
                 tasks: vec![task; *busy],
                 stats: None,
                 updating: false,
+                disabled: false,
             };
             let watched = watched(worker);
             (url.to_string(), watched)
@@ -383,6 +384,7 @@ fn a_full_worker_gets_no_more_tasks() {
         tasks: vec![],
         stats: None,
         updating: false,
+        disabled: false,
     };
     let watched = watched(connecting);
     up.insert("http://d".into(), watched);
@@ -411,6 +413,7 @@ fn a_worker_that_just_went_away_is_waited_for() {
         tasks: vec![],
         stats: None,
         updating: false,
+        disabled: false,
     };
     let watched = watched(gone);
     up.insert("http://d".into(), watched);
@@ -448,6 +451,7 @@ fn a_sandbox_stays_on_the_worker_that_already_has_it() {
             tasks: vec![],
             stats: None,
             updating: false,
+            disabled: false,
         }),
     );
     assert_eq!(picked_on(&up, Some("http://d"), &[]), "busy");

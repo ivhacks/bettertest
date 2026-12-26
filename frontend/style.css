@@ -1015,9 +1015,70 @@ code {
 .workers .glyph {
     display: inline-grid;
     place-items: center;
-    width: 38px;
+    width: 28px;
     padding: 0;
     vertical-align: middle;
+}
+
+.workers .switch {
+    --fill: transparent;
+    display: inline-grid;
+    place-items: center;
+    width: 34px;
+    padding: 0;
+    vertical-align: middle;
+    clip-path: none;
+}
+
+.workers .switch::before {
+    content: none;
+}
+
+.workers .switch:hover,
+.workers .switch:focus-visible,
+.workers .switch:active,
+.workers .switch.released {
+    background: transparent;
+    animation: none;
+}
+
+.workers .switch .track {
+    position: relative;
+    display: block;
+    width: 30px;
+    height: 16px;
+    border-radius: 8px;
+    background: var(--skipped);
+    transition: background 120ms ease;
+}
+
+.workers .switch.on .track {
+    background: var(--pass);
+}
+
+.workers .switch:hover .track,
+.workers .switch:focus-visible .track {
+    filter: brightness(1.18);
+}
+
+.workers .switch:focus-visible .track {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+}
+
+.workers .switch .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #ffffff;
+    transition: transform 120ms ease;
+}
+
+.workers .switch.on .knob {
+    transform: translateX(14px);
 }
 
 .workers .updating {
@@ -1032,6 +1093,14 @@ code {
 
 .workers :is(.worker, .address) {
     font: 13px var(--mono);
+}
+
+.workers .disabled td:not(.buttons) {
+    color: var(--muted);
+}
+
+.workers .disabled .worker {
+    border-left-color: var(--skipped);
 }
 
 .workers .down .worker {
@@ -1207,6 +1276,10 @@ select {
         border-left: 4px solid transparent;
     }
 
+    .workers .disabled {
+        border-left-color: var(--skipped);
+    }
+
     .workers .down {
         border-left-color: var(--fail);
     }
@@ -1365,7 +1438,8 @@ select {
         vertical-align: middle;
     }
 
-    .workers .glyph {
+    .workers .glyph,
+    .workers .switch {
         width: 44px;
     }
 
