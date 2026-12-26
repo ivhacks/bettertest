@@ -655,20 +655,6 @@ fn play_kicks_a_skipped_disabled_task() {
 }
 
 #[test]
-fn a_skipped_disabled_task_is_waiting_to_run() {
-    let waiting = |disabled, state| {
-        waiting_to_run(&TaskRun {
-            state,
-            disabled,
-            ..TaskRun::default()
-        })
-    };
-    assert!(waiting(true, TaskState::Skipped));
-    assert!(!waiting(true, TaskState::Pass));
-    assert!(!waiting(false, TaskState::Skipped));
-}
-
-#[test]
 fn carried_over_tasks_say_where_from() {
     let task = TaskRun {
         id: id(5),
@@ -1653,29 +1639,15 @@ KeyError: 'x'</pre></figure>"#,
     assert_eq!(to_html(&super::views(&[], figure)), "");
 }
 
-/// One task or test is "task" and "test", any other number "tasks" and "tests" (the review of
-/// #89 found "1 of 1 tasks passed"), and none at all says nothing.
+/// One task is "task", any other number "tasks" (the review of #89 found "1 of 1 tasks passed"),
+/// and none at all says nothing.
 #[test]
 fn tallies_count_in_words() {
-    let tally = |part, total, noun, verb| to_html(&tally(part, total, noun, verb));
-    assert_eq!(
-        tally(1, 1, "task", "passed"),
-        "<span>1 of 1 task passed</span>"
-    );
-    assert_eq!(
-        tally(0, 1, "test", "failed"),
-        "<span>0 of 1 test failed</span>"
-    );
-    assert_eq!(
-        tally(1, 2, "task", "passed"),
-        "<span>1 of 2 tasks passed</span>"
-    );
-    assert_eq!(
-        tally(0, 1_520, "test", "failed"),
-        "<span>0 of 1,520 tests failed</span>"
-    );
-    assert_eq!(tally(0, 0, "task", "passed"), "");
-    assert_eq!(tally(0, 0, "test", "failed"), "");
+    let tally = |passed, total| to_html(&tally(passed, total));
+    assert_eq!(tally(1, 1), "<span>1 of 1 task passed</span>");
+    assert_eq!(tally(1, 2), "<span>1 of 2 tasks passed</span>");
+    assert_eq!(tally(0, 1_520), "<span>0 of 1,520 tasks passed</span>");
+    assert_eq!(tally(0, 0), "");
 }
 
 /// A run of one task that passed says so in the singular.

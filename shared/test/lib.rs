@@ -312,6 +312,28 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
     assert_eq!(task, fresh);
 }
 
+/// Play puts a disabled task a finished run left out back to pending: the run goes on, and no longer
+/// leaves it out, so a cancel that cuts it short makes it a cancelled task like any other.
+#[test]
+fn a_played_task_is_no_longer_left_out() {
+    let mut run = run(1);
+    run.state = RunState::Pass;
+    run.tasks[0].state = TaskState::Skipped;
+    run.tasks[0].disabled = true;
+    assert!(run.tasks[0].left_out());
+    let becomes = |state| Event::TaskState {
+        pipeline: "app".into(),
+        run: Uuid::from_u128(1),
+        task: Uuid::from_u128(101),
+        state,
+        at: 12,
+    };
+    run.apply(&becomes(TaskState::Pending));
+    assert_eq!(run.state, RunState::Running);
+    run.apply(&becomes(TaskState::Skipped));
+    assert!(!run.tasks[0].left_out());
+}
+
 /// A pipeline page holds the newest RECENT_RUNS runs of its own pipeline, however many start.
 #[test]
 fn a_page_keeps_only_its_pipelines_newest_runs() {
@@ -824,4 +846,19 @@ fn an_empty_snapshot_comes_back_from_the_wire() {
             snapshot
         );
     }
+}
+
+#[test]
+fn a_run_leaves_out_a_disabled_task_it_skipped() {
+    let left_out = |disabled, state| {
+        TaskRun {
+            state,
+            disabled,
+            ..TaskRun::default()
+        }
+        .left_out()
+    };
+    assert!(left_out(true, TaskState::Skipped));
+    assert!(!left_out(true, TaskState::Pass));
+    assert!(!left_out(false, TaskState::Skipped));
 }

@@ -71,10 +71,10 @@ fn pipeline() -> Pipeline {
 
 /// Runs `r`'s run of `pipeline`, and returns whether every task passed.
 async fn run_all(r: &Running, pipeline: &Pipeline) -> bool {
-    let states = r.run.tasks.iter().map(|task| task.state).collect();
-    let schedule = Schedule::new(r, pipeline, states, String::new());
-    let ended = schedule.run().await;
-    ended.iter().all(|state| *state == TaskState::Pass)
+    let (_, played) = mpsc::unbounded_channel();
+    Schedule::new(r, pipeline, played).run().await;
+    let ended = r.boss.db().run(r.run.id).expect("db").expect("run");
+    ended.tasks.iter().all(|task| task.state == TaskState::Pass)
 }
 
 fn run(states: &[(&str, TaskState)]) -> Run {

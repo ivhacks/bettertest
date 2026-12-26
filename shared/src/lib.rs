@@ -125,7 +125,8 @@ pub struct TaskRun {
     // In a restart, a task it did not start again: the task run whose result it carries over.
     pub carried_from: Option<Uuid>,
     // This run leaves it out, skipped without a worker: disabled in the pipedef that started the
-    // run, unless Restart Task started it. Kept on the run so a later pipedef cannot rewrite history.
+    // run, unless Restart Task or Play started it. Kept on the run so a later pipedef cannot rewrite
+    // history.
     #[serde(default)]
     pub disabled: bool,
 }
@@ -142,7 +143,12 @@ impl TaskRun {
 
     /// Whether its result lets what depends on it go: it passed, or the run left it out.
     pub fn settled(&self) -> bool {
-        self.state == TaskState::Pass || (self.disabled && self.state == TaskState::Skipped)
+        self.state == TaskState::Pass || self.left_out()
+    }
+
+    /// Whether the run left it out: it is disabled, and was skipped. Play or Restart Task runs it.
+    pub fn left_out(&self) -> bool {
+        self.disabled && self.state == TaskState::Skipped
     }
 
     /// How long it ran, or has been running by `now`. None if it never started.
@@ -165,12 +171,7 @@ impl TaskRun {
             Event::TaskState {
                 state: TaskState::Pending,
                 ..
-            } => {
-                *self = TaskRun {
-                    disabled: self.disabled,
-                    ..TaskRun::pending(self.id, std::mem::take(&mut self.name))
-                }
-            }
+            } => *self = TaskRun::pending(self.id, std::mem::take(&mut self.name)),
             Event::TaskState { state, at, .. } => {
                 self.state = *state;
                 if state.is_over() {
@@ -764,8 +765,14 @@ impl Run {
         if event.run().is_none_or(|(_, run)| run != self.id) {
             return;
         }
-        if let Event::RunFinished { state, .. } = event {
-            self.state = *state;
+        match event {
+            Event::RunFinished { state, .. } => self.state = *state,
+            // A run with a task put back to pending goes on, though it was over.
+            Event::TaskState {
+                state: TaskState::Pending,
+                ..
+            } => self.state = RunState::Running,
+            _ => {}
         }
         let mut tasks = self.tasks.iter_mut();
         if let Some(t) = tasks.find(|t| Some(t.id) == event.task()) {

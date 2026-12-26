@@ -56,7 +56,7 @@ if command != "start":
         raise broken
     else:
         answer = library.dump_json if command == "parse" else library.views_json
-        print(answer(pipedef.__dict__), file=library._answers, flush=True)
+        print(answer(), file=library._answers, flush=True)
 else:
     # Each task is a fork of this python. Only a parent learns how its child ended, so this one
     # tells the worker, on a connection of the task's, once the task's process group is gone: what

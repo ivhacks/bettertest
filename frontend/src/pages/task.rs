@@ -94,6 +94,8 @@ impl Component for TaskPage {
                 return false;
             }
             TaskMsg::Restarted(restart) => {
+                // Play's task is this page's own, which stays.
+                self.restarting = false;
                 if let Some(snapshot) = &self.snapshot {
                     crate::navigate(&restarted(&restart, &snapshot.task.name));
                 }
@@ -158,7 +160,7 @@ impl Component for TaskPage {
         };
         // A disabled task a normal run skipped has not run: Play starts it in this run, and Cancel Run is
         // for a run this page is watching, not one this task never joined.
-        let waiting = view::waiting_to_run(&snapshot.task);
+        let waiting = snapshot.task.left_out();
         let button = match snapshot.run.state {
             RunState::Running if waiting => html! {},
             RunState::Running => view::cancel_button(
@@ -287,7 +289,7 @@ impl Component for LogChunk {
 /// Where to go once `restart` has started: `task` in the new run, to watch it run
 /// again, or the grid of the new run's pipeline where the run has no such task.
 fn restarted(restart: &Run, task: &str) -> String {
-    match restart.tasks.iter().find(|t| t.name == task) {
+    match restart.task(task) {
         Some(t) => format!("/task/{}", t.id),
         None => format!("/pipeline/{}", restart.pipeline),
     }
