@@ -18,31 +18,63 @@
 <link rel="icon" href="/assets/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="/assets/favicon-16.png" sizes="16x16" type="image/png">
 <link rel="apple-touch-icon" href="/assets/favicon-180.png">
-<link rel="preload" href="/assets/fonts/Archivo.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/assets/fonts/MartianMono.woff2" as="font" type="font/woff2" crossorigin>
+<!-- fonts.py: preloads, from brand/fonts.toml. Change that and run brand/build.sh. -->
+<link rel="preload" href="/assets/fonts/hero.3d15a9af1b5d1800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/text.f1434539967de05c.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/mono.9600b9366e9807f3.woff2" as="font" type="font/woff2" crossorigin>
+<!-- fonts.py: end -->
 <style>
-@font-face{font-family:"Archivo";src:url(/assets/fonts/Archivo.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
-@font-face{font-family:"Martian Mono";src:url(/assets/fonts/MartianMono.woff2) format("woff2");font-weight:100 800;font-stretch:75% 112.5%;font-display:swap}
+/* fonts.py: fonts, from brand/fonts.toml. Change that and run brand/build.sh. */
+@font-face {
+    font-family: "Archivo";
+    src: url("/assets/fonts/hero.3d15a9af1b5d1800.woff2") format("woff2");
+    font-weight: 700;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "TikTok Sans";
+    src: url("/assets/fonts/text.f1434539967de05c.woff2") format("woff2");
+    font-weight: 400 700;
+    font-stretch: 75% 85%;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Iosevka SS04";
+    src: url("/assets/fonts/mono.9600b9366e9807f3.woff2") format("woff2");
+    font-weight: 600;
+    font-display: swap;
+}
+
+:root {
+    --hero: "Archivo", system-ui, sans-serif;
+    --font: "TikTok Sans", system-ui, sans-serif;
+    --mono: "Iosevka SS04", ui-monospace, monospace;
+    --narrow: 75%;
+    --label: 80%;
+    --copy: 85%;
+}
+/* fonts.py: end */
 :root{--bt-black:#000;--bt-white:#fff;--bt-red:#ff0000;--bt-orange:#ff6e00;--bt-amber:#ffb700;
---bt-pass:#00c853;--bt-fail:#ff0000;--bt-line:#1f1f1f;--bt-dim:#8a8a8a;
---bt-font:"Archivo",system-ui,sans-serif;--bt-mono:"Martian Mono",ui-monospace,monospace}
+--bt-pass:#00c853;--bt-fail:#ff0000;--bt-line:#1f1f1f;--bt-dim:#8a8a8a}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:var(--bt-black);color:var(--bt-white)}
-body{font:400 17px/1.55 var(--bt-font);font-stretch:80%;-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
+body{font:400 17px/1.55 var(--font);font-stretch:var(--copy);-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
 a{color:inherit}
 .wrap{width:100%;max-width:1200px;margin:0 auto;padding:0 clamp(20px,5vw,56px)}
 header{padding:20px 0}
 header .wrap{display:flex}
 .brand{display:flex;align-items:center;gap:10px;min-height:44px;text-decoration:none}
 .brand img{height:28px;width:auto}
-.brand span{font:700 22px/1 var(--bt-font);font-stretch:62%;text-transform:uppercase;letter-spacing:0}
-.bt-label{font:500 12px/1.2 var(--bt-font);font-stretch:62%;text-transform:uppercase;letter-spacing:.08em;color:var(--bt-dim)}
+.brand span{font:700 22px/1 var(--hero);text-transform:uppercase;letter-spacing:0}
+.bt-label{font:500 12px/1.2 var(--font);font-stretch:var(--narrow);text-transform:uppercase;letter-spacing:.08em;color:var(--bt-dim)}
 main{flex:1;display:flex;align-items:center}
 .hero{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:clamp(32px,6vw,96px);align-items:center;padding-block:clamp(24px,5vh,64px)}
 .mark{width:clamp(88px,9vw,128px);height:auto;display:block;margin-bottom:clamp(24px,3vw,36px)}
-h1{font:700 clamp(44px,6.4vw,92px)/.9 var(--bt-font);font-stretch:62%;text-transform:uppercase;letter-spacing:0}
+h1{font:700 clamp(44px,6.4vw,92px)/.9 var(--hero);text-transform:uppercase;letter-spacing:0}
 h1 .red{color:var(--bt-red)}
-.tag{font:700 clamp(22px,2.8vw,32px)/.95 var(--bt-font);font-stretch:62%;text-transform:uppercase;margin-top:28px}
+.tag{font:700 clamp(22px,2.8vw,32px)/.95 var(--hero);text-transform:uppercase;margin-top:28px}
 .feats{list-style:none;max-width:60ch;margin-top:24px;display:grid;gap:12px;color:#d6d6d6}
 .feats li{position:relative;padding-left:26px}
 .feats li::before{content:"";position:absolute;left:0;top:.51em;width:13px;height:9px;background:linear-gradient(135deg,var(--bt-amber),var(--bt-orange) 45%,var(--bt-red));clip-path:polygon(0 0,100% 50%,0 100%,33.5% 50%)}
@@ -51,16 +83,16 @@ h1 .red{color:var(--bt-red)}
 button.btn{border:0;cursor:pointer;color:inherit;font:inherit}
 .try{margin-top:18px;min-width:0;max-width:100%}
 .arch{display:flex;gap:8px;margin-bottom:10px}
-.arch button,#try-copy{height:44px;padding:0 14px;border:1px solid var(--bt-line);background:#111;color:var(--bt-white);cursor:pointer;font:600 13px/1 var(--bt-font);font-stretch:80%;letter-spacing:.06em;text-transform:uppercase;clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px)}
+.arch button,#try-copy{height:44px;padding:0 14px;border:1px solid var(--bt-line);background:#111;color:var(--bt-white);cursor:pointer;font:600 13px/1 var(--font);font-stretch:var(--copy);letter-spacing:.06em;text-transform:uppercase;clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px)}
 .arch button[aria-pressed="true"]{background:var(--bt-red);border-color:var(--bt-red)}
 .cmd{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;min-width:0;max-width:100%;border:1px solid var(--bt-line);padding:10px}
-.cmd code{flex:1 1 12rem;min-width:0;overflow-wrap:anywhere;font:400 13px/1.5 var(--bt-mono);font-stretch:75%}
+.cmd code{flex:1 1 12rem;min-width:0;overflow-wrap:anywhere;font:400 13px/1.5 var(--mono)}
 section{min-width:0}
 .btn{--cut:10px;position:relative;display:inline-block;height:44px;text-decoration:none;
  clip-path:polygon(var(--cut) 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%,0 var(--cut));background:var(--bt-red);padding:1px}
 .btn span{--cut:9.414px;display:flex;align-items:center;gap:10px;height:100%;padding:0 22px;background:var(--bt-black);
  clip-path:polygon(var(--cut) 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%,0 var(--cut));
- font:600 15px/1 var(--bt-font);font-stretch:80%;text-transform:uppercase;letter-spacing:.06em;transition:background .15s}
+ font:600 15px/1 var(--font);font-stretch:var(--copy);text-transform:uppercase;letter-spacing:.06em;transition:background .15s}
 .btn:hover span,.btn:focus-visible span{background:var(--bt-red)}
 .btn:focus-visible{outline:none}
 .btn.ghost{background:var(--bt-line)}
@@ -68,14 +100,14 @@ section{min-width:0}
 .side{display:flex;flex-direction:column;gap:20px;min-width:0}
 .win{border:1px solid var(--bt-line);background:#070707;min-width:0;max-width:100%;overflow:hidden}
 .win-bar{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--bt-line)}
-pre{font:400 13px/1.6 var(--bt-mono);font-stretch:75%;padding:18px 16px;overflow-x:auto;color:#e8e8e8;min-width:0;max-width:100%}
+pre{font:400 13px/1.6 var(--mono);padding:18px 16px;overflow-x:auto;color:#e8e8e8;min-width:0;max-width:100%}
 .k{color:var(--bt-orange)}.s{color:var(--bt-amber)}.f{color:var(--bt-white);font-weight:600}
 .grid{display:grid;grid-template-columns:auto repeat(5,1fr);column-gap:3px;row-gap:3px;padding:14px 14px 16px;overflow:hidden}
 /* Placed in order, row by row, past the ids. */
 .grid .tn:first-child{grid-column:2}
 .grid .tn{height:78px;position:relative}
-.grid .tn em{position:absolute;left:50%;bottom:4px;font:400 12px/1 var(--bt-font);font-stretch:62%;font-style:normal;color:#aaa;white-space:nowrap;transform:rotate(-35deg);transform-origin:left bottom}
-.grid .h{grid-column:1;font:400 11px/1 var(--bt-mono);font-stretch:75%;color:var(--bt-dim);padding-right:10px;display:flex;align-items:center}
+.grid .tn em{position:absolute;left:50%;bottom:4px;font:400 12px/1 var(--font);font-stretch:var(--narrow);font-style:normal;color:#aaa;white-space:nowrap;transform:rotate(-35deg);transform-origin:left bottom}
+.grid .h{grid-column:1;font:400 11px/1 var(--mono);color:var(--bt-dim);padding-right:10px;display:flex;align-items:center}
 .grid i{display:block;height:18px;background:var(--bt-pass)}
 .grid i.x{background:var(--bt-fail)}
 .grid i.n{background:#111}

@@ -1,0 +1,29 @@
+# Every font bettertest draws in, by the job it does: the one place that names them. To change one,
+# put its woff2 and its license (<source>-OFL.txt) in variable/, name it here, and run ./build.sh.
+# The guide, the UI and the homepage all follow; nothing else says a font's name.
+
+# Headlines and window titles, and nothing else.
+[hero]
+family = "Archivo"
+by = "Omnibus-Type"
+source = "archivo"
+# What the UI and the homepage need of each axis: one value, or a range to keep variable.
+axes = { wdth = 62, wght = 700 }
+
+# Every other word.
+[text]
+family = "TikTok Sans"
+by = "TikTok"
+source = "tiktok-sans"
+# opsz is the optical size: browsers match it to the type size by themselves.
+axes = { opsz = [12, 20], wdth = [75, 85], wght = [400, 700] }
+# Where the text sits on the width axis, by use. The CSS has each one inside the range above as
+# --narrow, --label and --copy; the guide shows them all.
+widths = { narrow = 75, label = 80, copy = 85, long = 90, widest = 100 }
+
+# Code, logs, ids and figures. One weight, so nothing asks for one.
+[mono]
+family = "Iosevka SS04"
+by = "Belleve Invis"
+source = "iosevka-ss04-semibold"
+axes = {}
