@@ -160,25 +160,6 @@ fn tiles(from: usize, to: usize, rows: usize, tasks: usize) -> Vec<[usize; 4]> {
     rects
 }
 
-/// Which of a packed run's `tasks` tasks the pointer is over, `across` (0 to 1) of the way across
-/// it: a position among them, its whole part the task, its fraction how far past it, so a popup
-/// following it moves smoothly. Across a column of tiles the pointer moves from its top task, at the
-/// column's left, to its bottom one, at its right, so moving right always goes on to later tasks.
-/// A summary counts its tasks in the order it draws them.
-pub fn scrub(across: f64, tasks: usize, packing: Packing) -> f64 {
-    let across = across.clamp(0.0, 1.0);
-    let Packing::Tiles(rows) = packing else {
-        return across * tasks as f64;
-    };
-    let rows = rows as usize;
-    let columns = tasks.div_ceil(rows);
-    let at = across * columns as f64;
-    let column = (at as usize).min(columns.saturating_sub(1));
-    let first = column * rows;
-    let here = tasks.saturating_sub(first).min(rows);
-    first as f64 + (at - column as f64) * here as f64
-}
-
 /// How the task names lie.
 #[derive(Clone, Copy, Default)]
 pub struct Tilt {
@@ -330,7 +311,7 @@ fn look_rank(task: &TaskRun) -> u8 {
 /// Appends a task's cell to `row`: a link to it, or for a task with no page (skipped) a cell that
 /// opens nothing. `most` is the one a phone shows.
 fn cell(row: &mut String, task_run: &TaskRun, most: bool) {
-    let state = task_run.state.as_str();
+    let state = state_name(task_run);
     let carried = carried_class(task_run);
     let most = if most { " most" } else { "" };
     let class = format!(r#"class="cell {state}{carried}{most}""#);
@@ -374,7 +355,7 @@ fn bar(row: &mut String, run: &Run, packing: Packing) {
     }
     row.push_str(r#"" draggable="false">"#);
     let n = tasks.len();
-    let look = |task_run: &&TaskRun| (task_run.state.as_str(), carried_class(task_run));
+    let look = |task_run: &&TaskRun| (state_name(task_run), carried_class(task_run));
     match packing {
         Packing::Tiles(rows) => {
             let rows = rows as usize;
@@ -433,13 +414,6 @@ fn counts(tasks: &[&TaskRun]) -> Vec<String> {
 /// The most of a task's name the popup shows. Longer, it is cut short there: no test is named
 /// that long but by accident.
 const LONGEST_NAME: usize = 96;
-/// The popup over a packed run of `tasks` tasks, across a window `wide` px: how wide each of them is,
-/// side by side, the window shared among them, but never under 24px (then they slide along under the
-/// pointer). A run packs once its tasks are narrower than that, so each has room for its name
-/// upright and no more.
-pub fn chip_width(wide: f64, tasks: usize) -> f64 {
-    (wide / tasks.max(1) as f64).max(TARGET)
-}
 
 /// Which side of a run's row the popup over it goes: the one with more of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -457,49 +431,6 @@ pub fn side(top: f64, bottom: f64, high: f64) -> Side {
     }
 }
 
-/// How long the popup's tasks take to close a gap to where the pointer asks, to 1/e of it, in ms.
-const GLIDE_MS: f64 = 60.0;
-
-/// Where the popup's tasks are drawn, `ms` after they were drawn at `shown`, gliding toward
-/// `target`: a gap closes by the same share each moment, quickly and never past it, and once under
-/// half a pixel it closes. Where motion is reduced, they go there at once.
-pub fn glide(shown: f64, target: f64, ms: f64, reduced: bool) -> f64 {
-    let gap = (target - shown) * (-ms.max(0.0) / GLIDE_MS).exp();
-    if reduced || gap.abs() < 0.5 {
-        target
-    } else {
-        target - gap
-    }
-}
-
-/// How far a wheel's line goes, in px, for a wheel that counts in lines (Firefox's, three a notch).
-const WHEEL_LINE: f64 = 32.0;
-
-/// How far a turn of the wheel over the popup moves its tasks along, in px, later tasks for more:
-/// the axis it moved more along (down, or right on a trackpad, is forward), its `delta_x` and
-/// `delta_y` counted in `mode` (WheelEvent's pixels, lines or pages, a page `page` px).
-pub fn wheel(delta_x: f64, delta_y: f64, mode: u32, page: f64) -> f64 {
-    let delta = if delta_x.abs() > delta_y.abs() {
-        delta_x
-    } else {
-        delta_y
-    };
-    let unit = match mode {
-        1 => WHEEL_LINE,
-        2 => page,
-        _ => 1.0,
-    };
-    let px = delta * unit;
-    if px.is_finite() { px } else { 0.0 }
-}
-
-/// Where the popup's track of tasks goes from `target` once the wheel moves it `forward` px on, as
-/// far as its ends: 0, its start, and `least`, where its end meets the window's right edge.
-pub fn wheeled(target: f64, forward: f64, least: f64) -> f64 {
-    // min: never above 0, nor NaN, either of which would make clamp panic.
-    (target - forward).clamp(least.min(0.0), 0.0)
-}
-
 /// The tasks of packed run `run` in the order the popup shows them, and the pointer goes through
 /// them (see `scrub`): the run's, or a summary's, by state.
 pub fn popup_tasks(run: &Run, packing: Packing) -> Vec<&TaskRun> {
@@ -510,38 +441,28 @@ pub fn popup_tasks(run: &Run, packing: Packing) -> Vec<&TaskRun> {
     tasks
 }
 
-/// The popup over a packed run, as HTML: how many of its `tasks` (see `popup_tasks`) are in each
-/// state, then the tasks `shown` of them, each a link to its task `width` px wide, placed by
-/// where it is among them on a track that slides along under the pointer. Each shows its name inside
-/// it, in its state's color; the last is wider by `--tail`, the rest of the
-/// window where they all fit.
-/// A task with no page (skipped, unless it is disabled) is the same place, opening nothing.
-pub fn popup(tasks: &[&TaskRun], width: f64, shown: std::ops::Range<usize>) -> String {
+/// The popup over a packed run or a graph group, as HTML: how many of its `tasks` are in each
+/// state, then each task as a row in a vertical scrollable list, a link to its task page in its
+/// state's color.
+/// A task with no page (skipped, unless it is disabled) is the same row, opening nothing.
+pub fn popup(tasks: &[&TaskRun]) -> String {
     let mut html = String::from(r#"<p class="counts">"#);
     for counted in counts(tasks) {
         let _ = write!(html, "<span>{counted}</span>");
     }
-    html.push_str(r#"</p><div class="strip"><div class="track">"#);
-    let each = decimal(width, 3);
-    for (t, task_run) in tasks.iter().enumerate().take(shown.end).skip(shown.start) {
+    html.push_str(r#"</p><div class="strip">"#);
+    for task_run in tasks.iter() {
         let name = &task_run.name;
         let state = state_name(task_run);
         let carried = carried_class(task_run);
-        let left = decimal(t as f64 * width, 3);
-        let wide = if t + 1 == tasks.len() {
-            format!("calc({each}px + var(--tail, 0px))")
-        } else {
-            format!("{each}px")
-        };
-        let class =
-            format!(r#"class="chip {state}{carried}" style="left: {left}px; width: {wide}""#);
+        let classes = format!("chip {state}{carried}");
         let (tag, title) = match cell_link(task_run) {
             Some((href, title)) => {
-                let _ = write!(html, r#"<a {class} href="{href}" draggable="false""#);
+                let _ = write!(html, r#"<a class="{classes}" href="{href}""#);
                 ("a", title)
             }
             None => {
-                let _ = write!(html, "<span {class}");
+                let _ = write!(html, r#"<span class="{classes}""#);
                 ("span", name.clone())
             }
         };
@@ -550,13 +471,6 @@ pub fn popup(tasks: &[&TaskRun], width: f64, shown: std::ops::Range<usize>) -> S
         html.push_str(r#""><span>"#);
         escape(&mut html, &short_name(name));
         let _ = write!(html, "</span></{tag}>");
-    }
-    html.push_str("</div>");
-    // The longest name, unseen, so the popup is as tall as it, wherever along the row it is.
-    if let Some(longest) = tasks.iter().max_by_key(|t| t.name.chars().count()) {
-        html.push_str(r#"<span class="measure">"#);
-        escape(&mut html, &short_name(&longest.name));
-        html.push_str("</span>");
     }
     html.push_str("</div>");
     html
@@ -651,11 +565,78 @@ fn run_href(run: &Run) -> String {
     format!("/pipeline/{}?run={}", run.pipeline, run.id)
 }
 
+// --- Graph view: deterministic 4-phase run graph with cyberpunk group frames and PCB bus wires ---
+
+/// The graph view of a run's tasks as a deterministic SVG DAG at the default desktop viewport.
+#[cfg(test)]
+pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
+    graph_view_for(pipeline, run, crate::graph::GraphViewport::desktop(), None)
+}
+
+/// The graph view of a run's tasks laid out for a specific viewport and optional hovered task.
+pub fn graph_view_for(
+    pipeline: &Pipeline,
+    run: &Run,
+    viewport: crate::graph::GraphViewport,
+    hovered_task: Option<usize>,
+) -> Html {
+    if pipeline.tasks.is_empty() || pipeline.groups.is_empty() {
+        return html! {};
+    }
+    let layout = crate::graph::layout_graph(pipeline, viewport);
+    let svg = crate::graph::render_graph_svg(&layout, pipeline, run, hovered_task);
+    if svg.is_empty() {
+        return html! {};
+    }
+    html! {
+        <div class="graph-view">
+            { Html::from_html_unchecked(svg.into()) }
+        </div>
+    }
+}
+
+/// The tasks of a group in a pipeline's run, for the popup over its bar.
+pub fn group_tasks<'a>(pipeline: &'a Pipeline, run: &'a Run, group: &str) -> Vec<&'a TaskRun> {
+    pipeline
+        .tasks
+        .iter()
+        .filter(|t| t.group.as_deref() == Some(group))
+        .filter_map(|t| run.task(&t.name))
+        .collect()
+}
+
 /// What the tasks of a run came to: how many of them passed, failed and so on, and how long the
 /// run took, beside the same of the run `before` it, then each task, failures first and the slowest
 /// next.
 /// Cancel Run heads a running run's: the header has no room for it at 320px.
-pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views: Html) -> Html {
+#[cfg(test)]
+pub fn results(
+    run: &Run,
+    before: Option<&Run>,
+    cancel: &Callback<String>,
+    views: Html,
+    pipeline: Option<&Pipeline>,
+) -> Html {
+    results_for(
+        run,
+        before,
+        cancel,
+        views,
+        pipeline,
+        crate::graph::GraphViewport::desktop(),
+        None,
+    )
+}
+
+pub fn results_for(
+    run: &Run,
+    before: Option<&Run>,
+    cancel: &Callback<String>,
+    views: Html,
+    pipeline: Option<&Pipeline>,
+    viewport: crate::graph::GraphViewport,
+    hovered_task: Option<usize>,
+) -> Html {
     let mut tasks: Vec<&TaskRun> = run.tasks.iter().collect();
     tasks.sort_by_key(|t| (t.state, std::cmp::Reverse(took(t))));
     let rows = tasks.iter().map(|task| {
@@ -668,7 +649,6 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
         }
     });
     let of = |o: &str| run.tasks.iter().filter(|task| outcome(task) == o).count();
-    // Passed tasks lead, as how far the run got; the rest say what needs a look.
     let others = ["failed", "running", "pending", "cancelled", "skipped"].map(|o| {
         let n = of(o) as u64;
         html! { if n > 0 { <span class={classes!("state", o)}>{ format!("{} {o}", count(n)) }</span> } }
@@ -679,6 +659,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
         };
         html! { <p class="totals previous">{ totals(before, lead, html! {}) }</p> }
     });
+    let graph = pipeline.map(|p| graph_view_for(p, run, viewport, hovered_task));
     html! {
         <>
             if run.state == RunState::Running {
@@ -686,6 +667,7 @@ pub fn results(run: &Run, before: Option<&Run>, cancel: &Callback<String>, views
             }
             <p class="totals">{ totals(run, html! {}, html! { { for others } }) }</p>
             { for previous }
+            { for graph }
             { views }
             <table class="results">
                 { head(&["", "Task", "Took"]) }

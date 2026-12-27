@@ -151,6 +151,7 @@ async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them()
             declaring("check", &["API_KEY", "MISSING", "GONE"]),
         ],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &BTreeMap::new())

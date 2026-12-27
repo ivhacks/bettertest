@@ -25,17 +25,21 @@
     --text: #ffffff;
     --muted: #8a8a8a;
     --accent: #ff0000;
-    --pass: #2ea44f;
-    --fail: #e5484d;
+    --pass: #288d60;
+    --fail: #f13e1c;
     /* The states, as the product draws them, for state only. Queued is pending: a task that has not
        run yet but will. Disabled is a task that will not run: skipped (a task it needs failed, or
-       a cancel came before it started) and cancelled (cut short by a cancel), which looks the same.
+       a cancel came before it started). Cancelled is a task a cancel cut short after it started.
        Pass green, fail red, queued light blue, running a darker, deeper blue that pulses, disabled
-       black. Every state is a solid fill, never an outline. On the black ground, where black would
-       vanish, disabled is a dark gray, 3:1 from the ground, so it does not read as a gap. */
-    --pending: #7cc4ff;
-    --running: #1f4fe0;
-    --skipped: #5c5c5c;
+       gray, cancelled a blue-leaning purple, flaky yellow. Every state is a solid fill, never an
+       outline. Dark and light share these seven colors: each is legible on the black ground and on
+       the white one, and they stay apart from each other under deuteranopia, protanopia and
+       tritanopia too. */
+    --pending: #069bde;
+    --running: #2c54c0;
+    --skipped: #5b5a5c;
+    --cancelled: #8a44fe;
+    --flaky: #ae931d;
     --fade: 420ms;
     --font: "Archivo", system-ui, sans-serif;
     --mono: "Martian Mono", ui-monospace, monospace;
@@ -49,8 +53,6 @@
         --line: #dddddd;
         --text: #000000;
         --muted: #666666;
-        --fail: #cf222e;
-        --skipped: #000000;
         color-scheme: light;
     }
 }
@@ -494,17 +496,20 @@ main {
     }
 }
 
-/* Over a packed run, its tasks side by side across the whole window, flush against its row on
-   the side with more room (see Popup in pipeline.rs): each a link, edge to edge with the next, its
-   name in its state's color and inside it, upright. Its counts are on the far side. */
+/* Over a packed run or a graph group bar, its tasks stacked vertically in a scrollable list,
+   flush against the target on the side with more room (see Popup in pipeline.rs): each a row,
+   its name in its state's color. Counts are on the far side. */
 .popup {
     position: fixed;
     left: 0;
-    right: 0;
+    right: auto;
+    width: max-content;
+    max-width: calc(100vw - 24px);
     z-index: 10;
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    box-sizing: border-box;
     border-block: 1px solid var(--line);
     background: var(--surface);
     color: var(--muted);
@@ -535,63 +540,34 @@ main {
 }
 
 .popup .strip {
-    position: relative;
-    flex: 0 1 calc(var(--longest, 36px) + 12px);
-    min-height: 24px;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
 }
 
-.popup .track {
-    position: absolute;
-    inset: 0;
-}
-
-/* No ground of its own but when lit up. Its name is in its state's color, muted when disabled, with as
-   much of the text's color (--ink, --lit when lit up) as keeps it 4.5:1 to its ground (see below). */
+/* Each task in the popup: a row in its state's color, the name inside it. */
 .chip {
     --fill: var(--muted);
     --ink: 100%;
     --lit: 75%;
-    position: absolute;
-    top: 0;
-    bottom: 0;
+    display: block;
+    flex: none;
+    box-sizing: border-box;
+    min-height: 24px;
+    padding: 4px 12px;
     color: color-mix(in srgb, var(--fill) var(--ink), var(--text));
     text-decoration: none;
-}
-
-/* Its name, upright in the middle of its place, turned about its corner by the row. It takes no
-   pointer: the place it stands in does. */
-.chip span,
-.popup .measure {
-    position: absolute;
-    white-space: nowrap;
-    pointer-events: none;
+    overflow-wrap: anywhere;
 }
 
 .chip span {
-    left: calc(50% + 12px);
+    pointer-events: none;
+    font-weight: 700;
 }
 
-.below .chip span {
-    top: 6px;
-    transform-origin: 0 0;
-    transform: rotate(90deg);
-}
-
-.above .chip span {
-    bottom: 6px;
-    transform-origin: 0 100%;
-    transform: rotate(-90deg);
-}
-
-.popup .measure {
-    visibility: hidden;
-}
-
-/* The one the pointer is over along the row lights up too, until the pointer is in the popup: a
-   wash of the text's color, its name a little nearer the text's so it still reads on it. */
 a.chip:hover,
-a.chip:focus-visible,
-.popup:not(:hover) .chip.at {
+a.chip:focus-visible {
     --ink: var(--lit);
     outline: none;
     background: color-mix(in srgb, var(--text) 12%, transparent);
@@ -614,43 +590,19 @@ a.chip:focus-visible,
     --fill: var(--pending);
 }
 
-/* A disabled task's, too: solid, as every state's is, never an edge. */
-:is(.cell, .bar *).skipped {
+/* A disabled task's: solid, as every state's is, never an edge. */
+:is(.cell, .bar *, .chip).skipped {
     --fill: var(--skipped);
 }
 
-/* Running's deep blue is too dark to read as text on the dark ground, and lightened by the text's
-   color it reads as queued's sky blue. So a running task's place is filled with it, solid, and its
-   name is white on it, lit up or not. Black cannot be read there at all, so a disabled task's name
-   stays muted gray: no hue, so never a queued one's blue. */
-.chip.running,
-a.chip.running:hover,
-a.chip.running:focus-visible,
-.popup:not(:hover) .chip.running.at {
-    background: var(--running);
-    color: #ffffff;
+:is(.cell, .bar *, .chip).cancelled {
+    --fill: var(--cancelled);
 }
 
-/* On a light ground pass green reads too faint as text: darkened by the text's
-   color, they stay theirs. Darkened that way, queued's light blue turns slate gray, so its name is
-   a deeper sky blue of the same hue, still lighter than running's and nearer cyan. A disabled
-   task's name is black, as its cell is. */
-@media (prefers-color-scheme: light) {
-    .chip {
-        --ink: 70%;
-        --lit: 60%;
-    }
-
-    .chip.pending {
-        --fill: #0a6fc2;
-        --ink: 90%;
-        --lit: 80%;
-    }
-
-    .chip:is(.skipped, .cancelled) {
-        --fill: var(--skipped);
-    }
+:is(.cell, .bar *, .chip).flaky {
+    --fill: var(--flaky);
 }
+
 
 .chip.carried span {
     opacity: 0.55;
@@ -712,7 +664,7 @@ header .worker {
 }
 
 /* How long the task took, big enough to read at a glance, in the color of its state: pass green,
-   fail red, running blue, cancelled gray. */
+   fail red, running blue, cancelled purple. */
 header .runtime {
     font: 32px/1 var(--mono);
     color: var(--text);
@@ -731,7 +683,7 @@ header .runtime.running {
 }
 
 header .runtime.cancelled {
-    color: var(--skipped);
+    color: var(--cancelled);
 }
 
 /* Only what needs attention is a badge: a failure, or a worker's disk running out. */
@@ -867,6 +819,138 @@ input:focus {
     outline: none;
     border-color: var(--text);
 }
+
+/* Deterministic run graph view: cyberpunk group frames, 3-tier density ladder, and PCB bus traces. */
+.graph-view {
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    margin-bottom: 16px;
+}
+
+.graph-view svg.run-graph-svg {
+    display: block;
+    margin: 0 auto;
+}
+
+.graph-view .pcb-wire {
+    fill: none;
+    stroke: var(--muted);
+    stroke-width: 1.8;
+    stroke-linecap: square;
+    stroke-linejoin: miter;
+    opacity: 0.72;
+}
+
+.graph-view .pcb-pin,
+.graph-view .pcb-arrow {
+    fill: var(--muted);
+    opacity: 0.72;
+}
+
+.graph-view .pcb-edge.back-edge .pcb-wire {
+    stroke-dasharray: 6 4;
+}
+
+.graph-view .pcb-edge.active .pcb-wire {
+    stroke: var(--text);
+    stroke-width: 2.2;
+    opacity: 0.96;
+}
+
+.graph-view .pcb-edge.active .pcb-pin,
+.graph-view .pcb-edge.active .pcb-arrow {
+    fill: var(--text);
+    opacity: 0.96;
+}
+
+.graph-view .pcb-edge.dim .pcb-wire,
+.graph-view .pcb-edge.dim .pcb-pin,
+.graph-view .pcb-edge.dim .pcb-arrow {
+    opacity: 0.18;
+}
+
+.graph-view .group-frame.group-bar,
+.graph-view .dense-hit {
+    cursor: pointer;
+}
+
+.graph-view .dense-hit {
+    fill: transparent;
+}
+
+/* Tier 1: full-name vertical list, no background blocks, no ellipsis. */
+.graph-view .task-row {
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.graph-view .task-row-hit {
+    fill: transparent;
+}
+
+.graph-view .task-row.hovered .task-row-hit {
+    fill: color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.graph-view .task-row.dim {
+    opacity: 0.22;
+}
+
+.graph-view .task-row.carried .task-name {
+    opacity: 0.55;
+}
+
+.graph-view .task-name {
+    font: 700 12px/1 var(--font);
+    font-stretch: 80%;
+    pointer-events: none;
+}
+
+.graph-view .task-name.pass { fill: var(--pass); }
+.graph-view .task-name.fail { fill: var(--fail); }
+.graph-view .task-name.running { fill: var(--running); }
+.graph-view .task-name.pending { fill: var(--pending); }
+.graph-view .task-name.skipped { fill: var(--skipped); }
+
+/* Tier 2 & Tier 3: solid status-colored square cells, zero outlines. */
+.graph-view .task-cell-link {
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.graph-view .task-cell,
+.graph-view .task-dense {
+    stroke: none;
+}
+
+.graph-view .task-cell.pass,
+.graph-view .task-dense.pass { fill: var(--pass); }
+.graph-view .task-cell.fail,
+.graph-view .task-dense.fail { fill: var(--fail); }
+.graph-view .task-cell.running,
+.graph-view .task-dense.running { fill: var(--running); animation: pulse 1.2s ease-in-out infinite; }
+.graph-view .task-cell.pending,
+.graph-view .task-dense.pending { fill: var(--pending); }
+.graph-view .task-cell.skipped,
+.graph-view .task-dense.skipped { fill: var(--skipped); }
+.graph-view .task-name.cancelled { fill: var(--cancelled); }
+.graph-view .task-cell.cancelled,
+.graph-view .task-dense.cancelled { fill: var(--cancelled); }
+.graph-view .task-name.flaky { fill: var(--flaky); }
+.graph-view .task-cell.flaky,
+.graph-view .task-dense.flaky { fill: var(--flaky); }
+
+.graph-view .task-cell.carried,
+.graph-view .task-dense.carried { opacity: 0.45; }
+
+.graph-view .task-cell.dim,
+.graph-view .task-dense.dim { opacity: 0.22; }
+
+.graph-view .task-cell.hovered {
+    filter: brightness(1.25);
+}
+
 
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
    below, each row is a block of labelled values instead, so no text is cut off; a worker is one

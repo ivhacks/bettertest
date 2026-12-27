@@ -468,6 +468,7 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
     let pipeline = Pipeline {
         tasks: vec![task("prepare"), task_after("build", &["prepare"])],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -766,6 +767,7 @@ async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
     let pipeline = Pipeline {
         tasks: vec![task("t")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -920,6 +922,7 @@ async fn set_up_on(boss: &Shared, image: Option<&str>) -> (bool, Vec<String>, Du
             ..task("t")
         }],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = (boss.db())
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -1193,6 +1196,7 @@ async fn a_disabled_worker_gets_no_task_until_re_enabled() {
     let pipeline = Pipeline {
         tasks: vec![task("build")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = Arc::new(
         boss.db()

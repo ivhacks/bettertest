@@ -834,6 +834,7 @@ fn an_empty_snapshot_comes_back_from_the_wire() {
             pipeline: Ok(Arc::new(Pipeline {
                 tasks: vec![],
                 sandboxes: BTreeMap::new(),
+                groups: Default::default(),
             })),
             runs,
         };

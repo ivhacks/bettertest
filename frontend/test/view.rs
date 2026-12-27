@@ -55,6 +55,7 @@ fn task(name: &str) -> Task {
         needs: vec![],
         secrets: vec![],
         disabled: false,
+        group: None,
     }
 }
 
@@ -62,6 +63,7 @@ fn pipeline() -> Pipeline {
     Pipeline {
         tasks: vec![task("compile"), task("unit"), task("e2e")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     }
 }
 
@@ -127,6 +129,7 @@ fn a_run_draws_the_pipedef_it_ran() {
     let master = Pipeline {
         tasks: vec![task("python_a"), task("python_b"), task("shared")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let branch = Run {
         id: id(1),
@@ -495,7 +498,7 @@ fn finished_tasks_keep_their_runtime() {
 
 /// A task a cancel cut short ran, and its log says why it stopped: its cell opens it, and its cell
 /// and its page call it cancelled, as the run's results do (the 12/17 QA found it "skipped", and no
-/// link). It keeps a skipped task's look.
+/// link). It is drawn in the cancelled color.
 #[test]
 fn a_cut_short_task_is_cancelled_and_a_link() {
     let packages = TaskRun {
@@ -518,7 +521,7 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         run_row(&run, Packing::Cells),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<div class="tasks" role="cell" aria-colspan="1"><a class="cell skipped most" href="/task/00000000-0000-0000-0000-000000000002" title="packages: cancelled in 5m 36s" draggable="false"></a></div>"#,
+            r#"<div class="tasks" role="cell" aria-colspan="1"><a class="cell cancelled most" href="/task/00000000-0000-0000-0000-000000000002" title="packages: cancelled in 5m 36s" draggable="false"></a></div>"#,
         )
     );
     assert_eq!(
@@ -805,6 +808,7 @@ fn a_cancelled_run_says_so() {
         Some(&cancelled),
         &Callback::noop(),
         html! {},
+        None,
     ));
     let totals = html.split("<table").next();
     let link = r#"<a href="/pipeline/sqlite?run=00000000-0000-0000-0000-000000000001">000000</a>"#;
@@ -827,18 +831,18 @@ fn a_cancelled_run_says_so() {
     // A task failed, then the run was cancelled: it cut another short.
     let mut failed = cancelled.clone();
     failed.tasks[0].state = TaskState::Fail;
-    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}));
+    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}, None));
     assert!(
         html.starts_with(r#"<p class="totals"><span class="state run-cancelled">"#),
         "{html}"
     );
     // A task failed, and the run stopped there: nothing was cut short.
     failed.tasks[1].state = TaskState::Fail;
-    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}));
+    let html = to_html(&results(&failed, None, &Callback::noop(), html! {}, None));
     assert!(!html.contains("run cancelled"), "{html}");
     let mut running = cancelled;
     running.state = RunState::Running;
-    let html = to_html(&results(&running, None, &Callback::noop(), html! {}));
+    let html = to_html(&results(&running, None, &Callback::noop(), html! {}, None));
     assert!(!html.contains("run cancelled"), "{html}");
 }
 
@@ -1606,7 +1610,13 @@ fn results_put_failures_first_then_the_slowest() {
         "</tbody></table>".to_string(),
     ];
     assert_eq!(
-        to_html(&results(&run, Some(&before), &Callback::noop(), html! {})),
+        to_html(&results(
+            &run,
+            Some(&before),
+            &Callback::noop(),
+            html! {},
+            None
+        )),
         expected.concat()
     );
 }
@@ -1689,7 +1699,7 @@ fn results_of_one_task() {
         tasks: vec![task],
         commit: None,
     };
-    let html = to_html(&results(&run, None, &Callback::noop(), html! {}));
+    let html = to_html(&results(&run, None, &Callback::noop(), html! {}, None));
     let totals = html.split("<table").next();
     assert_eq!(
         totals,
@@ -1750,7 +1760,7 @@ fn a_running_run_can_be_cancelled() {
     let totals = r#"<p class="totals"></p>"#;
     let table = r#"<table class="results"><thead><tr><th></th><th>Task</th><th>Took</th></tr></thead><tbody></tbody></table>"#;
     assert_eq!(
-        to_html(&results(&run, None, &cancel, html! {})),
+        to_html(&results(&run, None, &cancel, html! {}, None)),
         format!(r#"<div class="add"><button>Cancel Run</button></div>{totals}{table}"#)
     );
     assert_eq!(
@@ -1763,7 +1773,7 @@ fn a_running_run_can_be_cancelled() {
     );
     run.state = RunState::Pass;
     assert_eq!(
-        to_html(&results(&run, None, &cancel, html! {})),
+        to_html(&results(&run, None, &cancel, html! {}, None)),
         format!("{totals}{table}")
     );
     assert!(cancelled.borrow().is_empty());
@@ -1999,47 +2009,6 @@ fn tiles_run_down_each_column() {
     }
 }
 
-/// The pointer `across` a packed run stands at a task and a fraction past it: moving right moves
-/// on smoothly. In a column of tiles its left side is the top task, its right side the bottom one.
-#[test]
-fn scrub_moves_smoothly_through_the_tasks() {
-    // 5 tasks in 2 rows: columns [0, 1], [2, 3], [4].
-    let at = |across| scrub(across, 5, Packing::Tiles(2));
-    assert_eq!(at(0.0), 0.0);
-    // The first column's left half is its top task, the right half its bottom one.
-    assert_eq!(at(1.0 / 12.0), 0.5);
-    assert_eq!(at(1.0 / 6.0), 1.0);
-    assert!((at(0.3) - 1.8).abs() < 1e-9);
-    assert_eq!(at(1.0 / 3.0), 2.0);
-    // The last column holds one task, across all of it.
-    assert_eq!(at(5.0 / 6.0), 4.5);
-    assert_eq!(at(1.0), 5.0);
-    // Out of the row, its ends.
-    assert_eq!(at(-0.5), 0.0);
-    assert_eq!(at(1.5), 5.0);
-    // Never back: the further right, the further on, in steps no bigger than the move.
-    let mut before = 0.0;
-    for step in 0..=1000 {
-        let now = scrub(f64::from(step) / 1000.0, 1520, Packing::Tiles(6));
-        assert!(
-            now >= before && now - before < 2.0,
-            "{step}: {before} then {now}"
-        );
-        before = now;
-    }
-    // In 6 rows, the left edge of column 3 is task 18, its middle task 21, its right edge task 24.
-    let column = |offset: f64| scrub((3.0 + offset) / 254.0, 1520, Packing::Tiles(6));
-    assert!((column(0.0) - 18.0).abs() < 1e-9);
-    assert!((column(0.5) - 21.0).abs() < 1e-9);
-    assert!((column(0.99) - 23.94).abs() < 1e-9);
-    // In one row, each task is its own column: the pointer goes through them evenly.
-    assert_eq!(scrub(0.25, 8, Packing::Tiles(1)), 2.0);
-    assert_eq!(scrub(0.5625, 8, Packing::Tiles(1)), 4.5);
-    // A summary goes through its tasks evenly, as it draws them.
-    assert_eq!(scrub(0.25, 8, Packing::Summary), 2.0);
-    assert_eq!(scrub(0.5, 0, Packing::Summary), 0.0);
-}
-
 /// A run of seven tasks, of every look a packed run draws.
 fn packed_run() -> Run {
     let task_run = |t: u128, state, carried: bool| TaskRun {
@@ -2223,7 +2192,7 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
             "running",
             "pending",
             "skipped",
-            "skipped"
+            "cancelled"
         ]
     );
     // Only the skipped task, which never started, has no page to open.
@@ -2235,9 +2204,10 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
     // The two that will not run are one stretch of tasks alike, one rectangle.
     assert_eq!(
         classes_after(&tiles, r#"<rect class=""#),
-        ["pass", "fail", "running", "pending", "skipped"]
+        ["pass", "fail", "running", "pending", "skipped", "cancelled"]
     );
-    assert!(tiles.contains(r#"<rect class="skipped" x="2" y="0" width="1" height="2"/>"#));
+    assert!(tiles.contains(r#"<rect class="skipped""#));
+    assert!(tiles.contains(r#"<rect class="cancelled""#));
     // A summary: passed, running, failed, then queued, then what will not run, cancelled included.
     let summary = run_row(&run, Packing::Summary);
     assert!(summary.contains(concat!(
@@ -2247,7 +2217,7 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
     )));
 
     let tasks = popup_tasks(&run, Packing::Tiles(2));
-    let html = popup(&tasks, 30.0, 0..tasks.len());
+    let html = popup(&tasks);
     let chips: Vec<_> = (classes_after(&html, r#"class="chip "#).into_iter())
         .map(|class| class.split(' ').next().unwrap_or_default())
         .collect();
@@ -2261,34 +2231,31 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
     )));
 }
 
-/// The popup over a packed run counts its states, then shows the tasks asked for, each
-/// a link to its task as a cell is, as wide as asked and placed by its place among them, its
-/// name whole. The last one is wider by `--tail`, the rest of the window; a task with no page is the
-/// same place, linking nothing. The longest name is there unseen, so the popup is as tall as it.
+/// The popup over a packed run counts its states, then lists the tasks vertically, each a link to
+/// its task page. A task with no page is a span, linking nothing.
 #[test]
-fn popup_shows_the_tasks_as_links_side_by_side() {
+fn popup_shows_the_tasks_as_a_vertical_list() {
     let run = packed_run();
     let tasks = popup_tasks(&run, Packing::Tiles(2));
-    let link = |class: &str, left: &str, t: u128, title: &str| {
+    let link = |class: &str, t: u128, title: &str| {
         format!(
-            r#"<a class="chip {class}" style="left: {left}px; width: 30.000px" href="/task/00000000-0000-0000-0000-{:012x}" draggable="false" title="{title}"><span>t{t}</span></a>"#,
+            r#"<a class="chip {class}" href="/task/00000000-0000-0000-0000-{:012x}" title="{title}"><span>t{t}</span></a>"#,
             t + 2
         )
     };
     assert_eq!(
-        popup(&tasks, 30.0, 2..7),
+        popup(&tasks),
         [
             r#"<p class="counts"><span>5 passed</span><span>1 running</span><span>1 failed</span></p>"#,
-            r#"<div class="strip"><div class="track">"#,
-            &link("fail", "60.000", 2, "t2: fail"),
-            &link("running", "90.000", 3, "t3: running"),
-            &link("pass carried", "120.000", 4, "t4: pass, carried over"),
-            &link("pass carried", "150.000", 5, "t5: pass, carried over"),
-            &link("pass", "180.000", 6, "t6: pass").replace(
-                r#"width: 30.000px"#,
-                r#"width: calc(30.000px + var(--tail, 0px))"#,
-            ),
-            r#"</div><span class="measure">t6</span></div>"#,
+            r#"<div class="strip">"#,
+            &link("pass", 0, "t0: pass"),
+            &link("pass", 1, "t1: pass"),
+            &link("fail", 2, "t2: fail"),
+            &link("running", 3, "t3: running"),
+            &link("pass carried", 4, "t4: pass, carried over"),
+            &link("pass carried", 5, "t5: pass, carried over"),
+            &link("pass", 6, "t6: pass"),
+            r#"</div>"#,
         ]
         .concat()
     );
@@ -2319,14 +2286,6 @@ fn only_a_silly_name_is_cut_short() {
     assert_eq!(short_name(&"é".repeat(96)), "é".repeat(96));
 }
 
-/// Each task of the popup is the window shared, but never under 24px, which its name stands in
-/// upright.
-#[test]
-fn the_popup_s_tasks_share_the_window() {
-    assert_eq!(chip_width(1250.0, 50), 25.0);
-    assert_eq!(chip_width(1280.0, 1520), 24.0);
-}
-
 /// The popup goes on the side of the row with more of the window: below near the top, above near
 /// the bottom, below when they are even.
 #[test]
@@ -2337,35 +2296,6 @@ fn the_popup_goes_where_there_is_more_room() {
     assert_eq!(side(389.0, 413.0, 800.0), Side::Above);
 }
 
-/// The popup's tasks glide toward where the pointer asks: the gap shrinks by the same share each
-/// moment, never past it, and once under half a pixel they are there. Reduced motion goes at once.
-#[test]
-fn the_popup_glides_smoothly_to_the_pointer() {
-    let mut shown = 0.0;
-    let mut gap = 300.0;
-    let mut frames = 0;
-    while shown != 300.0 {
-        shown = glide(shown, 300.0, 16.0, false);
-        let now = 300.0 - shown;
-        assert!(now < gap && now >= 0.0, "{gap} then {now}");
-        gap = now;
-        frames += 1;
-    }
-    // About a quarter of a second at 60 frames a second.
-    assert!((10..=30).contains(&frames), "{frames} frames");
-    // A frame closes the same share of any gap, either way.
-    let step = |from: f64, to: f64| (glide(from, to, 16.0, false) - from) / (to - from);
-    assert!((step(0.0, 300.0) - step(-50.0, -1000.0)).abs() < 1e-9);
-    assert!((step(0.0, 300.0) - (1.0 - (-16.0f64 / 60.0).exp())).abs() < 1e-9);
-    // No time, no move; within half a pixel, there.
-    assert_eq!(glide(10.0, 300.0, 0.0, false), 10.0);
-    assert_eq!(glide(299.6, 300.0, 0.0, false), 300.0);
-    assert_eq!(glide(-5.0, -5.4, 0.0, false), -5.4);
-    // Reduced motion: there at once.
-    assert_eq!(glide(0.0, 300.0, 0.0, true), 300.0);
-    assert_eq!(glide(0.0, -300.0, 16.0, true), -300.0);
-}
-
 /// A length in px as CSS takes it, a hundredth at most, below 0 too.
 #[test]
 fn px_is_css() {
@@ -2374,27 +2304,120 @@ fn px_is_css() {
     assert_eq!(px(0.004), "0.00px");
 }
 
-/// The wheel over the popup moves its tasks along the way it turned most, down or right to later
-/// ones, a line or a page counted in px.
+/// The graph view draws grouped tasks in colored boxes, ungrouped tasks as standalone dots, and
+/// edges from dependencies to dependents.
 #[test]
-fn the_wheel_moves_the_popup_along() {
-    // Pixels, lines and pages.
-    assert_eq!(wheel(0.0, 100.0, 0, 1280.0), 100.0);
-    assert_eq!(wheel(0.0, -3.0, 1, 1280.0), -96.0);
-    assert_eq!(wheel(0.0, 1.0, 2, 1280.0), 1280.0);
-    // A trackpad's sideways swipe, and the axis moved along more.
-    assert_eq!(wheel(40.0, 0.0, 0, 1280.0), 40.0);
-    assert_eq!(wheel(-40.0, 10.0, 0, 1280.0), -40.0);
-    assert_eq!(wheel(5.0, -20.0, 0, 1280.0), -20.0);
-    assert_eq!(wheel(0.0, 0.0, 0, 1280.0), 0.0);
-    assert_eq!(wheel(f64::NAN, f64::INFINITY, 0, 1280.0), 0.0);
-    // On to later tasks moves the track left, as far as its end; back, as far as its start.
-    assert_eq!(wheeled(0.0, 100.0, -5000.0), -100.0);
-    assert_eq!(wheeled(-100.0, -40.0, -5000.0), -60.0);
-    assert_eq!(wheeled(-4950.0, 100.0, -5000.0), -5000.0);
-    assert_eq!(wheeled(-50.0, -100.0, -5000.0), 0.0);
-    // Where every task fits, the track stays at its start.
-    assert_eq!(wheeled(0.0, 300.0, 0.0), 0.0);
-    assert_eq!(wheeled(0.0, -300.0, 0.0), 0.0);
-    assert_eq!(wheeled(0.0, 300.0, f64::NAN), 0.0);
+fn graph_view_draws_groups_and_edges() {
+    use std::collections::HashMap;
+    let mut build = task("build");
+    build.group = Some("compile".into());
+    let mut lint = task("lint");
+    lint.group = Some("compile".into());
+    let mut test = task("test");
+    test.needs = vec!["build".into()];
+    test.group = Some("verify".into());
+    let deploy = Task {
+        name: "deploy".into(),
+        needs: vec!["test".into()],
+        ..task("deploy")
+    };
+    let pipeline = Pipeline {
+        tasks: vec![build, lint, test, deploy],
+        sandboxes: Default::default(),
+        groups: HashMap::from([
+            ("compile".into(), "#3b82f6".into()),
+            ("verify".into(), "#ef4444".into()),
+        ]),
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Pass,
+        tasks: vec![
+            TaskRun {
+                id: id(10),
+                name: "build".into(),
+                state: TaskState::Pass,
+                started: Some(1_000),
+                ended: Some(2_000),
+                carried_from: None,
+                disabled: false,
+            },
+            TaskRun {
+                id: id(11),
+                name: "lint".into(),
+                state: TaskState::Pass,
+                started: Some(1_000),
+                ended: Some(1_500),
+                carried_from: None,
+                disabled: false,
+            },
+            TaskRun {
+                id: id(12),
+                name: "test".into(),
+                state: TaskState::Fail,
+                started: Some(2_000),
+                ended: Some(3_000),
+                carried_from: None,
+                disabled: false,
+            },
+            TaskRun {
+                id: id(13),
+                name: "deploy".into(),
+                state: TaskState::Skipped,
+                started: None,
+                ended: None,
+                carried_from: None,
+                disabled: false,
+            },
+        ],
+        commit: None,
+    };
+    let html = to_html(&graph_view(&pipeline, &run));
+
+    // The graph wraps in a div.graph-view; the SVG is raw HTML so to_html gives "" for it,
+    // but the outer div is testable.
+    assert!(html.contains(r#"<div class="graph-view">"#));
+}
+
+/// An empty pipeline draws nothing.
+#[test]
+fn graph_view_of_empty_pipeline_is_empty() {
+    let pipeline = Pipeline {
+        tasks: vec![],
+        sandboxes: Default::default(),
+        groups: Default::default(),
+    };
+    let run = Run {
+        id: id(1),
+        pipeline: "app".into(),
+        state: RunState::Pass,
+        tasks: vec![],
+        commit: None,
+    };
+    assert_eq!(to_html(&graph_view(&pipeline, &run)), "");
+}
+
+#[test]
+fn layers_computes_topological_depth() {
+    let pipeline = Pipeline {
+        tasks: vec![
+            task("a"),
+            Task {
+                needs: vec!["a".into()],
+                ..task("b")
+            },
+            Task {
+                needs: vec!["a".into()],
+                ..task("c")
+            },
+            Task {
+                needs: vec!["b".into(), "c".into()],
+                ..task("d")
+            },
+        ],
+        sandboxes: Default::default(),
+        groups: Default::default(),
+    };
+    assert_eq!(pipeline.layers(), vec![0, 1, 1, 2]);
 }

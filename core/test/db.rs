@@ -53,6 +53,7 @@ fn task(name: &str) -> Task {
         needs: vec![],
         secrets: vec![],
         disabled: false,
+        group: None,
     }
 }
 
@@ -62,6 +63,7 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
     let pipeline = Pipeline {
         tasks: vec![task("cut_short")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -113,6 +115,7 @@ fn a_run_comes_with_the_newest_older_run_of_its_pipeline_that_is_over() {
         let empty = Pipeline {
             tasks: vec![],
             sandboxes: Default::default(),
+            groups: Default::default(),
         };
         let run = db.insert_run(pipeline, &empty, None, &BTreeMap::new());
         let id = run.unwrap().id;
@@ -143,6 +146,7 @@ fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
     let pipeline = Pipeline {
         tasks: vec![task("unit")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let ran = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -172,6 +176,7 @@ fn a_run_keeps_whether_each_task_was_disabled() {
     let pipeline = Pipeline {
         tasks: vec![task("on"), off],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -196,6 +201,7 @@ fn two_tasks(db: &Db) -> (Uuid, Uuid) {
     let pipeline = Pipeline {
         tasks: vec![task("old"), task("newer")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -254,6 +260,7 @@ fn retention_takes_a_hundred_tasks_at_a_time() {
     let pipeline = Pipeline {
         tasks: (0..101).map(|i| task(&format!("t{i}"))).collect(),
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -320,6 +327,7 @@ fn running_tasks_are_never_expired() {
     let pipeline = Pipeline {
         tasks: vec![task("forever")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -432,6 +440,7 @@ fn runs_without_tasks_read_back_in_place() {
         let pipeline = Pipeline {
             tasks: tasks.iter().map(|name| task(name)).collect(),
             sandboxes: BTreeMap::new(),
+            groups: Default::default(),
         };
         db.insert_run("app", &pipeline, None, &BTreeMap::new())
             .unwrap()
@@ -521,6 +530,7 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs() {
     let pipeline = Pipeline {
         tasks: vec![task("select1")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
@@ -691,6 +701,7 @@ fn a_db_with_legacy_test_columns_opens_and_runs_cleanly() {
     let pipeline = Pipeline {
         tasks: vec![task("lint")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -710,6 +721,7 @@ fn a_playwright_trace_goes_with_the_artifacts() {
     let pipeline = Pipeline {
         tasks: vec![task("e2e"), task("unit")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -739,6 +751,7 @@ fn a_playwright_report_alone_goes_once_its_days_are_up() {
     let pipeline = Pipeline {
         tasks: vec![task("e2e")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
@@ -764,6 +777,7 @@ fn a_db_opens_again_as_it_is() {
     let pipeline = Pipeline {
         tasks: vec![task("select1")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
@@ -797,6 +811,7 @@ fn a_run_s_tasks_take_consecutive_ids() {
     let pipeline = Pipeline {
         tasks: ["one", "a", "b", "c"].map(task).into(),
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let ids = |run: &Run| -> Vec<u128> {
         let tasks = run.tasks.iter();
@@ -827,6 +842,7 @@ fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
     let pipeline = Pipeline {
         tasks: vec![task("round1")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = db
         .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
@@ -1031,6 +1047,7 @@ fn the_latest_run_with_an_artifact_counts_a_carried_task_s() {
     let pipeline = Pipeline {
         tasks: vec![task("deb")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let ran = db
         .insert_run("app", &pipeline, None, &BTreeMap::new())
