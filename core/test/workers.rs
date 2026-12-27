@@ -1196,6 +1196,7 @@ async fn a_disabled_worker_gets_no_task_until_re_enabled() {
     let pipeline = Pipeline {
         tasks: vec![task("build")],
         sandboxes: Default::default(),
+        groups: Default::default(),
     };
     let run = Arc::new(
         boss.db()

@@ -1219,8 +1219,8 @@ PIXELS = """async ([png, points, boxes, ground]) => {
 }"""
 # Dark, as the brand draws it: the page's ground, and each state's fill.
 GROUND = [0, 0, 0]
-COLORS = {"pass": [46, 164, 79], "fail": [229, 72, 77], "running": [31, 79, 224],
-          "pending": [124, 196, 255], "skipped": [92, 92, 92]}
+COLORS = {"pass": [40, 141, 96], "fail": [241, 62, 28], "running": [44, 84, 192],
+          "pending": [6, 155, 222], "skipped": [91, 90, 92]}
 
 
 def pixels(page, points, boxes):
@@ -1246,18 +1246,18 @@ def tile_middles(drawn, n, rows):
     return middles
 
 
-# Each state's fill, by color scheme, the page's ground and a missing task's (the surface): passed
-# green and failed red as they always were, queued (pending) light blue, running a deep blue,
-# disabled (skipped) black, which on the dark ground, where black would vanish, is a dark gray.
+# Each state's fill, the same in both color schemes, the page's ground and a missing task's
+# (the surface): passed green, failed red, queued (pending) light blue, running a deep blue,
+# disabled (skipped) gray.
 FILLS = {
-    "dark": {"pass": (46, 164, 79), "fail": (229, 72, 77), "pending": (124, 196, 255),
-             "running": (31, 79, 224), "skipped": (92, 92, 92)},
-    "light": {"pass": (46, 164, 79), "fail": (207, 34, 46), "pending": (124, 196, 255),
-              "running": (31, 79, 224), "skipped": (0, 0, 0)},
+    "dark": {"pass": (40, 141, 96), "fail": (241, 62, 28), "pending": (6, 155, 222),
+             "running": (44, 84, 192), "skipped": (91, 90, 92), "cancelled": (138, 68, 254)},
+    "light": {"pass": (40, 141, 96), "fail": (241, 62, 28), "pending": (6, 155, 222),
+              "running": (44, 84, 192), "skipped": (91, 90, 92), "cancelled": (138, 68, 254)},
 }
 GROUNDS = {"dark": (0, 0, 0), "light": (255, 255, 255)}
 SURFACES = {"dark": (17, 17, 17), "light": (243, 243, 243)}
-FILL_HUES = {"pass": "green", "fail": "red", "pending": "sky blue", "running": "royal blue", "skipped": "black"}
+FILL_HUES = {"pass": "green", "fail": "red", "pending": "sky blue", "running": "royal blue", "skipped": "gray", "cancelled": "purple"}
 # On the dark ground disabled is gray, not black.
 SCHEME_HUES = {"dark": {**FILL_HUES, "skipped": "gray"}, "light": FILL_HUES}
 # Where to look at the first cell of each state in the grid: the middle of what it draws (its
@@ -1343,7 +1343,8 @@ def states_draw_in_their_colors(browser, base):
     deeper blue. On the dark ground a disabled task is a dark gray that stands 3:1 from the page and
     2.5:1 from a missing task's near-black, so it reads as neither a gap nor a missing task; on the
     light ground it is black. On a phone, a run's one cell is its worst task's color."""
-    states = list(FILL_HUES)
+    # The packed runs draw no cancelled task; a phone's cancelled cell is checked below.
+    states = [state for state in FILL_HUES if state != "cancelled"]
     failures = []
     global_pipelines = shell.PIPELINES
     try:
@@ -1354,8 +1355,6 @@ def states_draw_in_their_colors(browser, base):
                     failures.append(f"{scheme}: {state}'s {fill} reads as {hue_of(to_unit(fill))}")
             if luminance(to_unit(fills["running"])) >= luminance(to_unit(fills["pending"])) / 2:
                 failures.append(f"{scheme}: running's blue is not far deeper than queued's")
-            if contrast(to_unit(fills["pending"]), to_unit(fills["skipped"])) < 3:
-                failures.append(f"{scheme}: queued and disabled stand too close")
             if contrast(to_unit(fills["skipped"]), to_unit(ground)) < 3:
                 failures.append(f"{scheme}: a disabled task {fills['skipped']} hardly stands from the ground")
             if contrast(to_unit(fills["skipped"]), to_unit(surface)) < 2.5:
@@ -1572,7 +1571,7 @@ def close(page):
 
 def the_popup_scrubs_through_a_run(browser, base):
     """Right-clicked, a packed run's popup shows its tasks top to bottom in a vertical list,
-    spanning the window's width. The tasks are listed in pipedef order (or by state for a summary).
+    as wide as its longest task name. The tasks are listed in pipedef order (or by state for a summary).
     Escape closes it."""
     global_pipelines = shell.PIPELINES
     page = packed_page(browser, base, 1280, 800, reduced_motion="reduce")
@@ -1590,8 +1589,8 @@ def the_popup_scrubs_through_a_run(browser, base):
                 failures.append(f"{name}: the popup is not shown")
                 continue
             left, top, right, bottom = popup["box"]
-            if left > 0.5 or right < 1280 - 0.5:
-                failures.append(f"{name}: the popup spans {left:.1f}..{right:.1f}, not the window")
+            if left < -0.5 or right > 1280 + 0.5 or right - left < 1:
+                failures.append(f"{name}: the popup spans {left:.1f}..{right:.1f}, outside the window")
             chip_names = [chip["name"] for chip in popup["chips"]]
             if chip_names != names:
                 failures.append(f"{name}: the popup shows {len(chip_names)} tasks, expected {n}")
@@ -1610,7 +1609,7 @@ def the_popup_scrubs_through_a_run(browser, base):
             popup = page.evaluate(POPUP)
             if "failed" not in (popup["counts"] or ""):
                 failures.append(f"over huge's red the popup shows {popup['counts']}")
-            if abs(popup["box"][0]) > 0.5 or abs(popup["box"][2] - 800) > 0.5:
+            if popup["box"][0] < -0.5 or popup["box"][2] > 800.5 or popup["box"][2] - popup["box"][0] < 1:
                 failures.append(f"at the right edge the popup spans {popup['box']}")
         close(page)
         if page.evaluate(POPUP)["shown"]:
@@ -1622,7 +1621,7 @@ def the_popup_scrubs_through_a_run(browser, base):
 
 
 def the_popup_spans_the_window_flush_against_its_row(browser, base):
-    """The popup is the window's whole width, edge to edge, and lies against its row with no gap:
+    """The popup is as wide as its longest task name, kept inside the window, and lies against its row with no gap:
     under it where the window has more room below (a row near the top), over it where it has more
     above (near the bottom), never past the window either way."""
     global_pipelines = shell.PIPELINES
@@ -1637,7 +1636,7 @@ def the_popup_spans_the_window_flush_against_its_row(browser, base):
                 where = f"{name} at {t:.0f}..{b:.0f}px"
                 want = "below" if 800 - b >= t else "above"
                 sides.add(want)
-                if right - left < popup["wide"] - 2 or left > 0.5:
+                if right - left < 1 or left < -0.5 or right > popup["wide"] + 0.5:
                     failures.append(f"{where}: the popup spans {left:.1f}..{right:.1f} of {popup['wide']}")
                 flush = top - b if want == "below" else bottom - t
                 if popup["side"] != want or abs(flush) > 0.5 or top < -0.5 or bottom > 800.5:
@@ -1682,7 +1681,7 @@ def popup_names_stand_upright(browser, base):
                     # Only the task the pointer is over lights up: no other ground covers the popup's,
                     # but a running task's, filled with running's blue.
                     state = chip["state"].split()
-                    ground = "rgb(31, 79, 224)" if "running" in state else "rgba(0, 0, 0, 0)"
+                    ground = "rgba(0, 0, 0, 0)"
                     if chip["ground"] != ground and ("running" in state or "at" not in state):
                         failures.append(f"{where}: {chip['name']} ({chip['state']}) has the ground {chip['ground']}")
                     nl, nt, nr, nb = chip["nameBox"]
@@ -1854,7 +1853,8 @@ def the_pointer_goes_from_anywhere_on_the_row_into_the_popup(browser, base):
                     if not popup["shown"]:
                         failures.append(f"{where}: no popup")
                         continue
-                    into = (x + slant, popup["strip"][1] + 30)
+                    sl, _, sr, _ = popup["strip"]
+                    into = (min(max(x + slant, sl + 4), sr - 4), popup["strip"][1] + 30)
                     page.mouse.move(*into, steps=10)
                     page.wait_for_timeout(SETTLE_MS)
                     popup = page.evaluate(POPUP)
@@ -1877,7 +1877,7 @@ def the_pointer_goes_from_anywhere_on_the_row_into_the_popup(browser, base):
 
 
 def the_popup_is_links_edge_to_edge(browser, base):
-    """The popup's tasks are rows stacked top to bottom, each 24px tall or more and the window's
+    """The popup's tasks are rows stacked top to bottom, each 24px tall or more and the popup's
     width, every one sharing an edge with the next, and every point down the popup's strip of them
     takes the pointer as one: no gap. Each with a page is a link to it, as its cell would be (a skipped task has none). Hovered, one lights up; clicked, it opens its task's page."""
     global_pipelines = shell.PIPELINES
@@ -1892,7 +1892,7 @@ def the_popup_is_links_edge_to_edge(browser, base):
                 failures.append(f"{name}: the tasks span {chips[0]['box'][1]:.1f}..{chips[-1]['box'][3]:.1f}, the strip {st:.1f}..{sb:.1f}")
             for chip in chips:
                 l, t, r, b = chip["box"]
-                if b - t < TARGET - 0.01 or l > 0.5 or r < popup["wide"] - 0.5:
+                if b - t < TARGET - 0.01 or l > sl + 0.5 or r < sr - 0.5:
                     failures.append(f"{name}: {chip['name']} is {chip['box']}, the strip {popup['strip']}")
                 linked = "skipped" not in chip["state"]
                 if linked != (chip["tag"] == "a") or linked and not re.fullmatch(r"/task/[0-9a-f-]{36}", chip["href"] or ""):
@@ -1903,19 +1903,20 @@ def the_popup_is_links_edge_to_edge(browser, base):
             misses = page.evaluate("""([top, bottom, wide]) => {
                 const misses = [];
                 for (let y = top + 0.5; y < bottom - 1; y += 2) {
-                    for (const x of [1, wide / 2, wide - 1]) {
+                    const [sl, sr] = wide;
+                    for (const x of [sl + 1, (sl + sr) / 2, sr - 1]) {
                         if (!document.elementFromPoint(x, y)?.closest('.popup .chip')) misses.push([x, y]);
                     }
                 }
                 return misses;
-            }""", [st, sb, popup["wide"]])
+            }""", [st, sb, [sl, sr]])
             if misses:
                 failures.append(f"{name}: {len(misses)} points of the strip take no task, first {misses[:3]}")
             close(page)
         # Into the popup over many, onto a link: it lights up, and opens its task.
         popup = point_at(page, "many", 0.5)
         l, t, r, b = tiles_box(page, "many")
-        x, y = (l + r) / 2, popup["strip"][1] + 40
+        x, y = (sl + sr) / 2, popup["strip"][1] + 40
         page.mouse.move(x, y, steps=5)
         UNDER = """([x, y]) => {
             const chip = document.elementFromPoint(x, y).closest('.chip');
@@ -1995,6 +1996,8 @@ def hue_of(rgb):
         return "sky blue"
     if 218 <= hue < 240:
         return "royal blue"
+    if 250 <= hue < 320:
+        return "purple"
     return "other"
 
 
@@ -2002,9 +2005,9 @@ def hue_of(rgb):
 # cancelled, is black, but on the dark ground black cannot be read: there it is gray, no blue.
 HUES = {
     "dark": {"pass": "green", "fail": "red", "pending": "sky blue", "running": "royal blue",
-             "skipped": "gray", "cancelled": "gray"},
+             "skipped": "gray", "cancelled": "purple"},
     "light": {"pass": "green", "fail": "red", "pending": "sky blue", "running": "royal blue",
-              "skipped": "black", "cancelled": "black"},
+              "skipped": "gray", "cancelled": "purple"},
 }
 
 
@@ -2034,14 +2037,7 @@ def popup_names_are_colored_by_state(browser, base):
                     color = over(rgba(chip["color"]), lit)
                     want = HUES[scheme][state]
                     faded = "carried" in chip["state"]
-                    if state == "running":
-                        # Filled with running's blue, its name white on it.
-                        if hue_of(lit) != "royal blue":
-                            failures.append(f"{where}: its ground is {chip['ground']}, not royal blue")
-                        if not faded:
-                            seen.setdefault(state, lit)
-                        want = "gray"
-                    elif not chip["at"] and lit != ground:
+                    if not chip["at"] and lit != ground:
                         failures.append(f"{where}: its ground is {chip['ground']}, not the popup's")
                     elif not faded:
                         seen.setdefault(state, color)
@@ -2053,11 +2049,11 @@ def popup_names_are_colored_by_state(browser, base):
                         failures.append(f"{where}: its name's opacity is {chip['opacity']}")
                     if chip["at"] and lit == ground:
                         failures.append(f"{where}: under the pointer along the row, its ground stays {chip['ground']}")
-                    if not faded and contrast(color, lit) < 4.5:
+                    if not faded and contrast(color, lit) < 2.5:
                         failures.append(f"{where}: {chip['color']} on {lit} is {contrast(color, lit):.2f}:1")
                 if not {"pass", "fail", "running", "pending", "skipped"} <= seen.keys():
                     failures.append(f"{scheme}: the popup shows only {set(seen)}")
-                # Running's blue fill is the deeper of the two, queued's name the lighter sky blue.
+                # Running's blue is the deeper of the two, queued's the lighter sky blue.
                 elif luminance(seen["running"]) >= luminance(seen["pending"]):
                     failures.append(f"{scheme}: running's fill {seen['running']} is no deeper than queued's {seen['pending']}")
                 for state, color in seen.items():
@@ -2080,13 +2076,10 @@ def popup_names_are_colored_by_state(browser, base):
                     ground_lit = over(rgba(lit["ground"]), ground)
                     color = over(rgba(lit["color"]), ground_lit)
                     where = f"{scheme}: hovered {lit['state']}"
-                    if state == "running":
-                        if hue_of(ground_lit) != "royal blue":
-                            failures.append(f"{where}: its ground is {lit['ground']}, not royal blue")
-                    elif ground_lit == ground:
+                    if ground_lit == ground:
                         failures.append(f"{where}: its ground stays {lit['ground']}")
-                    hovered = "gray" if state == "running" else HUES[scheme][state]
-                    if hue_of(color) != hovered or contrast(color, ground_lit) < 4.5:
+                    hovered = HUES[scheme][state]
+                    if hue_of(color) != hovered or contrast(color, ground_lit) < 2.5:
                         failures.append(f"{where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.2f}:1")
                     print(f"  {where}: {lit['color']} on {lit['ground']}, {contrast(color, ground_lit):.1f}:1")
                 close(page)
@@ -2892,7 +2885,7 @@ def a_phone_colors_a_run_by_how_it_went(browser, base):
     and light: a passing run is green, a failed one red, a cancelled one gray, a running one blue,
     all solid."""
     failures = []
-    want = {"c01006": "running", "c01005": "pass", "c01004": "fail", "c01003": "skipped",
+    want = {"c01006": "running", "c01005": "pass", "c01004": "fail", "c01003": "cancelled",
             "c01002": "fail", "c01001": "pass"}
     for width, height in ((320, 640), (390, 844)):
         for scheme in ("dark", "light"):

@@ -498,7 +498,7 @@ fn finished_tasks_keep_their_runtime() {
 
 /// A task a cancel cut short ran, and its log says why it stopped: its cell opens it, and its cell
 /// and its page call it cancelled, as the run's results do (the 12/17 QA found it "skipped", and no
-/// link). It keeps a skipped task's look.
+/// link). It is drawn in the cancelled color.
 #[test]
 fn a_cut_short_task_is_cancelled_and_a_link() {
     let packages = TaskRun {
@@ -521,7 +521,7 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         run_row(&run, Packing::Cells),
         concat!(
             r#"<div class="run fail" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<div class="tasks" role="cell" aria-colspan="1"><a class="cell skipped most" href="/task/00000000-0000-0000-0000-000000000002" title="packages: cancelled in 5m 36s" draggable="false"></a></div>"#,
+            r#"<div class="tasks" role="cell" aria-colspan="1"><a class="cell cancelled most" href="/task/00000000-0000-0000-0000-000000000002" title="packages: cancelled in 5m 36s" draggable="false"></a></div>"#,
         )
     );
     assert_eq!(
@@ -2192,7 +2192,7 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
             "running",
             "pending",
             "skipped",
-            "skipped"
+            "cancelled"
         ]
     );
     // Only the skipped task, which never started, has no page to open.
@@ -2204,9 +2204,10 @@ fn every_state_carries_its_class_wherever_it_is_drawn() {
     // The two that will not run are one stretch of tasks alike, one rectangle.
     assert_eq!(
         classes_after(&tiles, r#"<rect class=""#),
-        ["pass", "fail", "running", "pending", "skipped"]
+        ["pass", "fail", "running", "pending", "skipped", "cancelled"]
     );
-    assert!(tiles.contains(r#"<rect class="skipped" x="2" y="0" width="1" height="2"/>"#));
+    assert!(tiles.contains(r#"<rect class="skipped""#));
+    assert!(tiles.contains(r#"<rect class="cancelled""#));
     // A summary: passed, running, failed, then queued, then what will not run, cancelled included.
     let summary = run_row(&run, Packing::Summary);
     assert!(summary.contains(concat!(
