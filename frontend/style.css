@@ -25,19 +25,21 @@
     --text: #ffffff;
     --muted: #8a8a8a;
     --accent: #ff0000;
-    --pass: #33c465;
-    --fail: #e63b20;
+    --pass: #288d60;
+    --fail: #f13e1c;
     /* The states, as the product draws them, for state only. Queued is pending: a task that has not
        run yet but will. Disabled is a task that will not run: skipped (a task it needs failed, or
        a cancel came before it started). Cancelled is a task a cancel cut short after it started.
        Pass green, fail red, queued light blue, running a darker, deeper blue that pulses, disabled
-       gray, cancelled purple, flaky yellow. Every state is a solid fill, never an outline. The seven
-       are picked to stay apart from each other under deuteranopia, protanopia and tritanopia too. */
-    --pending: #95cfff;
-    --running: #4b80fb;
-    --skipped: #8f8f8f;
-    --cancelled: #cc3fc6;
-    --flaky: #fffa41;
+       gray, cancelled a blue-leaning purple, flaky yellow. Every state is a solid fill, never an
+       outline. Dark and light share these seven colors: each is legible on the black ground and on
+       the white one, and they stay apart from each other under deuteranopia, protanopia and
+       tritanopia too. */
+    --pending: #069bde;
+    --running: #2c54c0;
+    --skipped: #5b5a5c;
+    --cancelled: #8a44fe;
+    --flaky: #ae931d;
     --fade: 420ms;
     --font: "Archivo", system-ui, sans-serif;
     --mono: "Martian Mono", ui-monospace, monospace;
@@ -51,13 +53,6 @@
         --line: #dddddd;
         --text: #000000;
         --muted: #666666;
-        --pass: #166938;
-        --fail: #7d0106;
-        --pending: #1b76a7;
-        --running: #110d63;
-        --skipped: #3c3c3c;
-        --cancelled: #840ab4;
-        --flaky: #a57710;
         color-scheme: light;
     }
 }
