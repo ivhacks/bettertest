@@ -500,7 +500,9 @@ main {
 .popup {
     position: fixed;
     left: 0;
-    right: 0;
+    right: auto;
+    width: max-content;
+    max-width: calc(100vw - 24px);
     z-index: 10;
     display: flex;
     flex-direction: column;
@@ -839,67 +841,136 @@ input:focus {
     border-color: var(--text);
 }
 
-/* The DAG graph on the run results page: tasks as dots, grouped in colored boxes, with dependency
-   edges between them. The SVG scales to the container's width. */
+/* Deterministic run graph view: cyberpunk group frames, 3-tier density ladder, and PCB bus traces. */
 .graph-view {
     width: 100%;
-    overflow: hidden;
+    overflow-x: auto;
+    overflow-y: hidden;
     margin-bottom: 16px;
 }
 
-.graph-view svg {
+.graph-view svg.run-graph-svg {
     display: block;
-    width: 100%;
-    height: auto;
-    min-height: 80px;
-    max-height: 460px;
+    margin: 0 auto;
 }
 
-.graph-view .edge {
+.graph-view .pcb-wire {
     fill: none;
     stroke: var(--muted);
-    stroke-width: 1.5;
-    opacity: 0.5;
+    stroke-width: 1.8;
+    stroke-linecap: square;
+    stroke-linejoin: miter;
+    opacity: 0.72;
 }
 
-.graph-view .group-box {
-    fill: none;
-    stroke-width: 2;
-    opacity: 0.7;
-}
-
-.graph-view .group-bar {
-    opacity: 0.3;
-    cursor: pointer;
-    transition: opacity 0.15s;
-}
-.graph-view .group-bar:hover {
-    opacity: 0.6;
-}
-
-.graph-view .group-label {
-    font: 500 11px var(--font);
-    text-anchor: middle;
-    opacity: 0.8;
-}
-
-.graph-view .dot {
-    cursor: pointer;
-    stroke: var(--background);
-    stroke-width: 1;
-}
-
-.graph-view .dot.pass { fill: var(--pass); }
-.graph-view .dot.fail { fill: var(--fail); }
-.graph-view .dot.running { fill: var(--running); animation: pulse 1.5s ease-in-out infinite; }
-.graph-view .dot.pending { fill: var(--pending); }
-.graph-view .dot.skipped { fill: var(--skipped); }
-.graph-view .dot.carried { opacity: 0.4; }
-
-.graph-view .dot-label {
-    font: 400 9px var(--mono);
+.graph-view .pcb-pin,
+.graph-view .pcb-arrow {
     fill: var(--muted);
-    text-anchor: middle;
+    opacity: 0.72;
+}
+
+.graph-view .pcb-edge.back-edge .pcb-wire {
+    stroke-dasharray: 6 4;
+}
+
+.graph-view .pcb-edge.active .pcb-wire {
+    stroke: var(--text);
+    stroke-width: 2.2;
+    opacity: 0.96;
+}
+
+.graph-view .pcb-edge.active .pcb-pin,
+.graph-view .pcb-edge.active .pcb-arrow {
+    fill: var(--text);
+    opacity: 0.96;
+}
+
+.graph-view .pcb-edge.dim .pcb-wire,
+.graph-view .pcb-edge.dim .pcb-pin,
+.graph-view .pcb-edge.dim .pcb-arrow {
+    opacity: 0.18;
+}
+
+.graph-view .group-frame.group-bar,
+.graph-view .dense-hit {
+    cursor: pointer;
+}
+
+.graph-view .dense-hit {
+    fill: transparent;
+}
+
+/* Tier 1: full-name vertical list, no background blocks, no ellipsis. */
+.graph-view .task-row {
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.graph-view .task-row-hit {
+    fill: transparent;
+}
+
+.graph-view .task-row.hovered .task-row-hit {
+    fill: color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.graph-view .task-row.dim {
+    opacity: 0.22;
+}
+
+.graph-view .task-row.carried .task-name {
+    opacity: 0.55;
+}
+
+.graph-view .task-name {
+    font: 500 12px/1 var(--font);
+    font-stretch: 80%;
+    pointer-events: none;
+}
+
+.graph-view .task-name.pass { fill: var(--pass); }
+.graph-view .task-name.fail { fill: var(--fail); }
+.graph-view .task-name.running { fill: #4d7cff; }
+.graph-view .task-name.pending { fill: var(--pending); }
+.graph-view .task-name.skipped { fill: var(--skipped); }
+
+@media (prefers-color-scheme: light) {
+    .graph-view .task-name.pass { fill: color-mix(in srgb, var(--pass) 72%, var(--text)); }
+    .graph-view .task-name.running { fill: var(--running); }
+    .graph-view .task-name.pending { fill: #0a6fc2; }
+    .graph-view .task-name.skipped { fill: var(--skipped); }
+}
+
+/* Tier 2 & Tier 3: solid status-colored square cells, zero outlines. */
+.graph-view .task-cell-link {
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.graph-view .task-cell,
+.graph-view .task-dense {
+    stroke: none;
+}
+
+.graph-view .task-cell.pass,
+.graph-view .task-dense.pass { fill: var(--pass); }
+.graph-view .task-cell.fail,
+.graph-view .task-dense.fail { fill: var(--fail); }
+.graph-view .task-cell.running,
+.graph-view .task-dense.running { fill: var(--running); animation: pulse 1.2s ease-in-out infinite; }
+.graph-view .task-cell.pending,
+.graph-view .task-dense.pending { fill: var(--pending); }
+.graph-view .task-cell.skipped,
+.graph-view .task-dense.skipped { fill: var(--skipped); }
+
+.graph-view .task-cell.carried,
+.graph-view .task-dense.carried { opacity: 0.45; }
+
+.graph-view .task-cell.dim,
+.graph-view .task-dense.dim { opacity: 0.22; }
+
+.graph-view .task-cell.hovered {
+    filter: brightness(1.25);
 }
 
 

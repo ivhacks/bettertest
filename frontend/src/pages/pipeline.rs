@@ -54,6 +54,10 @@ pub struct PipelinePage {
     all: Option<crate::Followed>,
     // Live events drawn at most once a second (see Redraw).
     redraw: Throttle<Timeout>,
+    // Current canvas size and pointer mode for deterministic run graph layout.
+    viewport: crate::graph::GraphViewport,
+    // Currently hovered task index in the run graph (for task-level subgraph highlight).
+    hovered_task: Option<usize>,
 }
 
 pub enum PipelineMsg {
@@ -72,6 +76,8 @@ pub enum PipelineMsg {
     // second, and drawn one by one, each laying out the grid again, they kept the browser busy all
     // the time and froze it for seconds.
     Redraw,
+    HoverTask(Option<usize>),
+    GraphViewport(crate::graph::GraphViewport),
 }
 
 impl Component for PipelinePage {
@@ -108,6 +114,8 @@ impl Component for PipelinePage {
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
             all: follow_all(ctx),
             redraw: Throttle::every(link, REDRAW_MS, || PipelineMsg::Redraw),
+            viewport: measure_graph_viewport(),
+            hovered_task: None,
         }
     }
 
@@ -202,6 +210,19 @@ impl Component for PipelinePage {
                 self.layouts
                     .retain(|name, _| Some(name) == self.shown.as_ref());
                 self.measure = true;
+                self.viewport = measure_graph_viewport();
+            }
+            PipelineMsg::GraphViewport(vp) => {
+                if self.viewport == vp {
+                    return false;
+                }
+                self.viewport = vp;
+            }
+            PipelineMsg::HoverTask(task) => {
+                if self.hovered_task == task {
+                    return false;
+                }
+                self.hovered_task = task;
             }
             // A refusal left up would read as this run failing to start too.
             PipelineMsg::StartRun => {
@@ -215,6 +236,14 @@ impl Component for PipelinePage {
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
+        if self.run.is_some()
+            && let Some(vp) = measure_graph_viewport_dom()
+            && ((vp.width - self.viewport.width).abs() > 1.0
+                || (vp.height - self.viewport.height).abs() > 1.0
+                || vp.touch != self.viewport.touch)
+        {
+            ctx.link().send_message(PipelineMsg::GraphViewport(vp));
+        }
         let (Some(grid), Some(name)) = (self.grid.cast::<Element>(), &self.shown) else {
             return;
         };
@@ -258,12 +287,14 @@ impl Component for PipelinePage {
                         .get(self.shown.as_deref().unwrap_or(""))
                         .and_then(|s| s.pipeline.as_deref().ok());
                     let on_graph = graph_popup(&self.popup, pipeline, run);
-                    let r = view::results(
+                    let r = view::results_for(
                         run,
                         before,
                         &cancel,
                         view::views(&self.views, figure),
                         pipeline,
+                        self.viewport,
+                        self.hovered_task,
                     );
                     (r, Some(on_graph))
                 }
@@ -274,7 +305,21 @@ impl Component for PipelinePage {
                     None,
                 ),
             };
-            html! { <main key={id.as_str()} onclick={on_graph}>{ results }</main> }
+            let on_over = ctx.link().callback(|event: MouseEvent| {
+                let idx = event
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .and_then(|e| e.closest("[data-task-idx]").ok().flatten())
+                    .and_then(|e| e.get_attribute("data-task-idx"))
+                    .and_then(|s| s.parse::<usize>().ok());
+                PipelineMsg::HoverTask(idx)
+            });
+            let on_leave = ctx.link().callback(|_: MouseEvent| PipelineMsg::HoverTask(None));
+            html! {
+                <main key={id.as_str()} onclick={on_graph} onmouseover={on_over} onmouseleave={on_leave}>
+                    { results }
+                </main>
+            }
         });
         // Each pipeline laid out so far keeps its grid, hidden but the one on screen, so going back
         // to its tab only shows it: drawing 50 rows of SQLite's 1,521 tasks again took 0.7 s.
@@ -390,6 +435,7 @@ impl PipelinePage {
 
     /// Shows the results of the run the URL names, if any, or the grid.
     fn open_run(&mut self, ctx: &Context<Self>) {
+        self.hovered_task = None;
         self.run = ctx.props().run.clone();
         // The pointer that clicked a run is no longer over it.
         self.popup.hide();
@@ -665,6 +711,21 @@ impl Popup {
         let _ = style.set_property("max-height", &view::px(room.max(0.0)));
         element.set_class_name(&format!("popup {edge}"));
         element.set_hidden(false);
+        // As wide as its longest task name, anchored to the target's left and kept on screen.
+        let wide = window()
+            .inner_width()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1280.0);
+        let popup_w = element.offset_width() as f64;
+        let margin = 12.0;
+        let mut left = over.left();
+        if left + popup_w > wide - margin {
+            left = wide - margin - popup_w;
+        }
+        left = left.max(margin);
+        let _ = style.set_property("left", &view::px(left));
+        let _ = style.set_property("right", "auto");
         *self.open.borrow_mut() = true;
     }
 
@@ -697,6 +758,75 @@ impl Popup {
         if escape && *self.open.borrow() {
             self.hide();
         }
+    }
+}
+
+/// The graph's own box on screen: from the top of `.graph-view` to the bottom of its `main`,
+/// inside main's padding, so the layout budget matches the space above the tab bar.
+fn measure_graph_viewport_dom() -> Option<crate::graph::GraphViewport> {
+    let doc = document();
+    let graph = doc.query_selector(".graph-view").ok().flatten()?;
+    let main = graph.closest("main").ok().flatten()?;
+    let main_rect = main.get_bounding_client_rect();
+    let graph_rect = graph.get_bounding_client_rect();
+    let pad_bottom = 16.0;
+    let margin_bottom = 16.0;
+    let height = (main_rect.bottom() - graph_rect.top() - pad_bottom - margin_bottom).floor();
+    let width = (main.client_width() as f64 - 32.0).max(200.0);
+    if height < 80.0 || width < 80.0 {
+        return None;
+    }
+    let win = window();
+    let iw = win
+        .inner_width()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1280.0);
+    let coarse = win
+        .match_media("(pointer: coarse)")
+        .ok()
+        .flatten()
+        .is_some_and(|m| m.matches());
+    Some(crate::graph::GraphViewport {
+        width,
+        height,
+        touch: coarse || iw <= 640.0,
+    })
+}
+
+/// Measure the available canvas size and pointer mode for the run graph view.
+fn measure_graph_viewport() -> crate::graph::GraphViewport {
+    let win = window();
+    let iw = win
+        .inner_width()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1280.0);
+    let ih = win
+        .inner_height()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(800.0);
+    let coarse = win
+        .match_media("(pointer: coarse)")
+        .ok()
+        .flatten()
+        .is_some_and(|m| m.matches());
+    let touch = coarse || iw <= 640.0;
+    let width = if touch {
+        (iw - 32.0).max(280.0)
+    } else {
+        (iw - 48.0).max(320.0)
+    };
+    let height = if touch {
+        (ih - 180.0).max(300.0)
+    } else {
+        (ih - 170.0).max(260.0)
+    };
+    crate::graph::GraphViewport {
+        width,
+        height,
+        touch,
     }
 }
 
