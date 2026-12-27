@@ -33,7 +33,7 @@
        Pass green, fail red, queued light blue, running a darker, deeper blue that pulses, disabled
        black. Every state is a solid fill, never an outline. On the black ground, where black would
        vanish, disabled is a dark gray, 3:1 from the ground, so it does not read as a gap. */
-    --pending: #1b9eb3;
+    --pending: #62b4ff;
     --running: #6186ff;
     --skipped: #909090;
     --fade: 420ms;
@@ -51,7 +51,7 @@
         --muted: #666666;
         --pass: #1a743f;
         --fail: #c02a32;
-        --pending: #106f82;
+        --pending: #1573c4;
         --running: #2c53f2;
         --skipped: #656565;
         color-scheme: light;
