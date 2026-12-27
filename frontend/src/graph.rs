@@ -1570,11 +1570,6 @@ pub fn render_graph_svg(
                     let task = &pipeline.tasks[ti];
                     let tr = run.task(&task.name);
                     let st = state_class(tr);
-                    let carried = if tr.and_then(|t| t.carried_from).is_some() {
-                        " carried"
-                    } else {
-                        ""
-                    };
                     let (is_hovered, is_dim) = match (&hover_info, hovered_task) {
                         (Some((active, _)), Some(h)) => (ti == h, !active.contains(&ti)),
                         _ => (false, false),
@@ -1590,13 +1585,13 @@ pub fn render_graph_svg(
                     if let Some(tr) = tr {
                         let _ = write!(
                             svg,
-                            r#"<a class="task-row {st}{carried}{hover_cls}" href="/task/{}" data-task-idx="{ti}">"#,
+                            r#"<a class="task-row {st}{hover_cls}" href="/task/{}" data-task-idx="{ti}">"#,
                             tr.id
                         );
                     } else {
                         let _ = write!(
                             svg,
-                            r#"<g class="task-row {st}{carried}{hover_cls}" data-task-idx="{ti}">"#
+                            r#"<g class="task-row {st}{hover_cls}" data-task-idx="{ti}">"#
                         );
                     }
 
@@ -1632,11 +1627,6 @@ pub fn render_graph_svg(
                     let task = &pipeline.tasks[ti];
                     let tr = run.task(&task.name);
                     let st = state_class(tr);
-                    let carried = if tr.and_then(|t| t.carried_from).is_some() {
-                        " carried"
-                    } else {
-                        ""
-                    };
                     let (is_hovered, is_dim) = match (&hover_info, hovered_task) {
                         (Some((active, _)), Some(h)) => (ti == h, !active.contains(&ti)),
                         _ => (false, false),
@@ -1662,7 +1652,7 @@ pub fn render_graph_svg(
                     }
                     let _ = write!(
                         svg,
-                        r#"<rect class="task-cell {st}{carried}{hover_cls}" x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" data-task-idx="{ti}"><title>"#,
+                        r#"<rect class="task-cell {st}{hover_cls}" x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" data-task-idx="{ti}"><title>"#,
                         rx, ry, c, c
                     );
                     xml_escape(&mut svg, &task.name);
@@ -1689,11 +1679,6 @@ pub fn render_graph_svg(
                     let task = &pipeline.tasks[ti];
                     let tr = run.task(&task.name);
                     let st = state_class(tr);
-                    let carried = if tr.and_then(|t| t.carried_from).is_some() {
-                        " carried"
-                    } else {
-                        ""
-                    };
                     let dim = match &hover_info {
                         Some((active, _)) if !active.contains(&ti) => " dim",
                         _ => "",
@@ -1702,7 +1687,7 @@ pub fn render_graph_svg(
                     let ry = dy + (k / cols) as f64 * c;
                     let _ = write!(
                         svg,
-                        r#"<rect class="task-dense {st}{carried}{dim}" x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}"/>"#,
+                        r#"<rect class="task-dense {st}{dim}" x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}"/>"#,
                         rx, ry, c, c
                     );
                 }

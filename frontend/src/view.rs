@@ -312,9 +312,8 @@ fn look_rank(task: &TaskRun) -> u8 {
 /// opens nothing. `most` is the one a phone shows.
 fn cell(row: &mut String, task_run: &TaskRun, most: bool) {
     let state = state_name(task_run);
-    let carried = carried_class(task_run);
     let most = if most { " most" } else { "" };
-    let class = format!(r#"class="cell {state}{carried}{most}""#);
+    let class = format!(r#"class="cell {state}{most}""#);
     // A skipped task never ran: it has no page worth opening, unless it is disabled and Restart
     // Task is how it is run.
     match cell_link(task_run) {
@@ -326,15 +325,6 @@ fn cell(row: &mut String, task_run: &TaskRun, most: bool) {
             escape(row, &title);
             row.push_str(r#"" draggable="false"></a>"#);
         }
-    }
-}
-
-/// The class that fades a task a restart carried over, after its state's.
-fn carried_class(task_run: &TaskRun) -> &'static str {
-    if task_run.carried_from.is_some() {
-        " carried"
-    } else {
-        ""
     }
 }
 
@@ -355,7 +345,7 @@ fn bar(row: &mut String, run: &Run, packing: Packing) {
     }
     row.push_str(r#"" draggable="false">"#);
     let n = tasks.len();
-    let look = |task_run: &&TaskRun| (state_name(task_run), carried_class(task_run));
+    let look = |task_run: &&TaskRun| state_name(task_run);
     match packing {
         Packing::Tiles(rows) => {
             let rows = rows as usize;
@@ -368,11 +358,11 @@ fn bar(row: &mut String, run: &Run, packing: Packing) {
             let mut from = 0;
             for alike in tasks.chunk_by(|a, b| look(a) == look(b)) {
                 let to = from + alike.len();
-                let (state, carried) = alike.first().map_or(("", ""), look);
+                let state = alike.first().map_or("", look);
                 for [x, y, width, height] in tiles(from, to, rows, n) {
                     let _ = write!(
                         row,
-                        r#"<rect class="{state}{carried}" x="{x}" y="{y}" width="{width}" height="{height}"/>"#
+                        r#"<rect class="{state}" x="{x}" y="{y}" width="{width}" height="{height}"/>"#
                     );
                 }
                 from = to;
@@ -454,8 +444,7 @@ pub fn popup(tasks: &[&TaskRun]) -> String {
     for task_run in tasks.iter() {
         let name = &task_run.name;
         let state = state_name(task_run);
-        let carried = carried_class(task_run);
-        let classes = format!("chip {state}{carried}");
+        let classes = format!("chip {state}");
         let (tag, title) = match cell_link(task_run) {
             Some((href, title)) => {
                 let _ = write!(html, r#"<a class="{classes}" href="{href}""#);
@@ -485,7 +474,7 @@ fn short_name(name: &str) -> String {
 }
 
 /// Where a task's cell leads and what it says when pointed at, for a task that has a page: a
-/// skipped one never ran, unless it is disabled and Restart Task is how it is run. The cell names
+/// skipped one never ran, unless it is disabled and Play is how it is run. The cell names
 /// its task, which a phone's header hides. A running task's time would go stale in a
 /// tooltip, so only a finished one says it.
 fn cell_link(task_run: &TaskRun) -> Option<(String, String)> {
@@ -804,21 +793,15 @@ pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
     }
 }
 
-/// The restart buttons for task `task` of `run`, from the task page, under one label. Task restarts
-/// it and every task that depends on it: `restart` gets the request's path. A failed task's own is
-/// the one to press, and so is a disabled one a normal run skipped: Restart Task is how it is run.
-pub fn restart_buttons(run: &Run, task: &TaskRun, restart: &Callback<String>) -> Html {
-    let whole = format!("/api/restart/{}", run.id);
-    let button = |url: String, label: &str, primary: bool| {
-        let onclick = restart.reform(move |_| url.clone());
-        html! { <button class={classes!(primary.then_some("primary"))} {onclick}>{ label }</button> }
-    };
-    let primary = task.state == TaskState::Fail || task.left_out();
+/// The Restart Run button of a run, from the task page, under its label: a new run of the whole
+/// pipeline at the commit the run ran. `restart` gets the request's path.
+pub fn restart_buttons(run: &Run, restart: &Callback<String>) -> Html {
+    let url = format!("/api/restart/{}", run.id);
+    let onclick = restart.reform(move |_| url.clone());
     html! {
         <span class="restart" role="group" aria-label="Restart">
             { "Restart" }
-            { button(format!("{whole}/{}", task.name), "Task", primary) }
-            { button(whole, "Run", false) }
+            <button {onclick}>{ "Run" }</button>
         </span>
     }
 }

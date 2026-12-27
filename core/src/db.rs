@@ -250,14 +250,31 @@ impl Db {
         self.write("DELETE FROM log_lines WHERE task_run_id = ?1", [task])
     }
 
-    /// Records a new run of `pipeline` at `commit`, every task pending, except those `carried`
-    /// over from an earlier run, by name.
+    /// Records task `task` of an older run as a restart once did when it carried `earlier` over:
+    /// it keeps that result, worker and times, and points at the task that ran.
+    #[cfg(test)]
+    pub(crate) fn carry(&self, task: Uuid, earlier: &TaskRun) -> rusqlite::Result<()> {
+        let from = earlier.ran().to_string();
+        self.write(
+            "UPDATE task_runs SET state = ?1, started_at = ?2, ended_at = ?3, carried_from = ?4,
+             worker = (SELECT worker FROM task_runs WHERE id = ?4) WHERE id = ?5",
+            (
+                earlier.state.as_str(),
+                earlier.started.map(to_sql),
+                earlier.ended.map(to_sql),
+                from,
+                task.to_string(),
+            ),
+        )?;
+        Ok(())
+    }
+
+    /// Records a new run of `pipeline` at `commit`, every task pending.
     pub fn insert_run(
         &self,
         name: &str,
         pipeline: &Pipeline,
         commit: Option<Commit>,
-        carried: &BTreeMap<String, TaskRun>,
     ) -> rusqlite::Result<Run> {
         let tx = self.conn.unchecked_transaction()?;
         // Consecutive ids from a random one: random ids were half the gzipped pipeline page.
@@ -271,18 +288,9 @@ impl Db {
             pipeline: name.to_string(),
             state: RunState::Running,
             tasks: (pipeline.tasks.iter())
-                .map(|task| match carried.get(&task.name) {
-                    Some(earlier) => TaskRun {
-                        id: id(),
-                        // A carried task points at the one that really ran.
-                        carried_from: Some(earlier.ran()),
-                        disabled: task.disabled,
-                        ..earlier.clone()
-                    },
-                    None => TaskRun {
-                        disabled: task.disabled,
-                        ..TaskRun::pending(id(), task.name.clone())
-                    },
+                .map(|task| TaskRun {
+                    disabled: task.disabled,
+                    ..TaskRun::pending(id(), task.name.clone())
                 })
                 .collect(),
             commit,

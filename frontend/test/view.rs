@@ -587,10 +587,9 @@ fn a_skipped_disabled_task_is_a_link_to_its_page() {
     );
 }
 
-/// Any task can be restarted, whatever became of it. A failed task's own restart is the one to
-/// press, and so is a disabled one's a normal run skipped: that is how it is run.
+/// A finished run can be restarted whole, from the task page.
 #[test]
-fn restart_buttons_offer_the_task_and_the_run() {
+fn restart_buttons_offer_the_run() {
     let run = Run {
         id: id(1),
         pipeline: "app".into(),
@@ -598,29 +597,17 @@ fn restart_buttons_offer_the_task_and_the_run() {
         tasks: vec![],
         commit: None,
     };
-    let restart = |state, disabled, started| {
-        let task = TaskRun {
-            name: "unit".into(),
-            state,
-            disabled,
-            started,
-            ..TaskRun::default()
-        };
-        to_html(&restart_buttons(&run, &task, &Callback::noop()))
-    };
-    let plain = concat!(
-        r#"<span role="group" aria-label="Restart" class="restart">Restart"#,
-        r#"<button>Task</button><button>Run</button></span>"#
+    let html = to_html(&restart_buttons(&run, &Callback::noop()));
+    assert_eq!(
+        html,
+        concat!(
+            r#"<span role="group" aria-label="Restart" class="restart">Restart"#,
+            r#"<button>Run</button></span>"#
+        )
     );
-    let primary = plain.replace("<button>Task", r#"<button class="primary">Task"#);
-    assert_eq!(restart(TaskState::Pass, false, Some(1)), plain);
-    assert_eq!(restart(TaskState::Fail, false, Some(1)), primary);
-    // A task it needs failed, so it never ran.
-    assert_eq!(restart(TaskState::Skipped, false, None), plain);
-    assert_eq!(restart(TaskState::Skipped, true, None), primary);
 }
 
-/// Play is Restart Task of a skipped disabled task, drawn where its log would be.
+/// Play starts a skipped disabled task, drawn where its log would be.
 #[test]
 fn play_kicks_a_skipped_disabled_task() {
     let html = to_html(&play_button(
@@ -659,7 +646,7 @@ fn carried_over_tasks_say_where_from() {
         run_row(&run, Packing::Cells),
         concat!(
             r#"<div class="run pass" role="rowheader"><a href="/pipeline/app?run=00000000-0000-0000-0000-000000000001">000000</a></div>"#,
-            r#"<div class="tasks" role="cell" aria-colspan="1"><a class="cell pass carried most" href="/task/00000000-0000-0000-0000-000000000005" title="unit: pass, carried over" draggable="false"></a></div>"#,
+            r#"<div class="tasks" role="cell" aria-colspan="1"><a class="cell pass most" href="/task/00000000-0000-0000-0000-000000000005" title="unit: pass, carried over" draggable="false"></a></div>"#,
         )
     );
     assert_eq!(
@@ -2086,7 +2073,7 @@ fn a_packed_run_is_one_link() {
             r#"<rect class="pass" x="0" y="0" width="1" height="2"/>"#,
             r#"<rect class="fail" x="1" y="0" width="1" height="1"/>"#,
             r#"<rect class="running" x="1" y="1" width="1" height="1"/>"#,
-            r#"<rect class="pass carried" x="2" y="0" width="1" height="2"/>"#,
+            r#"<rect class="pass" x="2" y="0" width="1" height="2"/>"#,
             // t6 alone in the last column, the column's whole height.
             r#"<rect class="pass" x="3" y="0" width="1" height="2"/></svg>"#,
         ))
@@ -2100,7 +2087,7 @@ fn a_packed_run_is_one_link() {
             r#"<rect class="pass" x="0" y="0" width="1" height="2"/>"#,
             r#"<rect class="fail" x="0" y="2" width="1" height="1"/>"#,
             r#"<rect class="running" x="1" y="0" width="1" height="1"/>"#,
-            r#"<rect class="pass carried" x="1" y="1" width="1" height="2"/>"#,
+            r#"<rect class="pass" x="1" y="1" width="1" height="2"/>"#,
             r#"<rect class="pass" x="2" y="0" width="1" height="3"/></svg>"#,
         ))
     );
@@ -2112,8 +2099,7 @@ fn a_packed_run_is_one_link() {
             r#"<rect class="pass" x="0" y="0" width="2" height="1"/>"#,
             r#"<rect class="fail" x="2" y="0" width="1" height="1"/>"#,
             r#"<rect class="running" x="3" y="0" width="1" height="1"/>"#,
-            r#"<rect class="pass carried" x="4" y="0" width="2" height="1"/>"#,
-            r#"<rect class="pass" x="6" y="0" width="1" height="1"/></svg>"#,
+            r#"<rect class="pass" x="4" y="0" width="3" height="1"/></svg>"#,
         ))
     );
     // A summary: passed, running, failed, then what has not run, each its share.
@@ -2133,8 +2119,8 @@ fn a_packed_run_is_one_link() {
             r#"<a class="cell pass" href="/task/00000000-0000-0000-0000-000000000003" title="t1: pass" draggable="false"></a>"#,
             r#"<a class="cell fail most" href="/task/00000000-0000-0000-0000-000000000004" title="t2: fail" draggable="false"></a>"#,
             r#"<a class="cell running" href="/task/00000000-0000-0000-0000-000000000005" title="t3: running" draggable="false"></a>"#,
-            r#"<a class="cell pass carried" href="/task/00000000-0000-0000-0000-000000000006" title="t4: pass, carried over" draggable="false"></a>"#,
-            r#"<a class="cell pass carried" href="/task/00000000-0000-0000-0000-000000000007" title="t5: pass, carried over" draggable="false"></a>"#,
+            r#"<a class="cell pass" href="/task/00000000-0000-0000-0000-000000000006" title="t4: pass, carried over" draggable="false"></a>"#,
+            r#"<a class="cell pass" href="/task/00000000-0000-0000-0000-000000000007" title="t5: pass, carried over" draggable="false"></a>"#,
             r#"<a class="cell pass" href="/task/00000000-0000-0000-0000-000000000008" title="t6: pass" draggable="false"></a>"#,
         )
     );
@@ -2252,8 +2238,8 @@ fn popup_shows_the_tasks_as_a_vertical_list() {
             &link("pass", 1, "t1: pass"),
             &link("fail", 2, "t2: fail"),
             &link("running", 3, "t3: running"),
-            &link("pass carried", 4, "t4: pass, carried over"),
-            &link("pass carried", 5, "t5: pass, carried over"),
+            &link("pass", 4, "t4: pass, carried over"),
+            &link("pass", 5, "t5: pass, carried over"),
             &link("pass", 6, "t6: pass"),
             r#"</div>"#,
         ]

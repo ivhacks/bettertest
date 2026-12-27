@@ -65,9 +65,7 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("app", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
     db.start_task(id, "http://worker:7358", START).unwrap();
     let artifact = Artifact {
@@ -117,7 +115,7 @@ fn a_run_comes_with_the_newest_older_run_of_its_pipeline_that_is_over() {
             sandboxes: Default::default(),
             groups: Default::default(),
         };
-        let run = db.insert_run(pipeline, &empty, None, &BTreeMap::new());
+        let run = db.insert_run(pipeline, &empty, None);
         let id = run.unwrap().id;
         db.set_run_state(id, state).unwrap();
         id
@@ -148,23 +146,22 @@ fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let ran = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let ran = db.insert_run("app", &pipeline, None).unwrap();
     let task = ran.tasks[0].clone();
     let line = LogLine {
         stream: LogStream::Stdout,
         line: "ok".into(),
     };
     db.append_log(task.id, &line).unwrap();
-    let carried = BTreeMap::from([("unit".to_string(), task.clone())]);
-    let restart = db.insert_run("app", &pipeline, None, &carried).unwrap();
+    let mut restart = db.insert_run("app", &pipeline, None).unwrap();
+    db.carry(restart.tasks[0].id, &task).unwrap();
+    restart = db.run(restart.id).unwrap().unwrap();
     let again = &restart.tasks[0];
     assert_eq!(again.carried_from, Some(task.id));
     assert_eq!(db.log(again.id).unwrap(), std::slice::from_ref(&line));
     // Carried once more, it still points at the task that ran.
-    let carried = BTreeMap::from([("unit".to_string(), again.clone())]);
-    let third = db.insert_run("app", &pipeline, None, &carried).unwrap();
+    let third = db.insert_run("app", &pipeline, None).unwrap();
+    db.carry(third.tasks[0].id, again).unwrap();
     assert_eq!(db.log(third.tasks[0].id).unwrap(), [line]);
 }
 
@@ -178,22 +175,12 @@ fn a_run_keeps_whether_each_task_was_disabled() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("app", &pipeline, None).unwrap();
     assert!(!run.tasks[0].disabled);
     assert!(run.tasks[1].disabled);
     let stored = db.run(run.id).unwrap().unwrap();
     assert!(!stored.tasks[0].disabled);
     assert!(stored.tasks[1].disabled);
-    // A restart is a new run of the pipedef as it is now, so the carried task takes that flag.
-    let mut carried_pipeline = pipeline.clone();
-    carried_pipeline.tasks[1].disabled = false;
-    let carried = BTreeMap::from([("off".to_string(), stored.tasks[1].clone())]);
-    let restart = db
-        .insert_run("app", &carried_pipeline, None, &carried)
-        .unwrap();
-    assert!(!restart.tasks[1].disabled);
 }
 
 /// A run of two tasks: `old` ended on day 0, `newer` on day 20.
@@ -203,9 +190,7 @@ fn two_tasks(db: &Db) -> (Uuid, Uuid) {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("app", &pipeline, None).unwrap();
     let ids: Vec<Uuid> = run.tasks.iter().map(|t| t.id).collect();
     for (id, ended) in [(ids[0], START), (ids[1], START + 20 * DAY)] {
         db.start_task(id, "http://worker:7358", ended - 1000)
@@ -262,9 +247,7 @@ fn retention_takes_a_hundred_tasks_at_a_time() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("app", &pipeline, None).unwrap();
     let artifact = Artifact {
         name: "app.deb".into(),
         size: 3,
@@ -329,9 +312,7 @@ fn running_tasks_are_never_expired() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("app", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
     db.start_task(id, "http://worker:7358", START).unwrap();
     let line = LogLine {
@@ -442,8 +423,7 @@ fn runs_without_tasks_read_back_in_place() {
             sandboxes: BTreeMap::new(),
             groups: Default::default(),
         };
-        db.insert_run("app", &pipeline, None, &BTreeMap::new())
-            .unwrap()
+        db.insert_run("app", &pipeline, None).unwrap()
     };
     let first = insert(&["compile", "unit", "e2e"]);
     let bare = insert(&[]);
@@ -532,9 +512,7 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("sqlite", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
     let runs = db.runs("sqlite", 50).unwrap();
     assert_eq!(runs.len(), 2);
@@ -703,9 +681,7 @@ fn a_db_with_legacy_test_columns_opens_and_runs_cleanly() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("app", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
     db.set_task_state(id, TaskState::Pass, 1000).unwrap();
     db.rewind_task(id).unwrap();
@@ -723,9 +699,7 @@ fn a_playwright_trace_goes_with_the_artifacts() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("app", &pipeline, None).unwrap();
     let [e2e, unit] = [0, 1].map(|i| run.tasks[i].id);
     db.set_playwright_trace(e2e, "data/b2.zip").unwrap();
     db.set_playwright_trace(unit, "data/c3.zip").unwrap();
@@ -753,9 +727,7 @@ fn a_playwright_report_alone_goes_once_its_days_are_up() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("app", &pipeline, None).unwrap();
     let e2e = run.tasks[0].id;
     db.set_playwright_trace(e2e, "").unwrap();
     db.set_task_state(e2e, TaskState::Fail, START).unwrap();
@@ -779,9 +751,7 @@ fn a_db_opens_again_as_it_is() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("sqlite", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
     let line = |line: &str| LogLine {
         stream: LogStream::Stdout,
@@ -817,12 +787,11 @@ fn a_run_s_tasks_take_consecutive_ids() {
         let tasks = run.tasks.iter();
         tasks.map(|t| t.id.as_u128()).collect()
     };
-    let first = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let first = db.insert_run("app", &pipeline, None).unwrap();
     let built = first.tasks[0].clone();
-    let carried = BTreeMap::from([("one".to_string(), built)]);
-    let again = db.insert_run("app", &pipeline, None, &carried).unwrap();
+    let again = db.insert_run("app", &pipeline, None).unwrap();
+    db.carry(again.tasks[0].id, &built).unwrap();
+    let again = db.run(again.id).unwrap().unwrap();
     assert_eq!(again.tasks[0].carried_from, Some(first.tasks[0].id));
     for run in [&first, &again] {
         let got = ids(run);
@@ -844,9 +813,7 @@ fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = db
-        .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = db.insert_run("sqlite", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
     let line = |stream, line: String| LogLine { stream, line };
     let test = |i| format!("round1-{i}/4/{}=>{}... Ok", i * 7, i * 7);
@@ -1049,9 +1016,7 @@ fn the_latest_run_with_an_artifact_counts_a_carried_task_s() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let ran = db
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let ran = db.insert_run("app", &pipeline, None).unwrap();
     let built = ran.tasks[0].id;
     let artifact = Artifact {
         name: "app.deb".into(),
@@ -1060,8 +1025,8 @@ fn the_latest_run_with_an_artifact_counts_a_carried_task_s() {
     db.add_artifact(built, &artifact).unwrap();
     db.set_task_state(built, TaskState::Pass, START).unwrap();
     let ran = db.run(ran.id).unwrap().unwrap();
-    let carried = BTreeMap::from([("deb".to_string(), ran.tasks[0].clone())]);
-    let restart = db.insert_run("app", &pipeline, None, &carried).unwrap();
+    let restart = db.insert_run("app", &pipeline, None).unwrap();
+    db.carry(restart.tasks[0].id, &ran.tasks[0]).unwrap();
     let latest = db.latest_run_with_artifact("app", "deb", "app.deb");
     assert_eq!(latest.unwrap(), Some(restart.id));
 }

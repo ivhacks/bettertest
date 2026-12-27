@@ -6,8 +6,7 @@ use super::*;
 /// A run of pipeline() in a fresh boss's db, under `name`.
 fn inserted(boss: &Boss, name: &str) -> Run {
     let db = boss.db();
-    db.insert_run(name, &pipeline(), None, &BTreeMap::new())
-        .unwrap()
+    db.insert_run(name, &pipeline(), None).unwrap()
 }
 
 fn task_id(run: &Run, task: &str) -> Uuid {
@@ -92,10 +91,11 @@ fn a_carried_task_hands_over_what_the_run_that_ran_it_published() {
     };
     boss.db().add_artifact(compile, &artifact).unwrap();
     let earlier = boss.db().run(earlier.id).unwrap().unwrap();
-    let carried = carry_over(&earlier, &pipeline(), Some("unit")).unwrap();
-    let restart = (boss.db())
-        .insert_run("app", &pipeline(), None, &carried)
+    let restart = boss.db().insert_run("app", &pipeline(), None).unwrap();
+    boss.db()
+        .carry(restart.tasks[0].id, &earlier.tasks[0])
         .unwrap();
+    let restart = boss.db().run(restart.id).unwrap().unwrap();
     let found = find_artifact(
         &boss.db(),
         &restart,

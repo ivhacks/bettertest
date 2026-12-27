@@ -619,10 +619,6 @@ a.chip:focus-visible {
 }
 
 
-.chip.carried span {
-    opacity: 0.55;
-}
-
 /* Over its neighbours, where a touch screen widens its taps (see below). */
 .grid .cell.fail {
     position: relative;
@@ -643,19 +639,6 @@ a.chip:focus-visible {
     grid-column: 2 / -1;
     color: var(--fail);
     overflow-wrap: anywhere;
-}
-
-/* A restart's carried-over result: the same color, faded, so what ran again stands out. */
-:is(.cell, .bar *).carried {
-    opacity: 0.55;
-}
-
-/* On a phone one cell stands for a run, so a carried-over task standing for it would
-   fade the whole run: a failed restart's bar turned maroon, beside the red of the same failure. */
-@media (max-width: 640px) {
-    .grid .cell.most.carried {
-        opacity: 1;
-    }
 }
 
 @keyframes pulse {
@@ -912,10 +895,6 @@ input:focus {
     opacity: 0.22;
 }
 
-.graph-view .task-row.carried .task-name {
-    opacity: 0.55;
-}
-
 .graph-view .task-name {
     font: 700 12px/1 var(--font);
     font-stretch: var(--copy);
@@ -955,9 +934,6 @@ input:focus {
 .graph-view .task-name.flaky { fill: var(--flaky); }
 .graph-view .task-cell.flaky,
 .graph-view .task-dense.flaky { fill: var(--flaky); }
-
-.graph-view .task-cell.carried,
-.graph-view .task-dense.carried { opacity: 0.45; }
 
 .graph-view .task-cell.dim,
 .graph-view .task-dense.dim { opacity: 0.22; }

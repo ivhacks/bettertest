@@ -94,77 +94,7 @@ fn run(states: &[(&str, TaskState)]) -> Run {
     }
 }
 
-fn names(carried: &BTreeMap<String, TaskRun>) -> Vec<&str> {
-    carried.keys().map(String::as_str).collect()
-}
-
 use TaskState::{Fail, Pass, Skipped};
-
-/// Restarting a task runs it again with what depends on it, and carries over the rest. What it
-/// builds on in its Sandbox runs again too (see Graph::runs_again).
-#[test]
-fn restarting_a_task_carries_over_what_does_not_depend_on_it() {
-    let earlier = run(&[
-        ("compile", Pass),
-        ("unit", Pass),
-        ("e2e", Fail),
-        ("push", Skipped),
-        ("smoke", Skipped),
-    ]);
-    let carried = carry_over(&earlier, &pipeline(), Some("e2e"));
-    assert_eq!(names(&carried.unwrap()), ["compile", "unit"]);
-    let carried = carry_over(&earlier, &pipeline(), Some("compile"));
-    assert!(carried.unwrap().is_empty());
-    // And the whole run.
-    let carried = carry_over(&earlier, &pipeline(), None);
-    assert!(carried.unwrap().is_empty());
-
-    let earlier = run(&[
-        ("compile", Pass),
-        ("unit", Pass),
-        ("e2e", Pass),
-        ("push", Pass),
-        ("smoke", Fail),
-    ]);
-    let carried = carry_over(&earlier, &pipeline(), Some("smoke"));
-    assert_eq!(names(&carried.unwrap()), ["compile", "e2e", "unit"]);
-}
-
-/// Both tests failed, and one restarts: push, which depends on the other too, will be skipped, but
-/// that is no reason to refuse.
-#[test]
-fn a_task_restarts_beside_another_that_failed() {
-    let earlier = run(&[
-        ("compile", Pass),
-        ("unit", Fail),
-        ("e2e", Fail),
-        ("push", Skipped),
-        ("smoke", Skipped),
-    ]);
-    let carried = carry_over(&earlier, &pipeline(), Some("unit"));
-    assert_eq!(names(&carried.unwrap()), ["compile", "e2e"]);
-}
-
-#[test]
-fn a_task_whose_dependency_failed_cannot_restart() {
-    let earlier = run(&[
-        ("compile", Pass),
-        ("unit", Pass),
-        ("e2e", Fail),
-        ("push", Skipped),
-        ("smoke", Skipped),
-    ]);
-    let refused = carry_over(&earlier, &pipeline(), Some("push"));
-    assert_eq!(
-        refused.unwrap_err(),
-        (
-            StatusCode::CONFLICT,
-            "e2e failed in run 000000, so push has nothing to build on. Restart e2e \
-             instead."
-                .to_string()
-        )
-    );
-}
 
 #[test]
 fn an_interrupted_run_goes_on_with_what_has_not_passed() {
@@ -229,41 +159,6 @@ fn an_interrupted_run_goes_on_with_what_has_not_passed() {
         resume_from(&interrupted, &pipeline()),
         Some(vec![false, false, false, true, true])
     );
-}
-
-#[test]
-fn tasks_the_pipedef_gained_since_run() {
-    // The earlier run predates e2e.
-    let earlier = run(&[
-        ("compile", Pass),
-        ("unit", Pass),
-        ("push", Pass),
-        ("smoke", Fail),
-    ]);
-    let carried = carry_over(&earlier, &pipeline(), Some("push"));
-    assert_eq!(names(&carried.unwrap()), ["compile", "unit"]);
-}
-
-#[test]
-fn a_skipped_disabled_task_is_carried_over_as_it_is() {
-    let mut pipeline = pipeline();
-    pipeline.tasks.push(task("lint"));
-    let mut earlier = run(&[
-        ("compile", Pass),
-        ("lint", Skipped),
-        ("unit", Pass),
-        ("e2e", Pass),
-        ("push", Pass),
-        ("smoke", Pass),
-    ]);
-    earlier.tasks[1].disabled = true;
-    let carried = carry_over(&earlier, &pipeline, Some("push")).unwrap();
-    let lint = &carried["lint"];
-    assert_eq!((lint.state, lint.disabled), (Skipped, true));
-    // Restarting the disabled task itself carries over all the others.
-    let carried = carry_over(&earlier, &pipeline, Some("lint")).unwrap();
-    assert_eq!(carried.len(), 5);
-    assert!(!carried.contains_key("lint"));
 }
 
 // Each worker: url, labels, tasks running, tasks it takes.
@@ -785,13 +680,6 @@ async fn every_page_is_the_document_with_what_the_app_starts_from() {
     assert_eq!(login.text().await.unwrap().matches(&boot).count(), 1);
 }
 
-#[test]
-fn unknown_tasks() {
-    let earlier = run(&[("compile", Pass)]);
-    let missing = carry_over(&earlier, &pipeline(), Some("lint"));
-    assert_eq!(missing.unwrap_err().1, "no task lint in app");
-}
-
 /// A boss with an empty db in memory, which knows the workers `up`.
 fn boss(up: BTreeMap<String, Watched>) -> Shared {
     let db = db::prepare(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
@@ -838,9 +726,9 @@ async fn worker_saying(stream: &'static str) -> String {
     url
 }
 
-/// Runs tasks t0 to t39 of a `parallel` Sandbox on a worker that takes two at once, restarting task
-/// `restart` of `earlier` if given: whether it passed, and the tasks it started, in order.
-async fn parallel_tasks(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
+/// Runs tasks t0 to t39 of a `parallel` Sandbox on a worker that takes two at once: whether it
+/// passed, and the tasks it started, in order.
+async fn parallel_tasks() -> (bool, Vec<String>) {
     let url = quick_worker().await;
     let boss = boss(workers(&[(&url, &["x86"], 0, 2)]));
     let mut events = boss.events.subscribe();
@@ -861,14 +749,7 @@ async fn parallel_tasks(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
         sandboxes: [("box".to_string(), sandbox)].into(),
         groups: Default::default(),
     };
-    let carried = match restart {
-        Some((earlier, name)) => carry_over(earlier, &pipeline, Some(name)).unwrap(),
-        None => BTreeMap::new(),
-    };
-    let run = boss
-        .db()
-        .insert_run("app", &pipeline, None, &carried)
-        .unwrap();
+    let run = boss.db().insert_run("app", &pipeline, None).unwrap();
     let r = Running {
         boss: boss.clone(),
         run: Arc::new(run.clone()),
@@ -889,34 +770,10 @@ async fn parallel_tasks(restart: Option<(&Run, &str)>) -> (bool, Vec<String>) {
     (passed, started)
 }
 
-/// An earlier run of `parallel_tasks` in which t7 failed.
-fn t7_failed() -> Run {
-    let names: Vec<String> = (0..40).map(|i| format!("t{i}")).collect();
-    let tasks: Vec<(&str, TaskState)> = (names.iter())
-        .map(|n| (n.as_str(), if n == "t7" { Fail } else { Pass }))
-        .collect();
-    run(&tasks)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_parallel_sandbox_starts_its_tasks_in_the_order_the_pipedef_defines_them() {
     let names: Vec<String> = (0..40).map(|i| format!("t{i}")).collect();
-    assert_eq!(parallel_tasks(None).await, (true, names));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn restarting_a_task_of_a_parallel_sandbox_runs_only_that_task() {
-    let earlier = t7_failed();
-    assert_eq!(
-        parallel_tasks(Some((&earlier, "t7"))).await,
-        (true, vec!["t7".to_string()])
-    );
-    // Only the task restarted runs. The one that failed before still fails the run, which counts
-    // carried-over results.
-    assert_eq!(
-        parallel_tasks(Some((&earlier, "t8"))).await,
-        (false, vec!["t8".to_string()])
-    );
+    assert_eq!(parallel_tasks().await, (true, names));
 }
 
 /// The tasks of a Sandbox take turns on one slot of its worker: each takes it over from the one
@@ -946,10 +803,7 @@ async fn a_sandbox_s_tasks_hand_their_slot_on() {
         sandboxes: [("box".to_string(), sandbox)].into(),
         groups: Default::default(),
     };
-    let run = boss
-        .db()
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = boss.db().insert_run("app", &pipeline, None).unwrap();
     let r = Running {
         boss: boss.clone(),
         run: Arc::new(run.clone()),
@@ -1076,15 +930,7 @@ async fn a_run_cut_short_by_a_restarting_worker_goes_on_and_passes() {
     let url = worker_hanging_once(2, calls.clone()).await;
     let (boss, pipeline, source) = two_tasks_on(&url).await;
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .expect("run");
+    let run = begin_run(&boss, "app", (source, pipeline), None, None).expect("run");
     // twice is running when the worker says it is stopping.
     let running = async {
         loop {
@@ -1130,10 +976,7 @@ async fn a_run_the_previous_boss_left_going_goes_on_and_passes() {
     let url = worker_hanging_once(0, calls.clone()).await;
     let (boss, pipeline, _) = two_tasks_on(&url).await;
     // As a boss that stopped while twice ran left it.
-    let run = boss
-        .db()
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .expect("run");
+    let run = boss.db().insert_run("app", &pipeline, None).expect("run");
     let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
     {
         let db = boss.db();
@@ -1169,10 +1012,7 @@ async fn a_run_that_cannot_go_on_after_a_restart_fails_the_task_it_cut_short() {
         panic!("app is a file");
     };
     std::fs::write(&file, source.replace("twice", "renamed")).expect("edit the pipedef");
-    let run = boss
-        .db()
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .expect("run");
+    let run = boss.db().insert_run("app", &pipeline, None).expect("run");
     let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
     {
         let db = boss.db();
@@ -1216,12 +1056,7 @@ fn one_task() -> Pipeline {
 async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
     // The worker takes one task, and runs one.
     let boss = boss(workers(&[("http://w", &["x86"], 1, 1)]));
-    let insert = || {
-        let none = BTreeMap::new();
-        boss.db()
-            .insert_run("app", &one_task(), None, &none)
-            .expect("run")
-    };
+    let insert = || boss.db().insert_run("app", &one_task(), None).expect("run");
     let (older, newer) = (insert(), insert());
     let compile = |run: &Run| run.tasks[0].id;
     let (_cancel, cancelled) = watch::channel(None);
@@ -1330,10 +1165,7 @@ async fn an_artifact_names_its_file_and_its_run() {
         .await
         .expect("load")
         .expect("parses");
-    let run = boss
-        .db()
-        .insert_run(&name, &pipeline, None, &BTreeMap::new())
-        .expect("run");
+    let run = boss.db().insert_run(&name, &pipeline, None).expect("run");
     let task = run.tasks[0].id;
     boss.db()
         .set_task_state(task, TaskState::Pass, 1)
@@ -1431,9 +1263,7 @@ async fn a_path_under_a_file_artifact_is_not_found() {
 async fn a_missing_artifact_lists_what_the_task_published() {
     let pipeline = pipedef::parse(&big_pipedef(1, 1)).await.expect("parses");
     let boss = boss(BTreeMap::new());
-    let run = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .expect("run");
+    let run = (boss.db()).insert_run("app", &pipeline, None).expect("run");
     let task = run.tasks[0].id;
     boss.db()
         .set_task_state(task, TaskState::Pass, 1)
@@ -1573,9 +1403,7 @@ async fn a_big_pipeline_with_a_long_history_loads_at_once() {
     let mut newest = vec![];
     for i in 0..300 {
         let db = boss.db();
-        let run = db
-            .insert_run("big", &pipeline, None, &BTreeMap::new())
-            .expect("run");
+        let run = db.insert_run("big", &pipeline, None).expect("run");
         for task in run.tasks.iter() {
             db.start_task(task.id, "http://worker:7358", i)
                 .expect("start");
@@ -1630,9 +1458,7 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
     let start = 1_765_400_000_000;
     for i in 0..RECENT_RUNS as u64 {
         let db = boss.db();
-        let run = db
-            .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
-            .expect("run");
+        let run = db.insert_run("sqlite", &pipeline, None).expect("run");
         for (t, task) in run.tasks.iter().enumerate() {
             let at = start + i * 600_000 + t as u64 * 37;
             db.start_task(task.id, "http://worker-17.example.com:7358", at)
@@ -1723,7 +1549,7 @@ async fn the_workers_and_every_pipeline_load_in_one_stream_with_the_events_of_al
         .expect("parses");
     let start = |boss: &Shared| {
         boss.record(|db| {
-            let run = db.insert_run("second", &second, None, &BTreeMap::new())?;
+            let run = db.insert_run("second", &second, None)?;
             Ok((Event::RunStarted(run.clone()), run))
         })
         .expect("run")
@@ -1802,9 +1628,7 @@ async fn a_run_older_than_the_newest_loads_with_the_one_before_it() {
     let (boss, url) = user_tests::served().await;
     let start = |name: &str, state: RunState| {
         let db = boss.db();
-        let run = db
-            .insert_run(name, &pipeline(), None, &BTreeMap::new())
-            .expect("run");
+        let run = db.insert_run(name, &pipeline(), None).expect("run");
         db.set_run_state(run.id, state).expect("state");
         run.id
     };
@@ -2072,9 +1896,7 @@ async fn saved_settings_delete_what_they_no_longer_keep() {
     let ended = now() - 2 * day;
     let mut tasks = vec![];
     for _ in 0..25 {
-        let run = (boss.db())
-            .insert_run("app", &pipeline(), None, &BTreeMap::new())
-            .unwrap();
+        let run = (boss.db()).insert_run("app", &pipeline(), None).unwrap();
         tasks.extend(run.tasks.iter().map(|t| t.id));
     }
     let line = LogLine {
@@ -2122,15 +1944,7 @@ async fn a_cancelled_run_skips_what_is_left_and_fails() {
     let url = worker_hanging_once(1, calls.clone()).await;
     let (boss, pipeline, source) = two_tasks_on(&url).await;
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", (source, pipeline), None, None).unwrap();
     let once = run.tasks[0].id;
     let running = async {
         loop {
@@ -2600,10 +2414,7 @@ fn expired_sessions_go_without_anyone_logging_out() {
 #[test]
 fn retention_goes_on_past_files_that_will_not_go() {
     let boss = boss(BTreeMap::new());
-    let run = boss
-        .db()
-        .insert_run("app", &pipeline(), None, &BTreeMap::new())
-        .unwrap();
+    let run = boss.db().insert_run("app", &pipeline(), None).unwrap();
     let artifact = Artifact {
         name: "app.deb".into(),
         size: 3,
@@ -2644,10 +2455,7 @@ fn retention_goes_on_past_files_that_will_not_go() {
 #[tokio::test]
 async fn a_shorter_retention_deletes_artifacts_on_a_disk_too_full_to_save_it() {
     let boss = boss(BTreeMap::new());
-    let run = boss
-        .db()
-        .insert_run("app", &pipeline(), None, &BTreeMap::new())
-        .unwrap();
+    let run = boss.db().insert_run("app", &pipeline(), None).unwrap();
     let task = run.tasks[0].id;
     let artifact = Artifact {
         name: "app.deb".into(),
