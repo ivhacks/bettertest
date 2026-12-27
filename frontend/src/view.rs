@@ -1264,15 +1264,14 @@ fn worker_row(
         }
     };
     let enabled = !worker.disabled;
-    let toggle_label = if enabled { "Disable" } else { "Enable" };
     let toggle_url = worker.url.clone();
     let toggle_button = html! {
         <button
             class={classes!("switch", enabled.then_some("on"))}
             role="switch"
             aria-checked={enabled.to_string()}
-            title={toggle_label}
-            aria-label={toggle_label}
+            title={if enabled { "Disable" } else { "Enable" }}
+            aria-label="Takes new tasks"
             onclick={toggle.reform(move |_| (toggle_url.clone(), enabled))}
         >
             <span class="track"><span class="knob"></span></span>
