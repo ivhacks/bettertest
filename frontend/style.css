@@ -25,17 +25,17 @@
     --text: #ffffff;
     --muted: #8a8a8a;
     --accent: #ff0000;
-    --pass: #2ea44f;
-    --fail: #e5484d;
+    --pass: #31a45c;
+    --fail: #f45d62;
     /* The states, as the product draws them, for state only. Queued is pending: a task that has not
        run yet but will. Disabled is a task that will not run: skipped (a task it needs failed, or
        a cancel came before it started) and cancelled (cut short by a cancel), which looks the same.
        Pass green, fail red, queued light blue, running a darker, deeper blue that pulses, disabled
        black. Every state is a solid fill, never an outline. On the black ground, where black would
        vanish, disabled is a dark gray, 3:1 from the ground, so it does not read as a gap. */
-    --pending: #7cc4ff;
-    --running: #1f4fe0;
-    --skipped: #5c5c5c;
+    --pending: #1b9eb3;
+    --running: #6186ff;
+    --skipped: #909090;
     --fade: 420ms;
     --font: "Archivo", system-ui, sans-serif;
     --mono: "Martian Mono", ui-monospace, monospace;
@@ -49,8 +49,11 @@
         --line: #dddddd;
         --text: #000000;
         --muted: #666666;
-        --fail: #cf222e;
-        --skipped: #000000;
+        --pass: #1a743f;
+        --fail: #c02a32;
+        --pending: #106f82;
+        --running: #2c53f2;
+        --skipped: #656565;
         color-scheme: light;
     }
 }
@@ -589,42 +592,11 @@ a.chip:focus-visible {
 }
 
 /* A disabled task's, too: solid, as every state's is, never an edge. */
-:is(.cell, .bar *).skipped {
+:is(.cell, .bar *, .chip).skipped,
+.chip.cancelled {
     --fill: var(--skipped);
 }
 
-/* Running's deep blue is too dark to read as text on the dark ground, and lightened by the text's
-   color it reads as queued's sky blue. So a running task's place is filled with it, solid, and its
-   name is white on it, lit up or not. Black cannot be read there at all, so a disabled task's name
-   stays muted gray: no hue, so never a queued one's blue. */
-.chip.running,
-a.chip.running:hover,
-a.chip.running:focus-visible,
-.popup:not(:hover) .chip.running.at {
-    background: var(--running);
-    color: #ffffff;
-}
-
-/* On a light ground pass green reads too faint as text: darkened by the text's
-   color, they stay theirs. Darkened that way, queued's light blue turns slate gray, so its name is
-   a deeper sky blue of the same hue, still lighter than running's and nearer cyan. A disabled
-   task's name is black, as its cell is. */
-@media (prefers-color-scheme: light) {
-    .chip {
-        --ink: 70%;
-        --lit: 60%;
-    }
-
-    .chip.pending {
-        --fill: #0a6fc2;
-        --ink: 90%;
-        --lit: 80%;
-    }
-
-    .chip:is(.skipped, .cancelled) {
-        --fill: var(--skipped);
-    }
-}
 
 .chip.carried span {
     opacity: 0.55;
@@ -931,16 +903,9 @@ input:focus {
 
 .graph-view .task-name.pass { fill: var(--pass); }
 .graph-view .task-name.fail { fill: var(--fail); }
-.graph-view .task-name.running { fill: #4d7cff; }
+.graph-view .task-name.running { fill: var(--running); }
 .graph-view .task-name.pending { fill: var(--pending); }
 .graph-view .task-name.skipped { fill: var(--skipped); }
-
-@media (prefers-color-scheme: light) {
-    .graph-view .task-name.pass { fill: color-mix(in srgb, var(--pass) 72%, var(--text)); }
-    .graph-view .task-name.running { fill: var(--running); }
-    .graph-view .task-name.pending { fill: #0a6fc2; }
-    .graph-view .task-name.skipped { fill: var(--skipped); }
-}
 
 /* Tier 2 & Tier 3: solid status-colored square cells, zero outlines. */
 .graph-view .task-cell-link {
