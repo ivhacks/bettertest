@@ -1,3 +1,4 @@
+mod font;
 mod graph;
 mod pages;
 mod passkey;

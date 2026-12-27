@@ -30,6 +30,7 @@ stand-in payload and the size test requests it after the frame is up.
 import gzip
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -1520,16 +1521,12 @@ def test_a_page_loads_anew_once_its_boss_runs_another_build(browser, base):
         page.close()
 
 
-# What each file of frontend/assets holds: served as immutable under its name, a file that changes
-# has to change its name (.vN) too, or browsers keep the old one forever.
+# What each file of frontend/assets holds, but the fonts and their licenses: served as immutable under
+# its name, a file that changes has to change its name (.vN) too, or browsers keep the old one forever.
 ASSETS = {
-    "Archivo-OFL.txt": "108b4e57c9c796d3d38d0428ca7ee39de47ad93187302718d9b2d8864b9b716b",
-    "MartianMono-OFL.txt": "ddafd2c3f37ef1d83ef284ca63e159befd3820850c5e9eded14ca52eee92c256",
-    "archivo.v3.woff2": "b281106641bf3bc9bb5a3d22b72fba2cbdcb30370d94394b5ca48b793bced60b",
     "favicon-32.v1.png": "bffe4a5f84c86b4f2e2f41e16135725a2d9b6f893e39f392cbc374caa15b37a0",
     "ghostty-web-LICENSE.txt": "5eccd0eeca906db6d661b64dd05e1d4a4b2e49d37d43bbcfd2c8cce4d7832920",
     "ghostty-web.v1.umd.js": "5464be03cef979ca685ed8beb7a2afc3db42956ecc3c3e9528c63c728dc0a640",
-    "martian-mono.v3.woff2": "220dd8474c5c93127e7a3f94f4953daae83347b53d05d76527d59d8e9c02a12c",
     "plotly-LICENSE.txt": "8c45d9eaf50c2f72dd9c7ab9ef440788ba58a3538484b5c51c1f17d5128752e7",
     "plotly.v1.min.js": "ef721d3ac14d278279c9fbccf09ae00e764d79a6ddffe56a7d59ad0eac1bbca8",
 }
@@ -1537,13 +1534,22 @@ ASSETS = {
 
 def test_an_asset_that_changes_changes_its_name(_browser, _base):
     """A file of frontend/assets is cached forever under its name. Its content is pinned here, by
-    name: a change has to come with a new name, and a new line here."""
+    name: a change has to come with a new name, and a new line here. A font's name holds the hash of
+    its content (brand/fonts.py), and the stylesheet loads exactly the fonts there are, each with
+    its license beside it."""
     import hashlib
 
     held = {
         file.name: hashlib.sha256(file.read_bytes()).hexdigest()
         for file in sorted((DIST.parent / "assets").iterdir())
     }
+    fonts = {name: held.pop(name) for name in list(held) if name.endswith(".woff2")}
+    for name, digest in fonts.items():
+        role, named, _ = name.split(".")
+        assert digest.startswith(named), f"{name} holds {digest}: run brand/build.sh"
+        assert held.pop(f"{role}-OFL.txt", None), f"{name} has no license"
+    loaded = re.findall(r"/assets/([^\"]+\.woff2)", (DIST.parent / "style.css").read_text())
+    assert sorted(loaded) == sorted(fonts), f"style.css loads {loaded}, assets has {list(fonts)}"
     changed = sorted(name for name in held.keys() & ASSETS.keys() if held[name] != ASSETS[name])
     assert not changed, f"changed without a new name (.vN): {changed}"
     assert held.keys() == ASSETS.keys(), f"assets now: {held}"

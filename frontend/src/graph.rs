@@ -13,6 +13,7 @@
 //   - Uniform 45 deg chamfer of identical length on every 90 deg turn.
 //   - Dedicated side-by-side bus tracks in column gutters and horizontal corridors (zero overlapping wires).
 
+use crate::font::TASK_NAME_WIDTHS;
 use bettertest_shared::{Pipeline, Run, TaskRun, TaskState};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write;
@@ -438,32 +439,18 @@ fn build_topology(pipeline: &Pipeline) -> Topology {
     }
 }
 
-/// Width of a task name in the UI font: Archivo, weight 700, 80% stretch, 12px.
-/// Advances measured from the embedded font, in px, so a Tier 1 frame hugs the bold name.
+/// Width of a task name as `.task-name` in style.css draws it, in px, so a Tier 1 frame hugs it.
 fn name_width(name: &str) -> f64 {
     name.chars().map(glyph_width).sum()
 }
 
+/// From the UI's font itself. A character past ASCII counts as an M, among the widest.
 fn glyph_width(c: char) -> f64 {
-    match c {
-        'i' | 'j' | 'l' => 2.78,
-        'I' => 3.16,
-        '.' | ',' | ':' | ';' | '\'' => 3.04,
-        ' ' => 1.97,
-        'f' => 3.41,
-        't' => 3.48,
-        'r' => 3.79,
-        '-' => 3.41,
-        '_' => 5.12,
-        'm' => 8.92,
-        'w' => 8.09,
-        'M' => 9.11,
-        'W' => 9.80,
-        'A'..='Z' => 7.20,
-        '0'..='9' => 5.95,
-        'a'..='z' => 5.85,
-        _ => 6.50,
-    }
+    let width = |c: char| {
+        let place = u32::from(c).checked_sub(u32::from(' '))?;
+        TASK_NAME_WIDTHS.get(usize::try_from(place).ok()?)
+    };
+    width(c).or_else(|| width('M')).copied().unwrap_or_default()
 }
 
 /// Inner content (width, height) for a group in a given tier.

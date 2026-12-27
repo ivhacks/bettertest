@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds style_guide.pdf from style_guide.typ. Typst draws only a variable font's default instance, so first
-# make static instances of the UI's own fonts (needs python3 with fonttools and brotli).
+# Puts the fonts fonts.toml names everywhere bettertest draws text: the guide (style_guide.pdf, which this also
+# builds), the UI and the homepage. Needs python3 with fonttools and brotli, and typst.
 set -e
 cd "$(dirname "$0")"
 python3 fonts.py

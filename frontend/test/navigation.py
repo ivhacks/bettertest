@@ -969,7 +969,9 @@ SECRETS_LAYOUT = """() => {
             };
         }),
         code: [...hint.querySelectorAll('code')].map((c) => ({
-            text: c.textContent, font: getComputedStyle(c).fontFamily, lines: c.getClientRects().length,
+            text: c.textContent, lines: c.getClientRects().length,
+            mono: getComputedStyle(c).fontFamily.split(',')[0]
+                === getComputedStyle(c).getPropertyValue('--mono').trim().split(',')[0],
         })),
     };
 }"""
@@ -1008,7 +1010,7 @@ def test_the_secrets_page_s_rows_end_in_remove_and_its_hint_is_code(browser, bas
             if [c["text"] for c in layout["code"]] != expected:
                 failures.append(f"{width}px: the hint's code is {layout['code']}")
             for code in layout["code"]:
-                if not code["font"].strip('"').startswith("Martian Mono") or code["lines"] != 1:
+                if not code["mono"] or code["lines"] != 1:
                     failures.append(f"{width}px: {code}")
         finally:
             context.close()

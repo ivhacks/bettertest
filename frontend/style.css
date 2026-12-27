@@ -1,22 +1,39 @@
-/* The brand guide (brand/style_guide.pdf): black ground, white type, one red accent,
-   Archivo for words moving along its width axis, Martian Mono for code. Pass green and fail red are
-   the product's own, not the brand's. */
+/* The brand guide (brand/style_guide.pdf): black ground, white type, one red accent, a font for
+   headlines (--hero), one for all other words (--font) at three widths, and one for code (--mono).
+   Pass green and fail red are the product's own, not the brand's. */
 
+/* fonts.py: fonts, from brand/fonts.toml. Change that and run brand/build.sh. */
 @font-face {
     font-family: "Archivo";
-    src: url("/assets/archivo.v3.woff2") format("woff2");
-    font-weight: 400 700;
-    font-stretch: 62% 80%;
+    src: url("/assets/hero.3d15a9af1b5d1800.woff2") format("woff2");
+    font-weight: 700;
     font-display: swap;
 }
 
 @font-face {
-    font-family: "Martian Mono";
-    src: url("/assets/martian-mono.v3.woff2") format("woff2");
-    font-weight: 400 500;
-    font-stretch: 75%;
+    font-family: "TikTok Sans";
+    src: url("/assets/text.f1434539967de05c.woff2") format("woff2");
+    font-weight: 400 700;
+    font-stretch: 75% 85%;
     font-display: swap;
 }
+
+@font-face {
+    font-family: "Iosevka SS04";
+    src: url("/assets/mono.9600b9366e9807f3.woff2") format("woff2");
+    font-weight: 600;
+    font-display: swap;
+}
+
+:root {
+    --hero: "Archivo", system-ui, sans-serif;
+    --font: "TikTok Sans", system-ui, sans-serif;
+    --mono: "Iosevka SS04", ui-monospace, monospace;
+    --narrow: 75%;
+    --label: 80%;
+    --copy: 85%;
+}
+/* fonts.py: end */
 
 :root {
     --background: #000000;
@@ -41,8 +58,6 @@
     --cancelled: #8a44fe;
     --flaky: #ae931d;
     --fade: 420ms;
-    --font: "Archivo", system-ui, sans-serif;
-    --mono: "Martian Mono", ui-monospace, monospace;
     color-scheme: dark;
 }
 
@@ -70,7 +85,7 @@ body {
     background: var(--background);
     color: var(--text);
     font: 18px/1.5 var(--font);
-    font-stretch: 80%;
+    font-stretch: var(--copy);
 }
 
 /* Red is for failures and the primary action, so a link is the text's color, underlined. */
@@ -133,7 +148,7 @@ header {
     padding: 10px 16px;
     border-bottom: 1px solid var(--line);
     font-size: 19px;
-    font-stretch: 70%;
+    font-stretch: var(--label);
 }
 
 /* The mark at its 24px minimum, drawn here rather than fetched: one request fewer. */
@@ -206,7 +221,7 @@ button,
     background: var(--fill);
     color: var(--text);
     font: 500 18px/1 var(--font);
-    font-stretch: 70%;
+    font-stretch: var(--label);
     cursor: pointer;
     white-space: nowrap;
 }
@@ -324,7 +339,7 @@ main {
     max-height: 25vh;
     overflow: hidden auto;
     border-top: 1px solid var(--line);
-    font-stretch: 70%;
+    font-stretch: var(--label);
 }
 
 .tab {
@@ -340,7 +355,7 @@ main {
 
 /* Run grid: one row per run: its id, then its tasks, side by side in columns of equal width, the
    pipedef that run ran. The header names the tasks of the pipedef as it is now. Square corners,
-   labels narrowed to width 62 rather than shrunk. */
+   labels narrowed rather than shrunk. */
 
 .grid {
     display: flex;
@@ -348,7 +363,7 @@ main {
     row-gap: 3px;
     color: var(--muted);
     font: 500 20px/1.2 var(--font);
-    font-stretch: 62%;
+    font-stretch: var(--narrow);
 }
 
 .grid > [role="row"] {
@@ -514,7 +529,7 @@ main {
     background: var(--surface);
     color: var(--muted);
     font: 500 16px/24px var(--font);
-    font-stretch: 70%;
+    font-stretch: var(--label);
 }
 
 .popup[hidden] {
@@ -903,7 +918,7 @@ input:focus {
 
 .graph-view .task-name {
     font: 700 12px/1 var(--font);
-    font-stretch: 80%;
+    font-stretch: var(--copy);
     pointer-events: none;
 }
 
@@ -968,7 +983,7 @@ input:focus {
     padding: 4px 16px 4px 0;
     color: var(--muted);
     font: 500 16px/1.2 var(--font);
-    font-stretch: 70%;
+    font-stretch: var(--label);
     text-align: left;
 }
 
@@ -1232,8 +1247,7 @@ code {
 
 h2 {
     margin: 0 0 8px;
-    font: 700 24px/1 var(--font);
-    font-stretch: 62%;
+    font: 700 24px/1 var(--hero);
 }
 
 .window h2 {
@@ -1437,7 +1451,12 @@ select {
     /* The labels' width, so New Run fits beside the icons at 320px. */
     header .actions button {
         padding: 0 10px;
-        font-stretch: 62%;
+        font-stretch: var(--narrow);
+    }
+
+    /* So "Keep artifacts for 30 days" keeps to one line at 320px. */
+    .settings label {
+        font-stretch: var(--narrow);
     }
 
     :is(.users, .results),

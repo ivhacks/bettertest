@@ -20,23 +20,30 @@
 #let rule = rgb("#dddddd")
 #let brand-gradient = gradient.linear(red, amber)
 
-// Archivo moves along its width axis; each width is its own family (see fonts.py). `fill: auto` keeps the
-// surrounding color.
+// The fonts by what they do, as fonts.toml names them: a hero font, one for all other words, one for code. fonts.py
+// makes a family of each width of the words' font, "Text 85". Browsers also match its optical size to the type size,
+// which Typst does not, so labels have a cut of their own, "Text Small 75".
+#let fonts = toml("fonts.toml")
+#let widths = fonts.text.widths
+#let copy-font = "Text " + str(widths.copy)
+#let label-font = "Text " + str(widths.label)
+#let hero-width = str(fonts.hero.axes.wdth)
+// `fill: auto` keeps the surrounding color.
 #let paint(fill) = if fill == auto { (:) } else { (fill: fill) }
 // A block with no spacing of its own: at hero sizes, paragraph spacing (in em) would open huge gaps.
-#let hero(size, body, fill: auto) = block(spacing: 0pt, text(font: "Archivo 62", weight: 700, size: size, ..paint(fill), top-edge: "cap-height", bottom-edge: "baseline", upper(body)))
-#let copy(body, size: 10pt, fill: auto) = text(font: "Archivo 80", size: size, ..paint(fill), body)
-#let label(body, size: 7.5pt, fill: auto, width: 62) = text(font: "Archivo " + str(width), weight: 500, size: size, ..paint(fill), body)
-#let mono(body, size: 8pt, fill: auto) = text(font: "Martian Mono 75", size: size, ..paint(fill), body)
-#let eyebrow(body, fill: red) = text(font: "Archivo 80", weight: 600, size: 6.5pt, tracking: 0.14em, fill: fill, upper(body))
+#let hero(size, body, fill: auto) = block(spacing: 0pt, text(font: "Hero", weight: 700, size: size, ..paint(fill), top-edge: "cap-height", bottom-edge: "baseline", upper(body)))
+#let copy(body, size: 10pt, fill: auto) = text(font: copy-font, size: size, ..paint(fill), body)
+#let label(body, size: 7.5pt, fill: auto) = text(font: "Text Small " + str(widths.narrow), weight: 500, size: size, ..paint(fill), body)
+#let mono(body, size: 8pt, fill: auto) = text(font: "Mono", size: size, ..paint(fill), body)
+#let eyebrow(body, fill: red) = text(font: "Text Small " + str(widths.copy), weight: 600, size: 6.5pt, tracking: 0.14em, fill: fill, upper(body))
 
 #set document(title: "bettertest brand guide", author: "bettertest")
 #set page(paper: "us-letter", margin: (x: 0.62in, top: 0.62in, bottom: 0.75in))
-#set text(font: "Archivo 80", size: 10pt, lang: "en")
+#set text(font: copy-font, size: 10pt, lang: "en")
 #set par(leading: 0.62em)
 // The guide's quotes are straight, like code.
 #set smartquote(enabled: false)
-#show raw: set text(font: "Martian Mono 75")
+#show raw: set text(font: "Mono")
 
 // A page: its ground, the eyebrow and title, the running footer.
 #let section(number: none, eyebrow-text, title, intro: none, dark: false, ground: white, body) = {
@@ -45,7 +52,7 @@
   set page(
     fill: if dark { black } else { ground },
     footer: context {
-      set text(font: "Archivo 80", size: 6pt, tracking: 0.12em, fill: muted)
+      set text(font: copy-font, size: 6pt, tracking: 0.12em, fill: muted)
       let n = counter(page).get().first()
       [BETTERTEST BRAND GUIDE #h(1fr) #if n < 10 [0]#n]
     },
@@ -89,7 +96,7 @@
   })
 }
 #let button(body, kind: "primary") = {
-  let b = text(font: "Archivo 70", weight: 500, size: 9pt, body)
+  let b = text(font: label-font, weight: 500, size: 9pt, body)
   if kind == "primary" { cut(b) } else if kind == "outlined" {
     cut(b, fill: black, stroke: 0.6pt + rgb("#555555"))
   } else { cut(text(size: 8pt, b), fill: orange, fg: black, c: 4pt, inset: (x: 7pt, y: 5pt)) }
@@ -114,7 +121,7 @@
   #hero(84pt)[bettertest]
   #v(0.4in)
   #block(width: 70%, copy(size: 12pt, fill: rgb("#dddddd"))[
-    CI that doesn't suck. One mark, one gradient, one type family. Sharp edges, exact numbers, no decoration that
+    CI that doesn't suck. One mark, one gradient, three typefaces. Sharp edges, exact numbers, no decoration that
     doesn't earn its place.
   ])
   #v(1fr)
@@ -123,8 +130,8 @@
   #grid(
     columns: (1fr,) * 5,
     ..(("01", "logo"), ("02", "construction"), ("03", "color"), ("04", "type"), ("05", "in use")).map(((n, name)) => [
-      #text(font: "Archivo 80", size: 6.5pt, fill: amber, n) \
-      #text(font: "Archivo 80", weight: 600, size: 7.5pt, tracking: 0.1em, upper(name))
+      #text(font: copy-font, size: 6.5pt, fill: amber, n) \
+      #text(font: copy-font, weight: 600, size: 7.5pt, tracking: 0.1em, upper(name))
     ]),
   )
 ]
@@ -133,7 +140,7 @@
 
 #let logo-tile(ground, label-text, logo, fg) = box(width: 100%, height: 1.95in, fill: ground, stroke: 0.4pt + rule, {
   place(center + horizon, dy: -6pt, logo)
-  place(bottom + left, dx: 9pt, dy: -9pt, text(font: "Archivo 80", weight: 600, size: 5.5pt, tracking: 0.12em, fill: fg, upper(label-text)))
+  place(bottom + left, dx: 9pt, dy: -9pt, text(font: copy-font, weight: 600, size: 5.5pt, tracking: 0.12em, fill: fg, upper(label-text)))
 })
 
 #section(
@@ -296,8 +303,8 @@
 // 5 · Color
 
 #let swatch(color, name, hex, body, tall: true) = box(width: 100%, {
-  block(width: 100%, height: if tall { 0.7in } else { 0.3in }, fill: color, below: 0pt)
-  block(width: 100%, height: if tall { 0.82in } else { 0.62in }, fill: card, inset: 8pt, above: 0pt, {
+  block(width: 100%, height: if tall { 0.5in } else { 0.28in }, fill: color, below: 0pt)
+  block(width: 100%, height: if tall { 0.79in } else { 0.86in }, fill: card, inset: 8pt, above: 0pt, {
     hero(13pt, fill: white, name)
     v(3pt)
     text(size: 7pt, fill: amber, hex)
@@ -330,7 +337,7 @@
     swatch(yellow, [Yellow], [\#FFFF00], [Rare spark: one element per view at most, on black only.]),
   )
   #v(8pt)
-  #text(font: "Archivo 80", weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[THE PRODUCT'S STATES · FOR STATE ONLY]
+  #text(font: copy-font, weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[THE PRODUCT'S STATES · FOR STATE ONLY]
   #v(4pt)
   #grid(
     columns: (1fr,) * 5,
@@ -364,25 +371,23 @@
 
 // 6 · Type
 
-#let width-row(w, note, off: false) = (
+#let width-row(w, note) = (
   text(size: 7pt, fill: red)[w #w],
-  if off { text(font: "Archivo 100", size: 11.5pt, tracking: 0.08em)[ArtifactsFromAnyRun.from_later_task · install_p…] } else {
-    text(font: "Archivo " + str(w), size: 11.5pt)[ArtifactsFromAnyRun.from_later_task · install_packages]
-  },
+  text(font: "Text " + str(w), size: 11.5pt)[ArtifactsFromAnyRun.from_later_task · install_packages],
   text(size: 7pt, fill: rgb("#555555"), note),
 )
 
 #section(
   [04 · type],
-  [Archivo for words, \ Martian Mono for code],
-  intro: [One variable family carries everything from hero to grid labels by moving along its width axis. Archivo by
-    Omnibus-Type and Martian Mono by Evil Martians are both SIL OFL 1.1: free to use, embed and ship.],
+  [Three fonts, three jobs],
+  intro: [#fonts.hero.family for heroes and nothing else, #fonts.text.family for every other word, #fonts.mono.family for
+    code. By #fonts.hero.by, #fonts.text.by and #fonts.mono.by, all SIL OFL 1.1: free to embed and ship.],
 )[
   #block(width: 100%, fill: black, inset: (x: 16pt, y: 14pt), {
     set text(fill: white)
     eyebrow([hero], fill: amber)
     h(1fr)
-    text(font: "Archivo 80", weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[ARCHIVO · WIDTH 62 · WEIGHT 700]
+    text(font: copy-font, weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[#upper(fonts.hero.family) · WIDTH #hero-width · WEIGHT 700]
     v(18pt)
     hero(40pt)[Go big or go die]
     v(16pt)
@@ -392,7 +397,7 @@
   #block(width: 100%, stroke: 0.4pt + rule, inset: (x: 16pt, y: 14pt), {
     eyebrow([copy])
     h(1fr)
-    text(font: "Archivo 80", weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[ARCHIVO · WIDTH 80 · WEIGHT 400]
+    text(font: copy-font, weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[#upper(fonts.text.family) · WIDTH #widths.copy · WEIGHT 400]
     v(8pt)
     copy(size: 10.5pt)[Shared and pre-warmed containers shift as much processing as possible out of the hot path.
       Seconds are the difference between "we'll get back to you" and "it's deployed". Murphy's law says that if
@@ -401,22 +406,23 @@
     text(size: 6.5pt, fill: muted)[Sentence case, 15–18px on screen (10–12pt in print), line height 1.5–1.55, measure 60–75 characters. Bold is weight 600.]
   })
   #v(18pt)
-  #hero(15pt)[The width axis]
+  #hero(15pt)[#fonts.text.family's width axis]
   #v(8pt)
   #table(
     columns: (0.5in, 1fr, 1.4in),
     stroke: (x, y) => (top: if y == 0 { 0.8pt + black } else { none }, bottom: 0.4pt + rule),
     inset: (x: 0pt, y: 4.5pt),
     align: horizon,
-    ..width-row(62, [Hero, grid labels, tight UI]),
-    ..width-row(70, [Tags, table headers]),
-    ..width-row(80, [Copy, the default]),
-    ..width-row(90, [Long-form reading, optional]),
-    ..width-row(100, [The ceiling]),
+    ..width-row(widths.narrow, [Grid labels, tight UI]),
+    ..width-row(widths.label, [Tags, table headers]),
+    ..width-row(widths.copy, [Copy, the default]),
+    ..width-row(widths.long, [Long-form reading, optional]),
+    ..width-row(widths.widest, [The ceiling]),
   )
   #v(4pt)
-  #text(size: 7pt, fill: rgb("#555555"))[Copy sits at 80. Labels, grid headers and tags may go down to 62 when space is
-    tight: narrow them, never shrink them below 11px. Above 100 is off-brand.]
+  #text(size: 7pt, fill: rgb("#555555"))[Copy sits at #widths.copy. Labels, grid headers and tags may go down to
+    #widths.narrow when space is tight: narrow them, never shrink them below 11px. Above #widths.widest is off-brand. The
+    optical size follows the type size by itself: looser and easier to read when small, tighter when large. Leave it on.]
 ]
 
 // 7 · Type scale
@@ -433,30 +439,31 @@
     stroke: (x, y) => (top: if y == 0 { 0.8pt + black } else { none }, bottom: 0.4pt + rule),
     inset: (x: 0pt, y: 9pt),
     align: horizon,
-    ..scale-row([Display], hero(58pt)[Go big], [96 / 0.88 · w62 · 700 · caps]),
-    ..scale-row([Headline], hero(34pt)[Keep your secrets], [56 / 0.95 · w62 · 700 · caps]),
-    ..scale-row([Title], hero(19.5pt)[Don't get paged in the club], [32 / 1.0 · w62 · 700 · caps]),
-    ..scale-row([Subhead], text(font: "Archivo 80", weight: 600, size: 13pt)[Designed to be airgapped], [22 / 1.3 · w80 · 600]),
-    ..scale-row([Copy], copy(size: 10pt)[One binary, pipelines written in real Python, a web UI that shows green and red instantly.], [17 / 1.55 · w80 · 400]),
-    ..scale-row([Small], copy(size: 8.5pt)[History lives in /var/tmp/bettertest and survives reboot.], [14 / 1.5 · w80 · 400]),
-    ..scale-row([Eyebrow], eyebrow([05 · in use]), [12 · w80 · 600 · caps · +0.14em]),
-    ..scale-row([UI label], label([install_packages · web_ui_visible · ArtifactsFromAnyRun]), [11–13 · w62–75 · 500]),
-    ..scale-row([Code], mono(size: 8pt)[run("cd /src && cargo test")], [13 / 1.6 · Martian w75 · 400]),
+    ..scale-row([Display], hero(58pt)[Go big], [96 / 0.88 · hero · 700 · caps]),
+    ..scale-row([Headline], hero(34pt)[Keep your secrets], [56 / 0.95 · hero · 700 · caps]),
+    ..scale-row([Title], hero(19.5pt)[Don't get paged in the club], [32 / 1.0 · hero · 700 · caps]),
+    ..scale-row([Subhead], text(font: copy-font, weight: 600, size: 13pt)[Designed to be airgapped], [22 / 1.3 · w#widths.copy · 600]),
+    ..scale-row([Copy], copy(size: 10pt)[One binary, pipelines written in real Python, a web UI that shows green and red.], [17 / 1.55 · w#widths.copy · 400]),
+    ..scale-row([Small], copy(size: 8.5pt)[History lives in /var/tmp/bettertest and survives reboot.], [14 / 1.5 · w#widths.copy · 400]),
+    ..scale-row([Eyebrow], eyebrow([05 · in use]), [12 · w#widths.copy · 600 · caps · +0.14em]),
+    ..scale-row([UI label], label([install_packages · web_ui_visible · ArtifactsFromAnyRun]), [11–13 · w#widths.narrow–#widths.label · 500]),
+    ..scale-row([Code], mono(size: 8pt)[run("cd /src && cargo test")], [13 / 1.6 · #fonts.mono.family]),
   )
   #v(18pt)
   #hero(15pt)[Tokens]
   #v(8pt)
-  #text(size: 7pt, fill: rgb("#555555"))[Load both families as variable fonts. Self-host for the airgapped UI; the OFL
-    allows bundling them in the binary if the license file travels with them.]
+  #text(size: 7pt, fill: rgb("#555555"))[Self-host for the airgapped UI; the OFL allows bundling the fonts in the binary
+    if their license files travel with them. fonts.toml says which fonts they are, and fonts.py makes the files and the CSS
+    that loads them.]
   #v(6pt)
   #block(width: 100%, fill: black, inset: 12pt, mono(size: 7pt, fill: white, raw(block: true, lang: none,
-    ":root {\n  --bt-black: #000000;  --bt-white: #ffffff;\n  --bt-red: #ff0000;    --bt-red-text-on-white: #d40000;\n  --bt-orange: #ff6e00; --bt-amber: #ffb700;  --bt-yellow: #ffff00;\n  --bt-gradient: linear-gradient(#ff0000, #ffb700);\n  --bt-font: \"Archivo\", sans-serif;\n  --bt-mono: \"Martian Mono\", monospace;\n}\n.bt-hero  { font: 700 96px/.88 var(--bt-font); font-stretch: 62%; text-transform: uppercase; }\n.bt-copy  { font: 400 17px/1.55 var(--bt-font); font-stretch: 80%; }\n.bt-label { font: 500 12px/1.2 var(--bt-font); font-stretch: 62%; }  /* 62-75 */\n.bt-code  { font: 400 13px/1.6 var(--bt-mono); font-stretch: 75%; }")))
+    ":root {\n  --bt-black: #000000;  --bt-white: #ffffff;\n  --bt-red: #ff0000;    --bt-red-text-on-white: #d40000;\n  --bt-orange: #ff6e00; --bt-amber: #ffb700;  --bt-yellow: #ffff00;\n  --bt-gradient: linear-gradient(#ff0000, #ffb700);\n  --hero: \"" + fonts.hero.family + "\", sans-serif;\n  --font: \"" + fonts.text.family + "\", sans-serif;\n  --mono: \"" + fonts.mono.family + "\", monospace;\n  --narrow: " + str(widths.narrow) + "%;  --label: " + str(widths.label) + "%;  --copy: " + str(widths.copy) + "%;\n}\n.bt-hero  { font: 700 96px/.88 var(--hero); text-transform: uppercase; }\n.bt-copy  { font: 400 17px/1.55 var(--font); font-stretch: var(--copy); }\n.bt-label { font: 500 12px/1.2 var(--font); font-stretch: var(--narrow); }\n.bt-code  { font: 13px/1.6 var(--mono); }")))
 ]
 
 // 8 · In use
 
 #let code-block(body) = block(width: 100%, fill: card, stroke: 0.4pt + rgb("#2a2a2a"), inset: 14pt, {
-  set text(font: "Martian Mono 75", size: 7.5pt, fill: white)
+  set text(font: "Mono", size: 7.5pt, fill: white)
   set par(leading: 0.75em)
   body
 })
@@ -494,7 +501,7 @@
     #h(2em)run(#str-lit["cd /src && cargo test"])
   ]
   #v(12pt)
-  #text(font: "Archivo 80", weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[RUN GRID · LABELS AT W62 · SQUARE CORNERS]
+  #text(font: copy-font, weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[RUN GRID · LABELS AT W#widths.narrow · SQUARE CORNERS]
   #v(4pt)
   #block(width: 100%, fill: card, stroke: 0.4pt + rgb("#2a2a2a"), inset: (x: 10pt, top: 62pt, bottom: 10pt), {
     let cell = 0.32in
@@ -545,7 +552,7 @@
       place(dx: 18pt, dy: 18pt, box(width: width - 36pt, {
         hero(16pt)[Forget worker?]
         v(12pt)
-        copy(size: 8pt)[worker-03 stops getting tasks. A pipedef that names it will add it back.]
+        copy(size: 8pt)[worker-03 gets no tasks until it is added again.]
         v(10pt)
         align(right, {
           button([Cancel], kind: "outlined")
@@ -564,7 +571,7 @@
 
 // What a button looks like in each state: its fill, its border (outlined) and its type.
 #let state-button(body, fill, fg, stroke: none, small: false) = {
-  let b = text(font: "Archivo 70", weight: 500, size: if small { 8pt } else { 9pt }, body)
+  let b = text(font: label-font, weight: 500, size: if small { 8pt } else { 9pt }, body)
   if small { cut(b, fill: fill, fg: fg, c: 4pt, inset: (x: 7pt, y: 5pt)) } else { cut(b, fill: fill, stroke: stroke, fg: fg) }
 }
 // color-mix(in srgb, fill, white 22%): how much a hovered button lights up.
@@ -581,7 +588,7 @@
     easing out, to however it looks now: lit while the pointer is still on it.],
 )[
   #block(width: 100%, fill: card, stroke: 0.4pt + rgb("#2a2a2a"), inset: (x: 20pt, y: 16pt), {
-    let head(body) = text(font: "Archivo 80", weight: 600, size: 6pt, tracking: 0.12em, fill: muted, upper(body))
+    let head(body) = text(font: copy-font, weight: 600, size: 6pt, tracking: 0.12em, fill: muted, upper(body))
     grid(
       columns: (0.9in, 1fr, 1fr, 1fr),
       row-gutter: 14pt,
@@ -602,7 +609,7 @@
     )
   })
   #v(14pt)
-  #text(font: "Archivo 80", weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[RELEASED · 420 MS · EASE-OUT, BACK TO HOVER]
+  #text(font: copy-font, weight: 600, size: 6pt, tracking: 0.12em, fill: muted)[RELEASED · 420 MS · EASE-OUT, BACK TO HOVER]
   #v(6pt)
   #grid(
     columns: (1fr,) * fade-steps.len(),
