@@ -177,7 +177,7 @@ def task_body(task_id, name, pipeline):
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "task": task_run(task_id, name),
+        "task": task_id,
         "lines": [{"stream": "stdout", "line": "shell-nav-marker"}],
         "artifacts": [],
         "playwright_trace": None,

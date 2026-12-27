@@ -1093,12 +1093,11 @@ pub(super) async fn task_events(
         let Some(run) = db.run(run)? else {
             return Ok(vec![]);
         };
-        let Some(task) = run.tasks.iter().find(|t| t.id == id).cloned() else {
-            return Ok(vec![]);
-        };
+        let task = run.tasks.iter().find(|t| t.id == id);
         // A task a restart carried over shows the log and artifacts of the run that ran it.
-        let ran = task.carried_from.unwrap_or(id);
-        let earlier = task.carried_from.map(|from| db.task(from)).transpose()?;
+        let carried = task.and_then(|t| t.carried_from);
+        let ran = carried.unwrap_or(id);
+        let earlier = carried.map(|from| db.task(from)).transpose()?;
         let carried_from = earlier.flatten().map(|(run, ..)| run);
         let deleted = db.deleted(ran)?;
         Ok(vec![TaskSnapshot {
@@ -1107,7 +1106,7 @@ pub(super) async fn task_events(
             carried_from,
             log_deleted: deleted.log,
             artifacts_deleted: deleted.artifacts,
-            task,
+            task: id,
             worker,
             lines: db.log(ran)?,
             artifacts: db.artifacts(ran)?,
@@ -1122,7 +1121,7 @@ pub(super) async fn task_events(
             state: TaskState::Pending,
             ..
         } => *run == snapshot.run.id,
-        _ => event.task() == Some(snapshot.task.id),
+        _ => event.task() == Some(snapshot.task),
     };
     live(boss, &headers, snapshot, wanted)
 }

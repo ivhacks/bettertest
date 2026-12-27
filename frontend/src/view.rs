@@ -4,6 +4,7 @@
 use bettertest_shared::*;
 // Writing to a String cannot fail, so the results of write! are ignored.
 use std::fmt::Write;
+use uuid::Uuid;
 use yew::prelude::*;
 
 /// The top of every page, one row: the mark, what this page is about and can do, then an icon for
@@ -629,14 +630,14 @@ pub fn play_button(url: String, restart: &Callback<String>) -> Html {
 }
 
 /// The path to a task. Its state shows unless it passed, the usual end.
-pub fn task_crumbs(snapshot: &TaskSnapshot) -> Html {
-    let state = state_name(&snapshot.task);
+pub fn task_crumbs(run: &Run, task: &TaskRun) -> Html {
+    let state = state_name(task);
     html! {
         <>
-            <a href={format!("/pipeline/{}", snapshot.run.pipeline)}>{ &snapshot.run.pipeline }</a>
-            { run_crumb(&snapshot.run) }
+            <a href={format!("/pipeline/{}", run.pipeline)}>{ &run.pipeline }</a>
+            { run_crumb(run) }
             <span>
-                { &snapshot.task.name }
+                { &task.name }
                 if state != "pass" {
                     { " " }<span class={classes!("state", state)}>{ state }</span>
                 }
@@ -840,9 +841,9 @@ pub fn restart_buttons(run: &Run, task: &TaskRun, restart: &Callback<String>) ->
     }
 }
 
-/// For a task a restart carried over: where its result, log and artifacts come from.
-pub fn carried(snapshot: &TaskSnapshot) -> Html {
-    let (Some(task), Some(run)) = (snapshot.task.carried_from, snapshot.carried_from) else {
+/// For a task a restart carried over from `run`: where its result, log and artifacts come from.
+pub fn carried(task: &TaskRun, run: Option<Uuid>) -> Html {
+    let (Some(task), Some(run)) = (task.carried_from, run) else {
         return html! {};
     };
     html! {
@@ -855,8 +856,8 @@ pub fn carried(snapshot: &TaskSnapshot) -> Html {
 
 /// Why a task's log or artifacts are gone, once retention deleted them. A task that never started
 /// had no log to delete.
-pub fn retention_note(snapshot: &TaskSnapshot) -> Html {
-    let log = snapshot.log_deleted.is_some() && snapshot.task.started.is_some();
+pub fn retention_note(snapshot: &TaskSnapshot, task: &TaskRun) -> Html {
+    let log = snapshot.log_deleted.is_some() && task.started.is_some();
     let what = match (log, snapshot.artifacts_deleted.is_some()) {
         (true, true) => "log and artifacts",
         (true, false) => "log",

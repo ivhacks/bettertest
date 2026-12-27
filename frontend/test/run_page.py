@@ -207,7 +207,7 @@ def waiting_task():
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "task": run["tasks"][0],
+        "task": run["tasks"][0]["id"],
         "lines": [
             {
                 "stream": "bettertest",
@@ -1216,7 +1216,7 @@ def finished_task():
         "carried_from": RUN,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "task": task,
+        "task": task["id"],
         "worker": "http://ci-worker-03.lab.example.com:7358",
         "lines": [
             {
@@ -1252,6 +1252,13 @@ def finished_task():
     }
 
 
+def change_task(body, **changes):
+    """Changes the task that `body`, a task page's snapshot, is about."""
+    task = next(t for t in body["run"]["tasks"] if t["id"] == body["task"])
+    task.update(changes)
+    body["task"] = task["id"]
+
+
 FAILED = "f1a15ed0-0000-4000-8000-000000000002"
 
 
@@ -1275,7 +1282,7 @@ def failed_task():
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "task": task,
+        "task": task["id"],
         "worker": "http://[::1]:7358",
         "lines": [
             {"stream": "bettertest", "line": "$ /build/testfixture t/select1.test"},
@@ -1296,7 +1303,7 @@ def failing_task():
     Then, as events: the line its tests make, its failures, its exit code and its end (see
     failing_events)."""
     body = failed_task()
-    body["task"].update(id=FAILING, state="running", ended=None)
+    change_task(body, id=FAILING, state="running", ended=None)
     body["run"]["state"] = "running"
     body.update(lines=body["lines"][:3])
     return body
@@ -1322,7 +1329,7 @@ def long_log(task):
     lines at blocks 700 and 1,500: several chunks of the log (CHUNK is 256 blocks) before the
     first, out of sight where the log opens, and more after it."""
     body = failed_task()
-    body["task"]["id"] = task
+    change_task(body, id=task)
     lines = [{"stream": ("stdout", "stderr")[i % 2], "line": f"line {i} ok"} for i in range(2_000)]
     lines[700]["line"] = "select1-1.4...\n! select1-1.4 expected: [12]"
     lines[1_500]["line"] = "select1-1.5...\n! select1-1.5 expected: [23]"
@@ -1332,7 +1339,7 @@ def long_log(task):
 
 def running_long_log(task):
     body = long_log(task)
-    body["task"].update(state="running", ended=None)
+    change_task(body, state="running", ended=None)
     body["run"]["state"] = "running"
     return body
 
@@ -1428,7 +1435,7 @@ LONG_PASSED = "f1a15ed0-0000-4000-8000-00000000000a"
 def long_passed_log():
     """A task that passed after 2,000 blocks of log and named no failures: it opens at its end."""
     body = long_log(LONG_PASSED)
-    body["task"].update(state="pass")
+    change_task(body, state="pass")
     return body
 
 
@@ -1468,7 +1475,7 @@ def playwright_task(task, trace):
     """select1's page, had it published an artifact, and kept a Playwright report and named the
     trace to open unless `trace` is None."""
     body = failed_task()
-    body["task"]["id"] = task
+    change_task(body, id=task)
     body.update(artifacts=[{"name": "app.deb", "size": 4096}], playwright_trace=trace)
     return body
 
@@ -2424,7 +2431,7 @@ def cut_short_task():
         "carried_from": None,
         "log_deleted": None,
         "artifacts_deleted": None,
-        "task": task,
+        "task": task["id"],
         "worker": "http://127.0.0.1:7358",
         "lines": [
             {"stream": "stderr", "line": "   Compiling brotli v8.0.4"},
@@ -2434,7 +2441,7 @@ def cut_short_task():
     }
 
 
-CUT_SHORT = cut_short_task()["task"]["id"]
+CUT_SHORT = cut_short_task()["task"]
 
 # Each cell of the grid's first run, which stands for the tasks alike beside each other: its tag,
 # its link and its tooltip.
