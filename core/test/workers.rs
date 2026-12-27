@@ -470,9 +470,7 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let r = Running {
         boss: boss.clone(),
         run: Arc::new(run.clone()),
@@ -769,9 +767,7 @@ async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
     let r = Running {
         boss: boss.clone(),
@@ -924,9 +920,7 @@ async fn set_up_on(boss: &Shared, image: Option<&str>) -> (bool, Vec<String>, Du
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let r = Running {
         boss: boss.clone(),
         run: Arc::new(run.clone()),
@@ -1198,11 +1192,7 @@ async fn a_disabled_worker_gets_no_task_until_re_enabled() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = Arc::new(
-        boss.db()
-            .insert_run("app", &pipeline, None, &BTreeMap::new())
-            .unwrap(),
-    );
+    let run = Arc::new(boss.db().insert_run("app", &pipeline, None).unwrap());
     let task_id = run.tasks[0].id;
     let (_, cancelled) = watch::channel(None);
     let running = Arc::new(Running {

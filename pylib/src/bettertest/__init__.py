@@ -286,8 +286,8 @@ def task(
     values in the task's log. A secret the boss does not have fails the task, naming it.
 
     `disabled` keeps the task out of a normal run: New Run, a webhook, a restart of the run. The
-    boss skips it at once, without a worker, and the skip does not fail the run. Restart Task on
-    that task runs it, with its secrets, artifacts and logs. Only disabled tasks may depend on it.
+    boss skips it at once, without a worker, and the skip does not fail the run. Play on
+    that task's page runs it, in its own run, with its secrets, artifacts and logs. Only disabled tasks may depend on it.
     """
     _one_place("a task", image, vm, arch)
     if sandbox is not None and (labels or (image, vm, arch) != (None,) * 3):

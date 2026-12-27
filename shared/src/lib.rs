@@ -23,7 +23,7 @@ pub struct Task {
     // The names of the secrets it gets: the boss's values for them, in a read-only file its
     // commands find at BETTERTEST_SECRETS.
     pub secrets: Vec<String>,
-    // Out of a normal run: skipped without a worker, unless Restart Task asks for it.
+    // Out of a normal run: skipped without a worker, unless Play starts it.
     #[serde(default)]
     pub disabled: bool,
     // The group this task belongs to, if any: shown as a colored box in the graph view.
@@ -131,7 +131,7 @@ pub struct TaskRun {
     // In a restart, a task it did not start again: the task run whose result it carries over.
     pub carried_from: Option<Uuid>,
     // This run leaves it out, skipped without a worker: disabled in the pipedef that started the
-    // run, unless Restart Task or Play started it. Kept on the run so a later pipedef cannot rewrite
+    // run, unless Play started it. Kept on the run so a later pipedef cannot rewrite
     // history.
     #[serde(default)]
     pub disabled: bool,
@@ -157,7 +157,7 @@ impl TaskRun {
         self.state == TaskState::Pass || self.left_out()
     }
 
-    /// Whether the run left it out: it is disabled, and was skipped. Play or Restart Task runs it.
+    /// Whether the run left it out: it is disabled, and was skipped. Play runs it.
     pub fn left_out(&self) -> bool {
         self.disabled && self.state == TaskState::Skipped
     }

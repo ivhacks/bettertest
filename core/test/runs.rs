@@ -77,15 +77,7 @@ async fn run_with(boss: &Shared, source: &str) -> Run {
         .unwrap()
         .unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let run = begin_run(boss, "app", (source, pipeline), None, None).unwrap();
     finished(&mut events, run.id).await;
     fs::remove_file(&file).unwrap();
     boss.db().run(run.id).unwrap().unwrap()
@@ -227,15 +219,7 @@ async fn cancelling_a_shared_sandbox_s_task_skips_the_rest() {
         .unwrap()
         .unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", (source, pipeline), None, None).unwrap();
     until_logged(&mut events, run.tasks[0].id, "stuck").await;
 
     assert_eq!(cancel(&boss, run.id).await, Ok(StatusCode::NO_CONTENT));
@@ -1043,23 +1027,15 @@ async fn a_task_that_ends_on_a_full_disk_is_recorded_once_there_is_room() {
     assert_eq!(log[1..], ["exit code 0", lost], "{log:?}");
 }
 
-/// `POST /api/restart/{run}[/{task}]`: never while the run runs, never a task whose dependencies did
-/// not pass, and otherwise a new run that carries over what came before.
+/// `POST /api/restart/{run}`: Restart Run, never while the run runs, and otherwise a new run of the
+/// whole pipeline.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_restarts_once_over_carrying_over_what_passed() {
+async fn a_run_restarts_whole_once_over() {
     let calls = Arc::new(AtomicUsize::new(0));
     let url = worker_hanging_once(1, calls.clone()).await;
     let (boss, pipeline, source) = two_tasks_on(&url).await;
     let mut events = boss.events.subscribe();
-    let first = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let first = begin_run(&boss, "app", (source, pipeline), None, None).unwrap();
     let restart = |path: String| restart(State(boss.clone()), AxumPath(path), HeaderMap::new());
     let running = async {
         loop {
@@ -1080,13 +1056,6 @@ async fn a_run_restarts_once_over_carrying_over_what_passed() {
         .cancel
         .send_replace(Some("enough".into()));
     assert_eq!(finished(&mut events, first.id).await, RunState::Fail);
-    let refused = restart(format!("{}/twice", first.id)).await;
-    let why = format!(
-        "once did not run in run {short}, so twice has nothing to build on. Restart once instead."
-    );
-    assert_eq!(refused.map(|_| ()).unwrap_err(), conflict(why));
-    let unknown = restart(format!("{}/thrice", first.id)).await;
-    assert_eq!(unknown.map(|_| ()).unwrap_err().1, "no task thrice in app");
     let nonsense = restart("6dfde7".into()).await.map(|_| ()).unwrap_err();
     assert_eq!(nonsense, bad_request("\"6dfde7\" is not a uuid"));
 
@@ -1095,22 +1064,7 @@ async fn a_run_restarts_once_over_carrying_over_what_passed() {
     assert_eq!(finished(&mut events, whole.id).await, RunState::Pass);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert!(whole.tasks.iter().all(|t| t.carried_from.is_none()));
-
-    // A path that goes on past the task names none, rather than the whole run.
-    let nested = restart(format!("{}/tasks/twice", whole.id)).await;
-    let why = not_found("task tasks/twice in app");
-    assert_eq!(nested.map(|_| ()).unwrap_err(), why);
-    // Only twice: once is carried over, pointing at the task that really ran.
-    let Json(second) = restart(format!("{}/twice", whole.id)).await.unwrap();
-    assert_eq!(finished(&mut events, second.id).await, RunState::Pass);
-    assert_eq!(calls.load(Ordering::SeqCst), 4, "only twice ran");
-    let once = &second.tasks[0];
-    assert_eq!(once.carried_from, Some(whole.tasks[0].id));
-    assert_eq!(once.state, Pass);
-    // And a restart of that carries over the same task, not the carried copy.
-    let Json(third) = restart(format!("{}/twice", second.id)).await.unwrap();
-    assert_eq!(finished(&mut events, third.id).await, RunState::Pass);
-    assert_eq!(third.tasks[0].carried_from, Some(whole.tasks[0].id));
+    assert_ne!(whole.id, first.id);
 }
 
 /// Cancels run `id` as the red X on its page does.
@@ -1153,15 +1107,7 @@ async fn cancelling_a_run_ends_its_wait_for_a_worker() {
     let mut events = boss.events.subscribe();
     let start = |source: &str| {
         let (source, pipeline) = (source.to_string(), pipeline.clone());
-        begin_run(
-            &boss,
-            "app",
-            (source, pipeline),
-            None,
-            &BTreeMap::new(),
-            None,
-        )
-        .unwrap()
+        begin_run(&boss, "app", (source, pipeline), None, None).unwrap()
     };
     let run = start(&source);
     let once = run.tasks[0].id;
@@ -1292,15 +1238,7 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
         .unwrap()
         .unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", (source, pipeline), None, None).unwrap();
     fs::remove_file(&file).unwrap();
     let push = run.tasks[0].id;
     let asked = async {
@@ -1335,10 +1273,7 @@ async fn a_sandbox_still_starting_when_its_run_is_cancelled_is_stopped_once_up()
 async fn restarting_or_cancelling_answers_why_not_when_it_cannot() {
     let url = quick_worker().await;
     let (boss, pipeline, _) = two_tasks_on(&url).await;
-    let run = boss
-        .db()
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = boss.db().insert_run("app", &pipeline, None).unwrap();
     let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
     let restart_at = |path: String| {
         let boss = boss.clone();
@@ -1363,17 +1298,6 @@ async fn restarting_or_cancelling_answers_why_not_when_it_cannot() {
     assert_eq!(
         cancel(&boss, run.id).await,
         Err((StatusCode::CONFLICT, not_running))
-    );
-    let nothing_to_build_on = format!(
-        "once failed in run {short}, so twice has nothing to build on. Restart once instead."
-    );
-    assert_eq!(
-        restart_at(format!("{}/twice", run.id)).await,
-        (StatusCode::CONFLICT, nothing_to_build_on)
-    );
-    assert_eq!(
-        restart_at(format!("{}/thrice", run.id)).await,
-        (StatusCode::NOT_FOUND, "no task thrice in app".to_string())
     );
     assert_eq!(
         restart_at("6dfde7".to_string()).await,
@@ -1401,10 +1325,7 @@ async fn restarting_or_cancelling_answers_why_not_when_it_cannot() {
 async fn a_run_whose_pipeline_is_gone_after_a_restart_fails_saying_so() {
     let url = quick_worker().await;
     let (boss, pipeline, _) = two_tasks_on(&url).await;
-    let run = boss
-        .db()
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = boss.db().insert_run("app", &pipeline, None).unwrap();
     let (once, twice) = (run.tasks[0].id, run.tasks[1].id);
     {
         let db = boss.db();
@@ -1460,21 +1381,15 @@ def unit():
         .await
         .unwrap()
         .unwrap();
-    let first = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let first = begin_run(&boss, "app", (source, pipeline), None, None).unwrap();
     assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
-    let path = AxumPath(format!("{}/unit", first.id));
-    let Json(again) = restart(State(boss.clone()), path, HeaderMap::new())
+    let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(finished(&mut events, again.id).await, RunState::Pass);
+    let again = boss.db().insert_run("app", &pipeline, None).unwrap();
+    boss.db().carry(again.tasks[0].id, &first.tasks[0]).unwrap();
+    let again = boss.db().run(again.id).unwrap().unwrap();
     fs::remove_file(&file).unwrap();
 
     let plain = async |task: Uuid| {
@@ -1510,15 +1425,7 @@ async fn forgetting_the_worker_a_task_waits_for_fails_the_task() {
         .unwrap();
     std::fs::remove_file(&file).unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", (source, pipeline), None, None).unwrap();
     let task = run.tasks[0].id;
     until_waiting(&boss, task).await;
     assert_eq!(log_text(&boss, task), Vec::<String>::new());
@@ -1584,9 +1491,7 @@ def btree02():
         .await
         .unwrap()
         .unwrap();
-    let run = (boss.db())
-        .insert_run("sqlite", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = (boss.db()).insert_run("sqlite", &pipeline, None).unwrap();
     let id = |task: usize| run.tasks[task].id;
     {
         let db = boss.db();
@@ -1673,9 +1578,7 @@ def unit():
         .await
         .unwrap()
         .unwrap();
-    let run = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     {
         let db = boss.db();
         for (at, task) in run.tasks[..3].iter().enumerate() {
@@ -1706,7 +1609,7 @@ def unit():
     assert_eq!(kept.tasks[3].state, Pass);
 }
 
-/// Restart Task of a carried over b, which passed in the earlier run. The boss died while a ran, so
+/// A run that carried over b, which passed in the earlier run. The boss died while a ran, so
 /// the run goes on with a, whose log says so. b does not depend on it, and stays carried over.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_run_leaves_what_it_carried_over_alone() {
@@ -1737,20 +1640,17 @@ def b():
         .unwrap();
     let carried = {
         let db = boss.db();
-        let earlier = db
-            .insert_run("app", &pipeline, None, &BTreeMap::new())
-            .unwrap();
+        let earlier = db.insert_run("app", &pipeline, None).unwrap();
         for task in &earlier.tasks {
             db.start_task(task.id, &url, 1).unwrap();
             db.set_task_state(task.id, Pass, 2).unwrap();
         }
         let earlier = db.run(earlier.id).unwrap().unwrap();
-        let b = earlier.tasks[1].clone();
-        BTreeMap::from([("b".to_string(), b)])
+        earlier.tasks[1].clone()
     };
-    let run = (boss.db())
-        .insert_run("app", &pipeline, None, &carried)
-        .unwrap();
+    let run = boss.db().insert_run("app", &pipeline, None).unwrap();
+    boss.db().carry(run.tasks[1].id, &carried).unwrap();
+    let run = boss.db().run(run.id).unwrap().unwrap();
     let (a, b) = (run.tasks[0].id, run.tasks[1].id);
     assert!(run.tasks[1].carried_from.is_some());
     boss.db().start_task(a, &url, 3).unwrap();
@@ -1800,9 +1700,7 @@ def lint():
         .await
         .unwrap()
         .unwrap();
-    let run = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let (compile, lint) = (run.tasks[0].id, run.tasks[1].id);
     {
         let db = boss.db();
@@ -1826,67 +1724,6 @@ def lint():
         named(&[("compile", Pass), ("lint", Skipped)])
     );
     assert!(log_text(&boss, compile).is_empty());
-}
-
-/// Restarting the one task of a parallel Sandbox that passed, beside a sibling that failed:
-/// only that task runs again, in a new container, and the run still fails for the sibling it
-/// carried over.
-#[tokio::test(flavor = "multi_thread")]
-async fn restarting_a_task_beside_a_failed_sibling_in_a_parallel_sandbox_still_fails() {
-    let (url, calls) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
-    let source = "from bettertest import Labels, Sandbox, task
-
-
-class Label(Labels):
-    x86 = \"x86\"
-
-BOX = Sandbox(labels=[Label.x86], image=\"debian\", parallel=True)
-
-
-@task(sandbox=BOX)
-def bad():
-    pass
-
-
-@task(sandbox=BOX)
-def good():
-    pass
-";
-    let file = std::env::temp_dir().join(format!("restart-{}.py", Uuid::new_v4()));
-    fs::write(&file, source).unwrap();
-    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
-    lock(&boss.pipedefs).insert("app".into(), Pipedef::File(file.clone()));
-    let (_, pipeline) = runs::load_pipeline(&boss, "app", None)
-        .await
-        .unwrap()
-        .unwrap();
-    let first = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
-    {
-        let db = boss.db();
-        let (bad, good) = (first.tasks[0].id, first.tasks[1].id);
-        db.start_task(bad, &url, 1).unwrap();
-        db.set_task_state(bad, Fail, 2).unwrap();
-        db.start_task(good, &url, 1).unwrap();
-        db.set_task_state(good, Pass, 2).unwrap();
-        db.set_run_state(first.id, RunState::Fail).unwrap();
-    }
-    let mut events = boss.events.subscribe();
-    let path = format!("{}/good", first.id);
-    let Json(again) = restart(State(boss.clone()), AxumPath(path), HeaderMap::new())
-        .await
-        .unwrap();
-    assert_eq!(finished(&mut events, again.id).await, RunState::Fail);
-    let kept = boss.db().run(again.id).unwrap().unwrap();
-    assert_eq!(states(&kept), named(&[("bad", Fail), ("good", Pass)]));
-    assert_eq!(kept.tasks[0].carried_from, Some(first.tasks[0].id));
-    assert_eq!(kept.tasks[1].carried_from, None);
-    fs::remove_file(&file).unwrap();
-    assert_eq!(
-        *lock(&calls),
-        ["start c1", "good in container:c1", "stop c1"]
-    );
 }
 
 /// Cancelling a run of a parallel Sandbox whose tasks wait for slots (SQLite's 1,520 scripts on a
@@ -1949,15 +1786,7 @@ async fn a_cancelled_run_starts_no_more_of_its_tasks() {
         .unwrap()
         .unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", (source, pipeline), None, None).unwrap();
     until_logged(&mut events, run.tasks[0].id, "stuck").await;
     until_waiting(&boss, run.tasks[1].id).await;
 
@@ -2128,7 +1957,7 @@ async fn start(boss: &Shared, name: &str) -> Run {
         .await
         .unwrap()
         .unwrap();
-    begin_run(boss, name, (source, pipeline), None, &BTreeMap::new(), None).unwrap()
+    begin_run(boss, name, (source, pipeline), None, None).unwrap()
 }
 
 /// A `parallel` Sandbox holds a slot of its worker until it has stopped, as any other
@@ -2234,9 +2063,7 @@ async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let r = Running {
         boss: boss.clone(),
         run: Arc::new(run.clone()),
@@ -2397,9 +2224,9 @@ def ok():
 ";
 
 /// A disabled task whose worker is not connected is skipped, the run passes, and the others run.
-/// Restart Task then runs it on a matching worker, with its secret, log and artifact.
+/// Play then runs it in its own run, on a matching worker, with its secret, log and artifact.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
+async fn a_disabled_task_is_skipped_until_play_runs_it() {
     let arm = quick_worker().await;
     let (x86, forms) = publishing_worker().await;
     let file = std::env::temp_dir().join(format!("disabled-{}.py", Uuid::new_v4()));
@@ -2418,17 +2245,21 @@ async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
     assert!(lock(&forms).is_empty(), "the disabled task never ran");
 
     lock(&boss.workers).extend(workers(&[(&x86, &["x86"], 0, 2)]));
-    let path = format!("{}/x86", first.id);
-    let Json(second) = restart(State(boss.clone()), AxumPath(path), HeaderMap::new())
-        .await
-        .unwrap();
-    assert_eq!(finished(&mut events, second.id).await, RunState::Pass);
-    let second = boss.db().run(second.id).unwrap().unwrap();
+    let x86 = first.tasks[1].id;
+    let Json(played) = start_disabled(
+        State(boss.clone()),
+        AxumPath(x86.to_string()),
+        HeaderMap::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(played.id, first.id, "Play stays in the run");
+    assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
+    let second = boss.db().run(first.id).unwrap().unwrap();
     assert_eq!(
         states(&second),
         named(&[("arm", Pass), ("x86", Pass), ("ok", Pass)])
     );
-    assert_eq!(second.tasks[0].carried_from, Some(first.tasks[0].id));
     let ran = second.tasks[1].id;
     assert_eq!(
         *lock(&forms),
@@ -2462,23 +2293,12 @@ async fn a_disabled_task_is_skipped_until_restart_task_runs_it() {
         states(&third),
         named(&[("arm", Pass), ("x86", Skipped), ("ok", Pass)])
     );
-    // Restarting another task carries it over as it ran.
-    let path = format!("{}/arm", second.id);
-    let Json(fourth) = restart(State(boss.clone()), AxumPath(path), HeaderMap::new())
-        .await
-        .unwrap();
-    assert_eq!(finished(&mut events, fourth.id).await, RunState::Pass);
-    let fourth = boss.db().run(fourth.id).unwrap().unwrap();
-    assert_eq!(
-        states(&fourth),
-        named(&[("arm", Pass), ("x86", Pass), ("ok", Pass)])
-    );
-    assert_eq!(fourth.tasks[1].carried_from, Some(ran));
     assert_eq!(lock(&forms).len(), 1, "x86 ran once, when it was asked for");
+    assert_eq!(boss.db().runs("app", 10).unwrap().len(), 2);
     fs::remove_file(&file).unwrap();
 }
 
-/// A boss restart in the middle of a disabled task Restart Task started runs it again: that run
+/// A boss restart in the middle of a disabled task Play started runs it again: that run
 /// does not leave it out. One a normal run has not reached yet the run still leaves out.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_boss_restart_runs_a_started_disabled_task_again() {
@@ -2500,12 +2320,10 @@ def off():
         .await
         .unwrap()
         .unwrap();
-    // As Restart Task inserts the run that runs it, and the boss restarted once it started.
+    // As Play leaves it, no longer left out, and the boss restarted once it started.
     let mut asked = pipeline.clone();
     asked.tasks[0].disabled = false;
-    let kicked = (boss.db())
-        .insert_run("app", &asked, None, &BTreeMap::new())
-        .unwrap();
+    let kicked = (boss.db()).insert_run("app", &asked, None).unwrap();
     let off = kicked.tasks[0].id;
     boss.db().start_task(off, &url, 1).unwrap();
     let mut events = boss.events.subscribe();
@@ -2517,146 +2335,12 @@ def off():
     assert_eq!(lock(&calls).len(), 1);
 
     // As New Run inserts it, the boss restarted before it reached the task.
-    let normal = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let normal = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     spawn(resume(boss.clone(), normal.id, why.into(), None));
     assert_eq!(finished(&mut events, normal.id).await, RunState::Pass);
     let normal = boss.db().run(normal.id).unwrap().unwrap();
     assert_eq!(states(&normal), named(&[("off", Skipped)]));
     assert_eq!(lock(&calls).len(), 1, "nobody asked for it");
-    fs::remove_file(&file).unwrap();
-}
-
-/// A disabled task Restart Task started, then cancelled: its run did not leave it out, so it is
-/// cancelled like any task, and Restart Task of it starts it again.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_started_disabled_task_that_was_cancelled_starts_again() {
-    let url = worker_hanging().await;
-    let source = "from bettertest import Labels, task
-
-
-class Label(Labels):
-    x86 = \"x86\"
-
-
-@task(labels=[Label.x86], disabled=True)
-def off():
-    pass
-";
-    let boss = boss(workers(&[(&url, &["x86"], 0, 4)]));
-    let file = pipedef_file(&boss, "app", source);
-    let mut events = boss.events.subscribe();
-    let first = start(&boss, "app").await;
-    assert_eq!(finished(&mut events, first.id).await, RunState::Pass);
-    let restart_at = |path: String| {
-        let boss = boss.clone();
-        async move { restart(State(boss), AxumPath(path), HeaderMap::new()).await }
-    };
-    let Json(second) = restart_at(format!("{}/off", first.id)).await.unwrap();
-    let off = second.tasks[0].id;
-    until_logged(&mut events, off, "first try").await;
-    assert_eq!(cancel(&boss, second.id).await, Ok(StatusCode::NO_CONTENT));
-    assert_eq!(finished(&mut events, second.id).await, RunState::Fail);
-    let cancelled = boss.db().run(second.id).unwrap().unwrap();
-    let ran = &cancelled.tasks[0];
-    assert_eq!((ran.state, ran.disabled), (Skipped, false));
-    assert!(ran.started.is_some());
-
-    let Json(third) = restart_at(format!("{}/off", second.id)).await.unwrap();
-    let again = third.tasks[0].id;
-    assert!(!third.tasks[0].disabled);
-    until_logged(&mut events, again, "first try").await;
-    assert_eq!(cancel(&boss, third.id).await, Ok(StatusCode::NO_CONTENT));
-    assert_eq!(finished(&mut events, third.id).await, RunState::Fail);
-    fs::remove_file(&file).unwrap();
-}
-
-/// Play on a skipped disabled task's page is Restart Task, even while another task is still
-/// running: waiting for the run to end would leave that page with nothing to press. Restarting
-/// the run itself still waits until it is over.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_skipped_disabled_task_can_be_kicked_while_its_run_is_still_going() {
-    let start_task = |mut form: Multipart| async move {
-        let mut task = String::new();
-        while let Some(field) = form.next_field().await.unwrap() {
-            if field.name() == Some("task") {
-                task = field.text().await.unwrap();
-            }
-        }
-        if task == "hold" {
-            let forever =
-                tokio_stream::pending::<Result<axum::body::Bytes, std::convert::Infallible>>();
-            let body = axum::body::Body::from_stream(forever);
-            return ([(header::CONTENT_TYPE, "text/event-stream")], body);
-        }
-        let body =
-            axum::body::Body::from("event: stdout\ndata: ran off\n\nevent: exit\ndata: 0\n\n");
-        ([(header::CONTENT_TYPE, "text/event-stream")], body)
-    };
-    let app = Router::new().route("/start-task", post(start_task));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-    let source = r#"
-from bettertest import Labels, task
-
-class Label(Labels):
-    x86 = "x86"
-
-
-@task(labels=[Label.x86], disabled=True)
-def off():
-    pass
-
-
-@task(labels=[Label.x86])
-def hold():
-    pass
-"#;
-    // A slot for hold of each run, and one for off.
-    let boss = boss(workers(&[(&url, &["x86"], 0, 3)]));
-    let file = pipedef_file(&boss, "app", source);
-    let mut events = boss.events.subscribe();
-    let first = start(&boss, "app").await;
-    let off = first.tasks[0].id;
-    assert_eq!(until_ended(&mut events, off).await, Skipped);
-    assert_eq!(
-        boss.db().run(first.id).unwrap().unwrap().state,
-        RunState::Running
-    );
-
-    let restart_at = |path: String| {
-        let boss = boss.clone();
-        async move { restart(State(boss), AxumPath(path), HeaderMap::new()).await }
-    };
-    let short = short_id(first.id);
-    let running = format!("run {short} is still running. Restart it once it is over.");
-    assert_eq!(
-        restart_at(first.id.to_string()).await.unwrap_err(),
-        (StatusCode::CONFLICT, running.clone())
-    );
-    assert_eq!(
-        restart_at(format!("{}/hold", first.id)).await.unwrap_err(),
-        (StatusCode::CONFLICT, running)
-    );
-
-    let Json(second) = restart_at(format!("{}/off", first.id)).await.unwrap();
-    let kicked = second.tasks[0].id;
-    let ended = until_ended(&mut events, kicked).await;
-    assert_eq!(ended, Pass, "{:?}", log_text(&boss, kicked));
-    assert!(
-        log_text(&boss, kicked)
-            .iter()
-            .any(|line| line.contains("ran off")),
-        "{:?}",
-        log_text(&boss, kicked)
-    );
-    assert_eq!(
-        boss.db().run(first.id).unwrap().unwrap().state,
-        RunState::Running
-    );
     fs::remove_file(&file).unwrap();
 }
 
@@ -2993,7 +2677,7 @@ async fn a_restart_runs_nothing_again_that_a_cancel_ended() {
 }
 
 /// The same in a run one of whose tasks failed: the run has failed, so it does not go on, and the
-/// played task fails, its log saying why. Restart Task runs it.
+/// played task fails, its log saying why.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_fails_the_task_played_in_a_failed_run() {
     for restarting in ["worker", "boss"] {
@@ -3018,13 +2702,6 @@ async fn a_restart_fails_the_task_played_in_a_failed_run() {
         assert_eq!(log.last(), Some(&why));
         p.worker_comes_back();
         p.release("base");
-        let again = AxumPath(format!("{}/base", p.run.id));
-        let again = restart(State(p.boss.clone()), again, HeaderMap::new()).await;
-        let Json(again) = again.unwrap();
-        // It carries over the task that failed.
-        assert_eq!(finished(&mut p.events, again.id).await, RunState::Fail);
-        let again = p.boss.db().run(again.id).unwrap().unwrap();
-        assert_eq!(again.tasks[BASE].state, Pass);
     }
 }
 
@@ -3041,7 +2718,7 @@ async fn a_run_cancelled_as_its_worker_restarts_leaves_no_task_running() {
 }
 
 /// Cancelling a finished run Play started a task in cuts that task short, and the run failed. It is
-/// a cancelled task like any other: Play does not start it, Restart Task does.
+/// a cancelled task like any other: Play does not start it again.
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_a_run_ends_the_task_play_started_in_it() {
     let mut p = Playing::new(&["base"]).await;
@@ -3060,11 +2737,6 @@ async fn cancelling_a_run_ends_the_task_play_started_in_it() {
     let refused = conflict("base is not a skipped disabled task");
     assert_eq!(p.play(BASE).await.unwrap_err(), refused);
     p.release("base");
-    let again = AxumPath(format!("{}/base", p.run.id));
-    let Json(again) = restart(State(p.boss.clone()), again, HeaderMap::new())
-        .await
-        .unwrap();
-    assert_eq!(finished(&mut p.events, again.id).await, RunState::Pass);
 }
 
 /// Two tasks played in one finished run run at the same time, and the run ends with the last of
@@ -3205,8 +2877,7 @@ def report():
         let started = start_disabled(State(boss.clone()), AxumPath(id), HeaderMap::new());
         async { started.await.map(|_| ()).unwrap_err() }
     };
-    let builds_on = "inspect builds on what other tasks did in its Sandbox: Restart Task runs them \
-                     all";
+    let builds_on = "inspect builds on what other tasks did in its Sandbox, which is gone";
     assert_eq!(play(1).await, conflict(builds_on));
     let not_yet = "report depends on inspect, which has not passed";
     assert_eq!(play(2).await, conflict(not_yet));
@@ -3432,9 +3103,7 @@ async fn a_big_run_starts_its_tasks_without_copying_them_all_for_each() {
         sandboxes: Default::default(),
         groups: Default::default(),
     };
-    let run = (boss.db())
-        .insert_run("app", &pipeline, None, &BTreeMap::new())
-        .unwrap();
+    let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let r = Running {
         boss: boss.clone(),
         run: Arc::new(run.clone()),
@@ -3520,7 +3189,7 @@ async fn resuming_slowly() -> (Shared, Run, (String, Pipeline)) {
         branch: "main".into(),
     };
     let run = (boss.db())
-        .insert_run("app", &pipeline, Some(commit), &BTreeMap::new())
+        .insert_run("app", &pipeline, Some(commit))
         .unwrap();
     {
         let db = boss.db();
@@ -3562,7 +3231,7 @@ async fn a_newer_commit_replaces_a_run_resuming() {
         sha: "b".repeat(40),
         branch: "main".into(),
     };
-    let replacing = begin_run(&boss, "app", loaded, Some(newer), &BTreeMap::new(), None);
+    let replacing = begin_run(&boss, "app", loaded, Some(newer), None);
     let replacing = replacing.unwrap();
     // Either may end first.
     let mut ended = BTreeMap::new();
@@ -3682,15 +3351,7 @@ async fn saturates_all_workers_across_different_capacities() {
     }
     let pipeline = pipedef::parse(&source).await.unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", (source, pipeline), None, None).unwrap();
 
     // Immediately saturates all 7 slots across all 3 workers (1 + 2 + 4).
     wait_until("all 3 workers saturated (1, 2, 4)", || {
@@ -3747,7 +3408,7 @@ async fn no_head_of_line_blocking_across_heterogeneous_labels() {
     }
     let pipe1 = pipedef::parse(&src1).await.unwrap();
     let mut events = boss.events.subscribe();
-    let run1 = begin_run(&boss, "r1", (src1, pipe1), None, &BTreeMap::new(), None).unwrap();
+    let run1 = begin_run(&boss, "r1", (src1, pipe1), None, None).unwrap();
 
     wait_until("run1 fills arm_a and queues 2", || {
         arm_a.active() == 2 && lock(&boss.waiting).len() == 2
@@ -3766,7 +3427,7 @@ async fn no_head_of_line_blocking_across_heterogeneous_labels() {
         src2.push_str(&format!("@task(labels=[L.x86])\ndef x86_{i}(): pass\n\n"));
     }
     let pipe2 = pipedef::parse(&src2).await.unwrap();
-    let run2 = begin_run(&boss, "r2", (src2, pipe2), None, &BTreeMap::new(), None).unwrap();
+    let run2 = begin_run(&boss, "r2", (src2, pipe2), None, None).unwrap();
 
     wait_until("all 7 slots saturated across arm_a, arm_b, and x86", || {
         arm_a.active() == 2 && arm_b.active() == 1 && x86.active() == 4
@@ -3823,15 +3484,7 @@ async fn dag_fan_out_saturates_all_worker_slots() {
     ));
     let pipeline = pipedef::parse(&source).await.unwrap();
     let mut events = boss.events.subscribe();
-    let run = begin_run(
-        &boss,
-        "app",
-        (source, pipeline),
-        None,
-        &BTreeMap::new(),
-        None,
-    )
-    .unwrap();
+    let run = begin_run(&boss, "app", (source, pipeline), None, None).unwrap();
 
     // Wait for build to start on one worker, then release it.
     wait_until("build starts", || {
@@ -3902,8 +3555,8 @@ async fn multiple_runs_saturate_all_workers_in_priority_order() {
     let pipe2 = pipedef::parse(&src2).await.unwrap();
 
     let mut events = boss.events.subscribe();
-    let run1 = begin_run(&boss, "r1", (src1, pipe1), None, &BTreeMap::new(), None).unwrap();
-    let run2 = begin_run(&boss, "r2", (src2, pipe2), None, &BTreeMap::new(), None).unwrap();
+    let run1 = begin_run(&boss, "r1", (src1, pipe1), None, None).unwrap();
+    let run2 = begin_run(&boss, "r2", (src2, pipe2), None, None).unwrap();
 
     // All 5 slots (2 + 3) must saturate immediately: 3 from run1 + 2 from run2, 3 from run2 queued.
     wait_until("both workers saturated across two runs", || {

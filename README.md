@@ -229,7 +229,7 @@ labels, so `--worker` is required.
 
 - **The grid:** one row per run and one column per task, with every pipeline as a tab. The red X
   before a running run's id cancels all of it.
-- **The task log:** live as it runs, with restart buttons for the run or the task, and
+- **The task log:** live as it runs, with a Restart Run button, and
   the trace of the task's failed Playwright test above it.
 - **Workers:** which ones are up, how busy, and what they are running.
 - **Settings:** how long to keep logs and artifacts, and whether the boss speaks HTTPS.

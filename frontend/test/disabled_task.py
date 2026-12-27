@@ -7,10 +7,9 @@
 - clicking Play starts that task in place, in its own run: it asks to start that task, and the page
   stays on it;
 - a page open since before Play follows the task as any other: Cancel Run while it runs, and once a
-  cancel cut it short, its log and a Task button that restarts it, no Play;
+  cancel cut it short, its log and the Restart Run button, no Play;
 - once that task has run, its page is a normal task page: logs, restart buttons, no Play;
-- one Restart Task started that a cancel cut short is a normal page too, and its Task button
-  starts it again;
+- one Play started that a cancel cut short is a normal page too, with the Restart Run button;
 - a running task that is not disabled still offers Cancel Run, and a skipped task that is not
   disabled still has no Play.
 
@@ -102,7 +101,7 @@ def running_hold():
     )
 
 
-# Restart Task started it: its run does not leave it out.
+# Play started it: its run does not leave it out.
 def kicked_off():
     off = task_run(KICKED, "off", "running")
     hold = task_run(KICKED_HOLD, "hold", "pending")
@@ -284,10 +283,9 @@ def an_open_page_follows_the_task_it_played(browser, base):
         failures.append("Play again, on a task a cancel cut short")
     if page.locator(f"{SHOWN} .log").count() != 1:
         failures.append("its log is gone")
-    page.locator(f"{SHOWN} header .restart button", has_text="Task").click()
-    page.wait_for_timeout(500)
-    if asked != [f"{base}/api/restart/{OVER}/off"]:
-        failures.append(f"Task asked {asked}")
+    buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
+    if buttons != ["Run"]:
+        failures.append(f"restart buttons {buttons}")
     page.close()
     assert not failures, "\n".join(failures)
 
@@ -301,7 +299,7 @@ def a_kicked_task_is_a_normal_page(browser, base):
     if "ran off" not in page.locator(f"{SHOWN} .log").inner_text():
         failures.append("the finished disabled task has no log")
     buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
-    if buttons != ["Task", "Run"]:
+    if buttons != ["Run"]:
         failures.append(f"restart buttons {buttons}")
     page.close()
     assert not failures, "\n".join(failures)
@@ -325,12 +323,8 @@ def a_cancelled_kicked_task_starts_again(browser, base):
     if page.locator("button.play").count():
         failures.append("Play on a disabled task a cancel cut short")
     buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
-    if buttons != ["Task", "Run"]:
+    if buttons != ["Run"]:
         failures.append(f"restart buttons {buttons}")
-    page.locator(f"{SHOWN} header .restart button", has_text="Task").click()
-    page.wait_for_url(f"**/task/{KICKED}")
-    if asked != [f"{base}/api/restart/{STOPPED}/off"]:
-        failures.append(f"Task asked {asked}")
     page.close()
     assert not failures, "\n".join(failures)
 

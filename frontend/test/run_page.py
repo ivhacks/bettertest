@@ -44,7 +44,7 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
 - every task's row of the results lays out alike: its outcome and name on one line, how long it
   took below;
 - views leave no gap: each row of them fills the width, a lone view included;
-- a finished task's page (worker, time, three restart buttons, artifacts, notes and a log line
+- a finished task's page (worker, time, the restart button, artifacts, notes and a log line
   longer than any phone) fits: nothing past the window's edge or cut off, nothing scrolls sideways;
 - on a phone a failed run's cell stands the row's full height and takes a tap 44px across (the 12/6
   QA found a thin red sliver), and the run names the task that failed under its row (the 12/7 QA
@@ -1194,7 +1194,7 @@ FINISHED = "f1a15ed0-0000-4000-8000-000000000001"
 def finished_task():
     """A task of a run that is over, as bettertest's own artifact_mistakes ends up: carried
     over from an earlier run, on a worker with a long host name, three artifacts, and a log with a
-    path too long for any phone. Its page has all three restart buttons."""
+    path too long for any phone. Its page has all the restart button."""
     run = running(UNDER_WAY, lambda t: "pass")
     run["state"] = "pass"
     task = run["tasks"][TASKS.index("artifact_mistakes")]
@@ -1609,7 +1609,7 @@ def task_page_fits_a_phone(browser, base):
             settle(page, f"{base}/task/{FINISHED}", ".artifacts")
             where = f"{width}px{' touch' if touch else ''}"
             buttons = page.locator(f"{SHOWN} header .restart button").all_inner_texts()
-            if buttons != ["Task", "Run"]:
+            if buttons != ["Run"]:
                 failures.append(f"{where}: restart buttons {buttons}")
             # One line under their label, each a finger tall on a phone (the 12/7 QA found them
             # 30-35px, crowded, Restart Run wrapping onto a line of its own).

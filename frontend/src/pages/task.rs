@@ -168,7 +168,7 @@ impl Component for TaskPage {
                 &snapshot.run,
                 &cancel_run(ctx.link().callback(TaskMsg::Notice)),
             ),
-            _ => view::restart_buttons(&snapshot.run, task, &ctx.link().callback(TaskMsg::Restart)),
+            _ => view::restart_buttons(&snapshot.run, &ctx.link().callback(TaskMsg::Restart)),
         };
         let files = crate::artifacts_of(task);
         let log = self.log.view();

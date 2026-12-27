@@ -175,7 +175,7 @@ pub(super) async fn start_run(
         .await?
         .map_err(unprocessable)?;
     let link = link(&boss, &headers, &name);
-    begin_run(&boss, &name, loaded, commit, &BTreeMap::new(), link).map(Json)
+    begin_run(&boss, &name, loaded, commit, link).map(Json)
 }
 
 /// Where people see pipeline `name`, as the one who called us reached us.
@@ -183,19 +183,17 @@ fn link(boss: &Boss, headers: &HeaderMap, name: &str) -> Option<String> {
     (boss.origin(headers).ok()).map(|origin| format!("{origin}/pipeline/{name}"))
 }
 
-/// Starts a run of pipeline `name`, parsed from `source`, at `commit`, carrying over the `carried`
-/// tasks of an earlier run. The forge links to the pipeline at `link`, when known.
+/// Starts a run of pipeline `name`, parsed from `source`, at `commit`. The forge links to the pipeline at `link`, when known.
 pub(super) fn begin_run(
     boss: &Shared,
     name: &str,
     (source, pipeline): (String, Pipeline),
     commit: Option<Commit>,
-    carried: &BTreeMap<String, TaskRun>,
     link: Option<String>,
 ) -> Result<Run, Failure> {
     let run = boss
         .record(|db| {
-            let run = db.insert_run(name, &pipeline, commit, carried)?;
+            let run = db.insert_run(name, &pipeline, commit)?;
             Ok((Event::RunStarted(run.clone()), run))
         })
         .map_err(internal)?;
@@ -479,7 +477,7 @@ async fn push(
             }
         };
         let at = Some(commit.clone());
-        let run = begin_run(&boss, &name, loaded, at, &BTreeMap::new(), link)?;
+        let run = begin_run(&boss, &name, loaded, at, link)?;
         runs.push(run);
     }
     Ok(runs)
@@ -533,48 +531,25 @@ pub(super) async fn cancel_run(
     }
 }
 
-/// `/api/restart/{run}[/{task}]`: starts a new run of the pipeline at the commit `run`
-/// tested, which runs `task` and every task that depends on it again, and carries over the results
-/// of the rest (see `carry_over`). No task restarts all of it. Returns the new run.
+/// `/api/restart/{run}`: Restart Run, a new run of the whole pipeline at the commit `run` ran.
+/// Returns the new run.
 pub(super) async fn restart(
     State(boss): State<Shared>,
-    AxumPath(restart): AxumPath<String>,
+    AxumPath(run): AxumPath<String>,
     headers: HeaderMap,
 ) -> Result<Json<Run>, Failure> {
-    let (run, asked) = match restart.split_once('/') {
-        Some((run, task)) => (run, Some(task)),
-        None => (restart.as_str(), None),
-    };
-    let earlier = find_run(&boss.db(), run)?;
+    let earlier = find_run(&boss.db(), &run)?;
     let name = &earlier.pipeline;
-    let (source, mut pipeline) = load_pipeline(&boss, name, earlier.commit.as_ref())
+    let (source, pipeline) = load_pipeline(&boss, name, earlier.commit.as_ref())
         .await?
         .map_err(unprocessable)?;
-    // Restart Task of a task the run left out is how it is run, even while the rest of the run is
-    // still going: its page offers Play then, and waiting for the run to end would leave it with
-    // nothing to press. Any other restart still waits until the run is over.
-    let asked_of = asked.and_then(|task| earlier.task(task));
-    let kicking = asked_of.is_some_and(TaskRun::left_out);
-    if earlier.state == RunState::Running && !kicking {
+    if earlier.state == RunState::Running {
         let short = short_id(earlier.id);
         let why = format!("run {short} is still running. Restart it once it is over.");
         return Err(conflict(why));
     }
-    let carried = carry_over(&earlier, &pipeline, asked)?;
-    // The task Restart Task asks for, disabled or not, the new run does not leave out.
-    if let Some(asked) = asked.and_then(|task| pipeline.task_mut(task)) {
-        asked.disabled = false;
-    }
     let link = link(&boss, &headers, name);
-    begin_run(
-        &boss,
-        name,
-        (source, pipeline),
-        earlier.commit,
-        &carried,
-        link,
-    )
-    .map(Json)
+    begin_run(&boss, name, (source, pipeline), earlier.commit, link).map(Json)
 }
 
 /// Play on a skipped disabled task's page, POST /api/start-task/{task}: starts that task in place,
@@ -646,56 +621,10 @@ fn playable(run: &Run, pipeline: &Pipeline, id: Uuid) -> Result<usize, Failure> 
     }
     // A Sandbox started for it would lack what they did to the one they ran in.
     if !graph.built_on(at).is_empty() {
-        let why = format!(
-            "{name} builds on what other tasks did in its Sandbox: Restart Task runs them all"
-        );
+        let why = format!("{name} builds on what other tasks did in its Sandbox, which is gone");
         return Err(conflict(why));
     }
     Ok(at)
-}
-
-/// The tasks of `earlier` a restart of only task `asked` carries over, by name, instead of running
-/// again: all but the ones that run again with it (see Graph::runs_again). What it depends on must
-/// have passed. A task the pipedef has gained since runs. Without `asked`, nothing is
-/// carried over.
-pub(super) fn carry_over(
-    earlier: &Run,
-    pipeline: &Pipeline,
-    asked: Option<&str>,
-) -> Result<BTreeMap<String, TaskRun>, Failure> {
-    let mut carried = BTreeMap::new();
-    let Some(task) = asked else {
-        return Ok(carried);
-    };
-    if pipeline.task(task).is_none() {
-        return Err(not_found(format!("task {task} in {}", earlier.pipeline)));
-    }
-    let graph = Graph::new(pipeline);
-    let asked: Vec<bool> = pipeline.tasks.iter().map(|t| t.name == task).collect();
-    let behind = graph.behind(&asked);
-    let again = graph.runs_again(asked);
-    for (Task { name, .. }, (again, behind)) in pipeline.tasks.iter().zip(again.iter().zip(behind))
-    {
-        let Some(was) = earlier.task(name).filter(|_| !again) else {
-            continue;
-        };
-        if behind && was.state != TaskState::Pass {
-            let what = match was.state {
-                TaskState::Fail => "failed",
-                _ => "did not run",
-            };
-            let run = short_id(earlier.id);
-            let why = format!(
-                "{name} {what} in run {run}, so {task} has nothing to build on. Restart {name} \
-                 instead."
-            );
-            return Err(conflict(why));
-        }
-        if was.state.is_over() {
-            carried.insert(name.clone(), was.clone());
-        }
-    }
-    Ok(carried)
 }
 
 /// Runs the run's tasks (see Schedule), but for the ones a restart carried over, or that ran before
