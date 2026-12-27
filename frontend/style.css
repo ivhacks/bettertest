@@ -561,6 +561,7 @@ main {
 
 .chip span {
     pointer-events: none;
+    font-weight: 700;
 }
 
 a.chip:hover,
@@ -923,7 +924,7 @@ input:focus {
 }
 
 .graph-view .task-name {
-    font: 500 12px/1 var(--font);
+    font: 700 12px/1 var(--font);
     font-stretch: 80%;
     pointer-events: none;
 }

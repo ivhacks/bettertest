@@ -438,30 +438,31 @@ fn build_topology(pipeline: &Pipeline) -> Topology {
     }
 }
 
-/// Width of a task name in the UI font: Archivo, weight 500, 80% stretch, 12px.
-/// Advances measured from the embedded font, in px, so a Tier 1 frame hugs the name.
+/// Width of a task name in the UI font: Archivo, weight 700, 80% stretch, 12px.
+/// Advances measured from the embedded font, in px, so a Tier 1 frame hugs the bold name.
 fn name_width(name: &str) -> f64 {
     name.chars().map(glyph_width).sum()
 }
 
 fn glyph_width(c: char) -> f64 {
     match c {
-        'i' | 'j' | 'l' => 2.51,
-        'I' => 2.87,
-        '.' | ',' | ':' | ';' | '\'' => 2.87,
+        'i' | 'j' | 'l' => 2.78,
+        'I' => 3.16,
+        '.' | ',' | ':' | ';' | '\'' => 3.04,
         ' ' => 1.97,
-        'f' | 't' => 3.09,
-        'r' => 3.47,
+        'f' => 3.41,
+        't' => 3.48,
+        'r' => 3.79,
         '-' => 3.41,
-        '_' => 4.87,
-        'm' => 8.62,
-        'w' => 7.48,
-        'M' => 8.75,
-        'W' => 9.50,
-        'A'..='Z' => 6.90,
-        '0'..='9' => 5.70,
-        'a'..='z' => 5.55,
-        _ => 6.20,
+        '_' => 5.12,
+        'm' => 8.92,
+        'w' => 8.09,
+        'M' => 9.11,
+        'W' => 9.80,
+        'A'..='Z' => 7.20,
+        '0'..='9' => 5.95,
+        'a'..='z' => 5.85,
+        _ => 6.50,
     }
 }
 
