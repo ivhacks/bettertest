@@ -822,10 +822,10 @@ impl Db {
         Ok(key.flatten())
     }
 
-    /// Sets whether worker url is disabled. Returns whether the worker exists.
-    pub fn set_worker_disabled(&self, url: &str, disabled: bool) -> rusqlite::Result<bool> {
+    /// Sets whether worker url is disabled.
+    pub fn set_worker_disabled(&self, url: &str, disabled: bool) -> rusqlite::Result<()> {
         let sql = "UPDATE workers SET disabled = ?2 WHERE url = ?1";
-        Ok(self.conn.execute(sql, (url, i64::from(disabled)))? > 0)
+        self.write(sql, (url, i64::from(disabled)))
     }
 
     /// Whether worker url is disabled.

@@ -1060,9 +1060,10 @@ fn worker_disabled_persists_and_migrates() {
     .unwrap();
     let db = prepare(conn).unwrap();
     assert!(!db.worker_disabled("http://old:7358").unwrap());
-    assert!(db.set_worker_disabled("http://old:7358", true).unwrap());
+    db.set_worker_disabled("http://old:7358", true).unwrap();
     assert!(db.worker_disabled("http://old:7358").unwrap());
-    assert!(db.set_worker_disabled("http://old:7358", false).unwrap());
+    db.set_worker_disabled("http://old:7358", false).unwrap();
     assert!(!db.worker_disabled("http://old:7358").unwrap());
-    assert!(!db.set_worker_disabled("http://missing:7358", true).unwrap());
+    db.set_worker_disabled("http://missing:7358", true).unwrap();
+    assert!(!db.worker_disabled("http://missing:7358").unwrap());
 }

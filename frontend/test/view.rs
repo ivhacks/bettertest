@@ -1022,8 +1022,8 @@ fn workers_show_what_runs_where() {
         r#"<td class="buttons">"#,
     );
     let end = "</td></tr></tbody></table>";
-    let switch_on = r#"<button role="switch" aria-checked="true" title="Disable" aria-label="Disable" class="switch on"><span class="track"><span class="knob"></span></span></button>"#;
-    let switch_off = r#"<button role="switch" aria-checked="false" title="Enable" aria-label="Enable" class="switch"><span class="track"><span class="knob"></span></span></button>"#;
+    let switch_on = r#"<button role="switch" aria-checked="true" title="Disable" aria-label="Takes new tasks" class="switch on"><span class="track"><span class="knob"></span></span></button>"#;
+    let switch_off = r#"<button role="switch" aria-checked="false" title="Enable" aria-label="Takes new tasks" class="switch"><span class="track"><span class="knob"></span></span></button>"#;
     // Not an admin: no Sweep, no Update and Reboot, and nothing of the last sweep, an idle state.
     let disk = r#"<td title="194 GiB of 233 GiB used" data-label="disk">194/233 GiB</td>"#;
     assert_eq!(
