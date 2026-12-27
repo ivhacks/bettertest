@@ -1443,6 +1443,7 @@ fn state_class(tr: Option<&TaskRun>) -> &'static str {
         Some(TaskState::Fail) => "fail",
         Some(TaskState::Running) => "running",
         Some(TaskState::Pending) | None => "pending",
+        Some(TaskState::Skipped) if tr.is_some_and(|t| t.started.is_some()) => "cancelled",
         Some(TaskState::Skipped) => "skipped",
     }
 }

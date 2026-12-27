@@ -311,7 +311,7 @@ fn look_rank(task: &TaskRun) -> u8 {
 /// Appends a task's cell to `row`: a link to it, or for a task with no page (skipped) a cell that
 /// opens nothing. `most` is the one a phone shows.
 fn cell(row: &mut String, task_run: &TaskRun, most: bool) {
-    let state = task_run.state.as_str();
+    let state = state_name(task_run);
     let carried = carried_class(task_run);
     let most = if most { " most" } else { "" };
     let class = format!(r#"class="cell {state}{carried}{most}""#);
@@ -355,7 +355,7 @@ fn bar(row: &mut String, run: &Run, packing: Packing) {
     }
     row.push_str(r#"" draggable="false">"#);
     let n = tasks.len();
-    let look = |task_run: &&TaskRun| (task_run.state.as_str(), carried_class(task_run));
+    let look = |task_run: &&TaskRun| (state_name(task_run), carried_class(task_run));
     match packing {
         Packing::Tiles(rows) => {
             let rows = rows as usize;
