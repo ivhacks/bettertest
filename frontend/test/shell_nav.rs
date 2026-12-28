@@ -39,6 +39,11 @@ fn run_page_and_grid_fit_a_phone() {
 }
 
 #[test]
+fn run_graph_keeps_its_wires_titles_and_tasks_apart() {
+    playwright("test/graph_page.py");
+}
+
+#[test]
 fn workers_rows_keep_their_short_facts_whole() {
     playwright("test/workers_page.py");
 }

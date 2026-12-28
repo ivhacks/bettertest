@@ -3,6 +3,7 @@ mod graph;
 mod pages;
 mod passkey;
 mod view;
+mod wires;
 
 use bettertest_shared::*;
 use futures::{
@@ -449,7 +450,11 @@ fn fade_released_buttons() {
     let down = pressed.clone();
     EventListener::new(&document, "pointerdown", move |event| {
         let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
-        let button = target.and_then(|e| e.closest("button, .icon, a.cell, a.bar, a.task-row, a.task-cell-link, a.dense-hit, .group-bar").ok().flatten());
+        let button = target.and_then(|e| {
+            e.closest("button, .icon, a.cell, a.bar, a.task-row, a.task-cell-link, .group-bar")
+                .ok()
+                .flatten()
+        });
         if let Some(button) = &button {
             let _ = button.class_list().remove_1("released");
         }

@@ -819,7 +819,7 @@ input:focus {
     border-color: var(--text);
 }
 
-/* Deterministic run graph view: cyberpunk group frames, 3-tier density ladder, and PCB bus traces. */
+/* The run graph (graph.rs): frames of a group's color around its tasks, and the wires between them. */
 .graph-view {
     width: 100%;
     overflow-x: auto;
@@ -827,215 +827,158 @@ input:focus {
     margin-bottom: 16px;
 }
 
-.graph-view svg.run-graph-svg {
+.run-graph-svg {
     display: block;
     margin: 0 auto;
 }
 
-.graph-view .pcb-wire {
-    fill: none;
-    stroke: var(--muted);
-    stroke-width: 1.8;
-    stroke-linecap: square;
-    stroke-linejoin: miter;
-    opacity: 0.72;
-}
-
-.graph-view .pcb-pin,
-.graph-view .pcb-arrow {
+/* Faded as a whole, or a wire would show through its own arrow. */
+.pcb-edge {
     fill: var(--muted);
+    stroke: var(--muted);
     opacity: 0.72;
 }
 
-.graph-view .pcb-edge.back-edge .pcb-wire {
+.pcb-edge.active {
+    fill: var(--text);
+    stroke: var(--text);
+    opacity: 1;
+}
+
+.pcb-wire {
+    fill: none;
+    stroke-width: 1.8;
+}
+
+.pcb-edge.active .pcb-wire {
+    stroke-width: 2.2;
+}
+
+.back-edge .pcb-wire {
     stroke-dasharray: 6 4;
 }
 
-.graph-view .pcb-edge.active .pcb-wire {
-    stroke: var(--text);
-    stroke-width: 2.2;
-    opacity: 0.96;
-}
-
-.graph-view .pcb-edge.active .pcb-pin,
-.graph-view .pcb-edge.active .pcb-arrow {
-    fill: var(--text);
-    opacity: 0.96;
-}
-
-.graph-view .pcb-edge.dim .pcb-wire,
-.graph-view .pcb-edge.dim .pcb-pin,
-.graph-view .pcb-edge.dim .pcb-arrow {
-    opacity: 0.72;
-}
-
-.graph-view .group-frame.group-bar,
-.graph-view .dense-hit {
-    cursor: pointer;
-}
-
-.graph-view .dense-hit {
-    fill: transparent;
-}
-
-/* Tier 1: full-name vertical list, no background blocks, no ellipsis. */
-.graph-view .task-row {
-    text-decoration: none;
-    cursor: pointer;
-}
-
-.graph-view .task-row-hit {
-    fill: transparent;
-}
-
-.graph-view .task-row.hovered .task-row-hit {
-    fill: color-mix(in srgb, var(--text) 14%, transparent);
-}
-
-.graph-view .task-row.dim {
-    opacity: 0.72;
-}
-
-.graph-view .task-name {
-    font: 700 12px/1 var(--font);
-    font-stretch: var(--copy);
-    pointer-events: none;
-}
-
-.graph-view .task-name.pass { fill: var(--pass); }
-.graph-view .task-name.fail { fill: var(--fail); }
-.graph-view .task-name.running { fill: var(--running); }
-.graph-view .task-name.pending { fill: var(--pending); }
-.graph-view .task-name.skipped { fill: var(--skipped); }
-
-/* Tier 2 & Tier 3: solid status-colored square cells, zero outlines. */
-.graph-view .task-cell-hit {
-    fill: transparent;
-}
-
-.graph-view .task-cell-link {
-    text-decoration: none;
-    cursor: pointer;
-}
-
-.graph-view .task-cell,
-.graph-view .task-dense {
+.pcb-pin,
+.pcb-arrow {
     stroke: none;
 }
 
-.graph-view .task-cell.pass,
-.graph-view .task-dense.pass { fill: var(--pass); }
-.graph-view .task-cell.fail,
-.graph-view .task-dense.fail { fill: var(--fail); }
-.graph-view .task-cell.running,
-.graph-view .task-dense.running { fill: var(--running); animation: pulse 1.2s ease-in-out infinite; }
-.graph-view .task-cell.pending,
-.graph-view .task-dense.pending { fill: var(--pending); }
-.graph-view .task-cell.skipped,
-.graph-view .task-dense.skipped { fill: var(--skipped); }
-.graph-view .task-name.cancelled { fill: var(--cancelled); }
-.graph-view .task-cell.cancelled,
-.graph-view .task-dense.cancelled { fill: var(--cancelled); }
-.graph-view .task-name.flaky { fill: var(--flaky); }
-.graph-view .task-cell.flaky,
-.graph-view .task-dense.flaky { fill: var(--flaky); }
+/* A task's state, in the graph: its square's color, or its name's. */
+.graph-view .pass { --fill: var(--pass); }
+.graph-view .fail { --fill: var(--fail); }
+.graph-view .running { --fill: var(--running); }
+.graph-view .pending { --fill: var(--pending); }
+.graph-view .skipped { --fill: var(--skipped); }
+.graph-view .cancelled { --fill: var(--cancelled); }
+.graph-view .flaky { --fill: var(--flaky); }
 
-.graph-view .task-cell.dim,
-.graph-view .task-dense.dim { opacity: 0.72; }
-
-
-/* Clickable zones of the run graph answer the pointer like buttons (brand guide, "Hover, press,
-   release"): a task row, a grid cell, or the whole group frame where its tasks are too small to
-   click one by one. Hovered, the zone lights up with a little white; pressed, it turns white, its
-   name black; released, it fades back. */
-.graph-view a.task-row:hover .task-row-hit,
-.graph-view a.task-row:focus-visible .task-row-hit {
-    fill: color-mix(in srgb, var(--text) 22%, transparent);
+.group-frame,
+.task-cell,
+.task-dense,
+.task-name {
+    fill: var(--fill);
 }
 
-.graph-view a.task-cell-link:hover .task-cell.pass,
-.graph-view a.task-cell-link:focus-visible .task-cell.pass {
-    fill: color-mix(in srgb, var(--pass), #ffffff 22%);
+.task-dense {
+    shape-rendering: crispEdges;
 }
 
-.graph-view a.task-cell-link:hover .task-cell.fail,
-.graph-view a.task-cell-link:focus-visible .task-cell.fail {
-    fill: color-mix(in srgb, var(--fail), #ffffff 22%);
+.task-cell.running,
+.task-dense.running {
+    animation: pulse 1.2s ease-in-out infinite;
 }
 
-.graph-view a.task-cell-link:hover .task-cell.running,
-.graph-view a.task-cell-link:focus-visible .task-cell.running {
-    fill: color-mix(in srgb, var(--running), #ffffff 22%);
+.graph-view :is(.task-row, .task-cell, .task-dense).dim {
+    opacity: 0.72;
 }
 
-.graph-view a.task-cell-link:hover .task-cell.pending,
-.graph-view a.task-cell-link:focus-visible .task-cell.pending {
-    fill: color-mix(in srgb, var(--pending), #ffffff 22%);
-}
-
-.graph-view a.task-cell-link:hover .task-cell.skipped,
-.graph-view a.task-cell-link:focus-visible .task-cell.skipped {
-    fill: color-mix(in srgb, var(--skipped), #ffffff 22%);
-}
-
-.graph-view a.task-cell-link:hover .task-cell.cancelled,
-.graph-view a.task-cell-link:focus-visible .task-cell.cancelled {
-    fill: color-mix(in srgb, var(--cancelled), #ffffff 22%);
-}
-
-.graph-view a.task-cell-link:hover .task-cell.flaky,
-.graph-view a.task-cell-link:focus-visible .task-cell.flaky {
-    fill: color-mix(in srgb, var(--flaky), #ffffff 22%);
-}
-
-/* A group frame's color is its own, so its hover lightens whatever that is.
-   A dense group's hit overlay stays transparent; the chamfered frame is what lights up. */
-.graph-view .group-frame.group-bar:hover,
-.graph-view .group-frame.group-bar:focus-visible,
-.graph-view .graph-group:has(.dense-hit:hover) > .group-frame,
-.graph-view .graph-group:has(.dense-hit:focus-visible) > .group-frame,
-.graph-view .graph-group:has(a.dense-hit:focus-visible) > .group-frame {
-    filter: brightness(1.3);
-}
-
-.graph-view a.task-row:active .task-row-hit,
-.graph-view a.task-cell-link:active .task-cell,
-.graph-view a.task-cell-link:hover:active .task-cell,
-.graph-view .group-frame.group-bar:active,
-.graph-view .graph-group:has(.dense-hit:active) > .group-frame,
-.graph-view .graph-group:has(a.dense-hit:active) > .group-frame {
-    fill: #ffffff;
-}
-
-.graph-view .dense-hit:hover,
-.graph-view .dense-hit:active,
-.graph-view .dense-hit.released,
-.graph-view a.dense-hit:hover .dense-hit,
-.graph-view a.dense-hit:active .dense-hit,
-.graph-view a.dense-hit.released .dense-hit {
+/* What takes the pointer around a name or a square, and over a group too small to click in. */
+.task-row-hit,
+.task-cell-hit,
+.dense-hit {
     fill: transparent;
 }
 
-/* The shared release fade paints fill white; the dense hit must stay invisible. */
-.graph-view .dense-hit.released,
-.graph-view a.dense-hit.released,
-.graph-view a.dense-hit.released .dense-hit {
-    animation: none;
+.group-bar {
+    cursor: pointer;
+    outline: none;
 }
 
-.graph-view a.task-row:active .task-name {
+.graph-view a {
+    text-decoration: none;
+    outline: none;
+}
+
+/* A name is a function's, so it is code. A group's title is words. graph.rs leaves both the room their
+   fonts say they take: Chromium on Linux would round each letter's width to a whole pixel, and they
+   would run into their frame. */
+.task-name,
+.group-label {
+    text-rendering: geometricPrecision;
+}
+
+.task-name {
+    font: 12px/1 var(--mono);
+    pointer-events: none;
+}
+
+.group-label {
+    font: 600 15px/1 var(--font);
+    font-stretch: var(--label);
+    fill: var(--text);
+    pointer-events: none;
+}
+
+.group-label-frame {
+    fill: var(--background);
+    stroke: var(--fill);
+}
+
+/* All that can be clicked answers the pointer as buttons do (brand guide, "Hover, press, release"): a
+   name, a square, a group's frame with its title, or, where a group's tasks are too small to click
+   one by one, the whole group, tasks and all. Hovered, it lights up with a little white; pressed, it
+   turns white, its words black; released, it fades back. */
+a.task-row:is(:hover, :focus-visible) .task-row-hit,
+.task-row.hovered .task-row-hit {
+    fill: color-mix(in srgb, var(--text) 22%, transparent);
+}
+
+a:is(:hover, :focus-visible) > .task-cell,
+.task-cell.hovered,
+.group-bar:not(.dense):is(:hover, :focus-visible) .group-frame {
+    fill: color-mix(in srgb, var(--fill), #ffffff 22%);
+}
+
+.group-bar:not(.dense):is(:hover, :focus-visible) .group-label-frame {
+    fill: color-mix(in srgb, var(--background), #ffffff 22%);
+    stroke: color-mix(in srgb, var(--fill), #ffffff 22%);
+}
+
+.dense:is(:hover, :focus-visible) .dense-hit {
+    fill: rgb(255 255 255 / 22%);
+}
+
+a.task-row:active .task-row-hit,
+a:active > .task-cell,
+.group-bar:not(.dense):active :is(.group-frame, .group-label-frame),
+.dense:active .dense-hit {
+    fill: #ffffff;
+}
+
+a.task-row:active .task-name,
+.group-bar:active .group-label {
     fill: #000000;
 }
 
-.graph-view a.task-row.released .task-row-hit,
-.graph-view a.task-cell-link.released .task-cell,
-.graph-view .group-frame.group-bar.released,
-.graph-view .graph-group:has(.dense-hit.released) > .group-frame,
-.graph-view .graph-group:has(a.dense-hit.released) > .group-frame {
+a.task-row.released .task-row-hit,
+.released > .task-cell,
+.group-bar.released:not(.dense) :is(.group-frame, .group-label-frame),
+.dense.released .dense-hit {
     animation: released-fill var(--fade) ease-out;
 }
 
-.graph-view a.task-row.released .task-name {
+a.task-row.released .task-name,
+.group-bar.released .group-label {
     animation: released-name var(--fade) ease-out;
 }
 
@@ -1050,11 +993,6 @@ input:focus {
         fill: #000000;
     }
 }
-
-.graph-view .task-cell.hovered {
-    filter: brightness(1.25);
-}
-
 
 /* As wide as the page, their cells wrapping rather than scrolling it sideways. On a phone, see
    below, each row is a block of labelled values instead, so no text is cut off; a worker is one
@@ -1112,6 +1050,10 @@ code {
 /* A link a finger can take stands taller than the words beside it, which keep to its line. */
 .totals {
     align-items: baseline;
+}
+
+.totals:has(+ .previous) {
+    margin-bottom: 8px;
 }
 
 .view {
@@ -1726,15 +1668,4 @@ select {
     padding: 8px;
     background: var(--background);
     overflow: hidden;
-}
-
-.graph-view .group-label {
-    font: 600 12px/1 var(--mono);
-    fill: var(--text);
-    pointer-events: none;
-}
-
-.graph-view .group-label-frame {
-    fill: none;
-    pointer-events: none;
 }
