@@ -866,7 +866,7 @@ input:focus {
 .graph-view .pcb-edge.dim .pcb-wire,
 .graph-view .pcb-edge.dim .pcb-pin,
 .graph-view .pcb-edge.dim .pcb-arrow {
-    opacity: 0.18;
+    opacity: 0.72;
 }
 
 .graph-view .group-frame.group-bar,
@@ -893,7 +893,7 @@ input:focus {
 }
 
 .graph-view .task-row.dim {
-    opacity: 0.22;
+    opacity: 0.72;
 }
 
 .graph-view .task-name {
@@ -909,6 +909,10 @@ input:focus {
 .graph-view .task-name.skipped { fill: var(--skipped); }
 
 /* Tier 2 & Tier 3: solid status-colored square cells, zero outlines. */
+.graph-view .task-cell-hit {
+    fill: transparent;
+}
+
 .graph-view .task-cell-link {
     text-decoration: none;
     cursor: pointer;
@@ -937,7 +941,7 @@ input:focus {
 .graph-view .task-dense.flaky { fill: var(--flaky); }
 
 .graph-view .task-cell.dim,
-.graph-view .task-dense.dim { opacity: 0.22; }
+.graph-view .task-dense.dim { opacity: 0.72; }
 
 
 /* Clickable zones of the run graph answer the pointer like buttons (brand guide, "Hover, press,
@@ -1722,4 +1726,15 @@ select {
     padding: 8px;
     background: var(--background);
     overflow: hidden;
+}
+
+.graph-view .group-label {
+    font: 600 12px/1 var(--mono);
+    fill: var(--text);
+    pointer-events: none;
+}
+
+.graph-view .group-label-frame {
+    fill: none;
+    pointer-events: none;
 }
