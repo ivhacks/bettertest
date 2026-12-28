@@ -64,6 +64,7 @@ struct Metrics {
     min_target: f64,
     frame_t: f64,
     tab_h: f64,
+    label_h: f64,
     corner_c: f64,
     edge_gap: f64,
     cell_gap: f64,
@@ -83,6 +84,7 @@ impl Metrics {
                 min_target: 44.0,
                 frame_t: 8.0,
                 tab_h: 6.0,
+                label_h: 12.0,
                 corner_c: 8.0,
                 edge_gap: 2.0,
                 cell_gap: 2.0,
@@ -99,6 +101,7 @@ impl Metrics {
                 min_target: 24.0,
                 frame_t: 10.0,
                 tab_h: 8.0,
+                label_h: 14.0,
                 corner_c: 11.0,
                 edge_gap: 2.0,
                 cell_gap: 2.0,
@@ -181,6 +184,7 @@ pub struct GraphLayout {
     #[cfg_attr(not(test), allow(dead_code))]
     pub chamfer: f64,
     pub tab_h: f64,
+    pub label_h: f64,
     pub corner_c: f64,
     pub edge_gap: f64,
     pub cell_gap: f64,
@@ -567,6 +571,7 @@ pub fn layout_graph(pipeline: &Pipeline, viewport: GraphViewport) -> GraphLayout
             height: 0.0,
             chamfer: m.chamfer,
             tab_h: m.tab_h,
+            label_h: m.label_h,
             corner_c: m.corner_c,
             edge_gap: m.edge_gap,
             cell_gap: m.cell_gap,
@@ -648,7 +653,7 @@ pub fn layout_graph(pipeline: &Pipeline, viewport: GraphViewport) -> GraphLayout
         for g in 0..num_groups {
             let (cw, ch) = tier_content_size(&topo.groups[g], tiers[g], &m);
             gw[g] = cw + m.frame_overhead_w();
-            gh[g] = ch + m.frame_overhead_h();
+            gh[g] = ch + m.frame_overhead_h() + (m.label_h - m.tab_h);
         }
         let mut col_w = vec![0.0f64; num_cols];
         let mut col_h = vec![0.0f64; num_cols];
@@ -874,7 +879,7 @@ pub fn layout_graph(pipeline: &Pipeline, viewport: GraphViewport) -> GraphLayout
                 x: 0.0,
                 y: 0.0,
                 w: gw[g],
-                h: gh[g] - 2.0 * m.tab_h,
+                h: gh[g] - m.tab_h - m.label_h,
                 ix: 0.0,
                 iy: 0.0,
                 iw: 0.0,
@@ -887,9 +892,9 @@ pub fn layout_graph(pipeline: &Pipeline, viewport: GraphViewport) -> GraphLayout
         let mut cur_y = content_top + (max_col_h - col_h[c]) * 0.5;
         for &g in col {
             let x = (col_x[c] + (col_w[c] - gw[g]) * 0.5).round();
-            let body_y = (cur_y + m.tab_h).round();
+            let body_y = (cur_y + m.label_h).round();
             let body_w = gw[g].round();
-            let body_h = (gh[g] - 2.0 * m.tab_h).round();
+            let body_h = (gh[g] - m.tab_h - m.label_h).round();
             let gl = &mut groups[g];
             gl.x = x;
             gl.y = body_y;
@@ -937,6 +942,7 @@ pub fn layout_graph(pipeline: &Pipeline, viewport: GraphViewport) -> GraphLayout
         height: total_h.ceil(),
         chamfer: m.chamfer,
         tab_h: m.tab_h,
+        label_h: m.label_h,
         corner_c: m.corner_c,
         edge_gap: m.edge_gap,
         cell_gap: m.cell_gap,
@@ -1092,7 +1098,7 @@ fn relax_forces(
     let mut cx: Vec<f64> = groups.iter().map(|g| g.x + g.w * 0.5).collect();
     let mut cy: Vec<f64> = groups.iter().map(|g| g.y + g.h * 0.5).collect();
     let bw: Vec<f64> = groups.iter().map(|g| g.w).collect();
-    let bh: Vec<f64> = groups.iter().map(|g| g.h + 2.0 * tab).collect();
+    let bh: Vec<f64> = groups.iter().map(|g| g.h + tab + m.label_h).collect();
     let counts: Vec<f64> = groups.iter().map(|g| g.tasks.len().max(1) as f64).collect();
     let cmax = counts.iter().copied().fold(1.0, f64::max);
     let mass: Vec<f64> = counts.iter().map(|c| (c / cmax).sqrt()).collect();
@@ -1221,9 +1227,10 @@ fn keep_dependents_right(
     }
 }
 
-fn groups_overlap(a: &GroupLayout, b: &GroupLayout, tab: f64, gap: f64) -> bool {
+fn groups_overlap(a: &GroupLayout, b: &GroupLayout, tab: f64, label_h: f64, gap: f64) -> bool {
     let ox = (a.x + a.w + gap).min(b.x + b.w + gap) - a.x.max(b.x);
-    let oy = (a.y + a.h + tab + gap).min(b.y + b.h + tab + gap) - (a.y - tab).max(b.y - tab);
+    let oy =
+        (a.y + a.h + tab + gap).min(b.y + b.h + tab + gap) - (a.y - label_h).max(b.y - label_h);
     ox > 0.5 && oy > 0.5
 }
 
@@ -1238,13 +1245,13 @@ fn layout_ok(
         if g.x < 1.0 || g.x + g.w > viewport.width - 1.0 {
             return false;
         }
-        if g.y - tab < 1.0 || g.y + g.h + tab > viewport.height - 1.0 {
+        if g.y - m.label_h < 1.0 || g.y + g.h + tab > viewport.height - 1.0 {
             return false;
         }
     }
     for i in 0..groups.len() {
         for j in (i + 1)..groups.len() {
-            if groups_overlap(&groups[i], &groups[j], tab, 8.0) {
+            if groups_overlap(&groups[i], &groups[j], tab, m.label_h, 8.0) {
                 return false;
             }
         }
@@ -1292,13 +1299,13 @@ fn pull_large_near(
             let bb = groups[b].w * groups[b].h;
             bb.partial_cmp(&aa).unwrap_or(std::cmp::Ordering::Equal)
         });
-        let top = tab + 4.0;
+        let top = m.label_h + 4.0;
         let bottom = viewport.height - tab - 4.0;
         let mut col_x = groups[src].x + groups[src].w + gap;
         let mut col_w: f64 = 0.0;
         let mut y_cursor = top;
         for &g in &order {
-            let gh = groups[g].h + 2.0 * tab;
+            let gh = groups[g].h + tab + m.label_h;
             if y_cursor + gh > bottom && col_w > 0.0 {
                 col_x += col_w + gap;
                 col_w = 0.0;
@@ -1331,7 +1338,10 @@ fn compact_axis(groups: &mut [GroupLayout], viewport: GraphViewport, m: &Metrics
     let gap = 28.0;
     let span = |groups: &[GroupLayout]| {
         if vertical {
-            let top = groups.iter().map(|g| g.y - tab).fold(f64::MAX, f64::min);
+            let top = groups
+                .iter()
+                .map(|g| g.y - m.label_h)
+                .fold(f64::MAX, f64::min);
             let bot = groups
                 .iter()
                 .map(|g| g.y + g.h + tab)
@@ -1356,7 +1366,10 @@ fn compact_axis(groups: &mut [GroupLayout], viewport: GraphViewport, m: &Metrics
             break;
         }
         let mid = if vertical {
-            let top = groups.iter().map(|g| g.y - tab).fold(f64::MAX, f64::min);
+            let top = groups
+                .iter()
+                .map(|g| g.y - m.label_h)
+                .fold(f64::MAX, f64::min);
             let bot = groups
                 .iter()
                 .map(|g| g.y + g.h + tab)
@@ -1386,8 +1399,8 @@ fn compact_axis(groups: &mut [GroupLayout], viewport: GraphViewport, m: &Metrics
                 for j in (i + 1)..n {
                     let wi = groups[i].w;
                     let wj = groups[j].w;
-                    let hi = groups[i].h + 2.0 * tab;
-                    let hj = groups[j].h + 2.0 * tab;
+                    let hi = groups[i].h + tab + m.label_h;
+                    let hj = groups[j].h + tab + m.label_h;
                     let dx = (groups[j].x + wj * 0.5) - (groups[i].x + wi * 0.5);
                     let dy = (groups[j].y + groups[j].h * 0.5) - (groups[i].y + groups[i].h * 0.5);
                     let ox = (wi + wj) * 0.5 + gap - dx.abs();
@@ -1430,8 +1443,8 @@ fn separate_groups(
             for j in (i + 1)..n {
                 let wi = groups[i].w;
                 let wj = groups[j].w;
-                let hi = groups[i].h + 2.0 * tab;
-                let hj = groups[j].h + 2.0 * tab;
+                let hi = groups[i].h + tab + m.label_h;
+                let hj = groups[j].h + tab + m.label_h;
                 let dx = (groups[j].x + wj * 0.5) - (groups[i].x + wi * 0.5);
                 let dy = (groups[j].y + groups[j].h * 0.5) - (groups[i].y + groups[i].h * 0.5);
                 let ox = (wi + wj) * 0.5 + gap - dx.abs();
@@ -1483,7 +1496,10 @@ fn separate_groups(
 
     let left = groups.iter().map(|g| g.x).fold(f64::MAX, f64::min);
     let right = groups.iter().map(|g| g.x + g.w).fold(f64::MIN, f64::max);
-    let top = groups.iter().map(|g| g.y - tab).fold(f64::MAX, f64::min);
+    let top = groups
+        .iter()
+        .map(|g| g.y - m.label_h)
+        .fold(f64::MAX, f64::min);
     let bot = groups
         .iter()
         .map(|g| g.y + g.h + tab)
@@ -1496,7 +1512,7 @@ fn separate_groups(
     for g in groups.iter_mut() {
         let min_x = 2.0;
         let max_x = (viewport.width - 2.0 - g.w).max(min_x);
-        let min_y = tab + 2.0;
+        let min_y = m.label_h + 2.0;
         let max_y = (viewport.height - tab - 2.0 - g.h).max(min_y);
         let nx = g.x.clamp(min_x, max_x);
         let ny = g.y.clamp(min_y, max_y);
@@ -1509,7 +1525,10 @@ fn separate_groups(
     }
     let left = groups.iter().map(|g| g.x).fold(f64::MAX, f64::min);
     let right = groups.iter().map(|g| g.x + g.w).fold(f64::MIN, f64::max);
-    let top = groups.iter().map(|g| g.y - tab).fold(f64::MAX, f64::min);
+    let top = groups
+        .iter()
+        .map(|g| g.y - m.label_h)
+        .fold(f64::MAX, f64::min);
     let bot = groups
         .iter()
         .map(|g| g.y + g.h + tab)
@@ -1522,7 +1541,7 @@ fn separate_groups(
             let ox = (groups[i].x + groups[i].w).min(groups[j].x + groups[j].w)
                 - groups[i].x.max(groups[j].x);
             let oy = (groups[i].y + groups[i].h + tab).min(groups[j].y + groups[j].h + tab)
-                - (groups[i].y - tab).max(groups[j].y - tab);
+                - (groups[i].y - m.label_h).max(groups[j].y - m.label_h);
             if ox > 0.5 && oy > 0.5 {
                 return false;
             }
@@ -1583,7 +1602,7 @@ fn route_free_edges(
     for g in groups {
         let l = g.x - margin;
         let r = g.x + g.w + margin;
-        let t = g.y - m.tab_h - margin;
+        let t = g.y - m.label_h - margin;
         let b = g.y + g.h + m.tab_h + margin;
         for y in 0..rows {
             for x in 0..cols {
@@ -1794,7 +1813,7 @@ fn wire_hits_group(pts: &[(f64, f64)], groups: &[GroupLayout], m: &Metrics) -> b
         for g in groups {
             let l = g.x + 1.0;
             let r = g.x + g.w - 1.0;
-            let t = g.y - m.tab_h + 1.0;
+            let t = g.y - m.label_h + 1.0;
             let bot = g.y + g.h + m.tab_h - 1.0;
             if (a.1 - b.1).abs() < 0.2 {
                 let y = a.1;
@@ -2332,6 +2351,80 @@ fn cyberpunk_frame_path(g: &GroupLayout, corner_c: f64, tab_h: f64) -> String {
     d
 }
 
+fn mono_width(name: &str, size: f64) -> f64 {
+    name.chars().count() as f64 * size * 0.6
+}
+
+fn draw_group_label(svg: &mut String, g: &GroupLayout, name: &str, layout: &GraphLayout) {
+    let ox = g.x;
+    let oy = g.y;
+    let ow = g.w;
+    let tab_h = layout.tab_h;
+    let label_h = layout.label_h;
+    let c = layout.corner_c.min(ow * 0.25).min(g.h * 0.25);
+    let max_tab_w = (ow - c - tab_h - 6.0).max(12.0);
+    let tab_w = (ow * 0.36).clamp(16.0, max_tab_w.max(16.0));
+    let top_tab_left = (ox + ow - tab_w).max(ox + c + 2.0);
+    let top_tab_chamfer_end = (top_tab_left + tab_h).min(ox + ow - 6.0);
+    let ch = 4.0;
+    let font = if label_h >= 22.0 { 12.0 } else { 11.0 };
+    let text_w = mono_width(name, font);
+    let need = text_w + 12.0 + ch;
+    let right = top_tab_chamfer_end.max(ox + need);
+    let top = oy - label_h;
+    let tab_top = oy - tab_h;
+    let fill = g.color.as_deref().unwrap_or("var(--muted)");
+    let mut d = format!(
+        "M {:.1},{:.1} L {:.1},{:.1} L {:.1},{:.1} L {:.1},{:.1} L {:.1},{:.1}",
+        ox,
+        oy,
+        ox,
+        top + ch,
+        ox + ch,
+        top,
+        right - ch,
+        top,
+        right,
+        top + ch,
+    );
+    if right <= top_tab_chamfer_end + 0.5 {
+        let _ = write!(
+            d,
+            " L {:.1},{:.1} L {:.1},{:.1}",
+            right, tab_top, top_tab_chamfer_end, tab_top
+        );
+    } else if right <= ox + ow + 0.5 {
+        // Right edge lands on the raised tab; stop on the tab top so the border merges into it.
+        let _ = write!(d, " L {:.1},{:.1}", right, tab_top);
+    } else {
+        // Long name continues past the group. Drop outside, return along the frame top,
+        // then rise the tab's right edge and stop on the tab top.
+        let _ = write!(
+            d,
+            " L {:.1},{:.1} L {:.1},{:.1} L {:.1},{:.1}",
+            right,
+            oy,
+            ox + ow,
+            oy,
+            ox + ow,
+            tab_top,
+        );
+    }
+    let _ = write!(
+        svg,
+        r#"<path class="group-label-frame" d="{d}" fill="none" stroke="{fill}" stroke-width="1"/>"#,
+    );
+    let text_y = (top + tab_top) * 0.5;
+    let _ = write!(
+        svg,
+        r#"<text class="group-label" x="{:.1}" y="{:.1}" dominant-baseline="central">"#,
+        ox + 6.0,
+        text_y,
+    );
+    xml_escape(svg, name);
+    svg.push_str("</text>");
+}
+
 /// Compute the active task indices and active group edges for a hovered task index:
 /// all upstream dependencies, all downstream dependents, and the task itself.
 pub fn hover_subgraph(
@@ -2523,6 +2616,7 @@ pub fn render_graph_svg(
             svg.push_str(r#""><title>"#);
             xml_escape(&mut svg, gname);
             svg.push_str("</title></path>");
+            draw_group_label(&mut svg, g, gname, layout);
         } else {
             let _ = write!(
                 svg,
@@ -2629,6 +2723,15 @@ pub fn render_graph_svg(
                     );
                     xml_escape(&mut svg, &task.name);
                     svg.push_str("</title></rect>");
+                    // Hit area extends 1px past each visual edge, so the 2px gaps are clickable.
+                    let _ = write!(
+                        svg,
+                        r#"<rect class="task-cell-hit" x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}"/>"#,
+                        rx - 1.0,
+                        ry - 1.0,
+                        c + 2.0,
+                        c + 2.0
+                    );
                     if tr.is_some() {
                         svg.push_str("</a>");
                     }
