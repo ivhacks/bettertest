@@ -904,6 +904,9 @@ pub fn layout_graph(pipeline: &Pipeline, viewport: GraphViewport) -> GraphLayout
     }
 
     let relaxed = spread_with_forces(&mut groups, &topo.groups, &topo.edges, viewport, &m);
+    if relaxed {
+        pull_large_near(&mut groups, &topo.edges, viewport, &m);
+    }
 
     // Phase 4: PCB Bus Dependency Wires.
     let edges = route_pcb_edges(
@@ -1214,6 +1217,100 @@ fn keep_dependents_right(
                 bw[i] * 0.5 + 8.0,
                 (vw - bw[i] * 0.5 - 8.0).max(bw[i] * 0.5 + 8.0),
             );
+        }
+    }
+}
+
+fn groups_overlap(a: &GroupLayout, b: &GroupLayout, tab: f64, gap: f64) -> bool {
+    let ox = (a.x + a.w + gap).min(b.x + b.w + gap) - a.x.max(b.x);
+    let oy = (a.y + a.h + tab + gap).min(b.y + b.h + tab + gap) - (a.y - tab).max(b.y - tab);
+    ox > 0.5 && oy > 0.5
+}
+
+fn layout_ok(
+    groups: &[GroupLayout],
+    edges: &[(usize, usize, bool)],
+    viewport: GraphViewport,
+    m: &Metrics,
+) -> bool {
+    let tab = m.tab_h;
+    for g in groups {
+        if g.x < 1.0 || g.x + g.w > viewport.width - 1.0 {
+            return false;
+        }
+        if g.y - tab < 1.0 || g.y + g.h + tab > viewport.height - 1.0 {
+            return false;
+        }
+    }
+    for i in 0..groups.len() {
+        for j in (i + 1)..groups.len() {
+            if groups_overlap(&groups[i], &groups[j], tab, 8.0) {
+                return false;
+            }
+        }
+    }
+    for &(src, d, back) in edges {
+        if back || src == d {
+            continue;
+        }
+        if groups[d].x + 0.5 < groups[src].x + groups[src].w {
+            return false;
+        }
+    }
+    true
+}
+
+/// Pack each dependency's dependents into vertical strips, largest groups in the leftmost strip.
+fn pull_large_near(
+    groups: &mut [GroupLayout],
+    edges: &[(usize, usize, bool)],
+    viewport: GraphViewport,
+    m: &Metrics,
+) {
+    let n = groups.len();
+    let tab = m.tab_h;
+    let gap = 40.0;
+    let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(src, d, back) in edges {
+        if back || src == d || deps[src].contains(&d) {
+            continue;
+        }
+        deps[src].push(d);
+    }
+    let mut sources: Vec<usize> = (0..n).filter(|&s| deps[s].len() >= 2).collect();
+    sources.sort_by(|&a, &b| {
+        groups[a]
+            .x
+            .partial_cmp(&groups[b].x)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for src in sources {
+        let before = groups.to_vec();
+        let mut order = deps[src].clone();
+        order.sort_by(|&a, &b| {
+            let aa = groups[a].w * groups[a].h;
+            let bb = groups[b].w * groups[b].h;
+            bb.partial_cmp(&aa).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let top = tab + 4.0;
+        let bottom = viewport.height - tab - 4.0;
+        let mut col_x = groups[src].x + groups[src].w + gap;
+        let mut col_w: f64 = 0.0;
+        let mut y_cursor = top;
+        for &g in &order {
+            let gh = groups[g].h + 2.0 * tab;
+            if y_cursor + gh > bottom && col_w > 0.0 {
+                col_x += col_w + gap;
+                col_w = 0.0;
+                y_cursor = top;
+            }
+            let ny = y_cursor + tab;
+            shift(groups, g, col_x - groups[g].x, ny - groups[g].y);
+            y_cursor += gh + gap;
+            col_w = col_w.max(groups[g].w);
+        }
+        if !layout_ok(groups, edges, viewport, m) {
+            groups.clone_from_slice(&before);
         }
     }
 }
