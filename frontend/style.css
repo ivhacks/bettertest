@@ -314,6 +314,7 @@ a.cell:active {
     from {
         background-color: #ffffff;
         color: #000000;
+        fill: #ffffff;
     }
 }
 
@@ -937,6 +938,97 @@ input:focus {
 
 .graph-view .task-cell.dim,
 .graph-view .task-dense.dim { opacity: 0.22; }
+
+
+/* Clickable zones of the run graph answer the pointer like buttons (brand guide, "Hover, press,
+   release"): a task row, a grid cell, or the whole group frame where its tasks are too small to
+   click one by one. Hovered, the zone lights up with a little white; pressed, it turns white, its
+   name black; released, it fades back. */
+.graph-view a.task-row:hover .task-row-hit,
+.graph-view a.task-row:focus-visible .task-row-hit,
+.graph-view .dense-hit:hover,
+.graph-view .dense-hit:focus-visible,
+.graph-view a.dense-hit:hover .dense-hit,
+.graph-view a.dense-hit:focus-visible .dense-hit {
+    fill: rgb(255 255 255 / 22%);
+}
+
+.graph-view a.task-cell-link:hover .task-cell.pass,
+.graph-view a.task-cell-link:focus-visible .task-cell.pass {
+    fill: color-mix(in srgb, var(--pass), #ffffff 22%);
+}
+
+.graph-view a.task-cell-link:hover .task-cell.fail,
+.graph-view a.task-cell-link:focus-visible .task-cell.fail {
+    fill: color-mix(in srgb, var(--fail), #ffffff 22%);
+}
+
+.graph-view a.task-cell-link:hover .task-cell.running,
+.graph-view a.task-cell-link:focus-visible .task-cell.running {
+    fill: color-mix(in srgb, var(--running), #ffffff 22%);
+}
+
+.graph-view a.task-cell-link:hover .task-cell.pending,
+.graph-view a.task-cell-link:focus-visible .task-cell.pending {
+    fill: color-mix(in srgb, var(--pending), #ffffff 22%);
+}
+
+.graph-view a.task-cell-link:hover .task-cell.skipped,
+.graph-view a.task-cell-link:focus-visible .task-cell.skipped {
+    fill: color-mix(in srgb, var(--skipped), #ffffff 22%);
+}
+
+.graph-view a.task-cell-link:hover .task-cell.cancelled,
+.graph-view a.task-cell-link:focus-visible .task-cell.cancelled {
+    fill: color-mix(in srgb, var(--cancelled), #ffffff 22%);
+}
+
+.graph-view a.task-cell-link:hover .task-cell.flaky,
+.graph-view a.task-cell-link:focus-visible .task-cell.flaky {
+    fill: color-mix(in srgb, var(--flaky), #ffffff 22%);
+}
+
+/* A group frame's color is its own, so its hover lightens whatever that is. */
+.graph-view .group-frame.group-bar:hover,
+.graph-view .group-frame.group-bar:focus-visible {
+    filter: brightness(1.3);
+}
+
+.graph-view a.task-row:active .task-row-hit,
+.graph-view a.task-cell-link:active .task-cell,
+.graph-view .group-bar:active,
+.graph-view .dense-hit:active,
+.graph-view a.dense-hit:active .dense-hit {
+    fill: #ffffff;
+}
+
+.graph-view a.task-row:active .task-name {
+    fill: #000000;
+}
+
+.graph-view a.task-row.released .task-row-hit,
+.graph-view a.task-cell-link.released .task-cell,
+.graph-view .group-bar.released,
+.graph-view .dense-hit.released,
+.graph-view a.dense-hit.released .dense-hit {
+    animation: released-fill var(--fade) ease-out;
+}
+
+.graph-view a.task-row.released .task-name {
+    animation: released-name var(--fade) ease-out;
+}
+
+@keyframes released-fill {
+    from {
+        fill: #ffffff;
+    }
+}
+
+@keyframes released-name {
+    from {
+        fill: #000000;
+    }
+}
 
 .graph-view .task-cell.hovered {
     filter: brightness(1.25);

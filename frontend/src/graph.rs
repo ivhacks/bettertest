@@ -903,6 +903,8 @@ pub fn layout_graph(pipeline: &Pipeline, viewport: GraphViewport) -> GraphLayout
         }
     }
 
+    let relaxed = spread_with_forces(&mut groups, &topo.groups, &topo.edges, viewport, &m);
+
     // Phase 4: PCB Bus Dependency Wires.
     let edges = route_pcb_edges(
         &topo,
@@ -915,6 +917,17 @@ pub fn layout_graph(pipeline: &Pipeline, viewport: GraphViewport) -> GraphLayout
         total_w,
         &m,
     );
+
+    let (total_w, total_h, edges) = if relaxed {
+        let edges = route_free_edges(&topo, &groups, viewport, &m);
+        (
+            viewport.width.max(total_w),
+            viewport.height.max(total_h),
+            edges,
+        )
+    } else {
+        (total_w, total_h, edges)
+    };
 
     GraphLayout {
         width: total_w.ceil(),
@@ -932,6 +945,847 @@ pub fn layout_graph(pipeline: &Pipeline, viewport: GraphViewport) -> GraphLayout
         edges,
         task_to_group: topo.task_to_group,
     }
+}
+
+/// Size groups from the whole viewport, then relax their column positions with forces.
+///
+/// Group sizes are chosen before placement: the largest square grid, up to the clickable cell
+/// size, whose total area fits in the viewport. Springs act only along wires and are stronger
+/// for larger groups, so large groups stay nearer what they connect to. Repulsion spreads groups
+/// across both width and height. Dependents stay to the right of what they depend on.
+/// A fixed number of steps keeps the result deterministic.
+fn spread_with_forces(
+    groups: &mut [GroupLayout],
+    specs: &[GroupSpec],
+    edges: &[(usize, usize, bool)],
+    viewport: GraphViewport,
+    m: &Metrics,
+) -> bool {
+    let n = groups.len();
+    if n < 2 || viewport.touch {
+        return false;
+    }
+    let content_w = {
+        let l = groups.iter().map(|g| g.x).fold(f64::MAX, f64::min);
+        let r = groups.iter().map(|g| g.x + g.w).fold(f64::MIN, f64::max);
+        r - l
+    };
+    if content_w > viewport.width * 0.92 {
+        return false;
+    }
+
+    let sized = groups.to_vec();
+    size_groups_for_area(groups, specs, viewport, m);
+    relax_forces(groups, edges, viewport, m);
+    if !separate_groups(groups, edges, viewport, m) {
+        // Grown groups could not be separated inside the viewport; keep the column sizes.
+        groups.clone_from_slice(&sized);
+        relax_forces(groups, edges, viewport, m);
+        separate_groups(groups, edges, viewport, m);
+    }
+    true
+}
+
+fn proposed_grid(spec: &GroupSpec, cell: usize, max_cell: usize, m: &Metrics) -> (Tier, f64, f64) {
+    let count = spec.tasks.len().max(1);
+    let cols = (count as f64).sqrt().ceil() as usize;
+    let rows = count.div_ceil(cols);
+    let tier = if cell >= max_cell {
+        Tier::Grid24 { cols, rows, cell }
+    } else {
+        Tier::Dense { cols, rows, cell }
+    };
+    let (cw, ch) = tier_content_size(spec, tier, m);
+    let w = (cw + m.frame_overhead_w()).round();
+    let h = (ch + m.frame_overhead_h() - 2.0 * m.tab_h).round();
+    (tier, w, h)
+}
+
+fn size_groups_for_area(
+    groups: &mut [GroupLayout],
+    specs: &[GroupSpec],
+    viewport: GraphViewport,
+    m: &Metrics,
+) {
+    let max_cell = m.min_target.round() as usize;
+    let usable =
+        (viewport.width - 2.0 * m.pad_x).max(1.0) * (viewport.height - 2.0 * m.pad_y).max(1.0);
+    let mut chosen = 8usize;
+    for cell in (8..=max_cell).rev() {
+        let mut area = 0.0;
+        let mut fits = true;
+        for g in 0..groups.len() {
+            let (w, h) = if matches!(groups[g].tier, Tier::List) {
+                (groups[g].w, groups[g].h)
+            } else {
+                let (_, w, h) = proposed_grid(&specs[g], cell, max_cell, m);
+                (w, h)
+            };
+            area += w * (h + 2.0 * m.tab_h);
+            if w > viewport.width * 0.42 || h + 2.0 * m.tab_h > viewport.height * 0.62 {
+                fits = false;
+            }
+        }
+        if fits && area <= usable * 0.52 {
+            chosen = cell;
+            break;
+        }
+    }
+    for g in 0..groups.len() {
+        if matches!(groups[g].tier, Tier::List) {
+            continue;
+        }
+        let (tier, new_w, new_h) = proposed_grid(&specs[g], chosen, max_cell, m);
+        if new_w * new_h <= groups[g].w * groups[g].h + 1.0 {
+            continue;
+        }
+        let cx = groups[g].x + groups[g].w * 0.5;
+        let cy = groups[g].y + groups[g].h * 0.5;
+        let gl = &mut groups[g];
+        gl.tier = tier;
+        gl.w = new_w;
+        gl.h = new_h;
+        gl.x = cx - new_w * 0.5;
+        gl.y = cy - new_h * 0.5;
+        gl.ix = gl.x + m.frame_t;
+        gl.iy = gl.y + m.frame_t;
+        gl.iw = gl.w - 2.0 * m.frame_t;
+        gl.ih = gl.h - 2.0 * m.frame_t;
+    }
+}
+
+fn relax_forces(
+    groups: &mut [GroupLayout],
+    edges: &[(usize, usize, bool)],
+    viewport: GraphViewport,
+    m: &Metrics,
+) {
+    let n = groups.len();
+    let vw = viewport.width;
+    let vh = viewport.height;
+    let tab = m.tab_h;
+    let gap = 44.0;
+    let mut cx: Vec<f64> = groups.iter().map(|g| g.x + g.w * 0.5).collect();
+    let mut cy: Vec<f64> = groups.iter().map(|g| g.y + g.h * 0.5).collect();
+    let bw: Vec<f64> = groups.iter().map(|g| g.w).collect();
+    let bh: Vec<f64> = groups.iter().map(|g| g.h + 2.0 * tab).collect();
+    let counts: Vec<f64> = groups.iter().map(|g| g.tasks.len().max(1) as f64).collect();
+    let cmax = counts.iter().copied().fold(1.0, f64::max);
+    let mass: Vec<f64> = counts.iter().map(|c| (c / cmax).sqrt()).collect();
+
+    for _ in 0..420 {
+        let mut fx = vec![0.0; n];
+        let mut fy = vec![0.0; n];
+        for &(s, d, _) in edges {
+            let w = (mass[s] * mass[d]).sqrt();
+            let dx = cx[d] - cx[s];
+            let dy = cy[d] - cy[s];
+            let dist = (dx * dx + dy * dy).sqrt().max(1.0);
+            let rest = 140.0 / w.max(0.18) + (bw[s] + bw[d]) * 0.5;
+            if dist > rest {
+                let f = 0.06 * w * (dist - rest);
+                fx[s] += f * dx / dist;
+                fy[s] += f * dy / dist * 0.45;
+                fx[d] -= f * dx / dist;
+                fy[d] -= f * dy / dist * 0.45;
+            }
+        }
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let dx = cx[j] - cx[i];
+                let dy = cy[j] - cy[i];
+                let reach_x = (bw[i] + bw[j]) * 0.5 + gap + vw * 0.28;
+                let reach_y = (bh[i] + bh[j]) * 0.5 + gap + vh * 0.22;
+                let sx = if dx > 0.5 {
+                    1.0
+                } else if dx < -0.5 {
+                    -1.0
+                } else if j > i {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let sy = if dy > 0.5 {
+                    1.0
+                } else if dy < -0.5 {
+                    -1.0
+                } else if j > i {
+                    1.0
+                } else {
+                    -1.0
+                };
+                if dx.abs() < reach_x && dy.abs() < (bh[i] + bh[j]) * 0.5 + vh * 0.35 {
+                    let f = 7.0 * (1.0 - dx.abs() / reach_x);
+                    fx[i] -= f * sx;
+                    fx[j] += f * sx;
+                }
+                if dy.abs() < reach_y && dx.abs() < (bw[i] + bw[j]) * 0.5 + vw * 0.22 {
+                    let f = 6.0 * (1.0 - dy.abs() / reach_y);
+                    fy[i] -= f * sy;
+                    fy[j] += f * sy;
+                }
+                let ox = (bw[i] + bw[j]) * 0.5 + gap - dx.abs();
+                let oy = (bh[i] + bh[j]) * 0.5 + gap - dy.abs();
+                if ox > 0.0 && oy > 0.0 {
+                    if ox < oy {
+                        fx[i] -= 0.35 * ox * sx;
+                        fx[j] += 0.35 * ox * sx;
+                    } else {
+                        fy[i] -= 0.35 * oy * sy;
+                        fy[j] += 0.35 * oy * sy;
+                    }
+                }
+            }
+        }
+        for i in 0..n {
+            fx[i] += 0.012 * (vw * 0.5 - cx[i]);
+            fy[i] += 0.012 * (vh * 0.5 - cy[i]);
+            cx[i] += fx[i].clamp(-14.0, 14.0);
+            cy[i] += fy[i].clamp(-14.0, 14.0);
+        }
+        keep_dependents_right(&mut cx, &bw, edges, gap, vw);
+        for i in 0..n {
+            cx[i] = cx[i].clamp(
+                bw[i] * 0.5 + m.pad_x,
+                (vw - bw[i] * 0.5 - m.pad_x).max(bw[i] * 0.5 + m.pad_x),
+            );
+            cy[i] = cy[i].clamp(
+                bh[i] * 0.5 + m.pad_y,
+                (vh - bh[i] * 0.5 - m.pad_y).max(bh[i] * 0.5 + m.pad_y),
+            );
+        }
+    }
+
+    for i in 0..n {
+        let g = &mut groups[i];
+        let nx = (cx[i] - g.w * 0.5).round();
+        let ny = (cy[i] - g.h * 0.5).round();
+        let dx = nx - g.x;
+        let dy = ny - g.y;
+        g.x = nx;
+        g.y = ny;
+        g.ix += dx;
+        g.iy += dy;
+    }
+}
+
+fn keep_dependents_right(
+    cx: &mut [f64],
+    bw: &[f64],
+    edges: &[(usize, usize, bool)],
+    gap: f64,
+    vw: f64,
+) {
+    for _ in 0..8 {
+        for &(s, d, is_back) in edges {
+            if is_back || s == d {
+                continue;
+            }
+            let min_d = cx[s] + (bw[s] + bw[d]) * 0.5 + gap;
+            if cx[d] < min_d {
+                let push = min_d - cx[d];
+                cx[d] += push * 0.65;
+                cx[s] -= push * 0.35;
+            }
+        }
+        for i in 0..cx.len() {
+            cx[i] = cx[i].clamp(
+                bw[i] * 0.5 + 8.0,
+                (vw - bw[i] * 0.5 - 8.0).max(bw[i] * 0.5 + 8.0),
+            );
+        }
+    }
+}
+
+fn shift(groups: &mut [GroupLayout], i: usize, dx: f64, dy: f64) {
+    let g = &mut groups[i];
+    g.x += dx;
+    g.y += dy;
+    g.ix += dx;
+    g.iy += dy;
+}
+
+/// If the groups span more than the viewport on one axis, pull their centers together on that
+/// axis, then push apart only the pairs that ended up overlapping.
+fn compact_axis(groups: &mut [GroupLayout], viewport: GraphViewport, m: &Metrics, vertical: bool) {
+    let n = groups.len();
+    let tab = m.tab_h;
+    let gap = 28.0;
+    let span = |groups: &[GroupLayout]| {
+        if vertical {
+            let top = groups.iter().map(|g| g.y - tab).fold(f64::MAX, f64::min);
+            let bot = groups
+                .iter()
+                .map(|g| g.y + g.h + tab)
+                .fold(f64::MIN, f64::max);
+            bot - top
+        } else {
+            let left = groups.iter().map(|g| g.x).fold(f64::MAX, f64::min);
+            let right = groups.iter().map(|g| g.x + g.w).fold(f64::MIN, f64::max);
+            right - left
+        }
+    };
+    let limit = if vertical {
+        viewport.height - 4.0
+    } else {
+        viewport.width - 4.0
+    };
+    if span(groups) <= limit {
+        return;
+    }
+    for _ in 0..24 {
+        if span(groups) <= limit {
+            break;
+        }
+        let mid = if vertical {
+            let top = groups.iter().map(|g| g.y - tab).fold(f64::MAX, f64::min);
+            let bot = groups
+                .iter()
+                .map(|g| g.y + g.h + tab)
+                .fold(f64::MIN, f64::max);
+            (top + bot) * 0.5
+        } else {
+            let left = groups.iter().map(|g| g.x).fold(f64::MAX, f64::min);
+            let right = groups.iter().map(|g| g.x + g.w).fold(f64::MIN, f64::max);
+            (left + right) * 0.5
+        };
+        for g in groups.iter_mut() {
+            if vertical {
+                let c = g.y + g.h * 0.5;
+                let dy = (mid + (c - mid) * 0.96) - c;
+                g.y += dy;
+                g.iy += dy;
+            } else {
+                let c = g.x + g.w * 0.5;
+                let dx = (mid + (c - mid) * 0.96) - c;
+                g.x += dx;
+                g.ix += dx;
+            }
+        }
+        for _ in 0..200 {
+            let mut moved = false;
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    let wi = groups[i].w;
+                    let wj = groups[j].w;
+                    let hi = groups[i].h + 2.0 * tab;
+                    let hj = groups[j].h + 2.0 * tab;
+                    let dx = (groups[j].x + wj * 0.5) - (groups[i].x + wi * 0.5);
+                    let dy = (groups[j].y + groups[j].h * 0.5) - (groups[i].y + groups[i].h * 0.5);
+                    let ox = (wi + wj) * 0.5 + gap - dx.abs();
+                    let oy = (hi + hj) * 0.5 + gap - dy.abs();
+                    if ox > 0.5 && oy > 0.5 {
+                        moved = true;
+                        if vertical {
+                            let sy = if dy >= 0.0 { 1.0 } else { -1.0 };
+                            shift(groups, i, 0.0, -sy * oy * 0.5);
+                            shift(groups, j, 0.0, sy * oy * 0.5);
+                        } else {
+                            let sx = if dx >= 0.0 { 1.0 } else { -1.0 };
+                            shift(groups, i, -sx * ox * 0.5, 0.0);
+                            shift(groups, j, sx * ox * 0.5, 0.0);
+                        }
+                    }
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+}
+
+/// Push overlapping groups apart and center the result. Returns false if they still overlap
+/// or do not fit in the viewport.
+fn separate_groups(
+    groups: &mut [GroupLayout],
+    edges: &[(usize, usize, bool)],
+    viewport: GraphViewport,
+    m: &Metrics,
+) -> bool {
+    let n = groups.len();
+    let gap = 40.0;
+    let tab = m.tab_h;
+    for _ in 0..600 {
+        let mut moved = false;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let wi = groups[i].w;
+                let wj = groups[j].w;
+                let hi = groups[i].h + 2.0 * tab;
+                let hj = groups[j].h + 2.0 * tab;
+                let dx = (groups[j].x + wj * 0.5) - (groups[i].x + wi * 0.5);
+                let dy = (groups[j].y + groups[j].h * 0.5) - (groups[i].y + groups[i].h * 0.5);
+                let ox = (wi + wj) * 0.5 + gap - dx.abs();
+                let oy = (hi + hj) * 0.5 + gap - dy.abs();
+                if ox > 0.5 && oy > 0.5 {
+                    moved = true;
+                    if ox < oy {
+                        let sx = if dx > 0.5 {
+                            1.0
+                        } else if dx < -0.5 {
+                            -1.0
+                        } else if j > i {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        shift(groups, i, -sx * ox * 0.5, 0.0);
+                        shift(groups, j, sx * ox * 0.5, 0.0);
+                    } else {
+                        let sy = if dy > 0.5 {
+                            1.0
+                        } else if dy < -0.5 {
+                            -1.0
+                        } else if j > i {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        shift(groups, i, 0.0, -sy * oy * 0.5);
+                        shift(groups, j, 0.0, sy * oy * 0.5);
+                    }
+                }
+            }
+        }
+        let mut cx: Vec<f64> = groups.iter().map(|g| g.x + g.w * 0.5).collect();
+        let bw: Vec<f64> = groups.iter().map(|g| g.w).collect();
+        keep_dependents_right(&mut cx, &bw, edges, gap, viewport.width * 4.0);
+        for i in 0..n {
+            let dx = cx[i] - (groups[i].x + groups[i].w * 0.5);
+            shift(groups, i, dx, 0.0);
+        }
+        if !moved {
+            break;
+        }
+    }
+
+    compact_axis(groups, viewport, m, false);
+    compact_axis(groups, viewport, m, true);
+
+    let left = groups.iter().map(|g| g.x).fold(f64::MAX, f64::min);
+    let right = groups.iter().map(|g| g.x + g.w).fold(f64::MIN, f64::max);
+    let top = groups.iter().map(|g| g.y - tab).fold(f64::MAX, f64::min);
+    let bot = groups
+        .iter()
+        .map(|g| g.y + g.h + tab)
+        .fold(f64::MIN, f64::max);
+    let dx = ((viewport.width - (right - left)) * 0.5 - left).round();
+    let dy = ((viewport.height - (bot - top)) * 0.5 - top).round();
+    for i in 0..n {
+        shift(groups, i, dx, dy);
+    }
+    for g in groups.iter_mut() {
+        let min_x = 2.0;
+        let max_x = (viewport.width - 2.0 - g.w).max(min_x);
+        let min_y = tab + 2.0;
+        let max_y = (viewport.height - tab - 2.0 - g.h).max(min_y);
+        let nx = g.x.clamp(min_x, max_x);
+        let ny = g.y.clamp(min_y, max_y);
+        let ddx = nx - g.x;
+        let ddy = ny - g.y;
+        g.x = nx;
+        g.y = ny;
+        g.ix += ddx;
+        g.iy += ddy;
+    }
+    let left = groups.iter().map(|g| g.x).fold(f64::MAX, f64::min);
+    let right = groups.iter().map(|g| g.x + g.w).fold(f64::MIN, f64::max);
+    let top = groups.iter().map(|g| g.y - tab).fold(f64::MAX, f64::min);
+    let bot = groups
+        .iter()
+        .map(|g| g.y + g.h + tab)
+        .fold(f64::MIN, f64::max);
+    if right - left > viewport.width - 2.0 || bot - top > viewport.height - 2.0 {
+        return false;
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let ox = (groups[i].x + groups[i].w).min(groups[j].x + groups[j].w)
+                - groups[i].x.max(groups[j].x);
+            let oy = (groups[i].y + groups[i].h + tab).min(groups[j].y + groups[j].h + tab)
+                - (groups[i].y - tab).max(groups[j].y - tab);
+            if ox > 0.5 && oy > 0.5 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn uniquify_pins(edges: &[usize], pins: &mut [f64], g: &GroupLayout, step: f64) {
+    if edges.len() < 2 {
+        return;
+    }
+    let lo = g.y + 4.0;
+    let hi = (g.y + g.h - 4.0).max(lo);
+    for i in 1..edges.len() {
+        let prev = pins[edges[i - 1]];
+        if (pins[edges[i]] - prev).abs() < step - 0.1 {
+            pins[edges[i]] = prev + step;
+        }
+    }
+    if pins[edges[edges.len() - 1]] > hi {
+        let overflow = pins[edges[edges.len() - 1]] - hi;
+        for &ei in edges {
+            pins[ei] -= overflow;
+        }
+    }
+    if pins[edges[0]] < lo {
+        let shift = lo - pins[edges[0]];
+        for &ei in edges {
+            pins[ei] += shift;
+        }
+    }
+}
+
+/// Route wires between freely placed groups on a coarse grid.
+/// Groups and previously routed wires are obstacles, so wires stay orthogonal, go around groups,
+/// and run side by side instead of on top of each other.
+fn route_free_edges(
+    topo: &Topology,
+    groups: &[GroupLayout],
+    viewport: GraphViewport,
+    m: &Metrics,
+) -> Vec<RoutedEdge> {
+    let step = m.bus_pitch.max(12.0);
+    let mut max_x: f64 = 0.0;
+    let mut max_y: f64 = 0.0;
+    for g in groups {
+        max_x = max_x.max(g.x + g.w);
+        max_y = max_y.max(g.y + g.h + m.tab_h);
+    }
+    let cols = (viewport.width / step).floor() as i32;
+    let rows = (viewport.height / step).floor() as i32;
+    let cols = cols.max(4);
+    let rows = rows.max(4);
+    let idx = |x: i32, y: i32| (y * cols + x) as usize;
+    let mut blocked = vec![false; (cols * rows) as usize];
+    let margin = 6.0;
+    for g in groups {
+        let l = g.x - margin;
+        let r = g.x + g.w + margin;
+        let t = g.y - m.tab_h - margin;
+        let b = g.y + g.h + m.tab_h + margin;
+        for y in 0..rows {
+            for x in 0..cols {
+                let px = x as f64 * step;
+                let py = y as f64 * step;
+                if px >= l && px <= r && py >= t && py <= b {
+                    blocked[idx(x, y)] = true;
+                }
+            }
+        }
+    }
+
+    let n = groups.len();
+    let mut out_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut in_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (ei, &(src, dst, _)) in topo.edges.iter().enumerate() {
+        out_edges[src].push(ei);
+        in_edges[dst].push(ei);
+    }
+    let mut pin_src = vec![0.0; topo.edges.len()];
+    let mut pin_dst = vec![0.0; topo.edges.len()];
+    for g in 0..n {
+        out_edges[g].sort_by(|&a, &b| {
+            groups[topo.edges[a].1]
+                .center_y()
+                .total_cmp(&groups[topo.edges[b].1].center_y())
+                .then(a.cmp(&b))
+        });
+        let k = out_edges[g].len();
+        for (i, &ei) in out_edges[g].iter().enumerate() {
+            let gl = &groups[g];
+            let y = if k == 1 {
+                gl.center_y()
+            } else {
+                gl.y + gl.h * (i as f64 + 1.0) / (k as f64 + 1.0)
+            };
+            pin_src[ei] = (y / step).round() * step;
+        }
+        uniquify_pins(&out_edges[g], &mut pin_src, &groups[g], step);
+        in_edges[g].sort_by(|&a, &b| {
+            groups[topo.edges[a].0]
+                .center_y()
+                .total_cmp(&groups[topo.edges[b].0].center_y())
+                .then(a.cmp(&b))
+        });
+        let k = in_edges[g].len();
+        for (i, &ei) in in_edges[g].iter().enumerate() {
+            let gl = &groups[g];
+            let y = if k == 1 {
+                gl.center_y()
+            } else {
+                gl.y + gl.h * (i as f64 + 1.0) / (k as f64 + 1.0)
+            };
+            pin_dst[ei] = (y / step).round() * step;
+        }
+        uniquify_pins(&in_edges[g], &mut pin_dst, &groups[g], step);
+    }
+
+    let mut used = vec![false; blocked.len()];
+    let mut routed = Vec::new();
+    for (ei, &(src, dst, is_back)) in topo.edges.iter().enumerate() {
+        let s = &groups[src];
+        let d = &groups[dst];
+        let y1 = pin_src[ei];
+        let y2 = pin_dst[ei];
+        let start_x = s.right_x();
+        let end_x = d.x;
+        let sx = ((start_x + step) / step).ceil() as i32;
+        let ex = ((end_x - step) / step).floor() as i32;
+        let sy = (y1 / step).round() as i32;
+        let ey = (y2 / step).round() as i32;
+        let path = grid_route(cols, rows, &blocked, &used, sx, sy, ex, ey);
+        let mut pts = vec![(start_x, y1)];
+        if let Some(cells) = path {
+            for &(x, y) in &cells {
+                pts.push((x as f64 * step, y as f64 * step));
+                used[idx(x, y)] = true;
+            }
+        } else {
+            let xm = ((start_x + end_x) * 0.5).round();
+            pts.push((xm, y1));
+            pts.push((xm, y2));
+        }
+        pts.push((end_x, y2));
+        let clean = simplify_orthogonal(&pts);
+        let path_d = chamfered_svg_path(&clean, m.chamfer);
+        routed.push(RoutedEdge {
+            src,
+            dst,
+            is_back_edge: is_back,
+            points: clean,
+            path_d,
+        });
+    }
+    separate_wire_lanes(&mut routed, groups, m);
+    routed
+}
+
+fn separate_wire_lanes(routed: &mut [RoutedEdge], groups: &[GroupLayout], m: &Metrics) {
+    let step = m.bus_pitch.max(12.0);
+    for _ in 0..40 {
+        let mut moved = false;
+        for a in 0..routed.len() {
+            for b in (a + 1)..routed.len() {
+                if let Some((horiz, coord, lo, hi)) =
+                    overlapping_segment(&routed[a].points, &routed[b].points)
+                {
+                    let _ = (coord, lo, hi);
+                    for k in 1..8 {
+                        for sign in [1.0, -1.0] {
+                            let delta = sign * k as f64 * step;
+                            let mut trial = routed[b].points.clone();
+                            if shift_overlap(&mut trial, &routed[a].points, horiz, delta)
+                                && !wire_hits_group(&trial, groups, m)
+                                && !wire_overlaps_others(&trial, routed, b)
+                            {
+                                routed[b].points = simplify_orthogonal(&trial);
+                                routed[b].path_d = chamfered_svg_path(&routed[b].points, m.chamfer);
+                                moved = true;
+                                break;
+                            }
+                        }
+                        if moved {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+fn segments(pts: &[(f64, f64)]) -> Vec<(bool, f64, f64, f64)> {
+    let mut out = Vec::new();
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (a.1 - b.1).abs() < 0.2 && (a.0 - b.0).abs() > 0.2 {
+            out.push((true, a.1, a.0.min(b.0), a.0.max(b.0)));
+        } else if (a.0 - b.0).abs() < 0.2 && (a.1 - b.1).abs() > 0.2 {
+            out.push((false, a.0, a.1.min(b.1), a.1.max(b.1)));
+        }
+    }
+    out
+}
+
+fn overlapping_segment(a: &[(f64, f64)], b: &[(f64, f64)]) -> Option<(bool, f64, f64, f64)> {
+    for sa in segments(a) {
+        for sb in segments(b) {
+            if sa.0 == sb.0 && (sa.1 - sb.1).abs() < 1.0 {
+                let lo = sa.2.max(sb.2);
+                let hi = sa.3.min(sb.3);
+                if hi - lo > 0.5 {
+                    return Some((sa.0, sa.1, lo, hi));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn shift_overlap(trial: &mut [(f64, f64)], other: &[(f64, f64)], horiz: bool, delta: f64) -> bool {
+    let Some((_, coord, lo, hi)) = overlapping_segment(other, trial) else {
+        return false;
+    };
+    let mut changed = false;
+    for i in 0..trial.len().saturating_sub(1) {
+        let a = trial[i];
+        let b = trial[i + 1];
+        let is_h = (a.1 - b.1).abs() < 0.2 && (a.0 - b.0).abs() > 0.2;
+        let is_v = (a.0 - b.0).abs() < 0.2 && (a.1 - b.1).abs() > 0.2;
+        if horiz && is_h && (a.1 - coord).abs() < 1.0 {
+            let s_lo = a.0.min(b.0);
+            let s_hi = a.0.max(b.0);
+            if s_hi.min(hi) - s_lo.max(lo) > 0.5 {
+                if i == 0 || i + 1 == trial.len() - 1 {
+                    return false;
+                }
+                trial[i].1 += delta;
+                trial[i + 1].1 += delta;
+                changed = true;
+            }
+        }
+        if !horiz && is_v && (a.0 - coord).abs() < 1.0 {
+            let s_lo = a.1.min(b.1);
+            let s_hi = a.1.max(b.1);
+            if s_hi.min(hi) - s_lo.max(lo) > 0.5 {
+                if i == 0 || i + 1 == trial.len() - 1 {
+                    return false;
+                }
+                trial[i].0 += delta;
+                trial[i + 1].0 += delta;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn wire_hits_group(pts: &[(f64, f64)], groups: &[GroupLayout], m: &Metrics) -> bool {
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (a.0 - b.0).abs() > 0.2 && (a.1 - b.1).abs() > 0.2 {
+            continue;
+        }
+        for g in groups {
+            let l = g.x + 1.0;
+            let r = g.x + g.w - 1.0;
+            let t = g.y - m.tab_h + 1.0;
+            let bot = g.y + g.h + m.tab_h - 1.0;
+            if (a.1 - b.1).abs() < 0.2 {
+                let y = a.1;
+                let x1 = a.0.min(b.0);
+                let x2 = a.0.max(b.0);
+                if y > t && y < bot && x2.min(r) - x1.max(l) > 2.0 {
+                    return true;
+                }
+            } else if (a.0 - b.0).abs() < 0.2 {
+                let x = a.0;
+                let y1 = a.1.min(b.1);
+                let y2 = a.1.max(b.1);
+                if x > l && x < r && y2.min(bot) - y1.max(t) > 2.0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn wire_overlaps_others(pts: &[(f64, f64)], routed: &[RoutedEdge], skip: usize) -> bool {
+    for (i, e) in routed.iter().enumerate() {
+        if i != skip && overlapping_segment(pts, &e.points).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn grid_route(
+    cols: i32,
+    rows: i32,
+    blocked: &[bool],
+    used: &[bool],
+    sx: i32,
+    sy: i32,
+    ex: i32,
+    ey: i32,
+) -> Option<Vec<(i32, i32)>> {
+    if sx < 0 || sy < 0 || ex < 0 || ey < 0 || sx >= cols || ex >= cols || sy >= rows || ey >= rows
+    {
+        return None;
+    }
+    let idx = |x: i32, y: i32| (y * cols + x) as usize;
+    let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    // state: cell, direction, run (capped at 2)
+    let states = (cols * rows * 4 * 3) as usize;
+    let mut dist = vec![i32::MAX; states];
+    let mut prev = vec![-1i32; states];
+    let sid = |x: i32, y: i32, dir: i32, run: i32| (((y * cols + x) * 4 + dir) * 3 + run) as usize;
+    let mut heap = std::collections::BinaryHeap::new();
+    // start moving right, dir 0
+    let start = sid(sx, sy, 0, 2);
+    dist[start] = 0;
+    heap.push(std::cmp::Reverse((0i32, sx, sy, 0i32, 2i32)));
+    let mut goal = None;
+    while let Some(std::cmp::Reverse((cost, x, y, dir, run))) = heap.pop() {
+        let id = sid(x, y, dir, run);
+        if cost != dist[id] {
+            continue;
+        }
+        if x == ex && y == ey {
+            goal = Some(id);
+            break;
+        }
+        for (nd, &(dx, dy)) in dirs.iter().enumerate() {
+            let nd = nd as i32;
+            if nd != dir && run < 1 {
+                continue;
+            }
+
+            let nx = x + dx;
+            let ny = y + dy;
+            if nx < 0 || ny < 0 || nx >= cols || ny >= rows {
+                continue;
+            }
+            let cell = idx(nx, ny);
+            let goal_cell = nx == ex && ny == ey;
+            if blocked[cell] && !goal_cell {
+                continue;
+            }
+            let nrun = if nd == dir { (run + 1).min(2) } else { 1 };
+            let step_cost = 1 + if nd == dir { 0 } else { 3 } + if used[cell] { 4 } else { 0 };
+            let nid = sid(nx, ny, nd, nrun);
+            let nc = cost + step_cost;
+            if nc < dist[nid] {
+                dist[nid] = nc;
+                prev[nid] = id as i32;
+                heap.push(std::cmp::Reverse((nc, nx, ny, nd, nrun)));
+            }
+        }
+    }
+    let mut id = goal?;
+    let mut cells = Vec::new();
+    loop {
+        let cell = id / 12;
+        let x = (cell % cols as usize) as i32;
+        let y = (cell / cols as usize) as i32;
+        cells.push((x, y));
+        let p = prev[id];
+        if p < 0 {
+            break;
+        }
+        id = p as usize;
+    }
+    cells.reverse();
+    Some(cells)
 }
 
 /// Phase 4: Route every group-level dependency edge as a non-overlapping orthogonal PCB bus trace
@@ -1709,7 +2563,11 @@ pub fn render_graph_svg(
                 } else if let Some(&ti) = g.tasks.first()
                     && let Some(tr) = run.task(&pipeline.tasks[ti].name)
                 {
-                    let _ = write!(svg, r#"<a href="/task/{}" aria-label=""#, tr.id);
+                    let _ = write!(
+                        svg,
+                        r#"<a class="dense-hit" href="/task/{}" aria-label=""#,
+                        tr.id
+                    );
                     xml_escape(&mut svg, &pipeline.tasks[ti].name);
                     let _ = write!(
                         svg,
