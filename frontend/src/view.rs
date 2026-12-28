@@ -554,26 +554,24 @@ fn run_href(run: &Run) -> String {
     format!("/pipeline/{}?run={}", run.pipeline, run.id)
 }
 
-// --- Graph view: deterministic 4-phase run graph with cyberpunk group frames and PCB bus wires ---
-
-/// The graph view of a run's tasks as a deterministic SVG DAG at the default desktop viewport.
+/// The run graph as a desktop shows it.
 #[cfg(test)]
 pub fn graph_view(pipeline: &Pipeline, run: &Run) -> Html {
-    graph_view_for(pipeline, run, crate::graph::GraphViewport::desktop(), None)
+    let layout = crate::graph::layout_graph(pipeline, crate::graph::GraphViewport::desktop());
+    graph_view_for(&layout, pipeline, run, None)
 }
 
-/// The graph view of a run's tasks laid out for a specific viewport and optional hovered task.
+/// The graph of a run's tasks (see graph.rs), for a pipeline that groups any of them.
 pub fn graph_view_for(
+    layout: &crate::graph::GraphLayout,
     pipeline: &Pipeline,
     run: &Run,
-    viewport: crate::graph::GraphViewport,
     hovered_task: Option<usize>,
 ) -> Html {
     if pipeline.tasks.is_empty() || pipeline.groups.is_empty() {
         return html! {};
     }
-    let layout = crate::graph::layout_graph(pipeline, viewport);
-    let svg = crate::graph::render_graph_svg(&layout, pipeline, run, hovered_task);
+    let svg = crate::graph::render_graph_svg(layout, pipeline, run, hovered_task);
     if svg.is_empty() {
         return html! {};
     }
@@ -584,13 +582,12 @@ pub fn graph_view_for(
     }
 }
 
-/// The tasks of a group in a pipeline's run, for the popup over its bar.
-pub fn group_tasks<'a>(pipeline: &'a Pipeline, run: &'a Run, group: &str) -> Vec<&'a TaskRun> {
-    pipeline
-        .tasks
+/// The tasks of a group of the graph in a pipeline's run, for the popup over its bar. `group` has
+/// their places in the pipeline.
+pub fn group_tasks<'a>(pipeline: &Pipeline, run: &'a Run, group: &[usize]) -> Vec<&'a TaskRun> {
+    group
         .iter()
-        .filter(|t| t.group.as_deref() == Some(group))
-        .filter_map(|t| run.task(&t.name))
+        .filter_map(|&task| run.task(&pipeline.tasks.get(task)?.name))
         .collect()
 }
 
@@ -606,25 +603,16 @@ pub fn results(
     views: Html,
     pipeline: Option<&Pipeline>,
 ) -> Html {
-    results_for(
-        run,
-        before,
-        cancel,
-        views,
-        pipeline,
-        crate::graph::GraphViewport::desktop(),
-        None,
-    )
+    let graph = pipeline.map(|p| graph_view(p, run)).unwrap_or_default();
+    results_for(run, before, cancel, graph, views)
 }
 
 pub fn results_for(
     run: &Run,
     before: Option<&Run>,
     cancel: &Callback<String>,
+    graph: Html,
     views: Html,
-    pipeline: Option<&Pipeline>,
-    viewport: crate::graph::GraphViewport,
-    hovered_task: Option<usize>,
 ) -> Html {
     let mut tasks: Vec<&TaskRun> = run.tasks.iter().collect();
     tasks.sort_by_key(|t| (t.state, std::cmp::Reverse(took(t))));
@@ -648,7 +636,6 @@ pub fn results_for(
         };
         html! { <p class="totals previous">{ totals(before, lead, html! {}) }</p> }
     });
-    let graph = pipeline.map(|p| graph_view_for(p, run, viewport, hovered_task));
     html! {
         <>
             if run.state == RunState::Running {
@@ -656,7 +643,7 @@ pub fn results_for(
             }
             <p class="totals">{ totals(run, html! {}, html! { { for others } }) }</p>
             { for previous }
-            { for graph }
+            { graph }
             { views }
             <table class="results">
                 { head(&["", "Task", "Took"]) }

@@ -49,6 +49,9 @@ pub struct PipelinePage {
     // A press or Escape anywhere may close the popup (see Popup::pressed and Popup::key).
     _press: EventListener,
     _keys: EventListener,
+    // The run graph's task the pointer is on, watched on the whole page: hovering one draws the graph
+    // again, and WebKit does not say that the pointer left an element that went from under it.
+    _over: EventListener,
     _resize: EventListener,
     _fonts: EventListener,
     all: Option<crate::Followed>,
@@ -58,6 +61,8 @@ pub struct PipelinePage {
     viewport: crate::graph::GraphViewport,
     // Currently hovered task index in the run graph (for task-level subgraph highlight).
     hovered_task: Option<usize>,
+    // The run graph as last laid out, which neither a hover nor a live change does again.
+    graph: crate::graph::LayoutCache,
 }
 
 pub enum PipelineMsg {
@@ -92,6 +97,7 @@ impl Component for PipelinePage {
         let fonts = document().fonts();
         let popup = Rc::<Popup>::default();
         let (pressed, keyed) = (popup.clone(), popup.clone());
+        let over = link.callback(PipelineMsg::HoverTask);
         Self {
             pipelines: HashMap::new(),
             layouts: HashMap::new(),
@@ -110,12 +116,14 @@ impl Component for PipelinePage {
             popup,
             _press: EventListener::new(&document(), "pointerdown", move |e| pressed.pressed(e)),
             _keys: EventListener::new(&document(), "keydown", move |e| keyed.key(e)),
+            _over: EventListener::new(&document(), "mouseover", move |e| over.emit(graph_task(e))),
             _resize: EventListener::new(&window(), "resize", move |_| resized.emit(())),
             _fonts: EventListener::new(&fonts, "loadingdone", move |_| fonts_loaded.emit(())),
             all: follow_all(ctx),
             redraw: Throttle::every(link, REDRAW_MS, || PipelineMsg::Redraw),
             viewport: measure_graph_viewport(),
             hovered_task: None,
+            graph: Default::default(),
         }
     }
 
@@ -210,7 +218,7 @@ impl Component for PipelinePage {
                 self.layouts
                     .retain(|name, _| Some(name) == self.shown.as_ref());
                 self.measure = true;
-                self.viewport = measure_graph_viewport();
+                self.viewport = measure_graph_viewport_dom().unwrap_or_else(measure_graph_viewport);
             }
             PipelineMsg::GraphViewport(vp) => {
                 if self.viewport == vp {
@@ -274,7 +282,7 @@ impl Component for PipelinePage {
         // The grid stays behind a run's results, drawn and scrolled, so going back to it only shows
         // it. Each run's results scroll in a main of their own, which opens at the top.
         let results = shown.and(self.run.as_ref()).map(|id| {
-            let (results, on_graph) = match self.results() {
+            let (results, open) = match self.results() {
                 Some((run, before)) => {
                     crumbs = view::run_crumb(run);
                     actions = view::commit(run);
@@ -285,18 +293,18 @@ impl Component for PipelinePage {
                     let pipeline = self
                         .pipelines
                         .get(self.shown.as_deref().unwrap_or(""))
-                        .and_then(|s| s.pipeline.as_deref().ok());
-                    let on_graph = graph_popup(&self.popup, pipeline, run);
-                    let r = view::results_for(
-                        run,
-                        before,
-                        &cancel,
-                        view::views(&self.views, figure),
-                        pipeline,
-                        self.viewport,
-                        self.hovered_task,
-                    );
-                    (r, Some(on_graph))
+                        .and_then(|s| s.pipeline.as_ref().ok())
+                        .filter(|pipeline| !pipeline.groups.is_empty());
+                    let laid_out = pipeline
+                        .map(|pipeline| (pipeline.clone(), self.graph.get(pipeline, self.viewport)));
+                    let graph = laid_out.as_ref().map(|(pipeline, layout)| {
+                        view::graph_view_for(layout, pipeline, run, self.hovered_task)
+                    });
+                    let open = open_group(&self.popup, laid_out, run);
+                    let views = view::views(&self.views, figure);
+                    let graph = graph.unwrap_or_default();
+                    let r = view::results_for(run, before, &cancel, graph, views);
+                    (r, Some(open))
                 }
                 None => (
                     self.no_run
@@ -305,18 +313,11 @@ impl Component for PipelinePage {
                     None,
                 ),
             };
-            let on_over = ctx.link().callback(|event: MouseEvent| {
-                let idx = event
-                    .target()
-                    .and_then(|t| t.dyn_into::<Element>().ok())
-                    .and_then(|e| e.closest("[data-task-idx]").ok().flatten())
-                    .and_then(|e| e.get_attribute("data-task-idx"))
-                    .and_then(|s| s.parse::<usize>().ok());
-                PipelineMsg::HoverTask(idx)
-            });
             let on_leave = ctx.link().callback(|_: MouseEvent| PipelineMsg::HoverTask(None));
+            let onclick = (open.clone()).map(|open| open.reform(|e: MouseEvent| on_element(&e)));
+            let onkeydown = open.map(|open| open.reform(|e: KeyboardEvent| pressed_group(&e)));
             html! {
-                <main key={id.as_str()} onclick={on_graph} onmouseover={on_over} onmouseleave={on_leave}>
+                <main key={id.as_str()} {onclick} {onkeydown} onmouseleave={on_leave} onscroll={self.popup.on(|p| p.hide())}>
                     { results }
                 </main>
             }
@@ -761,17 +762,16 @@ impl Popup {
     }
 }
 
-/// The graph's own box on screen: from the top of `.graph-view` to the bottom of its `main`,
-/// inside main's padding, so the layout budget matches the space above the tab bar.
+/// What the run graph has on screen: main's width inside its padding, and from the graph's top to
+/// just above main's bottom, with main scrolled to its top wherever it is now.
 fn measure_graph_viewport_dom() -> Option<crate::graph::GraphViewport> {
     let doc = document();
     let graph = doc.query_selector(".graph-view").ok().flatten()?;
     let main = graph.closest("main").ok().flatten()?;
     let main_rect = main.get_bounding_client_rect();
     let graph_rect = graph.get_bounding_client_rect();
-    let pad_bottom = 16.0;
-    let margin_bottom = 16.0;
-    let height = (main_rect.bottom() - graph_rect.top() - pad_bottom - margin_bottom).floor();
+    let top = graph_rect.top() + f64::from(main.scroll_top());
+    let height = (main_rect.bottom() - top - 8.0).floor();
     let width = (main.client_width() as f64 - 32.0).max(200.0);
     if height < 80.0 || width < 80.0 {
         return None;
@@ -830,22 +830,49 @@ fn measure_graph_viewport() -> crate::graph::GraphViewport {
     }
 }
 
-/// A callback that opens the popup for a graph group bar click on the run results page.
-fn graph_popup(popup: &Rc<Popup>, pipeline: Option<&Pipeline>, run: &Run) -> Callback<MouseEvent> {
+/// Opens the popup over the group of the run graph an element is in, if it is in one.
+fn open_group(
+    popup: &Rc<Popup>,
+    graph: Option<(Arc<Pipeline>, Rc<crate::graph::GraphLayout>)>,
+    run: &Run,
+) -> Callback<Option<Element>> {
     let popup = popup.clone();
-    let pipeline = pipeline.cloned();
     let run = run.clone();
-    Callback::from(move |event: MouseEvent| {
-        let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
-        let bar = target.and_then(|t| t.closest(".group-bar").ok().flatten());
-        if let (Some(bar), Some(pipeline)) = (&bar, &pipeline)
-            && let Some(group) = bar.get_attribute("data-group")
+    Callback::from(move |on: Option<Element>| {
+        let bar = on.and_then(|e| e.closest(".group-bar[data-group]").ok().flatten());
+        let index = (bar.as_ref())
+            .and_then(|bar| bar.get_attribute("data-group"))
+            .and_then(|index| index.parse::<usize>().ok());
+        if let (Some(bar), Some(index), Some((pipeline, layout))) = (&bar, index, &graph)
+            && let Some(group) = layout.groups.get(index)
         {
-            let tasks = view::group_tasks(pipeline, &run, &group);
-            let html = view::popup(&tasks);
-            popup.open(&html, bar);
+            let tasks = view::group_tasks(pipeline, &run, &group.tasks);
+            popup.open(&view::popup(&tasks), bar);
         }
     })
+}
+
+/// The element an event is on.
+fn on_element(event: &web_sys::Event) -> Option<Element> {
+    event.target().and_then(|t| t.dyn_into::<Element>().ok())
+}
+
+/// The run graph's task an event is on, if it is on one.
+fn graph_task(event: &web_sys::Event) -> Option<usize> {
+    let on = on_element(event)?.closest(".graph-view [data-task-idx]");
+    on.ok()??.get_attribute("data-task-idx")?.parse().ok()
+}
+
+/// Enter and Space press a focused group of the run graph, as they do a button. Its tasks' links
+/// answer Enter by themselves.
+fn pressed_group(event: &KeyboardEvent) -> Option<Element> {
+    let bar = on_element(event).filter(|e| e.matches(".group-bar[data-group]").unwrap_or(false))?;
+    if !matches!(event.key().as_str(), "Enter" | " ") {
+        return None;
+    }
+    // Space would scroll the page.
+    event.prevent_default();
+    Some(bar)
 }
 
 #[cfg(test)]

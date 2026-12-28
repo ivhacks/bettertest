@@ -6,7 +6,7 @@
   fonts.toml names, and only the glyphs a browser reaches by itself. They are cached forever, so the hash of what they
   hold is in their name. Their licenses travel with them.
 - the blocks between "fonts.py" marks in frontend/style.css, frontend/index.html and site/index.html, which load them.
-- frontend/src/font.rs: how wide the run graph's task names are.
+- frontend/src/font.rs: how wide the run graph's task names and group titles are.
 
 Needs python3.11 with fonttools and brotli. build.sh runs it."""
 
@@ -141,18 +141,25 @@ def put(directory: Path, files: dict[str, bytes]) -> None:
         (directory / name).write_bytes(held)
 
 
-def task_name_widths() -> str:
-    """font.rs: the advance of every ASCII character as .task-name in style.css draws it."""
-    px, weight = 12, 700
-    font = cut("text", {"opsz": px, "wdth": WIDTHS["copy"], "wght": weight})
+def graph_widths() -> str:
+    """font.rs: how wide the run graph's text is, as .task-name and .group-label in style.css draw it."""
+    mono = cut("mono", FONTS["mono"]["axes"])
+    glyphs = mono.getBestCmap()
+    # One width for all, or a name's length would not be a count of its characters.
+    [advance] = {mono["hmtx"][glyphs[c]][0] for c in range(32, 127)}
+    px, weight = 15, 600
+    font = cut("text", {"opsz": px, "wdth": WIDTHS["label"], "wght": weight})
     em, glyphs = font["head"].unitsPerEm, font.getBestCmap()
     widths = [f"{font['hmtx'][glyphs[c]][0] * px / em:.2f}" for c in range(32, 127)]
     rows = "\n".join("    " + ", ".join(widths[i : i + 12]) + "," for i in range(0, len(widths), 12))
     return f"""//! Made by brand/fonts.py: change brand/fonts.toml instead.
 
-/// How wide each character from ' ' to '~' is in a task's name in the run graph, in px.
+/// How wide each character of a task's name is in the run graph, in em.
+pub const TASK_NAME_ADVANCE: f64 = {advance / mono["head"].unitsPerEm:.3f};
+
+/// How wide each character from ' ' to '~' is in a group's title in the run graph, in px.
 #[rustfmt::skip]
-pub const TASK_NAME_WIDTHS: [f64; {len(widths)}] = [
+pub const GROUP_LABEL_WIDTHS: [f64; {len(widths)}] = [
 {rows}
 ];
 """
@@ -180,7 +187,7 @@ def main() -> None:
     site, site_url = REPO / "site" / "index.html", "/assets/fonts"
     fill(site, "preloads", preloads(names, SITE_PRELOAD, site_url))
     fill(site, "fonts", css(faces, site_url))
-    (ui / "src" / "font.rs").write_text(task_name_widths())
+    (ui / "src" / "font.rs").write_text(graph_widths())
 
 
 main()
