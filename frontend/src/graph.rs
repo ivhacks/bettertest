@@ -975,13 +975,28 @@ fn spread_with_forces(
     }
 
     let sized = groups.to_vec();
-    size_groups_for_area(groups, specs, viewport, m);
+    let chosen = size_groups_for_area(groups, specs, viewport, m);
     relax_forces(groups, edges, viewport, m);
     if !separate_groups(groups, edges, viewport, m) {
-        // Grown groups could not be separated inside the viewport; keep the column sizes.
-        groups.clone_from_slice(&sized);
-        relax_forces(groups, edges, viewport, m);
-        separate_groups(groups, edges, viewport, m);
+        // Grown groups could not be separated. Step the cell size down instead of
+        // dropping all the way back to the column sizes.
+        let mut placed = false;
+        let mut cell = chosen;
+        while cell > 8 {
+            cell -= 1;
+            groups.clone_from_slice(&sized);
+            apply_cell(groups, specs, cell, m);
+            relax_forces(groups, edges, viewport, m);
+            if separate_groups(groups, edges, viewport, m) {
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
+            groups.clone_from_slice(&sized);
+            relax_forces(groups, edges, viewport, m);
+            separate_groups(groups, edges, viewport, m);
+        }
     }
     true
 }
@@ -1006,7 +1021,7 @@ fn size_groups_for_area(
     specs: &[GroupSpec],
     viewport: GraphViewport,
     m: &Metrics,
-) {
+) -> usize {
     let max_cell = m.min_target.round() as usize;
     let usable =
         (viewport.width - 2.0 * m.pad_x).max(1.0) * (viewport.height - 2.0 * m.pad_y).max(1.0);
@@ -1031,11 +1046,17 @@ fn size_groups_for_area(
             break;
         }
     }
+    apply_cell(groups, specs, chosen, m);
+    chosen
+}
+
+fn apply_cell(groups: &mut [GroupLayout], specs: &[GroupSpec], cell: usize, m: &Metrics) {
+    let max_cell = m.min_target.round() as usize;
     for g in 0..groups.len() {
         if matches!(groups[g].tier, Tier::List) {
             continue;
         }
-        let (tier, new_w, new_h) = proposed_grid(&specs[g], chosen, max_cell, m);
+        let (tier, new_w, new_h) = proposed_grid(&specs[g], cell, max_cell, m);
         if new_w * new_h <= groups[g].w * groups[g].h + 1.0 {
             continue;
         }
