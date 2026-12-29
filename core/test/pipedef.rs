@@ -1925,3 +1925,50 @@ print(json.dumps([sent, got]))
         ])
     );
 }
+
+/// A download cut short fails, and leaves nothing for this task or the next.
+#[test]
+fn a_download_cut_short_is_not_kept() {
+    let said = library_says(
+        r##"
+import http.server, threading, uuid
+cut = [True]
+class Boss(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "5")
+        self.end_headers()
+        self.wfile.write(b"wh" if cut[0] else b"whole")
+    def log_message(self, *_):
+        pass
+boss = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Boss)
+threading.Thread(target=boss.serve_forever, daemon=True).start()
+downloads, run = tempfile.mkdtemp(), str(uuid.uuid4())
+@library.task()
+def build():
+    pass
+library._pipedef = globals()
+def get():
+    d = tempfile.mkdtemp()
+    os.mkdir(d + "/inputs")
+    library._files = {"dir": d, "boss": f"http://127.0.0.1:{boss.server_port}", "run": run, "downloads": downloads, "pipeline": "app", "task": "test"}
+    try:
+        return library._depended_on(library.depends(build, "a.bin")).read_text()
+    except ConnectionError as e:
+        left = [f for _, _, fs in os.walk(d) for f in fs]
+        left += [f for _, _, fs in os.walk(downloads) for f in fs if not f.endswith(".lock")]
+        return [str(e), left]
+first = get()
+cut[0] = False
+print(json.dumps([first, get()]))
+"##,
+    );
+    let said: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        said,
+        serde_json::json!([
+            ["the download of a.bin was cut short, 3 bytes missing", []],
+            "whole"
+        ])
+    );
+}

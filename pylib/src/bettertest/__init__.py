@@ -953,6 +953,7 @@ class _Kept:
     ) -> None:
         import fcntl
         import hashlib
+        import time
 
         sandbox = _sandbox()
         files = _inside("@cache")
@@ -988,6 +989,8 @@ class _Kept:
             base = f"/.bettertest-caches/{kept}"
             now = self.prepare(base, source, files, before)
             fn(**given)
+            # When it ended: the next run's changed files must be newer than what this one built.
+            now["at"] = int(time.time())
             written = os.path.join(host, ".kept.json")
             with open(written, "w") as f:
                 json.dump(now, f)
@@ -1448,6 +1451,12 @@ def _download(
         held.unlink(missing_ok=True)
         with response, open(partial, "wb") as f:
             shutil.copyfileobj(response, f)
+        # http.client ends a body cut short as if it were whole: what is left of its length says so.
+        if response.length:
+            partial.unlink()
+            raise ConnectionError(
+                f"the download of {fetched} was cut short, {response.length} bytes missing"
+            )
     if kept is not None:
         # For the next task on this worker that asks for it, under a hidden name until complete.
         kept = kept.parent / fetched
