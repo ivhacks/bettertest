@@ -243,6 +243,50 @@ fn any_of_several_matching_workers_can_be_picked() {
     );
 }
 
+#[tokio::test]
+async fn a_task_without_labels_runs_on_any_connected_worker() {
+    let pipeline = crate::pipedef::parse(
+        r#"
+from bettertest import Sandbox, task
+
+BOX = Sandbox(image="alpine")
+
+@task(image="alpine")
+def world():
+    pass
+
+@task(sandbox=BOX)
+def boxed():
+    pass
+"#,
+    )
+    .await
+    .expect("pipedef");
+    for labels in [&pipeline.tasks[0].labels, &pipeline.sandboxes["BOX"].labels] {
+        let mut seen = BTreeSet::new();
+        let up = workers(&[
+            ("http://arm", &["arm"], 0, 1),
+            ("http://x86", &["x86"], 0, 1),
+        ]);
+        for _ in 0..200 {
+            seen.insert(
+                pick_worker(&up, None, labels, now(), &BTreeSet::new())
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            seen,
+            ["http://arm".to_string(), "http://x86".to_string()].into()
+        );
+        let err = pick_worker(&workers(&[]), None, labels, now(), &BTreeSet::new()).unwrap_err();
+        assert_eq!(
+            err,
+            "no worker is connected. Connected workers: none. The workers page shows them all."
+        );
+    }
+}
+
 #[test]
 fn no_match_is_not_scheduled_on_another_worker() {
     let up = workers(&[

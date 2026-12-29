@@ -67,16 +67,37 @@ fn a_pipedef_that_names_a_worker_does_not_parse() {
 }
 
 #[test]
-fn a_task_without_labels_does_not_parse() {
+fn a_task_without_labels_parses() {
     let source = r#"
-from bettertest import task
+from bettertest import Sandbox, task
+
+BOX = Sandbox(image="debian")
+EMPTY = Sandbox(image="debian", labels=[])
 
 @task()
 def world():
     pass
+
+@task(image="alpine", labels=[])
+def empty():
+    pass
+
+@task(sandbox=BOX)
+def boxed():
+    pass
+
+@task(sandbox=EMPTY)
+def empty_boxed():
+    pass
 "#;
-    let err = run(parse(source)).expect_err("labels are required");
-    assert!(err.contains("world needs labels"), "{err}");
+    let pipeline = run(parse(source)).expect("pipedef without labels");
+    assert_eq!(pipeline.tasks.len(), 4);
+    for task in &pipeline.tasks {
+        assert!(task.labels.is_empty());
+    }
+    for name in ["BOX", "EMPTY"] {
+        assert!(pipeline.sandboxes[name].labels.is_empty());
+    }
 }
 
 fn a_run() -> Run {
@@ -706,10 +727,6 @@ fn pipedefs_that_say_nonsense_about_where_tasks_run_do_not_parse() {
         (
             "BOX = Sandbox(labels=[Label.x86])\n",
             "a Sandbox is an image or a vm: give it one of them",
-        ),
-        (
-            "BOX = Sandbox(image=\"debian\")\n",
-            "a Sandbox needs labels",
         ),
         (
             "BOX = Sandbox(labels=[Label.x86], image=\"debian\")\n\n@task(labels=[Label.x86])\ndef t():\n    pass\n",

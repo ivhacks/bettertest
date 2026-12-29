@@ -101,8 +101,6 @@ class Sandbox:
         _one_place("a Sandbox", image, vm, arch)
         if image is None and vm is None:
             raise ValueError("a Sandbox is an image or a vm: give it one of them")
-        if not labels:
-            raise ValueError("a Sandbox needs labels")
         self.image = image
         self.vm = vm
         self.arch = arch
@@ -393,9 +391,6 @@ def dump_json() -> str:
             if sandbox_name not in used:
                 used[sandbox_name] = _sandbox_json(f"Sandbox {sandbox_name}", sandbox)
         labels = _label_values(name, own["labels"])
-        if not labels and sandbox is None:
-            raise ValueError(f"{name} needs labels")
-
         needs = _needs(name, fn)
         for needed in needs:
             if needed not in tasks:
