@@ -586,8 +586,8 @@ pub fn graph_view_for(
 /// clock from when it started, as long as it took. A worker runs several tasks at once, so its row
 /// stacks them in thin sub-lanes: each task goes in the first lane free when it starts. A task that
 /// never ran on a worker has no bar and is not shown; a note says how many. A running one runs to
-/// the latest time the run knows.
-pub fn timeline(run: &Run) -> Html {
+/// the latest time the run knows. A row is named by the hostname its worker gave, of `known`.
+pub fn timeline(run: &Run, known: &[Worker]) -> Html {
     let latest = run
         .tasks
         .iter()
@@ -668,7 +668,11 @@ pub fn timeline(run: &Run) -> Html {
             }
         }).collect::<Vec<_>>();
         let lanes = lane_ends.len().max(1);
-        let host = worker.split_once("://").map_or(*worker, |(_, host)| host);
+        // The url itself has only its host worth reading.
+        let host = (known.iter().find(|w| w.url == *worker))
+            .map(worker_name)
+            .filter(|name| name != worker)
+            .unwrap_or_else(|| worker.split_once("://").map_or(*worker, |(_, host)| host));
         html! {
             <div class="timeline-row">
                 <span class="timeline-worker" title={worker.to_string()}>{ host }</span>

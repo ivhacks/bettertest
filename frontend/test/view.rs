@@ -818,12 +818,11 @@ fn a_cancelled_run_says_so() {
             [
                 r#"<p class="totals"><span class="state run-cancelled">run cancelled</span>"#,
                 r#"<span>1 of 3 tasks passed</span><span class="state cancelled">1 cancelled</span>"#,
-                r#"<span class="state skipped">1 skipped</span><span>took 2.0s</span></p>"#,
+                r#"<span class="state skipped">1 skipped</span><span>took 2.0s</span><span role="tablist" aria-label="Run view" class="view-tabs"><button role="tab" aria-selected="true" class="view-tab current">Graph</button><button role="tab" aria-selected="false" class="view-tab">Timeline</button></span></p>"#,
                 r#"<p class="totals previous"><span>Previous run "#,
                 link,
                 r#"</span><span class="state run-cancelled">run cancelled</span>"#,
                 r#"<span>1 of 3 tasks passed</span><span>took 2.0s</span></p>"#,
-                r#"<span role="tablist" aria-label="Run view" class="view-tabs"><button role="tab" aria-selected="true" class="view-tab current">Graph</button><button role="tab" aria-selected="false" class="view-tab">Timeline</button></span>"#,
             ]
             .concat()
             .as_str()
@@ -1595,11 +1594,10 @@ fn results_put_failures_first_then_the_slowest() {
             r#"<span>2 of 7 tasks passed</span><span class="state failed">3 failed</span>"#,
             r#"<span class="state cancelled">1 cancelled</span>"#,
             r#"<span class="state skipped">1 skipped</span>"#,
-            r#"<span>took 1m 30s</span></p><p class="totals previous"><span>Previous run "#,
+            r#"<span>took 1m 30s</span><span role="tablist" aria-label="Run view" class="view-tabs"><button role="tab" aria-selected="true" class="view-tab current">Graph</button><button role="tab" aria-selected="false" class="view-tab">Timeline</button></span></p><p class="totals previous"><span>Previous run "#,
             r#"<a href="/pipeline/sqlite?run=e2d36a00-0000-0000-0000-000000000000">e2d36a</a></span>"#,
             r#"<span>2 of 2 tasks passed</span>"#,
             r#"<span>took 4m 55s</span></p>"#,
-            r#"<span role="tablist" aria-label="Run view" class="view-tabs"><button role="tab" aria-selected="true" class="view-tab current">Graph</button><button role="tab" aria-selected="false" class="view-tab">Timeline</button></span>"#,
         )
         .to_string(),
         // Failures first, then the slowest.
@@ -1710,8 +1708,7 @@ fn results_of_one_task() {
         totals,
         Some(concat!(
             r#"<p class="totals"><span>1 of 1 task passed</span>"#,
-            r#"<span>took 1.0s</span></p>"#,
-            r#"<span role="tablist" aria-label="Run view" class="view-tabs"><button role="tab" aria-selected="true" class="view-tab current">Graph</button><button role="tab" aria-selected="false" class="view-tab">Timeline</button></span>"#
+            r#"<span>took 1.0s</span><span role="tablist" aria-label="Run view" class="view-tabs"><button role="tab" aria-selected="true" class="view-tab current">Graph</button><button role="tab" aria-selected="false" class="view-tab">Timeline</button></span></p>"#,
         ))
     );
 }

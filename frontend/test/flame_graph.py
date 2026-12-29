@@ -2,7 +2,8 @@
 """The run page's two views, Graph and Timeline, in Chromium:
 
 - a run's results open on the graph, with Graph marked as the current tab;
-- Timeline shows one row per worker that ran tasks of the run, named by the worker, each task a bar
+- Timeline shows one row per worker that ran tasks of the run, named by the hostname that worker
+  gave, or by its url while that is unknown, on backgrounds that alternate; each task is a bar
   from when it started, as long as it took, on the run's wall clock;
 - tasks a worker ran at the same time stack in separate sub-lanes of its row, so no two bars of a
   row overlap, and tasks that do not overlap share a lane;
@@ -24,7 +25,7 @@ import shell
 
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
 
-A = "http://[::1]:7358"
+A = "http://127.0.0.1:17358"
 B = "http://192.168.8.220:7358"
 C = "http://192.168.8.138:7358"
 FILLS = {"pass": "rgb(40, 141, 96)", "fail": "rgb(241, 62, 28)"}
@@ -61,6 +62,12 @@ def timed():
     return body, run
 
 
+def worker(url, hostname):
+    """A worker as the boss lists it: connected when it gave a hostname, down otherwise."""
+    info = hostname and {"hostname": hostname, "arch": "x86_64", "version": "0.2.1", "labels": ["x86"], "capacity": 2}
+    return {"url": url, "info": info, "since": 1_000, "problem": None if info else "gone", "tasks": [], "stats": None}
+
+
 def overlaps(a, b):
     return a["x"] < b["x"] + b["width"] - 0.5 and b["x"] < a["x"] + a["width"] - 0.5
 
@@ -69,7 +76,7 @@ def main():
     shell.require_fresh_dist()
     body, run = timed()
     shell.PIPELINES["selftest"] = shell.part("Pipeline", body)
-    shell.WORKERS = shell.part("Workers", shell.WORKERS if isinstance(shell.WORKERS, dict) else {"workers": []})
+    shell.WORKERS = shell.part("Workers", {"now": 10_000, "workers": [worker(A, "van"), worker(C, None), worker(B, "outpost-worker")]})
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 
@@ -78,7 +85,7 @@ def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
         for width, height in ((1440, 900), (390, 844), (320, 640)):
-            page = browser.new_page(viewport={"width": width, "height": height})
+            page = browser.new_page(viewport={"width": width, "height": height}, color_scheme="dark")
             page.goto(f"{base}/pipeline/selftest?run={run['id']}")
             page.wait_for_selector(".view-tabs")
             tabs = page.locator(".view-tab")
@@ -96,8 +103,11 @@ def main():
                 failures.append(f"{width}px: the graph still shows beside the timeline")
             rows = page.locator(".timeline-row:not(.timeline-axis)")
             names = page.locator(".timeline-worker").all_inner_texts()
-            if names != ["[::1]:7358", "192.168.8.220:7358", "192.168.8.138:7358"]:
+            if names != ["van", "outpost-worker", "192.168.8.138:7358"]:
                 failures.append(f"{width}px: worker rows {names}")
+            grounds = rows.evaluate_all("rs => rs.map(r => getComputedStyle(r).backgroundColor)")
+            if len(grounds) != 3 or grounds[0] == grounds[1] or grounds[0] != grounds[2]:
+                failures.append(f"{width}px: row backgrounds do not alternate: {grounds}")
             bars = page.locator(".timeline-bar")
             # Each bar's fill, which is as long as the task took; the link around it may be wider,
             # so a short task is still big enough to click.
