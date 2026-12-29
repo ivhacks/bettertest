@@ -130,6 +130,9 @@ pub struct TaskRun {
     pub ended: Option<u64>,
     // In a restart, a task it did not start again: the task run whose result it carries over.
     pub carried_from: Option<Uuid>,
+    // The worker it ran on. None until it starts.
+    #[serde(default)]
+    pub worker: Option<String>,
     // This run leaves it out, skipped without a worker: disabled in the pipedef that started the
     // run, unless Play started it. Kept on the run so a later pipedef cannot rewrite
     // history.
@@ -174,15 +177,18 @@ impl TaskRun {
     /// `event` is about this task.
     fn apply(&mut self, event: &Event) {
         match event {
-            Event::TaskStarted { at, .. } => {
+            Event::TaskStarted { worker, at, .. } => {
                 self.state = TaskState::Running;
                 self.started = Some(*at);
+                self.worker = Some(worker.clone());
             }
             // Put back to run again: as in the db, nothing of its last try stays.
             Event::TaskState {
                 state: TaskState::Pending,
                 ..
-            } => *self = TaskRun::pending(self.id, std::mem::take(&mut self.name)),
+            } => {
+                *self = TaskRun::pending(self.id, std::mem::take(&mut self.name));
+            }
             Event::TaskState { state, at, .. } => {
                 self.state = *state;
                 if state.is_over() {
@@ -328,18 +334,21 @@ mod compact {
         started: Option<i64>,
         ended: Option<i64>,
         carried_from: Option<Uuid>,
+        // Its place in the run's workers.
+        worker: Option<usize>,
         disabled: bool,
     }
 
     impl<S: serde::Serialize> serde::Serialize for Task<S> {
         fn serialize<Ser: Serializer>(&self, to: Ser) -> Result<Ser::Ok, Ser::Error> {
-            let mut seq = to.serialize_seq(Some(if self.disabled { 7 } else { 6 }))?;
+            let mut seq = to.serialize_seq(Some(if self.disabled { 8 } else { 7 }))?;
             seq.serialize_element(&self.id)?;
             seq.serialize_element(&self.name)?;
             seq.serialize_element(&self.state)?;
             seq.serialize_element(&self.started)?;
             seq.serialize_element(&self.ended)?;
             seq.serialize_element(&self.carried_from)?;
+            seq.serialize_element(&self.worker)?;
             if self.disabled {
                 seq.serialize_element(&true)?;
             }
@@ -371,20 +380,29 @@ mod compact {
                 started: seq.next_element()?.ok_or_else(|| missing(3))?,
                 ended: seq.next_element()?.ok_or_else(|| missing(4))?,
                 carried_from: seq.next_element()?.ok_or_else(|| missing(5))?,
+                worker: seq.next_element()?.flatten(),
                 disabled: seq.next_element()?.unwrap_or(false),
             })
         }
     }
 
-    type Wire<S> = (Uuid, S, RunState, Option<Commit>, Vec<Task<S>>);
+    type Wire<S> = (Uuid, S, RunState, Option<Commit>, Vec<Task<S>>, Vec<String>);
 
     pub fn serialize<S: Serializer>(runs: &[Arc<Run>], to: S) -> Result<S::Ok, S::Error> {
         let wire = runs.iter().map(|run| {
             let (mut last, mut at) = (0, 0);
             let mut time =
                 |t: Option<u64>| t.map(|t| t.wrapping_sub(std::mem::replace(&mut at, t)) as i64);
+            // Each worker once per run, and each task its place among them.
+            let mut workers: Vec<String> = vec![];
             let tasks = run.tasks.iter().map(|t| {
                 let id = t.id.as_u128();
+                let worker = t.worker.as_ref().map(|worker| {
+                    workers.iter().position(|w| w == worker).unwrap_or_else(|| {
+                        workers.push(worker.clone());
+                        workers.len() - 1
+                    })
+                });
                 Task {
                     id: id.wrapping_sub(std::mem::replace(&mut last, id)),
                     name: t.name.as_str(),
@@ -392,6 +410,7 @@ mod compact {
                     started: time(t.started),
                     ended: time(t.ended),
                     carried_from: t.carried_from,
+                    worker,
                     disabled: t.disabled,
                 }
             });
@@ -401,6 +420,7 @@ mod compact {
                 run.state,
                 run.commit.clone(),
                 tasks.collect(),
+                workers,
             )
         });
         to.collect_seq(wire.collect::<Vec<Wire<&str>>>())
@@ -410,7 +430,7 @@ mod compact {
         let wire: Vec<Wire<String>> = Deserialize::deserialize(from)?;
         let runs = wire
             .into_iter()
-            .map(|(id, pipeline, state, commit, tasks)| {
+            .map(|(id, pipeline, state, commit, tasks, workers)| {
                 let (mut last, mut at) = (0u128, 0u64);
                 let mut time = |t: Option<i64>| {
                     t.map(|t| {
@@ -427,6 +447,7 @@ mod compact {
                         started: time(task.started),
                         ended: time(task.ended),
                         carried_from: task.carried_from,
+                        worker: task.worker.and_then(|w| workers.get(w).cloned()),
                         disabled: task.disabled,
                     }
                 });

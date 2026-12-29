@@ -446,7 +446,7 @@ def running_runs_offer_cancel(browser, base):
     for width in PHONES + [1280]:
         page = browser.new_page(viewport={"width": width, "height": 800})
         for path, ready, header, main in [
-            (f"/pipeline/selftest?run={STARTED}", ".results", [], ["Cancel Run"]),
+            (f"/pipeline/selftest?run={STARTED}", ".results", [], ["Cancel Run", "Graph", "Timeline"]),
             (f"/task/{WAITING}", ".log", ["Cancel Run"], []),
         ]:
             settle(page, f"{base}{path}", ready)

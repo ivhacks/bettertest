@@ -89,6 +89,7 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         started: None,
         ended: None,
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     assert_eq!(*task, fresh);

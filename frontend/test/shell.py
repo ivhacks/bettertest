@@ -210,16 +210,20 @@ def wire(run):
         return t
 
     tasks = []
+    workers = []
     for t in run["tasks"]:
         n = uuid.UUID(t["id"]).int
         step, last = (n - last) % (1 << 128), n
         started, ended = time(t.get("started")), time(t.get("ended"))
-        row = [step, t["name"], t["state"], started, ended, t.get("carried_from")]
+        worker = t.get("worker")
+        if worker is not None and worker not in workers:
+            workers.append(worker)
+        row = [step, t["name"], t["state"], started, ended, t.get("carried_from"), None if worker is None else workers.index(worker)]
         # A disabled task ends with true; an enabled one leaves that out (shared's compact).
         if t.get("disabled"):
             row.append(True)
         tasks.append(row)
-    return [run["id"], run["pipeline"], run["state"], run["commit"], tasks]
+    return [run["id"], run["pipeline"], run["state"], run["commit"], tasks, workers]
 
 
 def log_table(x, name, lines):

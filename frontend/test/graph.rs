@@ -41,6 +41,7 @@ fn make_run(pipeline: &Pipeline) -> Run {
                 started: Some(1000),
                 ended: Some(2000),
                 carried_from: None,
+                worker: None,
                 disabled: false,
             })
             .collect(),

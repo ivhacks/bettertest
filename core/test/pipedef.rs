@@ -108,6 +108,7 @@ fn a_run() -> Run {
         started: Some(1_000),
         ended: Some(3_500),
         carried_from,
+        worker: None,
         disabled: false,
     };
     Run {
