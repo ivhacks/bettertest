@@ -65,6 +65,8 @@ pub struct PipelinePage {
     graph: crate::graph::LayoutCache,
     // The run whose results show the timeline instead of the graph.
     flame: Option<String>,
+    // The workers, whose hostnames the timeline names its rows by.
+    workers: Option<WorkersSnapshot>,
 }
 
 pub enum PipelineMsg {
@@ -129,6 +131,7 @@ impl Component for PipelinePage {
             hovered_task: None,
             graph: Default::default(),
             flame: None,
+            workers: None,
         }
     }
 
@@ -163,13 +166,19 @@ impl Component for PipelinePage {
                 self.follow_run(ctx);
             }
             PipelineMsg::All(Live::Snapshot(Part::Workers(workers))) => {
+                let named = self.learn_workers(|known| *known = Some(workers.clone()));
                 crate::to_workers(Live::Snapshot(workers));
-                return false;
+                return named;
             }
             PipelineMsg::All(Live::Event(event)) => {
                 let Some((name, _)) = event.run() else {
+                    let named = self.learn_workers(|known| {
+                        if let Some(known) = known {
+                            known.apply(event.clone());
+                        }
+                    });
                     crate::to_workers(Live::Event(event));
-                    return false;
+                    return named;
                 };
                 let shown = self.shown.as_deref() == Some(name);
                 if let Some(snapshot) = self.pipelines.get_mut(name) {
@@ -311,7 +320,10 @@ impl Component for PipelinePage {
                         .map(|pipeline| (pipeline.clone(), self.graph.get(pipeline, self.viewport)));
                     let flame = self.flame.is_some() && self.flame == self.run;
                     let graph = if flame {
-                        view::timeline(run)
+                        view::timeline(
+                            run,
+                            self.workers.as_ref().map_or(&[], |w| &w.workers),
+                        )
                     } else {
                         laid_out
                             .as_ref()
@@ -396,6 +408,19 @@ impl Component for PipelinePage {
 }
 
 impl PipelinePage {
+    /// Takes in news of the workers. Whether the timeline on screen has to be drawn again for it:
+    /// only when a hostname changed, not for every task a worker starts.
+    fn learn_workers(&mut self, news: impl FnOnce(&mut Option<WorkersSnapshot>)) -> bool {
+        let names = |known: &Option<WorkersSnapshot>| -> Vec<(String, String)> {
+            (known.iter().flat_map(|k| &k.workers))
+                .map(|w| (w.url.clone(), view::worker_name(w).to_string()))
+                .collect()
+        };
+        let before = self.flame.is_some().then(|| names(&self.workers));
+        news(&mut self.workers);
+        before.is_some_and(|before| before != names(&self.workers))
+    }
+
     /// The grid of `snapshot`'s pipeline, its rows once it is measured.
     fn draw_grid(&self, snapshot: &PipelineSnapshot, node: &NodeRef) -> Html {
         let pipeline = match &snapshot.pipeline {

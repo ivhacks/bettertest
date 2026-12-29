@@ -1710,7 +1710,14 @@ select {
     grid-template-columns: minmax(0, 14em) minmax(0, 1fr);
     align-items: start;
     column-gap: 8px;
-    padding: 4px 0;
+    padding: 4px 8px;
+    background: var(--background);
+}
+
+/* Every other worker's row is a shade apart from the ground, so neighbours tell apart. The axis
+   is the first row. */
+.timeline-row:nth-child(odd):not(.timeline-axis) {
+    background: var(--line);
 }
 
 .timeline-worker {
@@ -1726,7 +1733,6 @@ select {
     position: relative;
     display: block;
     height: calc(var(--lanes, 1) * var(--lane));
-    background: color-mix(in srgb, var(--text) 6%, transparent);
 }
 
 /* Each bar fills its lane's 24px (44px on touch), so it is big enough to click; the fill inside
@@ -1780,7 +1786,7 @@ select {
 }
 
 .timeline-axis {
-    padding: 0;
+    padding-block: 0;
     min-height: 20px;
     color: var(--muted);
     font-size: 12px;
@@ -1790,7 +1796,6 @@ select {
     display: flex;
     justify-content: space-between;
     height: auto;
-    background: none;
 }
 
 /* A bar too narrow for a few letters of its name shows none, rather than a letter or two. */
