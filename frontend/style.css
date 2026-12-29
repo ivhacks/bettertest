@@ -1669,3 +1669,152 @@ select {
     background: var(--background);
     overflow: hidden;
 }
+
+/* The run's two views: its graph, and a timeline with one row per worker. */
+/* At the right end of the run's totals, so the graph below keeps the room it had without them. */
+.totals {
+    position: relative;
+}
+
+.view-tabs {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    gap: 4px;
+}
+
+.view-tab {
+    --fill: var(--surface);
+    min-width: 24px;
+    min-height: 32px;
+    padding: 4px 14px;
+    background: var(--surface);
+    color: var(--muted);
+}
+
+.view-tab.current {
+    color: var(--text);
+    box-shadow: inset 0 -2px var(--accent);
+}
+
+.timeline-view {
+    clear: both;
+    --lane: 24px;
+    margin-bottom: 16px;
+    font-stretch: var(--copy);
+}
+
+.timeline-row {
+    display: grid;
+    grid-template-columns: minmax(0, 14em) minmax(0, 1fr);
+    align-items: start;
+    column-gap: 8px;
+    padding: 4px 0;
+}
+
+.timeline-worker {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: var(--lane);
+    font-family: var(--mono);
+}
+
+.timeline-track {
+    container-type: inline-size;
+    position: relative;
+    display: block;
+    height: calc(var(--lanes, 1) * var(--lane));
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+/* Each bar fills its lane's 24px (44px on touch), so it is big enough to click; the fill inside
+   is thin, with a gap to the next lane. */
+.timeline-track .timeline-bar {
+    container-type: inline-size;
+    box-sizing: border-box;
+    padding: 0;
+    position: absolute;
+    top: calc(var(--lane) * var(--slot));
+    height: var(--lane);
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    color: #ffffff;
+    text-decoration: none;
+    font-size: 12px;
+}
+
+.timeline-bar::before {
+    content: "";
+    position: absolute;
+    left: calc(var(--shift) * 1%);
+    width: max(2px, calc(var(--fill) * 1%));
+    pointer-events: none;
+    top: 4px;
+    bottom: 4px;
+    min-width: 2px;
+    background: var(--skipped);
+}
+
+.timeline-bar.pass::before { background: var(--pass); }
+.timeline-bar.fail::before { background: var(--fail); }
+.timeline-bar.running::before { background: var(--running); }
+.timeline-bar.pending::before { background: var(--pending); }
+.timeline-bar.skipped::before { background: var(--skipped); }
+.timeline-bar.cancelled::before { background: var(--cancelled); }
+.timeline-bar.flaky::before { background: var(--flaky); }
+
+.timeline-bar span {
+    position: absolute;
+    left: calc(var(--shift) * 1%);
+    padding: 0 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    box-sizing: border-box;
+    max-width: max(2px, calc(var(--fill) * 1%));
+    min-width: 0;
+    pointer-events: none;
+}
+
+.timeline-axis {
+    padding: 0;
+    min-height: 20px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.timeline-axis .timeline-track {
+    display: flex;
+    justify-content: space-between;
+    height: auto;
+    background: none;
+}
+
+/* A bar too narrow for a few letters of its name shows none, rather than a letter or two. */
+@container (max-width: 40px) {
+    .timeline-bar span {
+        display: none;
+    }
+}
+
+.timeline-note {
+    color: var(--muted);
+    margin: 8px 0 0;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+    .view-tab {
+        min-height: 44px;
+    }
+
+    .timeline-view {
+        --lane: 44px;
+    }
+
+    .timeline-row {
+        grid-template-columns: minmax(0, 7.5em) minmax(0, 1fr);
+    }
+}

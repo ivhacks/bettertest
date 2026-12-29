@@ -15,6 +15,7 @@ fn run(n: u128) -> Run {
             started: None,
             ended: None,
             carried_from: None,
+            worker: None,
             disabled: false,
         }],
         commit: None,
@@ -249,6 +250,7 @@ fn a_task_put_back_to_pending_keeps_nothing_of_its_last_try() {
         started: Some(5),
         ended: Some(9),
         carried_from: Some(Uuid::from_u128(77)),
+        worker: None,
         ..run(1).tasks[0].clone()
     };
     let rewound = Event::TaskState {
@@ -433,6 +435,7 @@ fn a_snapshot_s_runs_come_back_from_the_wire_as_they_were_in_half_the_json() {
         started,
         ended,
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     // Ids counting up from one random id, as the boss makes them, and ids that do not; times

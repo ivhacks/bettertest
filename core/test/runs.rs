@@ -1524,10 +1524,10 @@ def btree02():
         ]
     );
     let kept = boss.db().run(run.id).unwrap().unwrap();
-    assert_eq!(kept.tasks[0], run_task_as(&run, 0, 1, 2));
+    assert_eq!(kept.tasks[0], run_task_as(&run, 0, 1, 2, &url));
     let (.., worker) = boss.db().task(run.tasks[0].id).unwrap().unwrap();
     assert_eq!(worker, Some(url.clone()));
-    assert_eq!(kept.tasks[1], run_task_as(&run, 1, 3, 4));
+    assert_eq!(kept.tasks[1], run_task_as(&run, 1, 3, 4, &url));
     let ran = &kept.tasks[2..];
     assert!(ran.iter().all(|t| t.state == Pass));
     let again = "the boss restarted: running this again";
@@ -1547,11 +1547,12 @@ def btree02():
 }
 
 /// Task `task` of `run`, as it is once it passed from `started` to `ended`.
-fn run_task_as(run: &Run, task: usize, started: u64, ended: u64) -> TaskRun {
+fn run_task_as(run: &Run, task: usize, started: u64, ended: u64, worker: &str) -> TaskRun {
     TaskRun {
         state: Pass,
         started: Some(started),
         ended: Some(ended),
+        worker: Some(worker.to_string()),
         ..run.tasks[task].clone()
     }
 }
@@ -1604,7 +1605,7 @@ def unit():
     let kept = boss.db().run(run.id).unwrap().unwrap();
     for (task, boxed) in kept.tasks[..3].iter().enumerate() {
         let ended = 2 * task as u64 + 2;
-        assert_eq!(*boxed, run_task_as(&run, task, ended - 1, ended));
+        assert_eq!(*boxed, run_task_as(&run, task, ended - 1, ended, &url));
     }
     assert_eq!(kept.tasks[3].state, Pass);
 }

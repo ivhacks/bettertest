@@ -63,6 +63,8 @@ pub struct PipelinePage {
     hovered_task: Option<usize>,
     // The run graph as last laid out, which neither a hover nor a live change does again.
     graph: crate::graph::LayoutCache,
+    // The run whose results show the timeline instead of the graph.
+    flame: Option<String>,
 }
 
 pub enum PipelineMsg {
@@ -82,6 +84,8 @@ pub enum PipelineMsg {
     // the time and froze it for seconds.
     Redraw,
     HoverTask(Option<usize>),
+    // Show the timeline (true) or the graph (false) of the run on screen.
+    ShowFlame(bool),
     GraphViewport(crate::graph::GraphViewport),
 }
 
@@ -124,6 +128,7 @@ impl Component for PipelinePage {
             viewport: measure_graph_viewport(),
             hovered_task: None,
             graph: Default::default(),
+            flame: None,
         }
     }
 
@@ -226,6 +231,13 @@ impl Component for PipelinePage {
                 }
                 self.viewport = vp;
             }
+            PipelineMsg::ShowFlame(flame) => {
+                let flame = flame.then(|| self.run.clone()).flatten();
+                if self.flame == flame {
+                    return false;
+                }
+                self.flame = flame;
+            }
             PipelineMsg::HoverTask(task) => {
                 if self.hovered_task == task {
                     return false;
@@ -297,13 +309,28 @@ impl Component for PipelinePage {
                         .filter(|pipeline| !pipeline.groups.is_empty());
                     let laid_out = pipeline
                         .map(|pipeline| (pipeline.clone(), self.graph.get(pipeline, self.viewport)));
-                    let graph = laid_out.as_ref().map(|(pipeline, layout)| {
-                        view::graph_view_for(layout, pipeline, run, self.hovered_task)
-                    });
+                    let flame = self.flame.is_some() && self.flame == self.run;
+                    let graph = if flame {
+                        view::timeline(run)
+                    } else {
+                        laid_out
+                            .as_ref()
+                            .map(|(pipeline, layout)| {
+                                view::graph_view_for(layout, pipeline, run, self.hovered_task)
+                            })
+                            .unwrap_or_default()
+                    };
                     let open = open_group(&self.popup, laid_out, run);
                     let views = view::views(&self.views, figure);
-                    let graph = graph.unwrap_or_default();
-                    let r = view::results_for(run, before, &cancel, graph, views);
+                    let r = view::results_for(
+                        run,
+                        before,
+                        &cancel,
+                        graph,
+                        views,
+                        flame,
+                        &ctx.link().callback(PipelineMsg::ShowFlame),
+                    );
                     (r, Some(open))
                 }
                 None => (
@@ -437,6 +464,7 @@ impl PipelinePage {
     /// Shows the results of the run the URL names, if any, or the grid.
     fn open_run(&mut self, ctx: &Context<Self>) {
         self.hovered_task = None;
+        self.flame = None;
         self.run = ctx.props().run.clone();
         // The pointer that clicked a run is no longer over it.
         self.popup.hide();

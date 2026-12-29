@@ -82,6 +82,7 @@ fn grid_matches_tasks_by_name() {
                 started: None,
                 ended: None,
                 carried_from: None,
+                worker: None,
                 disabled: false,
             },
             TaskRun {
@@ -91,6 +92,7 @@ fn grid_matches_tasks_by_name() {
                 started: None,
                 ended: None,
                 carried_from: None,
+                worker: None,
                 disabled: false,
             },
         ],
@@ -265,6 +267,7 @@ fn a_failed_run_names_what_failed() {
         started: None,
         ended: None,
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     let run = Run {
@@ -364,6 +367,7 @@ fn runs_show_their_commit() {
         started: None,
         ended: None,
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     // The path is pipeline, run and task: the commit is a fact beside the worker, and a
@@ -399,6 +403,7 @@ fn task_page_names_the_worker() {
         started: None,
         ended: None,
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     assert_eq!(to_html(&task_facts(None, &task, 0)), "");
@@ -422,6 +427,7 @@ fn task_page_runtime_takes_the_color_of_the_task_state() {
         started,
         ended,
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     let runtime = |task: &TaskRun| {
@@ -469,6 +475,7 @@ fn finished_tasks_keep_their_runtime() {
         started: Some(1_000_000),
         ended: Some(1_083_000),
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     // However late the page looks.
@@ -508,6 +515,7 @@ fn a_cut_short_task_is_cancelled_and_a_link() {
         started: Some(1_000),
         ended: Some(337_000),
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     let run = Run {
@@ -542,6 +550,7 @@ fn skipped_tasks_are_no_link() {
         started: None,
         ended: None,
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     let run = Run {
@@ -569,6 +578,7 @@ fn a_skipped_disabled_task_is_a_link_to_its_page() {
         started: None,
         ended: None,
         carried_from: None,
+        worker: None,
         disabled: true,
     };
     let run = Run {
@@ -633,6 +643,7 @@ fn carried_over_tasks_say_where_from() {
         started: None,
         ended: None,
         carried_from: Some(id(4)),
+        worker: None,
         disabled: false,
     };
     let run = Run {
@@ -668,6 +679,7 @@ fn retention_says_what_it_deleted() {
         started: Some(1_000),
         ended: Some(2_000),
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     let mut snapshot = TaskSnapshot {
@@ -777,6 +789,7 @@ fn a_cancelled_run_says_so() {
         started,
         ended: started.map(|at| at + 2_000),
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     let cancelled = Run {
@@ -810,6 +823,7 @@ fn a_cancelled_run_says_so() {
                 link,
                 r#"</span><span class="state run-cancelled">run cancelled</span>"#,
                 r#"<span>1 of 3 tasks passed</span><span>took 2.0s</span></p>"#,
+                r#"<span role="tablist" aria-label="Run view" class="view-tabs"><button role="tab" aria-selected="true" class="view-tab current">Graph</button><button role="tab" aria-selected="false" class="view-tab">Timeline</button></span>"#,
             ]
             .concat()
             .as_str()
@@ -1527,6 +1541,7 @@ fn results_put_failures_first_then_the_slowest() {
         started: (state != TaskState::Skipped).then_some(1_000_000),
         ended: (state != TaskState::Skipped).then_some(1_000_000 + seconds * 1000),
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     let run = Run {
@@ -1557,6 +1572,7 @@ fn results_put_failures_first_then_the_slowest() {
         tasks: vec![
             TaskRun {
                 carried_from: Some(id(9)),
+                worker: None,
                 ..task(10, "quick", TaskState::Pass, 4000)
             },
             TaskRun {
@@ -1583,6 +1599,7 @@ fn results_put_failures_first_then_the_slowest() {
             r#"<a href="/pipeline/sqlite?run=e2d36a00-0000-0000-0000-000000000000">e2d36a</a></span>"#,
             r#"<span>2 of 2 tasks passed</span>"#,
             r#"<span>took 4m 55s</span></p>"#,
+            r#"<span role="tablist" aria-label="Run view" class="view-tabs"><button role="tab" aria-selected="true" class="view-tab current">Graph</button><button role="tab" aria-selected="false" class="view-tab">Timeline</button></span>"#,
         )
         .to_string(),
         // Failures first, then the slowest.
@@ -1677,6 +1694,7 @@ fn results_of_one_task() {
         started: Some(1_000),
         ended: Some(2_000),
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     let run = Run {
@@ -1692,7 +1710,8 @@ fn results_of_one_task() {
         totals,
         Some(concat!(
             r#"<p class="totals"><span>1 of 1 task passed</span>"#,
-            r#"<span>took 1.0s</span></p>"#
+            r#"<span>took 1.0s</span></p>"#,
+            r#"<span role="tablist" aria-label="Run view" class="view-tabs"><button role="tab" aria-selected="true" class="view-tab current">Graph</button><button role="tab" aria-selected="false" class="view-tab">Timeline</button></span>"#
         ))
     );
 }
@@ -1775,6 +1794,7 @@ fn retention_names_only_what_it_deleted() {
         started: Some(1_000),
         ended: Some(2_000),
         carried_from: None,
+        worker: None,
         disabled: false,
     };
     let mut snapshot = TaskSnapshot {
@@ -2003,6 +2023,7 @@ fn packed_run() -> Run {
         name: format!("t{t}"),
         state,
         carried_from: carried.then(|| id(99)),
+        worker: None,
         ..TaskRun::default()
     };
     use TaskState::*;
@@ -2327,6 +2348,7 @@ fn graph_view_draws_groups_and_edges() {
                 started: Some(1_000),
                 ended: Some(2_000),
                 carried_from: None,
+                worker: None,
                 disabled: false,
             },
             TaskRun {
@@ -2336,6 +2358,7 @@ fn graph_view_draws_groups_and_edges() {
                 started: Some(1_000),
                 ended: Some(1_500),
                 carried_from: None,
+                worker: None,
                 disabled: false,
             },
             TaskRun {
@@ -2345,6 +2368,7 @@ fn graph_view_draws_groups_and_edges() {
                 started: Some(2_000),
                 ended: Some(3_000),
                 carried_from: None,
+                worker: None,
                 disabled: false,
             },
             TaskRun {
@@ -2354,6 +2378,7 @@ fn graph_view_draws_groups_and_edges() {
                 started: None,
                 ended: None,
                 carried_from: None,
+                worker: None,
                 disabled: false,
             },
         ],

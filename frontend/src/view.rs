@@ -582,6 +582,120 @@ pub fn graph_view_for(
     }
 }
 
+/// The timeline of a run: one row per worker that ran its tasks, each task a bar on the run's wall
+/// clock from when it started, as long as it took. A worker runs several tasks at once, so its row
+/// stacks them in thin sub-lanes: each task goes in the first lane free when it starts. A task that
+/// never ran on a worker has no bar and is not shown; a note says how many. A running one runs to
+/// the latest time the run knows.
+pub fn timeline(run: &Run) -> Html {
+    let latest = run
+        .tasks
+        .iter()
+        .flat_map(|t| [t.started, t.ended])
+        .flatten()
+        .max();
+    let ran: Vec<&TaskRun> = run
+        .tasks
+        .iter()
+        .filter(|t| t.started.is_some() && t.worker.is_some())
+        .collect();
+    let origin = ran.iter().filter_map(|t| t.started).min();
+    let span = origin
+        .zip(latest)
+        .map_or(0, |(a, b)| b.saturating_sub(a))
+        .max(1) as f64;
+    let end_of = |t: &TaskRun| {
+        let started = t.started.unwrap_or_default();
+        t.ended.or(latest).unwrap_or(started).max(started)
+    };
+    // Workers in the order they first started a task.
+    let mut workers: Vec<&str> = vec![];
+    let mut by_start = ran.clone();
+    by_start.sort_by_key(|t| t.started);
+    for worker in by_start.iter().filter_map(|t| t.worker.as_deref()) {
+        if !workers.contains(&worker) {
+            workers.push(worker);
+        }
+    }
+    let rows = workers.iter().map(|worker| {
+        let mut tasks: Vec<&&TaskRun> = by_start
+            .iter()
+            .filter(|t| t.worker.as_deref() == Some(worker))
+            .collect();
+        tasks.sort_by_key(|t| t.started);
+        let mut lane_ends: Vec<u64> = vec![];
+        let origin = origin.unwrap_or_default();
+        let pct = |t: u64| t.saturating_sub(origin) as f64 / span * 100.0;
+        // Each task's lane, and where it starts and ends on the clock, in percent.
+        let placed = tasks
+            .iter()
+            .map(|task| {
+                let started = task.started.unwrap_or_default();
+                let end = end_of(task);
+                let lane = lane_ends
+                    .iter()
+                    .position(|&lane_end| lane_end <= started)
+                    .unwrap_or(lane_ends.len());
+                if lane == lane_ends.len() {
+                    lane_ends.push(end);
+                } else {
+                    lane_ends[lane] = end;
+                }
+                (task, lane, pct(started), pct(end))
+            })
+            .collect::<Vec<_>>();
+        // A short task's link is wider than its bar took, so it is big enough to click: it takes
+        // the free time around it in its lane, up to halfway to the task before and the task
+        // after. So the links of a lane meet and none covers another.
+        let bars = placed.iter().enumerate().map(|(i, (task, lane, start, end))| {
+            let before = placed[..i].iter().rev().find(|p| p.1 == *lane);
+            let after = placed[i + 1..].iter().find(|p| p.1 == *lane);
+            let left = before.map_or(*start, |p| (p.3 + start) / 2.0);
+            let right = after.map_or(*end, |p| (end + p.2) / 2.0);
+            let width = right - left;
+            let (shift, fill) = if width > 0.0 {
+                ((start - left) / width * 100.0, (end - start) / width * 100.0)
+            } else {
+                (0.0, 100.0)
+            };
+            let took = took(task).map(duration).unwrap_or_default();
+            let title = format!("{} {took}", task.name);
+            html! {
+                <a class={classes!("timeline-bar", state_name(task))} href={format!("/task/{}", task.id)}
+                    title={title.trim().to_string()} style={format!("left: {left:.3}%; width: {width:.3}%; --shift: {shift:.3}; --fill: {fill:.3}; --wide: {:.3}; --slot: {lane}", end - start)}>
+                    <span>{ &task.name }</span>
+                </a>
+            }
+        }).collect::<Vec<_>>();
+        let lanes = lane_ends.len().max(1);
+        let host = worker.split_once("://").map_or(*worker, |(_, host)| host);
+        html! {
+            <div class="timeline-row">
+                <span class="timeline-worker" title={worker.to_string()}>{ host }</span>
+                <span class="timeline-track" style={format!("--lanes: {lanes}")}>{ for bars }</span>
+            </div>
+        }
+    });
+    let total = origin
+        .zip(latest)
+        .map(|(a, b)| duration(b.saturating_sub(a)));
+    let unrun = run.tasks.len() - ran.len();
+    html! {
+        <div class="timeline-view">
+            if !workers.is_empty() {
+                <div class="timeline-row timeline-axis">
+                    <span></span>
+                    <span class="timeline-track"><span>{ "0" }</span><span>{ for total }</span></span>
+                </div>
+            }
+            { for rows }
+            if unrun > 0 {
+                <p class="timeline-note">{ format!("{unrun} {} did not run on a worker.", if unrun == 1 { "task" } else { "tasks" }) }</p>
+            }
+        </div>
+    }
+}
+
 /// The tasks of a group of the graph in a pipeline's run, for the popup over its bar. `group` has
 /// their places in the pipeline.
 pub fn group_tasks<'a>(pipeline: &Pipeline, run: &'a Run, group: &[usize]) -> Vec<&'a TaskRun> {
@@ -604,15 +718,18 @@ pub fn results(
     pipeline: Option<&Pipeline>,
 ) -> Html {
     let graph = pipeline.map(|p| graph_view(p, run)).unwrap_or_default();
-    results_for(run, before, cancel, graph, views)
+    results_for(run, before, cancel, graph, views, false, &Callback::noop())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn results_for(
     run: &Run,
     before: Option<&Run>,
     cancel: &Callback<String>,
     graph: Html,
     views: Html,
+    flame: bool,
+    show: &Callback<bool>,
 ) -> Html {
     let mut tasks: Vec<&TaskRun> = run.tasks.iter().collect();
     tasks.sort_by_key(|t| (t.state, std::cmp::Reverse(took(t))));
@@ -636,12 +753,32 @@ pub fn results_for(
         };
         html! { <p class="totals previous">{ totals(before, lead, html! {}) }</p> }
     });
+    let tab = |label: &str, on: bool| {
+        let show = show.clone();
+        let class = if flame == on {
+            "view-tab current"
+        } else {
+            "view-tab"
+        };
+        html! {
+            <button class={class} role="tab" aria-selected={(flame == on).to_string()}
+                onclick={Callback::from(move |_| show.emit(on))}>{ label }</button>
+        }
+    };
     html! {
         <>
             if run.state == RunState::Running {
                 <div class="add">{ cancel_button(run, cancel) }</div>
             }
-            <p class="totals">{ totals(run, html! {}, html! { { for others } }) }</p>
+            <p class="totals">
+                { totals(run, html! {}, html! { { for others } }) }
+                if !run.tasks.is_empty() {
+                    <span class="view-tabs" role="tablist" aria-label="Run view">
+                        { tab("Graph", false) }
+                        { tab("Timeline", true) }
+                    </span>
+                }
+            </p>
             { for previous }
             { graph }
             { views }

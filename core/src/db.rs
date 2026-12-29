@@ -458,7 +458,7 @@ impl Db {
     ) -> rusqlite::Result<Vec<Run>> {
         let sql = format!(
             "SELECT r.id, r.pipeline, r.state, r.commit_sha, r.branch,
-                    t.id, t.name, t.state, t.started_at, t.ended_at, t.carried_from, t.disabled
+                    t.id, t.name, t.state, t.started_at, t.ended_at, t.carried_from, t.disabled, t.worker
              FROM pl_runs r LEFT JOIN task_runs t ON t.pl_run_id = r.id
              WHERE r.rowid IN ({chosen})
              ORDER BY r.rowid DESC, t.rowid"
@@ -489,6 +489,7 @@ impl Db {
                 ended: time(row, 9)?,
                 carried_from: row.get::<_, Option<String>>(10)?.as_deref().and_then(uuid),
                 disabled: row.get::<_, i64>(11)? != 0,
+                worker: row.get(12)?,
             });
         }
         Ok(runs)

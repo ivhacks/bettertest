@@ -1537,7 +1537,7 @@ async fn the_sqlite_pipeline_s_page_loads_from_a_snapshot_of_what_it_shows() {
         // form, the id and times as differences (see shared's compact).
         let json: serde_json::Value = serde_json::from_str(&json).expect("json");
         let task = &json["Snapshot"]["Pipeline"]["runs"][0][4][2];
-        let fields = serde_json::json!([1, "sort4", "pass", -1198, 1236, null]);
+        let fields = serde_json::json!([1, "sort4", "pass", -1198, 1236, null, 0]);
         assert_eq!(*task, fields);
         assert_eq!(snapshot.runs.len(), RECENT_RUNS);
         let task = &snapshot.runs[0].tasks[1520];
