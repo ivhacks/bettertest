@@ -8,6 +8,8 @@ pub(super) struct Graph<'a> {
     pub(super) tasks: &'a [Task],
     // What each task depends on.
     pub(super) needs: Vec<Vec<usize>>,
+    // Those of them of which one is enough.
+    pub(super) either: Vec<Vec<usize>>,
 }
 
 /// What becomes of a task that has yet to start.
@@ -27,15 +29,16 @@ impl<'a> Graph<'a> {
         let at: std::collections::HashMap<&str, usize> = (tasks.iter().enumerate())
             .map(|(i, task)| (task.name.as_str(), i))
             .collect();
-        let needs = tasks.iter().map(|task| {
-            let needs = task.needs.iter();
-            needs
+        let places = |names: &[String]| -> Vec<usize> {
+            let names = names.iter();
+            names
                 .filter_map(|name| at.get(name.as_str()).copied())
                 .collect()
-        });
+        };
         Graph {
             tasks,
-            needs: needs.collect(),
+            needs: tasks.iter().map(|task| places(&task.needs)).collect(),
+            either: tasks.iter().map(|task| places(&task.either)).collect(),
         }
     }
 
@@ -43,19 +46,22 @@ impl<'a> Graph<'a> {
     /// the rest. A task is doomed as soon as one it depends on is, however far back it started.
     pub(super) fn fates(&self, states: &[TaskState]) -> Vec<Option<Fate>> {
         let mut fates: Vec<Option<Fate>> = Vec::with_capacity(states.len());
-        for (state, needs) in states.iter().zip(&self.needs) {
+        let all = states.iter().zip(self.needs.iter().zip(&self.either));
+        for (state, (needs, either)) in all {
             let fate = (*state == TaskState::Pending).then(|| {
                 let of = |&i: &usize| (states.get(i).copied(), fates.get(i).copied().flatten());
-                if needs.iter().map(of).any(|(state, fate)| {
-                    matches!(state, Some(TaskState::Fail | TaskState::Skipped))
-                        || fate == Some(Fate::Doomed)
-                }) {
+                let ended = |&(s, f): &(Option<TaskState>, Option<Fate>)| {
+                    matches!(s, Some(TaskState::Fail | TaskState::Skipped))
+                        || f == Some(Fate::Doomed)
+                };
+                let passed =
+                    |&(s, _): &(Option<TaskState>, Option<Fate>)| s == Some(TaskState::Pass);
+                let strict = || needs.iter().filter(|n| !either.contains(n)).map(of);
+                let none = !either.is_empty() && either.iter().map(of).all(|o| ended(&o));
+                let one = either.is_empty() || either.iter().map(of).any(|o| passed(&o));
+                if none || strict().any(|o| ended(&o)) {
                     Fate::Doomed
-                } else if needs
-                    .iter()
-                    .map(of)
-                    .all(|(s, _)| s == Some(TaskState::Pass))
-                {
+                } else if one && strict().all(|o| passed(&o)) {
                     Fate::Ready
                 } else {
                     Fate::Waits

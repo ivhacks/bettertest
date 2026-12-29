@@ -16,6 +16,20 @@ impl Running {
         up_on: Option<&str>,
         labels: &[String],
     ) -> Result<WorkerClient, Unclaimed> {
+        let preferred = Prefer::default();
+        let claimed = self.claim_among(task, up_on, labels, preferred).await;
+        claimed.map(|(worker, _)| worker)
+    }
+
+    /// claim, of the workers that also suit what `prefer` says, and which of its alternatives
+    /// goes with the worker.
+    pub(super) async fn claim_among(
+        &self,
+        task: Uuid,
+        up_on: Option<&str>,
+        labels: &[String],
+        prefer: Prefer,
+    ) -> Result<(WorkerClient, Option<String>), Unclaimed> {
         // A cancelled run starts nothing more, though a slot be free: its cancel freed some.
         if self.is_cancelled() {
             return Err(Unclaimed::Cancelled);
@@ -35,6 +49,7 @@ impl Running {
                     run: run.clone(),
                     worker: up_on.map(str::to_string),
                     labels: labels.to_vec(),
+                    prefer,
                     holds: self.holds.clone(),
                     cancelled: self.cancelled.clone(),
                     tx,
@@ -218,10 +233,8 @@ impl Boss {
                     continue;
                 }
                 let held: BTreeSet<String> = lock(&waiter.holds).keys().cloned().collect();
-                let picked =
-                    pick_worker(workers, waiter.worker.as_deref(), &waiter.labels, at, &held);
-                match picked {
-                    Ok(Some(url)) => {
+                match waiter.pick(workers, at, &held) {
+                    Ok(Some((url, chosen))) => {
                         let Some(waiter) = queue.remove(&key) else {
                             continue;
                         };
@@ -233,7 +246,7 @@ impl Boss {
                         };
                         self.start_task_on(db, workers, &waiter.run, key.1, &url);
                         held_added |= hold_worker(&waiter.holds, &worker);
-                        let _ = waiter.tx.send(Ok(worker));
+                        let _ = waiter.tx.send(Ok((worker, chosen)));
                     }
                     Ok(None) => {}
                     Err(why) => {
@@ -378,9 +391,67 @@ pub(super) struct Waiter {
     run: Arc<Run>,
     worker: Option<String>,
     labels: Vec<String>,
+    prefer: Prefer,
     holds: Holds,
     cancelled: watch::Receiver<Option<String>>,
-    tx: oneshot::Sender<Result<WorkerClient, Unclaimed>>,
+    tx: oneshot::Sender<Result<(WorkerClient, Option<String>), Unclaimed>>,
+}
+
+/// What else than labels says where a waiting task goes.
+#[derive(Default)]
+pub(super) struct Prefer {
+    // The worker it would rather have, when that one is free.
+    pub(super) home: Option<String>,
+    // The tasks of which it takes one (either()), as far as they have come.
+    pub(super) choices: Option<Arc<Mutex<Choices>>>,
+}
+
+/// How the alternatives of an either() stand.
+#[derive(Default)]
+pub(super) struct Choices {
+    // The names and labels of those that have passed.
+    pub(super) passed: Vec<(String, Vec<String>)>,
+    // Others may still pass.
+    pub(super) coming: bool,
+}
+
+impl Waiter {
+    /// pick_worker for this task, and the alternative that goes with the worker picked.
+    fn pick(
+        &self,
+        workers: &BTreeMap<String, Watched>,
+        at: u64,
+        held: &BTreeSet<String>,
+    ) -> Result<Option<(String, Option<String>)>, String> {
+        let home = self.prefer.home.as_deref();
+        let Some(choices) = &self.prefer.choices else {
+            let picked = pick_any(
+                workers,
+                self.worker.as_deref(),
+                std::slice::from_ref(&self.labels),
+                home,
+                at,
+                held,
+            );
+            return picked.map(|url| url.map(|url| (url, None)));
+        };
+        let choices = lock(choices);
+        let with = |more: &Vec<String>| [self.labels.as_slice(), more].concat();
+        let among: Vec<Vec<String>> = choices.passed.iter().map(|(_, more)| with(more)).collect();
+        match pick_any(workers, None, &among, home, at, held) {
+            Ok(Some(url)) => {
+                let info = workers.get(&url).and_then(|w| w.worker.info.as_ref());
+                let fits = |labels: &Vec<String>| {
+                    info.is_some_and(|info| labels.iter().all(|l| info.labels.contains(l)))
+                };
+                let chosen = choices.passed.iter().find(|(_, more)| fits(more));
+                Ok(Some((url, chosen.map(|(name, _)| name.clone()))))
+            }
+            // An alternative still to come may suit a worker there is.
+            Err(_) if choices.coming => Ok(None),
+            picked => picked.map(|_| None),
+        }
+    }
 }
 
 /// Keeps task `key` in Boss::waiting until its claim ends, however it ends.
@@ -417,17 +488,20 @@ fn worker_key(url: &str) -> &str {
 /// slot, any one, uniformly at random. None while every one that would do is busy (full, connecting,
 /// sweeping or updating): the task waits. Err says why no connected worker matches, for the task's
 /// log. A worker the task did not ask for is never returned. `now` is the time, for workers that
-/// went away (see back_by). `held` are the workers the run holds (see `sweeping`).
-pub(super) fn pick_worker(
+/// went away (see back_by). `held` are the workers the run holds (see `sweeping`). A worker that
+/// has every label of any one set of `among` will do, and `home` is taken when it is free.
+pub(super) fn pick_any(
     workers: &BTreeMap<String, Watched>,
     up_on: Option<&str>,
-    labels: &[String],
+    among: &[Vec<String>],
+    home: Option<&str>,
     now: u64,
     held: &BTreeSet<String>,
 ) -> Result<Option<String>, String> {
     let fits = |w: &Worker| {
-        let info = w.info.as_ref();
-        info.is_some_and(|info| labels.iter().all(|l| info.labels.contains(l)))
+        (w.info.as_ref()).is_some_and(|info| {
+            (among.iter()).any(|labels| labels.iter().all(|l| info.labels.contains(l)))
+        })
     };
     let full = |w: &Worker| {
         let capacity = w.info.as_ref().map_or(0, |i| i.capacity as usize);
@@ -451,7 +525,10 @@ pub(super) fn pick_worker(
     let mut fitting = all().filter(|w| fits(w)).peekable();
     if fitting.peek().is_some() {
         let free: Vec<&Worker> = fitting.filter(|w| !full(w)).collect();
-        return Ok(fastrand::choice(free).map(|worker| worker.url.clone()));
+        let at_home = free.iter().find(|w| Some(w.url.as_str()) == home).copied();
+        return Ok(at_home
+            .or_else(|| fastrand::choice(free))
+            .map(|worker| worker.url.clone()));
     }
     // A worker still connecting may be the one: the boss has just started, say.
     if all().any(connecting) {
@@ -469,7 +546,7 @@ pub(super) fn pick_worker(
     };
     // A label nobody has is most often a typo, of the pipedef's or of a worker's --label.
     let mut similar = vec![];
-    for wanted in labels {
+    for wanted in among.iter().flatten() {
         for Worker { url, info, .. } in all() {
             let Some(info) = info.as_ref().filter(|i| !i.labels.contains(wanted)) else {
                 continue;
@@ -479,10 +556,11 @@ pub(super) fn pick_worker(
             }
         }
     }
-    let missing = if labels.is_empty() {
+    let among: Vec<String> = among.iter().map(|labels| labels.join(", ")).collect();
+    let missing = if among.iter().any(String::is_empty) {
         "no worker is connected".to_string()
     } else {
-        format!("no connected worker has labels {}", labels.join(", "))
+        format!("no connected worker has labels {}", among.join(" or "))
     };
     Err(format!(
         "{missing}.{} Connected workers: {up}. The workers page \

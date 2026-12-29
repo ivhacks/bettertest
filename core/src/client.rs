@@ -327,6 +327,8 @@ pub async fn run_task(
         ("target", target),
         ("secrets", secrets),
     ];
+    // Sent only by tasks that have one: older workers refuse fields they do not know.
+    fields.push(("chose", task.either.first().cloned()));
     if let Some(boss) = io.boss() {
         fields.extend([
             ("pipeline", Some(boss.run.pipeline.clone())),

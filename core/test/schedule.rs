@@ -32,16 +32,20 @@ fn at(seen: &[String], what: &str) -> usize {
 /// says, and fail if it starts with "bad": `build_100`, `bad_10`.
 async fn timed_worker() -> String {
     let start_task = |mut form: Multipart| async move {
-        let mut task = String::new();
+        let (mut task, mut chose) = (String::new(), String::new());
         while let Some(field) = form.next_field().await.unwrap() {
-            if field.name() == Some("task") {
-                task = field.text().await.unwrap();
+            match field.name() {
+                Some("task") => task = field.text().await.unwrap(),
+                Some("chose") => {
+                    chose = format!("event: stdout\ndata: {}\n\n", field.text().await.unwrap());
+                }
+                _ => {}
             }
         }
         let ms = task.rsplit('_').next().and_then(|ms| ms.parse().ok());
         sleep(Duration::from_millis(ms.unwrap_or(0))).await;
         let code = i32::from(task.starts_with("bad"));
-        let body = format!("event: exit\ndata: {code}\n\n");
+        let body = format!("{chose}event: exit\ndata: {code}\n\n");
         ([(header::CONTENT_TYPE, "text/event-stream")], body)
     };
     let app = Router::new().route("/start-task", post(start_task));
@@ -253,5 +257,94 @@ def b(): pass
         let (_, run) = run_to_end(&url, &source).await;
         let states: Vec<TaskState> = run.tasks.iter().map(|t| t.state).collect();
         assert_eq!(states, [Fail, Skipped], "{how}");
+    }
+}
+
+fn choosing(x86: &str, arm: &str) -> String {
+    format!(
+        "from bettertest import Labels, depends, either, task
+
+class Label(Labels):
+    x86 = 'x86'
+    arm = 'arm'
+
+@task(labels=[Label.x86])
+def {x86}(): pass
+
+@task(labels=[Label.arm])
+def {arm}(): pass
+
+def add(name):
+    def body(app=either(depends({x86}), depends({arm}))): pass
+    globals()[name] = task()(body)
+
+add('one_2400')
+add('two_2400')
+"
+    )
+}
+
+/// Tasks that take either arch's build start when the first passes, on a worker of its arch and
+/// told which they got. One still waiting takes the other arch's once that passes.
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_of_either_build_spread_as_the_builds_pass() {
+    let (x86, arm) = (timed_worker().await, timed_worker().await);
+    let boss = boss(workers(&[(&x86, &["x86"], 0, 1), (&arm, &["arm"], 0, 1)]));
+    let mut events = boss.events.subscribe();
+    let run = run_with(&boss, &choosing("quick_10", "slow_800")).await;
+    let seen = seen(&mut events, &run);
+    assert_eq!(run.state, RunState::Pass, "{seen:?}");
+    let (first, then) = if run.tasks[2].worker.as_ref() == Some(&x86) {
+        (2, 3)
+    } else {
+        (3, 2)
+    };
+    let (first, then) = (&run.tasks[first], &run.tasks[then]);
+    let started = at(&seen, &format!("{} starts", first.name));
+    assert!(started < at(&seen, "slow_800 pass"), "{seen:?}");
+    assert_eq!(log_text(&boss, first.id)[0], "quick_10");
+    assert_eq!(then.worker.as_ref(), Some(&arm));
+    assert_eq!(log_text(&boss, then.id)[0], "slow_800");
+}
+
+/// One build failing stops nothing that could take the other; both failing skips them.
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_of_either_build_are_skipped_only_without_both() {
+    let (x86, arm) = (timed_worker().await, timed_worker().await);
+    let boss = boss(workers(&[(&x86, &["x86"], 0, 2), (&arm, &["arm"], 0, 2)]));
+    let run = run_with(&boss, &choosing("bad_10", "good_100")).await;
+    let (one, two) = (TaskState::Pass, TaskState::Pass);
+    assert_eq!(
+        states(&run),
+        named(&[
+            ("bad_10", TaskState::Fail),
+            ("good_100", TaskState::Pass),
+            ("one_2400", one),
+            ("two_2400", two)
+        ])
+    );
+    assert_eq!(run.state, RunState::Fail);
+    let run = run_with(&boss, &choosing("bad_10", "bad_50")).await;
+    assert!(run.tasks[2..].iter().all(|t| t.state == TaskState::Skipped));
+}
+
+/// A cached task goes back to the worker it passed on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cached_task_returns_to_its_worker() {
+    let source = "from bettertest import cache, task
+
+@task(image='debian')
+@cache(keep=['target'])
+def build(source='source.tar'): pass
+";
+    let (a, _) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
+    let (b, _) = sandbox_worker(vec![], StatusCode::NO_CONTENT).await;
+    let boss = boss(workers(&[(&a, &["x86"], 0, 1), (&b, &["x86"], 0, 1)]));
+    assert_eq!(boss.db().last_passed_on("app", "build").unwrap(), None);
+    let first = run_with(&boss, source).await.tasks[0].worker.clone();
+    assert!(first.is_some());
+    for _ in 0..6 {
+        let run = run_with(&boss, source).await;
+        assert_eq!(run.tasks[0].worker, first);
     }
 }

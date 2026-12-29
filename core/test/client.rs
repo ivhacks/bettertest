@@ -104,6 +104,8 @@ fn task() -> Task {
         secrets: vec![],
         disabled: false,
         group: None,
+        either: vec![],
+        cached: false,
     }
 }
 

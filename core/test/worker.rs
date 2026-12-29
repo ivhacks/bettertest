@@ -1000,6 +1000,70 @@ def commands():
     }
 }
 
+/// Of an either() a task gets the artifact the boss chose, and @cache unpacks it in its container,
+/// keeping its build directory for the next run and publishing from inside.
+#[tokio::test]
+async fn a_cached_task_builds_on_the_artifact_chosen_for_it() {
+    let tar = |text: &str| {
+        let made = std::process::Command::new("python3")
+            .args(["-c", "import io,sys,tarfile\nt=tarfile.open(fileobj=sys.stdout.buffer,mode='w|')\ni=tarfile.TarInfo('f');i.size=1;t.addfile(i,io.BytesIO(sys.argv[1].encode()));t.close()", text])
+            .output()
+            .unwrap();
+        made.stdout
+    };
+    let serve = async move |Path((_, task, _)): Path<(String, String, String)>| {
+        tar(if task == "b" { "b" } else { "a" })
+    };
+    let app = axum::Router::new().route("/api/run/{run}/artifact/{task}/{name}", get(serve));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let url = worker(1).await;
+    let client = keyed();
+    let pipeline = Uuid::new_v4().to_string();
+    for (before, command) in [
+        ("0", "test ! -L /src && echo 1 > /src/out/n"),
+        ("1", "rm -rf /src/out/*"),
+    ] {
+        let pipedef = format!(
+            "
+from bettertest import artifact, cache, depends, either, run, task
+
+@task()
+def a(): pass
+
+@task()
+def b(): pass
+
+@task(image='debian:trixie')
+@cache(keep=['out'])
+def commands(source=either(depends(a, 's.tar'), depends(b, 's.tar'))):
+    run('test $(cat /src/f) = b && test $(cat /src/out/n 2>/dev/null || echo 0) = {before}')
+    artifact('/src/f', name='f')
+    run('{command}')
+"
+        );
+        let id = start_container(&client, &url, "debian:trixie").await;
+        let form = reqwest::multipart::Form::new()
+            .text("pipedef", pipedef)
+            .text("task", "commands")
+            .text("target", format!("container:{id}"))
+            .text("pipeline", pipeline.clone())
+            .text("run", Uuid::new_v4().to_string())
+            .text("boss_port", port.clone())
+            .text("chose", "b");
+        let log = run_form(&client, &url, form).await;
+        // @cache tells one run's files from the next one's by whole seconds.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        client
+            .delete(format!("{url}/container/{id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(events(&log, "exit"), ["0"], "{log}");
+    }
+}
+
 /// The tasks that share a container (a Sandbox) each call cache() for the same path: the second
 /// finds the link the first made there, and keeps it. rmdir refused it ("Not a directory").
 #[tokio::test]
@@ -1823,6 +1887,8 @@ async fn a_task_past_its_timeout_fails_and_leaves_nothing_running() {
         secrets: vec![],
         disabled: false,
         group: None,
+        either: vec![],
+        cached: false,
     };
     let mut lines = Lines(vec![]);
     let target = client::Target::None;
@@ -1879,6 +1945,8 @@ def prints():
         secrets: vec![],
         disabled: false,
         group: None,
+        either: vec![],
+        cached: false,
     };
     let mut lines = Lines(vec![]);
     let started = std::time::Instant::now();
@@ -2109,6 +2177,8 @@ def report():
         secrets: vec![],
         disabled: false,
         group: None,
+        either: vec![],
+        cached: false,
     };
     let url = worker(1).await;
     let passed = client::execute_task(&worker_at(&url), pipedef, None, &task, &mut kept).await;
@@ -2187,6 +2257,8 @@ def report():
         secrets: vec![],
         disabled: false,
         group: None,
+        either: vec![],
+        cached: false,
     };
     let url = worker(1).await;
     let passed = client::execute_task(&worker_at(&url), pipedef, None, &task, &mut kept).await;

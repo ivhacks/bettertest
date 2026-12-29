@@ -32,6 +32,8 @@ fn task(name: &str) -> Task {
         secrets: vec![],
         disabled: false,
         group: None,
+        either: vec![],
+        cached: false,
     }
 }
 
@@ -2535,5 +2537,43 @@ pub(super) fn watched(worker: Worker) -> Watched {
         worker,
         client,
         _watcher: None,
+    }
+}
+
+fn pick_worker(
+    workers: &BTreeMap<String, Watched>,
+    up_on: Option<&str>,
+    labels: &[String],
+    now: u64,
+    held: &BTreeSet<String>,
+) -> Result<Option<String>, String> {
+    pick_any(workers, up_on, &[labels.to_vec()], None, now, held)
+}
+
+/// A worker a task prefers is taken whenever it is free and fits, and another when it is not.
+#[test]
+fn a_preferred_worker_is_taken_while_free() {
+    let up = workers(&[
+        ("a", &["x86"], 0, 1),
+        ("b", &["x86"], 0, 1),
+        ("c", &["x86"], 1, 1),
+        ("d", &["arm"], 0, 1),
+    ]);
+    let pick = |home| {
+        pick_any(
+            &up,
+            None,
+            &[vec!["x86".into()]],
+            Some(home),
+            now(),
+            &BTreeSet::new(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    for _ in 0..20 {
+        assert_eq!(pick("b"), "b");
+        assert!(["a", "b"].contains(&pick("c").as_str()));
+        assert!(["a", "b"].contains(&pick("d").as_str()));
     }
 }

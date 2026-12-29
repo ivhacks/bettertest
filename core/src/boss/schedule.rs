@@ -44,6 +44,8 @@ pub(super) struct Schedule<'a> {
     graph: Graph<'a>,
     states: Vec<TaskState>,
     lanes: BTreeMap<String, Lane>,
+    // How each set of alternatives stands, shared by the tasks that choose among them.
+    choices: BTreeMap<Vec<usize>, Arc<Mutex<Choices>>>,
     going: JoinSet<Done>,
     // The tasks Play starts meanwhile, by their place in the pipeline.
     played: mpsc::UnboundedReceiver<usize>,
@@ -58,14 +60,42 @@ impl<'a> Schedule<'a> {
         pipeline: &'a Pipeline,
         played: mpsc::UnboundedReceiver<usize>,
     ) -> Schedule<'a> {
-        Schedule {
+        let graph = Graph::new(pipeline);
+        let sets = graph.either.iter().filter(|either| !either.is_empty());
+        let choices = sets.map(|set| (set.clone(), Arc::default())).collect();
+        let mut schedule = Schedule {
             r,
             pipeline,
-            graph: Graph::new(pipeline),
+            graph,
+            choices,
             states: r.run.tasks.iter().map(|task| task.state).collect(),
             lanes: BTreeMap::new(),
             going: JoinSet::new(),
             played,
+        };
+        schedule.keep_choices();
+        schedule
+    }
+
+    /// Tells the tasks that wait for a worker to suit one of their alternatives which have passed.
+    fn keep_choices(&mut self) {
+        for (set, choices) in &self.choices {
+            let mut choices = lock(choices);
+            *choices = Choices::default();
+            for &i in set {
+                match (self.states.get(i), self.graph.tasks.get(i)) {
+                    (Some(TaskState::Pass), Some(task)) => {
+                        choices
+                            .passed
+                            .push((task.name.clone(), task.labels.clone()));
+                    }
+                    (Some(state), _) if !state.is_over() => choices.coming = true,
+                    _ => {}
+                }
+            }
+        }
+        if !self.choices.is_empty() {
+            self.r.boss.dispatch_now();
         }
     }
 
@@ -112,6 +142,7 @@ impl<'a> Schedule<'a> {
     /// Starts every task that can start now, and skips every one that never will: something it
     /// depends on did not pass, its Sandbox would not come up, or the run was cancelled.
     async fn start(&mut self) {
+        self.keep_choices();
         let cancelled = self.r.is_cancelled();
         // A broken Sandbox dooms its tasks, and they whatever depends on them.
         loop {
@@ -132,6 +163,8 @@ impl<'a> Schedule<'a> {
                 break;
             }
         }
+        // An alternative skipped just now is not coming.
+        self.keep_choices();
         self.stop_unused();
     }
 
@@ -143,8 +176,9 @@ impl<'a> Schedule<'a> {
                 return;
             };
             self.set(i, TaskState::Running);
+            let choices = (self.graph.either.get(i)).and_then(|set| self.choices.get(set).cloned());
             self.going
-                .spawn(async move { Done::Ended(i, r.run_alone(id, &task).await) });
+                .spawn(async move { Done::Ended(i, r.run_alone(id, &task, choices).await) });
             return;
         };
         let Some(sandbox) = self.pipeline.sandboxes.get(name) else {

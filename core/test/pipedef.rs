@@ -1695,3 +1695,160 @@ fn a_python_that_ends_silently_says_so() {
     let err = run(parse("import os\nos._exit(0)")).expect_err("no answer");
     assert_eq!(err, "python3 ended without answering parse");
 }
+
+/// either() and @cache reach the boss, and are refused where they could not work.
+#[test]
+fn either_and_the_cache_decorator_parse() {
+    let head = "from bettertest import Sandbox, cache, depends, either, task
+@task(image='x')
+@cache(keep=['target'])
+def a(source=None): pass
+@task()
+def b(): pass
+";
+    let good = "\n@task()\ndef t(f=either(depends(a), depends(b, 'f'))): pass\n";
+    let pipeline = run(parse(&format!("{head}{good}"))).expect("pipedef");
+    assert!(pipeline.tasks[0].cached && !pipeline.tasks[1].cached);
+    assert_eq!(pipeline.tasks[2].needs, ["a", "b"]);
+    assert_eq!(pipeline.tasks[2].either, ["a", "b"]);
+    let cases = [
+        (
+            "@task()\ndef t(f=either(depends(a))): pass",
+            "either() takes two or more",
+        ),
+        (
+            "@task()\ndef t(f=either(a, b)): pass",
+            "either() takes two or more",
+        ),
+        (
+            "@task(depends=[a])\ndef t(f=either(depends(a), depends(b))): pass",
+            "t names a in either()",
+        ),
+        (
+            "@task()\ndef t(f=either(depends(a), depends(b)), g=either(depends(a), depends(b))): pass",
+            "one either() at most",
+        ),
+        (
+            "BOX = Sandbox(image='x')\n@task(sandbox=BOX)\ndef t(f=either(depends(a), depends(b))): pass",
+            "may be in a Sandbox",
+        ),
+        (
+            "@task()\n@cache(keep=['o'])\ndef t(source=None): pass",
+            "needs a container of the task's own",
+        ),
+        (
+            "@task(image='x', secrets=['K'])\n@cache(keep=['o'])\ndef t(source=None): pass",
+            "a task with secrets has none",
+        ),
+        (
+            "@task(image='x')\n@cache(keep=['o'])\ndef t(): pass",
+            "unpacks the tarball of parameter source",
+        ),
+        ("cache(keep=[])", "keep lists the directories"),
+        ("cache(keep=['../o'])", "not a plain path"),
+        ("cache(keep=['o/../p'])", "not a plain path"),
+        ("cache(keep=['/o'])", "not a plain path"),
+        ("cache(keep=['o; rm'])", "not a plain path"),
+        ("cache(keep=['o', 'o/p'])", "is kept twice"),
+        ("cache(keep=['o'], path='src')", "plain absolute path"),
+    ];
+    for (body, why) in cases {
+        let err = run(parse(&format!("{head}\n{body}\n"))).expect_err(why);
+        assert!(err.contains(why), "{body}\nsaid: {err}");
+    }
+}
+
+/// @cache keeps only the directories named, puts the new sources around them, leaves unchanged
+/// files' times alone, starts over after a failure, and gives a second task at once nothing kept.
+/// The container is a directory here.
+#[test]
+fn the_cache_decorator_keeps_builds_and_replaces_sources() {
+    let said = library_says(
+        r##"
+import io, shutil, subprocess, tarfile, time
+d = tempfile.mkdtemp()
+os.mkdir(d + "/caches")
+src = d + "/src"
+here = lambda p: p.replace("/.bettertest-caches", d + "/caches").replace("/tmp/.bettertest", d + "/.b")
+def run(command):
+    subprocess.run(["sh", "-c", here(command)], check=True)
+    return ""
+library.run = run
+library.copy = lambda a, b: shutil.copyfile(a, here(b))
+library._files = {"dir": d, "pipeline": "app"}
+library._target = {"kind": "container", "caches": d + "/caches"}
+clock = [1000]
+time.time = lambda: clock[0]
+seen = []
+then = [None]
+
+@library.task(image="x")
+@library.cache(keep=["pkg/target"], path=src)
+def build(source=d + "/s.tar"):
+    os.makedirs(src + "/pkg/target", exist_ok=True)
+    counter = pathlib.Path(src, "pkg/target/n")
+    n = int(counter.read_text()) if counter.exists() else 0
+    counter.write_text(str(n + 1))
+    found = sorted(os.path.relpath(os.path.join(a, f), src) for a, _, fs in os.walk(src, followlinks=True) for f in fs)
+    same = pathlib.Path(src, "pkg/same")
+    seen.append([n, found, same.read_text(), int(same.stat().st_mtime) - 1000])
+    pathlib.Path(src, "left").write_text("x")
+    same.write_text("edited")
+    todo, then[0] = then[0], None
+    if todo:
+        todo()
+
+library._pipedef = globals()
+
+def go(files, todo=None):
+    with tarfile.open(d + "/s.tar", "w") as tar:
+        for name, text in {"pkg/same": "s", **files}.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(text)
+            tar.addfile(entry, io.BytesIO(text.encode()))
+    clock[0] += 10
+    then[0] = todo
+    shutil.rmtree(src, ignore_errors=True)  # a new container
+    try:
+        library._start("build")
+    except (SystemExit, ValueError) as e:
+        seen.append(type(e).__name__)
+
+go({"old/f": "1"})
+go({"new": "2"})
+go({"new": "2", "pkg/same": "t"}, lambda: sys.exit(1))
+# Another container at the same time.
+def other():
+    os.rename(src, src + ".first")
+    library._start("build")
+    shutil.rmtree(src)
+    os.rename(src + ".first", src)
+go({"new": "2"}, other)
+go({"new": "2"})
+clock[0] -= 10
+go({"new": "2"})
+go({"pkg/target/x": "in the sources"})
+go({"../out": "x"})
+shutil.rmtree(d)
+print(json.dumps(seen))
+"##,
+    );
+    let said: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    let n = "pkg/target/n";
+    assert_eq!(
+        said,
+        serde_json::json!([
+            [0, ["old/f", "pkg/same", n], "s", 10],
+            [1, ["new", "pkg/same", n], "s", 10],
+            [2, ["new", "pkg/same", n], "t", 30],
+            "SystemExit",
+            [0, ["new", "pkg/same", n], "s", 40],
+            [0, ["new", "pkg/same", n], "s", 40],
+            [1, ["new", "pkg/same", n], "s", 40],
+            // Within the same second, times could not tell old from new.
+            [0, ["new", "pkg/same", n], "s", 50],
+            "ValueError",
+            "ValueError",
+        ])
+    );
+}

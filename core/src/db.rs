@@ -375,6 +375,16 @@ impl Db {
         self.one(sql, (pipeline, task, name), |row| text(row, 0, uuid))
     }
 
+    /// The worker on which `task` of `pipeline` last passed.
+    pub fn last_passed_on(&self, pipeline: &str, task: &str) -> rusqlite::Result<Option<String>> {
+        let sql = "SELECT task_runs.worker FROM pl_runs
+             JOIN task_runs ON task_runs.pl_run_id = pl_runs.id
+             WHERE pl_runs.pipeline = ?1 AND task_runs.name = ?2
+               AND task_runs.state = 'pass' AND task_runs.worker IS NOT NULL
+             ORDER BY pl_runs.rowid DESC LIMIT 1";
+        self.one(sql, (pipeline, task), |row| row.get(0))
+    }
+
     /// Runs of `pipeline` whose id, without dashes, starts with `prefix` (lowercase hex digits).
     /// At most 10, newest first.
     pub fn runs_by_prefix(&self, pipeline: &str, prefix: &str) -> rusqlite::Result<Vec<Uuid>> {
