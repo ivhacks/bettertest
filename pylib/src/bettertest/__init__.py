@@ -1146,7 +1146,39 @@ def artifact(path: str | Path, *, name: str) -> None:
     """
     _artifact_name("artifact()", name)
     print(f"$ artifact {path}", flush=True)
-    _publish(path, name)
+    published = _publish(path, name)
+    # The next task here that depends on it need not fetch it back from the boss.
+    files = _inside("artifact()")
+    if files.get("task") and os.path.isfile(published):
+        _remember(_last(files, files["task"], name), Path(published))
+
+
+def _last(files: dict, task: str, name: str | None) -> Path | None:
+    """Where this worker keeps the latest copy it had of artifact `name` of `task` in this
+    pipeline, whichever run's: offered to the boss, which sends nothing if it is the same."""
+    if not (files.get("downloads") and files.get("pipeline") and files.get("boss")):
+        return None
+    import hashlib
+
+    where = [files["boss"], files.get("boss_address"), files["pipeline"], task, name]
+    key = hashlib.sha256(json.dumps(where).encode()).hexdigest()
+    return Path(files["downloads"], "last-" + key)
+
+
+def _remember(last: Path | None, file: Path) -> None:
+    if last is None:
+        return
+    try:
+        last.mkdir(parents=True, exist_ok=True)
+        new = last / f".{os.urandom(8).hex()}"
+        os.link(file, new)
+        new.replace(last / file.name)
+        for other in last.iterdir():
+            if other.name != file.name and not other.name.startswith("."):
+                other.unlink(missing_ok=True)
+        os.utime(last)
+    except OSError:
+        pass  # Only a saving: the next fetch downloads it whole.
 
 
 def _publish(path: str | Path, name: str) -> str:
@@ -1283,7 +1315,8 @@ def _fetch(
             shutil.copyfile(kept, directory / kept.name)
             os.utime(kept.parent)
             return directory / kept.name
-        return _download(files, url, directory, name, announce, kept)
+        last = _last(files, source[1], name) if source[0] == "this-run" else None
+        return _download(files, url, directory, name, announce, kept, last)
 
 
 # The run views are drawn for. Set by the glue script; None outside views.
@@ -1351,6 +1384,7 @@ def _download(
     name: str | None,
     announce: str | None,
     kept: Path | None,
+    last: Path | None = None,
 ) -> Path:
     """Fetches the artifact at `url` into `directory`, and into `kept` for later tasks when it is
     kept."""
@@ -1378,9 +1412,27 @@ def _download(
     # A locked-down boss lets a running task read what its run needs, by this token.
     token = files.get("boss_token")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
+    # A copy of its own first, so the bytes offered are the bytes used.
+    held = directory / ".held"
+    held_name = None
+    try:
+        if last is not None and last.is_dir():
+            import hashlib
+
+            held_name = next(n for n in os.listdir(last) if _ARTIFACT_NAME.fullmatch(n))
+            directory.mkdir(exist_ok=True)
+            shutil.copyfile(last / held_name, held)
+            with open(held, "rb") as f:
+                digest = hashlib.sha256()
+                while chunk := f.read(1 << 20):
+                    digest.update(chunk)
+            headers["If-None-Match"] = f'"{digest.hexdigest()}"'
+    except (OSError, StopIteration):
+        held_name = None  # Gone meanwhile.
     connection.request("GET", parsed.path, headers=headers)
     response = connection.getresponse()
-    if response.status != 200:
+    same = response.status == 304 and held_name is not None
+    if response.status != 200 and not same:
         # The boss says why it has no such file. Its message is the whole story.
         raise LookupError(response.read().decode())
     # The boss says what a task's only artifact is called.
@@ -1389,8 +1441,13 @@ def _download(
     directory.mkdir(exist_ok=True)
     # The file appears under its name only once complete, so a half download is never used.
     partial = path.with_name(f".{path.name}.partial")
-    with response, open(partial, "wb") as f:
-        shutil.copyfileobj(response, f)
+    if same:
+        response.close()
+        held.replace(partial)
+    else:
+        held.unlink(missing_ok=True)
+        with response, open(partial, "wb") as f:
+            shutil.copyfileobj(response, f)
     if kept is not None:
         # For the next task on this worker that asks for it, under a hidden name until complete.
         kept = kept.parent / fetched
@@ -1398,6 +1455,7 @@ def _download(
         partial.replace(kept)
         shutil.copyfile(kept, partial)
         os.chmod(kept, 0o666)
+        _remember(last, kept)
     partial.rename(path)
     if announce:
         run = response.headers.get("bettertest-run", "").replace("-", "")[:6]

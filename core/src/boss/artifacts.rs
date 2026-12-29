@@ -166,12 +166,28 @@ pub(super) fn delete_artifact_files(task: Uuid) {
 pub(super) async fn get_run_artifact(
     State(boss): State<Shared>,
     AxumPath((id, task, name)): AxumPath<(String, String, String)>,
+    asked: HeaderMap,
 ) -> Result<Response, Failure> {
     check_artifact_name(&name)?;
     let run = find_run(&boss.db(), &id)?;
     let path = find_artifact(&boss.db(), &run, RunNamed::ThisRun, &task, &name)
         .map_err(|reason| (StatusCode::NOT_FOUND, reason))?;
-    file_response(&path, &name).await
+    unless_held(&asked, &path, &name).await
+}
+
+/// The artifact at `path`, or 304 when `If-None-Match` is the sha256 of its bytes: the worker that
+/// asks has them already, from an earlier run.
+async fn unless_held(asked: &HeaderMap, path: &Path, name: &str) -> Result<Response, Failure> {
+    if let Some(held) = asked.get(header::IF_NONE_MATCH) {
+        let file = path.to_path_buf();
+        let sum = tokio::task::spawn_blocking(move || sha256(&file)).await;
+        if let Ok(Ok(sum)) = sum
+            && held.as_bytes() == format!("\"{sum}\"").as_bytes()
+        {
+            return Ok(StatusCode::NOT_MODIFIED.into_response());
+        }
+    }
+    file_response(path, name).await
 }
 
 /// The one artifact of `task` in run `id`, whose name is in the `bettertest-artifact`
@@ -180,6 +196,7 @@ pub(super) async fn get_run_artifact(
 pub(super) async fn get_only_artifact(
     State(boss): State<Shared>,
     AxumPath((id, task)): AxumPath<(String, String)>,
+    asked: HeaderMap,
 ) -> Result<Response, Failure> {
     let run = find_run(&boss.db(), &id)?;
     let found = {
@@ -207,7 +224,7 @@ pub(super) async fn get_only_artifact(
         }
     };
     let (path, name) = found.map_err(|reason| (StatusCode::NOT_FOUND, reason))?;
-    let file = file_response(&path, &name).await?;
+    let file = unless_held(&asked, &path, &name).await?;
     Ok(([("bettertest-artifact", name)], file).into_response())
 }
 

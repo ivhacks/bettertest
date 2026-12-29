@@ -1083,6 +1083,7 @@ async fn start_task(
             "repo": req.repo,
             "pipeline": req.pipeline,
             "chose": req.chose,
+            "task": task,
         },
         "task": task,
     }));

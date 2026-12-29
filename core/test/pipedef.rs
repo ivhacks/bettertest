@@ -1852,3 +1852,76 @@ print(json.dumps(seen))
         ])
     );
 }
+
+/// A worker that holds an artifact of an earlier run, or published it itself, offers it to the
+/// boss and takes its own copy when the boss says it is the same.
+#[test]
+fn an_artifact_the_worker_holds_is_not_sent_again() {
+    let said = library_says(
+        r##"
+import hashlib, http.server, shutil, threading, uuid
+body, sent = [b"one"], []
+class Boss(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        same = self.headers.get("If-None-Match") == '"%s"' % hashlib.sha256(body[0]).hexdigest()
+        sent.append("same" if same else "whole")
+        self.send_response(304 if same else 200)
+        self.send_header("bettertest-artifact", "a.bin")
+        self.send_header("Content-Length", "0" if same else str(len(body[0])))
+        self.end_headers()
+        if not same:
+            self.wfile.write(body[0])
+    def log_message(self, *_):
+        pass
+boss = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Boss)
+threading.Thread(target=boss.serve_forever, daemon=True).start()
+downloads = tempfile.mkdtemp()
+@library.task()
+def build():
+    pass
+library._pipedef = globals()
+def task(run=None, name="test"):
+    d = tempfile.mkdtemp()
+    os.mkdir(d + "/inputs")
+    os.mkdir(d + "/outputs")
+    library._files = {"dir": d, "boss": f"http://127.0.0.1:{boss.server_port}", "run": run or str(uuid.uuid4()), "downloads": downloads, "pipeline": "app", "task": name}
+    return d
+got = []
+def get(name="a.bin", run=None):
+    task(run)
+    f = library._depended_on(library.depends(build, name))
+    got.append(f.name + " " + f.read_text())
+    f.write_text("mine")
+run = str(uuid.uuid4())
+get()
+get(run=run)
+get(run=run)
+body[0] = b"two"
+get()
+get(None)
+get(None)
+d = task(name="build")
+pathlib.Path(d, "made").write_text("three")
+library.artifact(d + "/made", name="a.bin")
+body[0] = b"three"
+get()
+print(json.dumps([sent, got]))
+"##,
+    );
+    let said: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        said,
+        serde_json::json!([
+            ["whole", "same", "whole", "whole", "same", "same"],
+            [
+                "a.bin one",
+                "a.bin one",
+                "a.bin one",
+                "a.bin two",
+                "a.bin two",
+                "a.bin two",
+                "a.bin three"
+            ]
+        ])
+    );
+}
