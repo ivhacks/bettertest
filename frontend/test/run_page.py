@@ -1884,7 +1884,7 @@ HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk
 PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "0.6/3.8 GiB", 8: "up 23h 59m"}
 # How the last sweep went is no cell of its own, idle as that is: the Sweep button's name says it.
 SWEEP = "Sweep (last swept 5m 00s ago, 3.0 GiB freed)"
-PHONE_DOWN = {0: "http://10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
+PHONE_DOWN = {0: "10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
 
 
 # Below this, each worker is a block; from it, a line: the narrowest at which a line has room for
@@ -1944,7 +1944,7 @@ def one_line_a_worker(got, where):
     up, down = got["rows"]
     if [up["cells"][0]["text"], up["cells"][1]["text"]] != ["ci-worker-03.lab.example.com", "10.20.0.5"]:
         failures.append(f"{where}: the worker up is {up['cells'][:2]}")
-    if [down["cells"][0]["text"], down["cells"][1]["text"]] != ["http://10.20.0.7:7358", "10.20.0.7"]:
+    if [down["cells"][0]["text"], down["cells"][1]["text"]] != ["10.20.0.7:7358", "10.20.0.7"]:
         failures.append(f"{where}: the worker down is {down['cells'][:2]}")
     # A running task shows whole at 1280px, where the 12/18 QA found it cut to "betterte…" (Running
     # had 75px).

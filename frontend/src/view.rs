@@ -1,7 +1,9 @@
 // Pure view functions: data in, html out. The components in main.rs own state and side effects;
-// everything here can be tested by comparing exact html.
+// everything here can be tested by comparing exact html. The one thing held between calls is what
+// the workers are called (`worker_name`), which every page shows.
 
 use bettertest_shared::*;
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
 // Writing to a String cannot fail, so the results of write! are ignored.
 use std::fmt::Write;
 use uuid::Uuid;
@@ -51,7 +53,7 @@ pub fn loading() -> Html {
 
 /// What went wrong, or what a page has to say instead of its data.
 pub fn notice(text: &str) -> Html {
-    html! { <pre class="notice">{ text }</pre> }
+    html! { <pre class="notice">{ naming_workers(text).into_owned() }</pre> }
 }
 
 /// One tab per pipeline along the bottom, like sheets in a spreadsheet. None, no bar.
@@ -586,8 +588,8 @@ pub fn graph_view_for(
 /// clock from when it started, as long as it took. A worker runs several tasks at once, so its row
 /// stacks them in thin sub-lanes: each task goes in the first lane free when it starts. A task that
 /// never ran on a worker has no bar and is not shown; a note says how many. A running one runs to
-/// the latest time the run knows. A row is named by the hostname its worker gave, of `known`.
-pub fn timeline(run: &Run, known: &[Worker]) -> Html {
+/// the latest time the run knows. A row is named by `worker_name`.
+pub fn timeline(run: &Run) -> Html {
     let latest = run
         .tasks
         .iter()
@@ -668,14 +670,9 @@ pub fn timeline(run: &Run, known: &[Worker]) -> Html {
             }
         }).collect::<Vec<_>>();
         let lanes = lane_ends.len().max(1);
-        // The url itself has only its host worth reading.
-        let host = (known.iter().find(|w| w.url == *worker))
-            .map(worker_name)
-            .filter(|name| name != worker)
-            .unwrap_or_else(|| worker.split_once("://").map_or(*worker, |(_, host)| host));
         html! {
             <div class="timeline-row">
-                <span class="timeline-worker" title={worker.to_string()}>{ host }</span>
+                <span class="timeline-worker" title={worker.to_string()}>{ worker_name(worker) }</span>
                 <span class="timeline-track" style={format!("--lanes: {lanes}")}>{ for bars }</span>
             </div>
         }
@@ -912,7 +909,7 @@ pub fn task_facts(worker: Option<&str>, task: &TaskRun, now: u64) -> Html {
     html! {
         <>
             if let Some(worker) = worker {
-                <span class="worker">{ "on " }{ worker.split_once("://").map_or(worker, |(_, host)| host) }</span>
+                <span class="worker">{ "on " }{ worker_name(worker) }</span>
             }
             if let Some(ms) = task.runtime(now) {
                 <span class={classes!("runtime", state_name(task))}>{ duration(ms) }</span>
@@ -1183,7 +1180,7 @@ pub fn ask_window(
     };
     let body = html! {
         <>
-            <p>{ format!("{url} {text}") }</p>
+            <p>{ format!("{} {text}", worker_name(url)) }</p>
             <div class="buttons">
                 <button onclick={cancel}>{ "Cancel" }</button>
                 <button class="primary" onclick={confirm}>{ action }</button>
@@ -1377,7 +1374,7 @@ fn worker_row(
         .collect::<Vec<_>>();
     html! {
         <tr class={row_class}>
-            <td class="worker" title={whole_name(worker)}>{ worker_name(worker) }</td>
+            <td class="worker" title={whole_name(worker)}>{ worker_name(&worker.url) }</td>
             <td class="address" title={address(&worker.url).to_string()}>{ address(&worker.url) }</td>
             { about }
             <td class="since">{ format!("{state} {}", duration(now.saturating_sub(worker.since))) }</td>
@@ -1399,20 +1396,78 @@ fn worker_row(
     }
 }
 
-/// A worker's own name for itself, once it has said it; until then, where the boss reaches it.
-pub fn worker_name(worker: &Worker) -> &str {
-    match &worker.info {
-        Some(info) if !info.hostname.is_empty() => &info.hostname,
-        _ => &worker.url,
+thread_local! {
+    // The hostname each connected worker gave, by its url.
+    static HOSTNAMES: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Takes in what the tab's stream says of the workers. Whether what any of them is called changed.
+pub fn learn_workers(live: &Live<WorkersSnapshot>) -> bool {
+    HOSTNAMES.with_borrow_mut(|names| {
+        let learn = |names: &mut BTreeMap<String, String>, worker: &Worker| {
+            let was = names.remove(&worker.url);
+            if let Some(info) = worker.info.as_ref().filter(|i| !i.hostname.is_empty()) {
+                names.insert(worker.url.clone(), info.hostname.clone());
+            }
+            names.get(&worker.url) != was.as_ref()
+        };
+        match live {
+            Live::Snapshot(snapshot) => {
+                let was = std::mem::take(names);
+                for worker in &snapshot.workers {
+                    learn(names, worker);
+                }
+                *names != was
+            }
+            Live::Event(bettertest_shared::Event::Worker(worker)) => learn(names, worker),
+            Live::Event(bettertest_shared::Event::WorkerForgotten { url }) => {
+                names.remove(url).is_some()
+            }
+            Live::Event(_) => false,
+        }
+    })
+}
+
+/// What every page calls the worker at `url`: the hostname it gave, or until one is known, the
+/// url, of which only the host and port are worth reading.
+pub fn worker_name(url: &str) -> String {
+    HOSTNAMES
+        .with_borrow(|names| names.get(url).cloned())
+        .unwrap_or_else(|| (url.split_once("://").map_or(url, |(_, host)| host)).to_string())
+}
+
+/// `text` the boss wrote, with each worker it names by url called by `worker_name`.
+fn naming_workers(text: &str) -> Cow<'_, str> {
+    if !text.contains("://") {
+        return Cow::Borrowed(text);
     }
+    HOSTNAMES.with_borrow(|names| {
+        let mut named = Cow::Borrowed(text);
+        for url in names.keys().filter(|url| text.contains(url.as_str())) {
+            let parts: Vec<&str> = named.split(url.as_str()).collect();
+            let mut out = parts[0].to_string();
+            for part in &parts[1..] {
+                // Another worker's url may only begin with this one: :735 of :7358.
+                let longer = part.starts_with(|c: char| c.is_ascii_alphanumeric());
+                if longer {
+                    out += url;
+                } else {
+                    out += &worker_name(url);
+                }
+                out += part;
+            }
+            named = Cow::Owned(out);
+        }
+        named
+    })
 }
 
 /// A worker's name and where the boss reaches it, for its cell's title, which shows the url alone
-/// when that is its name.
+/// when no hostname is known.
 fn whole_name(worker: &Worker) -> String {
-    match worker_name(worker) {
-        name if name == worker.url => name.to_string(),
-        name => format!("{name}, {}", worker.url),
+    match HOSTNAMES.with_borrow(|names| names.contains_key(&worker.url)) {
+        false => worker.url.clone(),
+        true => format!("{}, {}", worker_name(&worker.url), worker.url),
     }
 }
 
@@ -1519,8 +1574,17 @@ fn size(bytes: u64) -> String {
 pub fn log_lines(lines: &[LogLine]) -> Html {
     html! {
         { for lines.iter().enumerate().map(|(i, l)| html! {
-            <div key={i} class={l.stream.as_str()}>{ &l.line }</div>
+            <div key={i} class={l.stream.as_str()}>{ log_text(l) }</div>
         }) }
+    }
+}
+
+/// What a log line says: bettertest's own lines name workers by `worker_name`, and what the task
+/// printed stays as it is.
+fn log_text(line: &LogLine) -> AttrValue {
+    match line.stream {
+        LogStream::Bettertest => naming_workers(&line.line).into_owned().into(),
+        _ => line.line.as_str().into(),
     }
 }
 
