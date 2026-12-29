@@ -479,9 +479,13 @@ pub(super) fn pick_worker(
             }
         }
     }
-    let asked = labels.join(", ");
+    let missing = if labels.is_empty() {
+        "no worker is connected".to_string()
+    } else {
+        format!("no connected worker has labels {}", labels.join(", "))
+    };
     Err(format!(
-        "no connected worker has labels {asked}.{} Connected workers: {up}. The workers page \
+        "{missing}.{} Connected workers: {up}. The workers page \
          shows them all.",
         similar.concat()
     ))
