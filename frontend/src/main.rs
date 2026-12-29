@@ -31,6 +31,8 @@ thread_local! {
     static BOOT: RefCell<Option<Boot>> = const { RefCell::new(None) };
     // Where the pipeline page's stream sends the workers.
     static WORKERS: RefCell<Option<Callback<Live<WorkersSnapshot>>>> = const { RefCell::new(None) };
+    // The task page, to draw again once a worker is called something else.
+    static RENAMED: RefCell<Option<Callback<()>>> = const { RefCell::new(None) };
     // Set once the app is up, so a page can move to another without a reload.
     static APP: RefCell<Option<yew::html::Scope<App>>> = const { RefCell::new(None) };
 }
@@ -68,11 +70,17 @@ extern "C" {
     async fn pressed();
 }
 
-/// Hands the workers page what the tab's stream says of the workers.
-fn to_workers(live: Live<WorkersSnapshot>) {
+/// Hands the workers page what the tab's stream says of the workers, once what each is called is
+/// learned from it. Whether any is called something else now.
+fn to_workers(live: Live<WorkersSnapshot>) -> bool {
+    let renamed = view::learn_workers(&live);
     if let Some(workers) = WORKERS.with(|cell| cell.borrow().clone()) {
         workers.emit(live);
     }
+    if renamed && let Some(page) = RENAMED.with(|cell| cell.borrow().clone()) {
+        page.emit(());
+    }
+    renamed
 }
 
 /// Moves to `url` (a path, and a query if it has one) inside the running shell.

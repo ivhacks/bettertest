@@ -932,6 +932,80 @@ fn used_reads_in_its_totals_unit() {
     );
 }
 
+/// The workers table, once the page has learned what its workers are called.
+fn learned(
+    workers: &[Worker],
+    now: u64,
+    toggle: &Callback<(String, bool)>,
+    forget: &Callback<String>,
+    sweep: Option<&Callback<String>>,
+    update: Option<&Callback<String>>,
+    terminal: Option<&Callback<String>>,
+) -> Html {
+    learn_workers(&Live::Snapshot(WorkersSnapshot {
+        now,
+        workers: workers.to_vec(),
+    }));
+    super::workers(workers, now, toggle, forget, sweep, update, terminal)
+}
+
+fn rack(url: &str, hostname: &str) -> Worker {
+    Worker {
+        url: url.into(),
+        info: Some(WorkerInfo {
+            hostname: hostname.into(),
+            arch: Arch::X86_64,
+            version: "0.1.0".into(),
+            labels: vec![],
+            capacity: 1,
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn every_page_names_a_worker_by_its_hostname() {
+    let url = "http://127.0.0.1:1735";
+    let all = |workers| learn_workers(&Live::Snapshot(WorkersSnapshot { now: 0, workers }));
+    assert_eq!(worker_name(url), "127.0.0.1:1735");
+    assert!(!all(vec![rack(url, "")]));
+    assert!(all(vec![rack(url, "van")]));
+    assert!(!all(vec![rack(url, "van")]));
+
+    let task = TaskRun::pending(id(1), "compile".into());
+    assert_eq!(
+        to_html(&task_facts(Some(url), &task, 0)),
+        r#"<span class="worker">on van</span>"#
+    );
+    let asked = ask_window(Ask::Forget, url, Callback::noop(), Callback::noop());
+    assert!(to_html(&asked).contains("<p>van stops getting tasks.</p>"));
+    assert_eq!(
+        to_html(&notice(&format!("{url} is updating already"))),
+        r#"<pre class="notice">van is updating already</pre>"#
+    );
+    let said = format!("lost connection to {url}/output (url ({url})): {url}8");
+    let lines = [LogStream::Bettertest, LogStream::Stderr].map(|stream| LogLine {
+        stream,
+        line: said.clone(),
+    });
+    let log = to_html(&log_lines(&lines));
+    let named = format!(">lost connection to van/output (url (van)): {url}8<");
+    assert!(log.contains(&named) && log.contains(&said), "{log}");
+
+    let down = Worker {
+        url: url.into(),
+        ..Default::default()
+    };
+    assert!(learn_workers(&Live::Event(
+        bettertest_shared::Event::Worker(Box::new(down))
+    )));
+    assert_eq!(worker_name(url), "127.0.0.1:1735");
+    assert!(all(vec![rack(url, "van")]));
+    let gone = bettertest_shared::Event::WorkerForgotten { url: url.into() };
+    assert!(learn_workers(&Live::Event(gone)));
+    assert_eq!(naming_workers(&said), said);
+}
+
 #[test]
 fn workers_show_what_runs_where() {
     let workers = vec![
@@ -1011,7 +1085,7 @@ fn workers_show_what_runs_where() {
     // Down, a worker is its url; up, the name it gives itself, and its url in the title. Its IP is
     // where the boss reaches it.
     let rows = concat!(
-        r#"<tr class="down"><td title="http://worker-b:7358" class="worker">http://worker-b:7358</td><td title="worker-b" class="address">worker-b</td>"#,
+        r#"<tr class="down"><td title="http://worker-b:7358" class="worker">worker-b:7358</td><td title="worker-b" class="address">worker-b</td>"#,
         r#"<td colspan="6" title="could not reach http://worker-b:7358/events" class="problem">could not reach http://worker-b:7358/events</td>"#,
         r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td class="buttons">"#,
     );
@@ -1031,7 +1105,7 @@ fn workers_show_what_runs_where() {
     // Not an admin: no Sweep, no Update and Reboot, and nothing of the last sweep, an idle state.
     let disk = r#"<td title="194 GiB of 233 GiB used" data-label="disk">194/233 GiB</td>"#;
     assert_eq!(
-        to_html(&super::workers(
+        to_html(&learned(
             &workers,
             1_083_000,
             &Callback::noop(),
@@ -1048,7 +1122,7 @@ fn workers_show_what_runs_where() {
     // An admin sweeps a worker that is up and not sweeping already, and updates one that is up.
     let (sweep, update, terminal) = (Callback::noop(), Callback::noop(), Callback::noop());
     let admin = |workers: &[Worker]| {
-        to_html(&super::workers(
+        to_html(&learned(
             workers,
             1_083_000,
             &Callback::noop(),
@@ -1190,10 +1264,10 @@ fn workers_show_what_runs_where() {
     nameless[1].info.as_mut().unwrap().hostname = String::new();
     let up = up.replace(
         r#""rack-1, http://worker-a:7358" class="worker">rack-1<"#,
-        r#""http://worker-a:7358" class="worker">http://worker-a:7358<"#,
+        r#""http://worker-a:7358" class="worker">worker-a:7358<"#,
     );
     assert_eq!(
-        to_html(&super::workers(
+        to_html(&learned(
             &nameless,
             1_083_000,
             &Callback::noop(),
@@ -1208,7 +1282,7 @@ fn workers_show_what_runs_where() {
         .concat()
     );
     assert_eq!(
-        to_html(&super::workers(
+        to_html(&learned(
             &[],
             0,
             &Callback::noop(),
@@ -1246,7 +1320,7 @@ fn forgetting_a_worker_asks_first() {
         )),
         concat!(
             r#"<div class="backdrop"><div role="dialog" class="window"><h2>Forget Worker?</h2>"#,
-            r#"<p>http://worker-03:7358 stops getting tasks.</p>"#,
+            r#"<p>worker-03:7358 stops getting tasks.</p>"#,
             r#"<div class="buttons"><button>Cancel</button><button class="primary">Forget</button></div></div></div>"#,
         )
     );
@@ -1263,7 +1337,7 @@ fn updating_a_worker_asks_first() {
         )),
         concat!(
             r#"<div class="backdrop"><div role="dialog" class="window"><h2>Update and Reboot Worker?</h2>"#,
-            r#"<p>http://worker-03:7358 gets this boss's bettertest binary and upgrades its system packages once its running tasks end, then reboots its machine.</p>"#,
+            r#"<p>worker-03:7358 gets this boss's bettertest binary and upgrades its system packages once its running tasks end, then reboots its machine.</p>"#,
             r#"<div class="buttons"><button>Cancel</button><button class="primary">Update & Reboot</button></div></div></div>"#,
         )
     );

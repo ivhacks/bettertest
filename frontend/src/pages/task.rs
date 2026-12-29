@@ -38,6 +38,8 @@ pub struct TaskPage {
     // core/scripts/trace.js).
     _frame: EventListener,
     _stream: Option<crate::Followed>,
+    // How many times what workers are called changed, so the log's chunks draw again for it.
+    renamed: u32,
 }
 
 pub enum TaskMsg {
@@ -47,6 +49,7 @@ pub enum TaskMsg {
     Tick,
     // Draws the lines that came since the last time, if any.
     Redraw,
+    Renamed,
     // The request's path.
     Restart(String),
     // The run the restart made.
@@ -59,6 +62,8 @@ impl Component for TaskPage {
 
     fn create(ctx: &Context<Self>) -> Self {
         let tick = ctx.link().callback(|()| TaskMsg::Tick);
+        let renamed = ctx.link().callback(|()| TaskMsg::Renamed);
+        crate::RENAMED.with(|cell| *cell.borrow_mut() = Some(renamed));
         Self {
             snapshot: None,
             log: Log::default(),
@@ -71,6 +76,7 @@ impl Component for TaskPage {
             _tick: Interval::new(1_000, move || tick.emit(())),
             _frame: EventListener::new(&window(), "message", fit_frame),
             _stream: follow_task(ctx),
+            renamed: 0,
         }
     }
 
@@ -125,6 +131,10 @@ impl Component for TaskPage {
                 }
             },
             TaskMsg::Redraw => return self.redraw.over(),
+            TaskMsg::Renamed => {
+                self.renamed += 1;
+                return self.redraw.change(true);
+            }
             TaskMsg::Notice(text) => {
                 // Whatever went wrong, a restart may be pressed again.
                 self.restarting = false;
@@ -171,7 +181,7 @@ impl Component for TaskPage {
             _ => view::restart_buttons(&snapshot.run, &ctx.link().callback(TaskMsg::Restart)),
         };
         let files = crate::artifacts_of(task);
-        let log = self.log.view();
+        let log = self.log.view(self.renamed);
         let now = self.clock.now();
         let right = html! {
             <>
@@ -236,7 +246,7 @@ impl Log {
                 .is_none_or(|last| last.lines.len() == CHUNK)
             {
                 let lines = Rc::default();
-                self.chunks.push(Chunk { lines });
+                self.chunks.push(Chunk { lines, renamed: 0 });
             }
             if let Some(last) = self.chunks.last_mut() {
                 Rc::make_mut(&mut last.lines).push(line);
@@ -244,9 +254,9 @@ impl Log {
         }
     }
 
-    fn view(&self) -> Html {
+    fn view(&self, renamed: u32) -> Html {
         let chunks = self.chunks.iter().enumerate().map(|(i, chunk)| {
-            html! { <LogChunk key={i} lines={chunk.lines.clone()} /> }
+            html! { <LogChunk key={i} lines={chunk.lines.clone()} {renamed} /> }
         });
         html! { <pre class="log">{ for chunks }</pre> }
     }
@@ -256,13 +266,14 @@ impl Log {
 #[derive(Clone, Properties)]
 struct Chunk {
     lines: Rc<Vec<LogLine>>,
+    renamed: u32,
 }
 
 /// Lines are the same lines by their place in memory, never by every line's text: comparing a
 /// chunk is a pointer, and lines that change are a copy (`Log::add`).
 impl PartialEq for Chunk {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.lines, &other.lines)
+        Rc::ptr_eq(&self.lines, &other.lines) && self.renamed == other.renamed
     }
 }
 

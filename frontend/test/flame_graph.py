@@ -68,6 +68,18 @@ def worker(url, hostname):
     return {"url": url, "info": info, "since": 1_000, "problem": None if info else "gone", "tasks": [], "stats": None}
 
 
+def named_elsewhere(page, base):
+    """Opened first, before the tab's stream has said what workers are called, a task's page calls
+    its worker by hostname once it has, in its header and in bettertest's lines; and so does the
+    question before forgetting that worker."""
+    page.goto(f"{base}/task/{shell.TASK}")
+    page.wait_for_selector("header span.worker:text-is('on van')")
+    assert page.locator(".log .bettertest").inner_text() == "van/start-container said 500"
+    page.goto(f"{base}/workers")
+    page.locator("tr.up button[aria-label=Forget]").first.click()
+    assert page.locator(".window p").inner_text() == "van stops getting tasks."
+
+
 def overlaps(a, b):
     return a["x"] < b["x"] + b["width"] - 0.5 and b["x"] < a["x"] + a["width"] - 0.5
 
@@ -77,6 +89,9 @@ def main():
     body, run = timed()
     shell.PIPELINES["selftest"] = shell.part("Pipeline", body)
     shell.WORKERS = shell.part("Workers", {"now": 10_000, "workers": [worker(A, "van"), worker(C, None), worker(B, "outpost-worker")]})
+    body = shell.task_body(shell.TASK, "unit", "app")
+    body.update(worker=A, lines=[{"stream": "bettertest", "line": f"{A}/start-container said 500"}])
+    shell.TASKS[shell.TASK] = shell.snapshot(body)
     server, base = shell.start_server()
     from playwright.sync_api import sync_playwright
 
@@ -185,6 +200,8 @@ def main():
             page.wait_for_selector(".graph-view")
             if page.locator(".timeline-view").count():
                 failures.append(f"{width}px: the timeline stays after Graph")
+            if width == 1440:
+                named_elsewhere(page, base)
             page.close()
         browser.close()
     server.shutdown()
