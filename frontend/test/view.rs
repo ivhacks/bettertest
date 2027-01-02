@@ -398,6 +398,84 @@ fn runs_show_their_commit() {
     );
 }
 
+/// A row a run, newest first, each one link to the task's page in it, how long it took first: a
+/// running one's by now. One that has not started has neither worker nor times.
+#[test]
+fn a_task_s_history_is_a_row_a_run() {
+    let run = |n: u128, commit, task| Run {
+        id: id(n << 104),
+        pipeline: "app".into(),
+        state: RunState::Running,
+        tasks: vec![TaskRun {
+            name: "unit".into(),
+            ..task
+        }],
+        commit,
+    };
+    let commit = Commit {
+        sha: "3fe66e3aaaa".into(),
+        branch: "main".into(),
+    };
+    let failed = TaskRun {
+        id: id(1),
+        state: TaskState::Fail,
+        started: Some(1_000),
+        ended: Some(84_000),
+        worker: Some("http://rig:7358".into()),
+        ..TaskRun::default()
+    };
+    let running = TaskRun {
+        id: id(3),
+        state: TaskState::Running,
+        started: Some(48_000),
+        ..TaskRun::default()
+    };
+    let pending = TaskRun::pending(id(2), String::new());
+    let mut shown = HistorySnapshot {
+        now: 0,
+        pipeline: "app".into(),
+        task: "unit".into(),
+        newest: true,
+        runs: vec![
+            run(3, None, running),
+            run(2, None, pending),
+            run(1, Some(commit), failed),
+        ],
+        older: false,
+    };
+    let html = |shown: &HistorySnapshot| to_html(&history(shown, 90_000, |ms| format!("at {ms}")));
+    let rows = concat!(
+        r#"<div class="history"><div class="titles"><span></span><span>Run Time</span><span></span>"#,
+        r#"<span>Run</span><span>Commit</span><span>Worker</span><span>Started</span></div>"#,
+        r#"<a href="/task/00000000-0000-0000-0000-000000000003"><span class="cell running"></span>"#,
+        r#"<span class="runtime">42s</span><span>running</span><code>000003</code><code></code>"#,
+        r#"<code></code><code>at 48000</code></a>"#,
+        r#"<a href="/task/00000000-0000-0000-0000-000000000002"><span class="cell pending"></span>"#,
+        r#"<span class="runtime">–</span><span>pending</span><code>000002</code><code></code>"#,
+        r#"<code></code><code></code></a>"#,
+        r#"<a href="/task/00000000-0000-0000-0000-000000000001"><span class="cell fail"></span>"#,
+        r#"<span class="runtime">1m 23s</span><span>failed</span><code>000001</code>"#,
+        r#"<code>main @ 3fe66e3</code><code>rig:7358</code><code>at 1000</code></a></div>"#,
+    );
+    assert_eq!(html(&shown), format!(r#"{rows}<p class="older"></p>"#));
+    (shown.newest, shown.older) = (false, true);
+    let links = concat!(
+        r#"<p class="older"><a href="/pipeline/app/task_history/unit">Newest</a>"#,
+        r#"<a href="/pipeline/app/task_history/unit?before=00000000-0000-0000-0000-000000000001">Older</a></p>"#,
+    );
+    assert_eq!(html(&shown), format!("{rows}{links}"));
+    assert_eq!(
+        to_html(&history_crumbs(&shown)),
+        r#"<a href="/pipeline/app">app</a><span>unit</span><span>History</span>"#
+    );
+    shown.runs.clear();
+    (shown.newest, shown.older) = (true, false);
+    assert_eq!(
+        html(&shown),
+        r#"<p class="empty">No runs yet</p><p class="older"></p>"#
+    );
+}
+
 #[test]
 fn task_page_names_the_worker() {
     let mut task = TaskRun {

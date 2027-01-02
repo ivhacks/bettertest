@@ -162,12 +162,7 @@ impl Component for TaskPage {
         self.at_end.set(pane.is_some_and(|p| p.scroll_top() >= -1));
         let shown = self.snapshot.as_ref().and_then(|s| Some((s, s.task()?)));
         let Some((snapshot, task)) = shown else {
-            // Under why there is no task to show (there is no such task, or no boss), the way on.
-            let body = match self.notice {
-                Some(_) => html! { <a href="/">{ "Back to Pipelines" }</a> },
-                None => view::loading(),
-            };
-            return crate::plain(self.notice.as_deref(), body);
+            return crate::no_data(self.notice.as_deref());
         };
         // A disabled task a normal run skipped has not run: Play starts it in this run, and Cancel Run is
         // for a run this page is watching, not one this task never joined.
@@ -187,6 +182,7 @@ impl Component for TaskPage {
             <>
                 { view::task_facts(snapshot.worker.as_deref(), task, now) }
                 { view::commit(&snapshot.run) }
+                <a href={view::history_href(&snapshot.run.pipeline, &task.name)}>{ "History" }</a>
                 { button }
             </>
         };

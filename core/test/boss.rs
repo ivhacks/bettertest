@@ -1733,6 +1733,88 @@ async fn a_run_older_than_the_newest_loads_with_the_one_before_it() {
     }
 }
 
+/// A task's history is a stream of its pipeline's runs that had it: a page of them, then what becomes
+/// of them and the runs that join. Looking starts nothing. A task the pipedef has is there before its
+/// first run, and one it no longer has while it has runs; any other, or any of a pipeline the boss does
+/// not know, is a 404.
+#[tokio::test]
+async fn a_task_s_history_is_every_run_that_had_it() {
+    let (boss, url) = user_tests::served().await;
+    lock(&boss.pipedefs).insert("app".into(), Pipedef::File("gone.py".into()));
+    let shown = Shown {
+        stamp: None,
+        source: String::new(),
+        pipeline: Ok(Pipeline {
+            tasks: vec![task("unit"), task("new")],
+            ..pipeline()
+        }),
+    };
+    lock(&boss.shown).insert("app".into(), shown);
+    let only = |name: &str| Pipeline {
+        tasks: vec![task(name)],
+        ..pipeline()
+    };
+    let start = |name: &str| {
+        boss.record(|db| {
+            let run = db.insert_run("app", &only(name), None)?;
+            Ok((Event::RunStarted(run.clone()), run))
+        })
+        .expect("run")
+    };
+    let mut runs: Vec<Run> = (0..=RECENT_RUNS).map(|_| start("unit")).collect();
+    runs.reverse();
+    start("removed");
+
+    let client = reqwest::Client::new();
+    let ask = async |path: &str| {
+        let url = format!("{url}/api/pipeline/{path}");
+        client.get(url).send().await.expect("response")
+    };
+    let next = async |stream: &mut reqwest::Response| -> Live<HistorySnapshot> {
+        // A page of runs comes in several pieces.
+        let mut bytes = vec![];
+        while !bytes.ends_with(b"\n\n") {
+            bytes.extend(stream.chunk().await.expect("bytes").expect("a message"));
+        }
+        let text = std::str::from_utf8(&bytes).expect("utf-8");
+        let (_, data) = text.split_once("data: ").expect("data");
+        serde_json::from_str(data).expect("json")
+    };
+    let page = async |stream: &mut reqwest::Response| match next(stream).await {
+        Live::Snapshot(history) => history,
+        Live::Event(event) => panic!("expected the history first, got {event:?}"),
+    };
+
+    let mut newest = ask("app/task_history/unit/events").await;
+    let history = page(&mut newest).await;
+    assert_eq!(history.runs, runs[..RECENT_RUNS]);
+    assert_eq!((history.newest, history.older), (true, true));
+    let last = runs[RECENT_RUNS - 1].tasks[0].id;
+    let mut older = ask(&format!("app/task_history/unit/events?before={last}")).await;
+    let history = page(&mut older).await;
+    assert_eq!(history.runs, runs[RECENT_RUNS..]);
+    assert_eq!((history.newest, history.older), (false, false));
+
+    let removed = page(&mut ask("app/task_history/removed/events").await).await;
+    assert_eq!(removed.runs.len(), 1);
+    let new = page(&mut ask("app/task_history/new/events").await).await;
+    assert_eq!((new.runs, new.older), (vec![], false));
+    for path in [
+        "app/task_history/typo/events",
+        "typo/task_history/unit/events",
+    ] {
+        assert_eq!(ask(path).await.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let all = boss.db().runs("app", 1000).expect("runs");
+    assert_eq!(all.len(), runs.len() + 1, "looking started a run");
+
+    let started = start("unit");
+    assert_eq!(
+        next(&mut newest).await,
+        Live::Event(Event::RunStarted(started))
+    );
+}
+
 /// A pipeline page shows the pipeline from memory, and a pipedef file that changed since, as it is
 /// now.
 #[tokio::test]

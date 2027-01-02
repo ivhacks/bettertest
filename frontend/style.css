@@ -1038,6 +1038,70 @@ code {
     font: 13px var(--mono);
 }
 
+/* A task's runs, a line each, all of it one link, which lights up and presses like a button. The
+   swatch, in the state's color, stands the row's full height, so a task that turned from green to
+   red shows where. Only a commit's branch and a worker's name, as long as anyone made them, wrap. */
+.history {
+    display: grid;
+    grid-template-columns: 12px max-content max-content max-content minmax(0, 1fr) minmax(0, 1fr) max-content;
+    column-gap: 16px;
+    overflow-wrap: anywhere;
+}
+
+.history > * {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    min-height: 40px;
+}
+
+/* What people come here for: how long each run took. The rest stands back. */
+.history .runtime {
+    font: 24px/1 var(--mono);
+}
+
+.history code {
+    color: var(--muted);
+}
+
+.history a:is(:hover, :focus-visible, :active) code {
+    color: inherit;
+}
+
+.history .titles {
+    color: var(--muted);
+    font: 500 16px/1.2 var(--font);
+    font-stretch: var(--label);
+}
+
+.history a {
+    padding-block: 0;
+    border-top: 1px solid var(--line);
+    text-decoration: none;
+}
+
+.history .cell {
+    align-self: stretch;
+    padding: 0;
+}
+
+.history a:hover,
+.history a:focus-visible {
+    outline: none;
+    background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+.history a:active {
+    background: #ffffff;
+    color: #000000;
+}
+
+.older {
+    display: flex;
+    gap: 24px;
+}
+
 /* A run's views, above its tasks: as many to a row as fit, filling it; a wide view takes a row. */
 .totals,
 .views {
@@ -1537,6 +1601,42 @@ select {
         order: 1;
     }
 
+    /* A task's run: its swatch down the left of its facts. Every row alike: how long it took,
+       its state and run, then below them when it started, its commit and its worker. */
+    .history .titles,
+    .history code:empty {
+        display: none;
+    }
+
+    .history a {
+        position: relative;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0 16px;
+        padding: 8px 0 8px 24px;
+    }
+
+    .history .cell {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 12px;
+    }
+
+    .history a::after {
+        content: "";
+        flex-basis: 100%;
+        order: 1;
+    }
+
+    .history code:nth-child(7) {
+        order: 2;
+    }
+
+    .history code:is(:nth-child(5), :nth-child(6)) {
+        order: 3;
+    }
+
     /* One cell stands for a run's tasks (`most` in view.rs), as wide as they are, and nothing names
        them. */
     .grid > .head,
@@ -1553,6 +1653,7 @@ select {
     .artifacts a,
     .results a,
     .previous a,
+    .older a,
     .grid .run a {
         display: inline-flex;
         align-items: center;
@@ -1565,6 +1666,10 @@ select {
     input,
     select {
         min-width: 44px;
+        min-height: 44px;
+    }
+
+    .history > a {
         min-height: 44px;
     }
 
@@ -1623,7 +1728,7 @@ select {
         padding-block: 0;
     }
 
-    .cell.fail::after {
+    .grid .cell.fail::after {
         content: "";
         position: absolute;
         inset: 0 min(0px, 50% - 22px);

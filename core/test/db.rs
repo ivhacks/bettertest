@@ -59,6 +59,61 @@ fn task(name: &str) -> Task {
     }
 }
 
+/// A task's history goes by its name: however its code, its image or the tasks around it changed,
+/// its runs stay, newest first, a page at a time. Another pipeline's task of that name has its own.
+#[test]
+fn a_task_s_history_outlives_changes_to_its_code() {
+    let db = db();
+    let start = |name: &str, tasks: Vec<Task>, sha: &str| {
+        let pipeline = Pipeline {
+            tasks,
+            sandboxes: Default::default(),
+            groups: Default::default(),
+            constants: Default::default(),
+        };
+        let commit = Commit {
+            sha: sha.into(),
+            branch: "main".into(),
+        };
+        db.insert_run(name, &pipeline, Some(commit)).unwrap()
+    };
+    let first = start("app", vec![task("lint"), task("unit")], "aaaaaaa");
+    let id = first.tasks[1].id;
+    db.start_task(id, "http://worker:7358", START).unwrap();
+    db.set_task_state(id, TaskState::Fail, START + 5).unwrap();
+    start("docs", vec![task("unit")], "bbbbbbb");
+    start("app", vec![task("lint")], "ccccccc");
+    let changed = Task {
+        image: Some(Image::Name("rust:alpine".into())),
+        needs: vec!["build".into()],
+        timeout: Some(9.0),
+        ..task("unit")
+    };
+    let second = start("app", vec![task("build"), changed], "ddddddd");
+
+    let history = db.task_history("app", "unit", None, 50).unwrap();
+    let ids: Vec<Uuid> = history.iter().map(|run| run.id).collect();
+    assert_eq!(ids, [second.id, first.id]);
+    assert!(history.iter().all(|run| run.tasks.len() == 1));
+    assert_eq!(history[1].commit, first.commit);
+    let ran = &history[1].tasks[0];
+    assert_eq!((ran.id, ran.state), (id, TaskState::Fail));
+    assert_eq!(ran.worker.as_deref(), Some("http://worker:7358"));
+    assert_eq!((ran.started, ran.ended), (Some(START), Some(START + 5)));
+
+    // A page at a time.
+    let newest = db.task_history("app", "unit", None, 1).unwrap();
+    assert_eq!(newest, history[..1]);
+    let before = Some(newest[0].tasks[0].id);
+    let older = db.task_history("app", "unit", before, 1).unwrap();
+    assert_eq!(older, history[1..]);
+    assert_eq!(db.task_history("app", "unit", Some(id), 1).unwrap(), []);
+
+    for (pipeline, task) in [("app", "gone"), ("gone", "unit")] {
+        assert_eq!(db.task_history(pipeline, task, None, 50).unwrap(), []);
+    }
+}
+
 #[test]
 fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
     let db = db();
@@ -512,6 +567,7 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs() {
 
     let old = db.runs("sqlite", 50).unwrap();
     assert_eq!(old.len(), 1);
+    assert_eq!(db.task_history("sqlite", "select1", None, 50).unwrap(), old);
     let select1 = &old[0].tasks[0];
     assert_eq!(
         (select1.name.as_str(), select1.state),

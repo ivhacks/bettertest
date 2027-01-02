@@ -31,7 +31,7 @@ thread_local! {
     static BOOT: RefCell<Option<Boot>> = const { RefCell::new(None) };
     // Where the pipeline page's stream sends the workers.
     static WORKERS: RefCell<Option<Callback<Live<WorkersSnapshot>>>> = const { RefCell::new(None) };
-    // The task page, to draw again once a worker is called something else.
+    // The task or history page, to draw again once a worker is called something else.
     static RENAMED: RefCell<Option<Callback<()>>> = const { RefCell::new(None) };
     // Set once the app is up, so a page can move to another without a reload.
     static APP: RefCell<Option<yew::html::Scope<App>>> = const { RefCell::new(None) };
@@ -117,6 +117,13 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
             let run = url.split_once("?run=").map(|(_, run)| run.to_string());
             html! { <pages::pipeline::PipelinePage id={name.to_string()} {run} {shown} {live} /> }
         }
+        ["pipeline", pipeline, "task_history", task] => {
+            // `?before=<task run>`: the runs older than that one.
+            let before = url.split_once("?before=").map(|(_, task)| task.to_string());
+            html! {
+                <pages::history::HistoryPage key={url} pipeline={pipeline.to_string()} task={task.to_string()} {before} {shown} />
+            }
+        }
         ["task", id] => html! { <pages::task::TaskPage key={*id} id={id.to_string()} {shown} /> },
         ["workers"] => html! { <pages::workers::WorkersPage {shown} /> },
         ["settings"] => html! { <pages::settings::SettingsPage /> },
@@ -127,10 +134,16 @@ fn page(url: &str, shown: bool, live: bool) -> Option<Html> {
     })
 }
 
-/// What kind of page `url` is: the first part of its path.
+/// What kind of page `url` is: the first part of its path, or `task_history`, a page of its own
+/// under a pipeline's.
 fn kind(url: &str) -> &str {
     let path = url.trim_start_matches('/');
-    path.split(['/', '?', '#']).next().unwrap_or_default()
+    let mut parts = path.split(['?', '#']).next().unwrap_or(path).split('/');
+    let first = parts.next().unwrap_or_default();
+    match parts.nth(1) {
+        Some(history @ "task_history") => history,
+        _ => first,
+    }
 }
 
 /// The path, query and fragment in the address bar.
@@ -390,6 +403,16 @@ fn plain(notice: Option<&str>, body: Html) -> Html {
     html! { <>{ top(html! {}, html! {}, notice) }<main>{ body }</main></> }
 }
 
+/// What a page shows without its data: Loading, or under why there is none (there is no such thing, or
+/// no boss), the way on.
+fn no_data(notice: Option<&str>) -> Html {
+    let body = match notice {
+        Some(_) => html! { <a href="/">{ "Back to Pipelines" }</a> },
+        None => view::loading(),
+    };
+    plain(notice, body)
+}
+
 /// For a page only an admin gets the data of: why anyone else does not, as the boss would say it,
 /// or None for an admin, for whom `load` is sent at once.
 fn admin_only<C: Component>(link: &yew::html::Scope<C>, load: C::Message) -> Option<String> {
@@ -459,7 +482,7 @@ fn fade_released_buttons() {
     EventListener::new(&document, "pointerdown", move |event| {
         let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
         let button = target.and_then(|e| {
-            e.closest("button, .icon, a.cell, a.bar, a.task-row, a.task-cell-link, .group-bar")
+            e.closest("button, .icon, a.cell, a.bar, a.task-row, a.task-cell-link, .group-bar, .history a")
                 .ok()
                 .flatten()
         });

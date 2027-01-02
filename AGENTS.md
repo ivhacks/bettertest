@@ -127,8 +127,8 @@ core/                   bettertest (the binary)
   test/                 the tests of src/, one file per module they test
 frontend/               bettertest-frontend: Yew/wasm, built by trunk, embedded in the binary
   src/main.rs           client-side routing (History API), who is logged in, live streams
-  src/pages/            one Yew component per page: pipeline, task, workers, settings, users, secrets,
-                        login
+  src/pages/            one Yew component per page: pipeline, task, history (a task's), workers, settings,
+                        users, secrets, login
   src/passkey.rs        the browser's half of passkeys (WebAuthn's JSON forms)
   src/view.rs           pure view functions
   src/graph.rs          the run graph: where its groups go, what size its tasks are, its SVG
@@ -150,6 +150,8 @@ frontend/               bettertest-frontend: Yew/wasm, built by trunk, embedded 
                         square
   test/workers_page.py  playwright: the workers table with the widest real values, 320 to 1920px, Chromium
                         and WebKit: short facts whole on a line, free text titled, columns still as it ticks
+  test/task_history.py  playwright: a task's history page: its rows, their run times, live, older ones, none,
+                        and how they fit
   test/navigation.py    playwright: the header's icons are one control; from any page opened cold, every
                         page shows without a request, in any order; they fit 320px and fill 1280px
   test/speed.py         Chromium timing the five pages against a real binary (cold, tabs, navigation);
@@ -413,7 +415,7 @@ Off by default: the boss speaks plain HTTP, and nobody deploying it meets a cert
 
 - sqlite at `/var/tmp/bettertest/bettertest.db`, rusqlite bundled, WAL, `synchronous=NORMAL`, foreign keys on.
 - **No migrations, until release.** `schema.sql` is the schema, as if the db had never been any other way. A new db gets it; a db that has `task_runs` is used as it is, except that the db of 0.2.0, which its packages keep through an upgrade, gets the `disabled` column if it predates disabled tasks, one from when a run's tasks were in stages has each task moved into its run, named with its stage's name first where the run had two of that name (`Build.debian`), a db older than worker keys the `key` column of `workers` (see Worker keys), any older db the `logs` and `playwright_traces` tables, and one that kept a report as an artifact `playwright-report` and a test in `playwright_tests` the report alone, when the boss opens it (`db::prepare`). Every change to it is a breaking one: change `schema.sql` in place, and delete the old db. No version tracking, no upgrade code, no compatibility with older dbs or older workers: none of that until Iv says bettertest is released and backward compatibility starts to matter.
-- Tables: `pl_runs`, `task_runs`, `log_lines` (one row per event from the worker: the lines of one stream that came together, see Worker output, kept together as they are shown), `playwright_traces` (the trace a task's page opens in the Playwright report it kept with `playwright()`, which goes with its artifacts), `secrets` (see Secrets), `logs` (an ended task's lines, packed into one row as deflated JSON: a run of SQLite's tests logs a million lines, 142 MB as rows and 5 MB packed; packed under the db lock, so a log that huge holds up the boss's other writes for about a second). Order is insertion order (`rowid`).
+- Tables: `pl_runs`, `task_runs`, `log_lines` (one row per event from the worker: the lines of one stream that came together, see Worker output, kept together as they are shown), `playwright_traces` (the trace a task's page opens in the Playwright report it kept with `playwright()`, which goes with its artifacts), `secrets` (see Secrets), `logs` (an ended task's lines, packed into one row as deflated JSON: a run of SQLite's tests logs a million lines, 142 MB as rows and 5 MB packed; packed under the db lock, so a log that huge holds up the boss's other writes for about a second). Order is insertion order (`rowid`). A task's history is the `task_runs` of its name, through the index `task_runs_by_name`, which a db older than it gets when the boss opens it, as it does every index.
 - **Heartbeats.** The boss writes a worker's to the `heartbeats` table whenever its `/events` stream says anything (a keep-alive every 15 s). Once one is gone, the db says when it went.
 - **A full disk.** The boss waits for room to record the end of a task or a run (trying every 5 s), so neither goes on unrecorded. A task whose log lines, Playwright trace or artifacts it could not record does not pass, and once there is room its log says what it lost ("the boss could not keep this task's log lines: database or disk is full").
 - Runs a boss left `running` when it stopped go on when it starts again (see Restarting the boss or a worker).
@@ -441,6 +443,7 @@ Yew struct components, one per page (`PipelinePage`, `TaskPage`, …, in `pages/
 - Timeline, the tab beside the run graph: one row per worker that ran the run's tasks, named like any worker. Tasks are bars on the run's wall clock in their state's color. Neighbouring rows alternate between the ground and the shade of `--line`.
 - Task page, with a Playwright trace (see `playwright()`): the trace viewer in a frame as tall as what shows of the page but for a glimpse of the log under it, never under 60% of the screen, and taller as the viewer asks, so only the page scrolls; the page's `main` holds both and scrolls, so on a phone the log is a scroll away. No artifacts show.
 - Task page: path (`pipeline / run / task`) plus its state unless it passed, a word of its own after the name (a badge only for a failure: a task running, like one pending or passed, is plain text, the time counting up showing it under way, as the pulsing cell does on the grid; every element is there for state, hierarchy or the next action), the worker it ran on, how long it took (counting up while it runs, from the boss's clock in the snapshot), the commit, Cancel Run while the run runs (a disabled task a normal run skipped has none) and, once it is over, the Restart Run button under a Restart label, then the live log, or Play in its place for that skipped disabled task. The log container is `flex-direction: column-reverse` so the browser keeps the newest line in view while the reader is at the bottom. Each block of the log has a key, its place, so a block that comes is added after the others: unkeyed, yew moved every block's text along, and a reader scrolled up went back to the end.
+- Task history page (`/pipeline/{pipeline}/task_history/{task}`), linked from every task page's header: a row for every run of the pipeline that had a task of that name, newest first, 50 (`RECENT_RUNS`) to a page with Older and Newest under them (`?before={task run}`): how long it took, then its state (a solid swatch in its color, and the word), run, commit, worker and start (in the browser's time zone). How long it took is what the page is for: first in the row and 24px, where the facts after it are 13px and muted, at every width. A running task's counts up as on its own page, from the boss's clock in the snapshot; one that never started has a dash. The whole row is a link to the task's page in that run. By name, so changing a task's code, or taking it out of the pipedef, loses none of its history, and renaming it starts a new one. A stream of its own keeps it live; looking starts nothing. On a phone a row is its facts, wrapped, beside the swatch.
 - Settings page: artifact and log retention in days, with what saving deleted.
 - Workers page: one row per worker, one line each (see above): the worker (the hostname it gives, or its url without the scheme while it is down or has not said; red edge when down, with why), its IP (the host of its url, where the boss reaches it), arch, labels, version, how many tasks it runs of how many it takes, its memory and disk used (see Worker upkeep), up or down for how long, and the tasks running on it, then Sweep (a broom, for an admin, named with the last sweep, gone while one is under way, which the running tasks' cell says first, for everyone), Update and Reboot (two arrows round a circle, OpenBridge's sync, for an admin, see Worker upkeep; `updating` in its place while it does) and Forget (a bin), edge to edge. Each column but uptime is headed by an icon, named in its title and label. Below 1250px each worker is a block (at 693px the 12/20 QA found every column of the one-line row cut to an ellipsis): its name and buttons (on a line of their own where both do not fit), then its memory and disk used, labelled, and its uptime (or why it is down), then a line a sweep under way and a running task, all whole; the IP, arch, labels, version and busy wait for 1250px (the 12/18 QA found the one-line row cut to "be…", "18.8/…" and "bett…" at 320px). New Worker, above them, asks for a url, then the worker's key (see Worker keys). Every page header links to it.
 - Icons come from OpenBridge (`@oicl/openbridge-webcomponents`), their paths inline and filled in the text's color; one it lacks is drawn in its manner (24px, filled, 2px edges) and says so in `view.rs`. The bettertest brand comes first: OpenBridge is a steer.
@@ -505,6 +508,7 @@ API names are verb-noun where a bare noun is ambiguous: `POST /api/run` could me
 Boss :7357 (`--boss-port`)
   /, /pipeline/{pipeline}, /task/{task}   pages, each the document with `Boot` in it (/ is the first pipeline's)
   /pipeline/{pipeline}?run={run}          a run's results instead of the grid
+  /pipeline/{pipeline}/task_history/{task}  every run of the task of that name; ?before={task run} the older ones
   /workers, /settings, /users, /secrets, /login  pages
   GET  /api/pipelines                     pipeline names
   GET  /api/events?first={pipeline}       SSE: a browser tab's one stream: the workers, then every pipeline's
@@ -556,6 +560,11 @@ Boss :7357 (`--boss-port`)
   GET  /api/pipeline/{pipeline}/run/{run}/events
                                           SSE: the run and the newest one before it that is over, then
                                           their events; 404 if the pipeline has no such run
+  GET  /api/pipeline/{pipeline}/task_history/{task}/events[?before={task run}]
+                                          SSE: the newest 50 runs that had a task of that name (or the
+                                          newest 50 older than that one), each with it alone, then the
+                                          events of the pipeline's runs; 404 if none had and the pipedef
+                                          has no such task
   GET  /api/run/{run}/views                the pipedef's views drawn for the run: [{name, wide, figure | page | error}]
   GET  /api/task/{task}/log               plain text (a carried-over task's is the log of the task that ran)
   GET  /api/task/{task}/events            SSE: snapshot (log and artifacts so far), then events

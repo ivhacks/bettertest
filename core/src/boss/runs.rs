@@ -1087,6 +1087,44 @@ pub(super) async fn pipeline_run_events(
     live(boss, &headers, snapshot, wanted)
 }
 
+#[derive(Deserialize)]
+pub(super) struct Before {
+    // A task run of the history: the page of the ones older than it.
+    before: Option<Uuid>,
+}
+
+/// A page of a task's history: every run of `pipeline` that had a task called `task`, RECENT_RUNS at
+/// a time. One that never ran has an empty one if the pipedef has it, and is a 404 if not.
+pub(super) async fn task_history_events(
+    State(boss): State<Shared>,
+    headers: HeaderMap,
+    AxumPath((pipeline, task)): AxumPath<(String, String)>,
+    Query(Before { before }): Query<Before>,
+) -> Result<Response, Failure> {
+    let shown = shown_pipeline(&boss, &pipeline).await;
+    let defined = matches!(shown, Ok(Ok(shown)) if shown.task(&task).is_some());
+    let snapshot = move |db: &Db| {
+        let mut runs = db.task_history(&pipeline, &task, before, RECENT_RUNS + 1)?;
+        if runs.is_empty() && !defined {
+            return Ok(vec![]);
+        }
+        let older = runs.len() > RECENT_RUNS;
+        runs.truncate(RECENT_RUNS);
+        Ok(vec![HistorySnapshot {
+            now: now(),
+            pipeline: pipeline.clone(),
+            task: task.clone(),
+            newest: before.is_none(),
+            runs,
+            older,
+        }])
+    };
+    let wanted = |history: &HistorySnapshot, event: &Event| {
+        (event.run()).is_some_and(|(pipeline, _)| pipeline == history.pipeline)
+    };
+    live(boss, &headers, snapshot, wanted)
+}
+
 /// A task's whole log as plain text, for curl.
 pub(super) async fn get_task_log(
     State(boss): State<Shared>,

@@ -294,6 +294,8 @@ TASK_EVENTS = {}
 # What the stream of a run older than its pipeline's snapshot holds, by path: the run and the one
 # before it, then its events. Any other run's is a 404, as for a run the pipeline does not have.
 OLDER = {}
+# A page of a task's history, by its stream's path and query, and its events. Any other is a 404.
+HISTORIES = {}
 TASKS = {
     TASK: snapshot(task_body(TASK, "unit", "app")),
     OTHER: snapshot(task_body(OTHER, "spell", "docs")),
@@ -370,7 +372,8 @@ class Handler(BaseHTTPRequestHandler):
         """A task's or a run's stream, as the boss answers HEAD: its status alone, 404 for one it has
         not."""
         path = urlparse(self.path).path
-        self.send_response(200 if path in OLDER or path.split("/")[3] in TASKS else 404)
+        known = path in OLDER or self.path in HISTORIES or path.split("/")[3] in TASKS
+        self.send_response(200 if known else 404)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -417,6 +420,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # A running task's events come one at a time, each in a render of its own.
             self._sse(body, later=TASK_EVENTS.get(task, ()), gap=0.3)
+            return
+        if self.path in HISTORIES:
+            history, events = HISTORIES[self.path]
+            self._sse(snapshot(history), later=events, gap=0.5)
             return
         if path.startswith("/api/pipeline/") and path.endswith("/events"):
             if path not in OLDER:
@@ -1143,6 +1150,8 @@ FRAME_KINDS = [
     ("/settings", "Loading…"),
     ("/users", "Loading…"),
     (f"/task/{TASK}", "Loading…"),
+    ("/pipeline/app/task_history/unit", "Loading…"),
+    ("/pipeline/app/task_history", "Not found"),
     ("/nope", "Not found"),
     ("/pipeline", "Not found"),
     ("/pipeline/app/more", "Not found"),

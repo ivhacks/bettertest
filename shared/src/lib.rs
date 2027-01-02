@@ -317,7 +317,7 @@ names!(TaskState { Pending = "pending", Running = "running", Pass = "pass", Fail
 names!(RunState { Running = "running", Pass = "pass", Fail = "fail" });
 names!(LogStream { Stdout = "stdout", Stderr = "stderr", Bettertest = "bettertest" });
 
-// How many runs the pipeline page shows.
+// How many runs the pipeline page shows, and a page of a task's history.
 pub const RECENT_RUNS: usize = 50;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -502,6 +502,21 @@ pub struct TaskSnapshot {
     // The trace the page opens in the Playwright report the task kept, by its path in the report,
     // or '' for the report itself (the test had no trace).
     pub playwright_trace: Option<String>,
+}
+
+/// A page of a task's history: the runs of its pipeline that had a task of its name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HistorySnapshot {
+    // The boss's clock when it took the snapshot, to tell how long a running task has been at it.
+    pub now: u64,
+    pub pipeline: String,
+    pub task: String,
+    // Whether these are the newest runs, which new ones join.
+    pub newest: bool,
+    // Newest first, each with this task alone.
+    pub runs: Vec<Run>,
+    // Whether there are runs older than these.
+    pub older: bool,
 }
 
 /// What people can change on the settings page.
@@ -887,6 +902,22 @@ impl PipelineSnapshot {
                     Arc::make_mut(run).apply(event);
                 }
             }
+        }
+    }
+}
+
+impl HistorySnapshot {
+    pub fn apply(&mut self, event: Event) {
+        match event {
+            Event::RunStarted(mut run) => {
+                run.tasks.retain(|task| task.name == self.task);
+                if self.newest && run.pipeline == self.pipeline && !run.tasks.is_empty() {
+                    self.runs.insert(0, run);
+                    self.older |= self.runs.len() > RECENT_RUNS;
+                    self.runs.truncate(RECENT_RUNS);
+                }
+            }
+            _ => self.runs.iter_mut().for_each(|run| run.apply(&event)),
         }
     }
 }

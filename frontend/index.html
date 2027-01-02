@@ -270,7 +270,7 @@
         document.currentScript.before(tabs);
       } else if (path === "login") {
         main.innerHTML = '<form class="login" onsubmit="return false"><input type="text" placeholder="name" autocomplete="username"><input type="password" placeholder="password" autocomplete="current-password"><button class="primary" type="button">Log In</button><button type="button">Log In With Passkey</button></form>';
-      } else if (name === null && !/^(task\/[^/]+|workers|settings|users|secrets)$/.test(path)) {
+      } else if (name === null && !/^(task\/[^/]+|pipeline\/[^/]+\/task_history\/[^/]+|workers|settings|users|secrets)$/.test(path)) {
         main.firstChild.textContent = "Not found";
       }
     })();
