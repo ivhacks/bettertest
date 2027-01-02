@@ -22,6 +22,59 @@ fn run(n: u128) -> Run {
     }
 }
 
+/// A new run joins a task's newest page, with that task alone, and pushes the oldest off it. An
+/// older page, another pipeline's run and a run without the task change nothing but the tasks listed.
+#[test]
+fn a_task_s_history_follows_its_runs() {
+    let history = |newest| HistorySnapshot {
+        now: 0,
+        pipeline: "app".into(),
+        task: "unit".into(),
+        newest,
+        runs: vec![run(1)],
+        older: false,
+    };
+    let mut started = run(2);
+    let lint = TaskRun::pending(Uuid::from_u128(500), "lint".into());
+    started.tasks.insert(0, lint.clone());
+
+    let mut newest = history(true);
+    newest.apply(Event::RunStarted(started.clone()));
+    assert_eq!(newest.runs, [run(2), run(1)]);
+    let elsewhere = Run {
+        pipeline: "docs".into(),
+        ..run(3)
+    };
+    let without = Run {
+        tasks: vec![lint],
+        ..run(4)
+    };
+    for other in [elsewhere, without] {
+        newest.apply(Event::RunStarted(other));
+        assert_eq!(newest.runs, [run(2), run(1)]);
+    }
+
+    let mut older = history(false);
+    older.apply(Event::RunStarted(started));
+    assert_eq!(older.runs, [run(1)]);
+    older.apply(Event::TaskStarted {
+        pipeline: "app".into(),
+        run: Uuid::from_u128(1),
+        task: Uuid::from_u128(101),
+        worker: "http://w:7358".into(),
+        at: 5,
+    });
+    assert_eq!(older.runs[0].tasks[0].state, TaskState::Running);
+
+    for n in 10..10 + RECENT_RUNS as u128 - 2 {
+        newest.apply(Event::RunStarted(run(n)));
+    }
+    assert_eq!((newest.runs.len(), newest.older), (RECENT_RUNS, false));
+    newest.apply(Event::RunStarted(run(99)));
+    assert_eq!((newest.runs.len(), newest.older), (RECENT_RUNS, true));
+    assert_eq!(newest.runs.last(), Some(&run(2)));
+}
+
 #[test]
 fn an_event_replaces_only_the_run_it_changes() {
     let mut snapshot = PipelineSnapshot {

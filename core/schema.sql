@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS task_runs (
     artifacts_deleted_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS task_runs_by_pl_run ON task_runs(pl_run_id);
+-- A task's history: its runs are the rows with its name, whatever its code was in each.
+CREATE INDEX IF NOT EXISTS task_runs_by_name ON task_runs(name);
 -- Only the tasks whose logs retention has yet to look at, so each sweep reads just those.
 CREATE INDEX IF NOT EXISTS task_runs_keeping_logs ON task_runs(ended_at) WHERE log_deleted_at IS NULL;
 

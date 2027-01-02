@@ -374,6 +374,10 @@ fn router(boss: Shared) -> Router {
             get(pipeline_run_events),
         )
         .route(
+            "/api/pipeline/{name}/task_history/{task}/events",
+            get(task_history_events),
+        )
+        .route(
             "/api/pipeline/{name}/run/{run}/artifact/{task}/{artifact}",
             get(get_pipeline_artifact),
         )
@@ -384,6 +388,7 @@ fn router(boss: Shared) -> Router {
         // Pages of the web ui. The frontend reads the path and decides what to show.
         .route("/", get(page))
         .route("/pipeline/{name}", get(page))
+        .route("/pipeline/{name}/task_history/{task}", get(page))
         .route("/task/{id}", get(page))
         .route("/workers", get(page))
         .route("/settings", get(page))

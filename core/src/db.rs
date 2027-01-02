@@ -458,6 +458,32 @@ impl Db {
         )
     }
 
+    /// The newest `limit` runs of `pipeline` that had a task called `task`, newest first, each with
+    /// that task alone. With `before`, a task run, only the ones older than it. By name, so a task
+    /// keeps its history whatever becomes of its code. A run's tasks are recorded with it, so tasks
+    /// come in the order of their runs, which the index on their names has them in already.
+    pub fn task_history(
+        &self,
+        pipeline: &str,
+        task: &str,
+        before: Option<Uuid>,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<Run>> {
+        self.runs_from(
+            "task_runs t JOIN pl_runs r ON r.id = t.pl_run_id
+             WHERE t.name = ?1 AND r.pipeline = ?2
+               AND t.rowid < ifnull((SELECT rowid FROM task_runs WHERE id = ?3), ?4)
+             ORDER BY t.rowid DESC LIMIT ?5",
+            (
+                task,
+                pipeline,
+                before.map(String::from),
+                i64::MAX,
+                to_sql(limit as u64),
+            ),
+        )
+    }
+
     /// The runs `chosen` picks out of pl_runs (their rowids), newest first, with their tasks:
     /// one query, one row per task. A run with no tasks still has its row, with the task's NULL.
     /// Joined onto pl_runs itself, the rows come in order without sqlite sorting them.
@@ -466,12 +492,21 @@ impl Db {
         chosen: &str,
         params: impl rusqlite::Params,
     ) -> rusqlite::Result<Vec<Run>> {
+        let rows = format!(
+            "pl_runs r LEFT JOIN task_runs t ON t.pl_run_id = r.id
+             WHERE r.rowid IN ({chosen})
+             ORDER BY r.rowid DESC, t.rowid"
+        );
+        self.runs_from(&rows, params)
+    }
+
+    /// The runs in `rows`, what a query selects from: a row per task, `t`, of a run, `r`, a run's
+    /// rows together.
+    fn runs_from(&self, rows: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<Run>> {
         let sql = format!(
             "SELECT r.id, r.pipeline, r.state, r.commit_sha, r.branch,
                     t.id, t.name, t.state, t.started_at, t.ended_at, t.carried_from, t.disabled, t.worker
-             FROM pl_runs r LEFT JOIN task_runs t ON t.pl_run_id = r.id
-             WHERE r.rowid IN ({chosen})
-             ORDER BY r.rowid DESC, t.rowid"
+             FROM {rows}"
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let mut rows = statement.query(params)?;
