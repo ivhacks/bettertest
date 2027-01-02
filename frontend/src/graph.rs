@@ -793,9 +793,13 @@ impl Order {
                 row[b] += row[b + 1];
             }
         }
-        for a in 1..n + 2 {
-            for b in 0..n + 1 {
-                over[a][b] += over[a - 1][b];
+        let mut rows = over.iter_mut();
+        if let Some(mut previous) = rows.next() {
+            for row in rows {
+                for (cell, above) in row.iter_mut().zip(previous.iter()).take(n + 1) {
+                    *cell += above;
+                }
+                previous = row;
             }
         }
         Self {

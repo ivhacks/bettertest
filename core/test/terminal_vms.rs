@@ -9,7 +9,6 @@
 // Everything that talks to the vms (ssh, Playwright) runs in there with it.
 
 use std::{
-    fs,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -278,25 +277,7 @@ impl Vm<'_> {
 }
 
 fn ui_dir() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/build/bettertest");
-    let bin = fs::read(binary()).unwrap();
-    let mut found = Vec::new();
-    if let Ok(builds) = fs::read_dir(&root) {
-        for build in builds.flatten() {
-            let web = build.path().join("out/web");
-            if web.join("index.html").is_file() {
-                found.push(web);
-            }
-        }
-    }
-    found
-        .into_iter()
-        .find(|dir| {
-            let path = dir.canonicalize().unwrap_or_else(|_| dir.clone());
-            let needle = path.to_string_lossy();
-            bin.windows(needle.len()).any(|w| w == needle.as_bytes())
-        })
-        .expect("debug UI is missing: cargo test builds it into target/debug/build")
+    PathBuf::from(env!("OUT_DIR")).join("web")
 }
 
 /// The Terminal button on the workers page opens a shell on the worker vm, not on the boss vm.
