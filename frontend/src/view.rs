@@ -1247,6 +1247,7 @@ pub fn workers(
             <thead>
                 <tr>
                     { column("Worker", SERVER) }
+                    { column("Online", DOT) }
                     { column("IP", ETHERNET) }
                     { column("Arch", CHIP) }
                     { column("Labels", TAG) }
@@ -1283,6 +1284,11 @@ const TAG: &str = "M8 5h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H8l-6-7 6-7Zm.92 2-4.29
 const RAM: &str = "M3 6h18a1 1 0 0 1 1 1v9H2V7a1 1 0 0 1 1-1Zm1 2v6h16V8H4Zm2 1.5h3v3H6v-3Zm4.5 0h3v3h-3v-3Zm4.5 0h3v3h-3v-3ZM4 16h2v3H4v-3Zm4 0h2v3H8v-3Zm6 0h2v3h-2v-3Zm4 0h2v3h-2v-3Z";
 const DRIVE: &str = "M6 1.5H18A2 2 0 0 1 20 3.5V20.5A2 2 0 0 1 18 22.5H6A2 2 0 0 1 4 20.5V3.5A2 2 0 0 1 6 1.5ZM5 10.2A7 7 0 1 0 19 10.2A7 7 0 1 0 5 10.2ZM6 10.2A6 6 0 1 0 18 10.2A6 6 0 1 0 6 10.2ZM10.4 10.2A1.6 1.6 0 1 0 13.6 10.2A1.6 1.6 0 1 0 10.4 10.2ZM8.98 20.11L11.55 12.9A0.9 0.9 0 0 0 9.99 12.05L5.33 18.12A2.1 2.1 0 1 0 8.98 20.11Z";
 const BROOM: &str = "M20 2.6 21.4 4 15.4 10 14 8.6ZM11.8 7.2 16.8 12.2 15.4 13.6 10.4 8.6ZM9.7 9.3 11.1 10.8 5.1 15.3 2.6 12.9ZM11.7 11.3 12.7 12.3 7.9 18.2 5.8 16.1ZM13.2 12.9 14.7 14.3 11.1 21.4 8.7 18.9Z";
+// A filled circle, for the Online heading: OpenBridge has none that is only a dot.
+const DOT: &str = "M12 6a6 6 0 1 1 0 12 6 6 0 0 1 0-12Z";
+// OpenBridge has no unplugged ethernet cable: a jack, a gap, and a plug with its cable, drawn in
+// its manner, filled shapes with 2px edges.
+const UNPLUGGED: &str = "M2 4h8v4H8v2h2v8H2V4zm2 2v10h4v-6H6V8h2V6H4zM14 6h3V3h4v3h2v10h-2v6h-4v-6h-3V6zm2 2v6h5V8h-5zm2 8v4h1v-4h-1z";
 // OpenBridge's sync (`icon-sync-google`): two arrows chasing each other round a circle, as
 // an update and reboot goes round.
 const UPDATE: &str = "M4 20V18H6.75L6.35 17.65C5.48333 16.8833 4.875 16.0083 4.525 15.025C4.175 14.0417 4 13.05 4 12.05C4 10.2 4.55417 8.55417 5.6625 7.1125C6.77083 5.67083 8.21667 4.71667 10 4.25V6.35C8.8 6.78333 7.83333 7.52083 7.1 8.5625C6.36667 9.60417 6 10.7667 6 12.05C6 12.8 6.14167 13.5292 6.425 14.2375C6.70833 14.9458 7.15 15.6 7.75 16.2L8 16.45V14H10V20H4ZM14 19.75V17.65C15.2 17.2167 16.1667 16.4792 16.9 15.4375C17.6333 14.3958 18 13.2333 18 11.95C18 11.2 17.8583 10.4708 17.575 9.7625C17.2917 9.05417 16.85 8.4 16.25 7.8L16 7.55V10H14V4H20V6H17.25L17.65 6.35C18.4667 7.16667 19.0625 8.05417 19.4375 9.0125C19.8125 9.97083 20 10.95 20 11.95C20 13.8 19.4458 15.4458 18.3375 16.8875C17.2292 18.3292 15.7833 19.2833 14 19.75Z";
@@ -1367,14 +1373,30 @@ fn worker_row(
             <span class="track"><span class="knob"></span></span>
         </button>
     };
-    let state = if worker.info.is_some() { "up" } else { "down" };
+    // Connected: the worker has said what it is. The same check that paints the row up or down.
+    let online = worker.info.is_some();
+    let state = if online { "up" } else { "down" };
     let row_class = classes!(state, worker.disabled.then_some("disabled"));
+    let presence = if online {
+        html! {
+            <td class="online" role="img" aria-label="Online" title="Online">
+                <span class="dot"></span>
+            </td>
+        }
+    } else {
+        html! {
+            <td class="online" role="img" aria-label="Offline" title="Offline">
+                { glyph(UNPLUGGED) }
+            </td>
+        }
+    };
     let running = (worker.tasks.iter())
         .map(|t| format!("{} {} {}", t.pipeline, short_id(t.run), t.task))
         .collect::<Vec<_>>();
     html! {
         <tr class={row_class}>
             <td class="worker" title={whole_name(worker)}>{ worker_name(&worker.url) }</td>
+            { presence }
             <td class="address" title={address(&worker.url).to_string()}>{ address(&worker.url) }</td>
             { about }
             <td class="since">{ format!("{state} {}", duration(now.saturating_sub(worker.since))) }</td>

@@ -54,9 +54,10 @@ timing charts) in Chromium, at 320 and 390px with no touch screen, and at 1280:
   labelled 44px squares in the same place on every page;
 - New Run starts the page's part of the header at every width, at the left edge on a phone (the
   12/7 7pm QA found it left at 320px and right at 390);
-- the workers table heads its columns with icons, each named (Worker, IP, Arch, Labels, Version,
-  Busy, Memory, Disk, Running; uptime and the buttons have no icon, and there is no Host); a worker
-  up shows the name it gives itself, one down its url, and both the IP the boss reaches them at;
+- the workers table heads its columns with icons, each named (Worker, Online, IP, Arch, Labels,
+  Version, Busy, Memory, Disk, Running; uptime and the buttons have no icon, and there is no Host);
+  a worker up shows the name it gives itself, one down its url, and both the IP the boss reaches
+  them at;
   from 1250px every row keeps to one line, all as tall, its long text ending in an ellipsis rather
   than wrapping or widening the table, its short fields (IP, arch, version, busy, memory, an
   uptime of two units) whole, and at 1280px a running task whole; below 1250px, from 320 through
@@ -615,7 +616,7 @@ TOTALS = """() => {
     const edge = main.getBoundingClientRect().left + main.clientWidth - parseFloat(getComputedStyle(main).paddingRight);
     return {
         scroll: main.scrollWidth, room: main.clientWidth,
-        totals: [...document.querySelectorAll('.totals > *')].map(t => {
+        totals: [...document.querySelectorAll('.totals > :not(.view-tabs)')].map(t => {
             // The lines its words are on: a link a finger can take stands taller than they do.
             const words = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
             const tops = [];
@@ -1878,13 +1879,26 @@ WORKERS_TABLE = """() => {
     };
 }"""
 RUNNING = "bettertest 5e1f7e packages"
-HEADINGS = ["Worker", "IP", "Arch", "Labels", "Version", "Busy", "Memory", "Disk", "Uptime", "Running", None]
+HEADINGS = [
+    "Worker",
+    "Online",
+    "IP",
+    "Arch",
+    "Labels",
+    "Version",
+    "Busy",
+    "Memory",
+    "Disk",
+    "Uptime",
+    "Running",
+    None,
+]
 # On a phone, what each worker shows, whole, by its cell's place: its name, memory, uptime; or,
-# down, its name, why and since when.
-PHONE_UP = {0: "ci-worker-03.lab.example.com", 6: "0.6/3.8 GiB", 8: "up 23h 59m"}
+# down, its name, why and since when. Online sits between the name and the IP.
+PHONE_UP = {0: "ci-worker-03.lab.example.com", 7: "0.6/3.8 GiB", 9: "up 23h 59m"}
 # How the last sweep went is no cell of its own, idle as that is: the Sweep button's name says it.
 SWEEP = "Sweep (last swept 5m 00s ago, 3.0 GiB freed)"
-PHONE_DOWN = {0: "10.20.0.7:7358", 2: "could not reach http://10.20.0.7:7358/events: connection refused"}
+PHONE_DOWN = {0: "10.20.0.7:7358", 3: "could not reach http://10.20.0.7:7358/events: connection refused"}
 
 
 # Below this, each worker is a block; from it, a line: the narrowest at which a line has room for
@@ -1914,7 +1928,7 @@ def workers_fit(engines, base):
                 if names != HEADINGS:
                     failures.append(f"{where}: headings {names}")
                 up, down = got["rows"]
-                running, disk = up["cells"][9], up["cells"][7]
+                running, disk = up["cells"][10], up["cells"][8]
                 if disk["text"] != "low 446/466 GiB":
                     failures.append(f"{where}: disk {disk}")
                 sweep = page.locator("table.workers tr.up button[aria-label^=Sweep]")
@@ -1942,18 +1956,18 @@ def one_line_a_worker(got, where):
         if th["icon"] != icon or (icon and th["title"] != th["name"]):
             failures.append(f"{where}: heading {th}")
     up, down = got["rows"]
-    if [up["cells"][0]["text"], up["cells"][1]["text"]] != ["ci-worker-03.lab.example.com", "10.20.0.5"]:
-        failures.append(f"{where}: the worker up is {up['cells'][:2]}")
-    if [down["cells"][0]["text"], down["cells"][1]["text"]] != ["10.20.0.7:7358", "10.20.0.7"]:
-        failures.append(f"{where}: the worker down is {down['cells'][:2]}")
+    if [up["cells"][0]["text"], up["cells"][2]["text"]] != ["ci-worker-03.lab.example.com", "10.20.0.5"]:
+        failures.append(f"{where}: the worker up is {up['cells'][0]['text']!r} {up['cells'][2]['text']!r}")
+    if [down["cells"][0]["text"], down["cells"][2]["text"]] != ["10.20.0.7:7358", "10.20.0.7"]:
+        failures.append(f"{where}: the worker down is {down['cells'][0]['text']!r} {down['cells'][2]['text']!r}")
     # A running task shows whole at 1280px, where the 12/18 QA found it cut to "betterte…" (Running
     # had 75px).
-    if where.endswith("1280px") and up["cells"][9]["cut"]:
+    if where.endswith("1280px") and up["cells"][10]["cut"]:
         failures.append(f"{where}: the running task is cut short")
     # Every short field shows whole: the IP, arch, version, busy, memory and uptime (the 12/19 QA
     # found "up 57m 38s" cut to "up 57m …"), and the disk. Only the free text, the name, labels,
     # and what runs, may end in an ellipsis, their whole text in their title.
-    for cell in [up["cells"][p] for p in (1, 2, 4, 5, 6, 7, 8)] + [down["cells"][1], down["cells"][3]]:
+    for cell in [up["cells"][p] for p in (2, 3, 5, 6, 7, 8, 9)] + [down["cells"][2], down["cells"][4]]:
         if cell["cut"]:
             failures.append(f"{where}: {cell['text']!r} is cut short")
     heights = [row["height"] for row in got["rows"]]
@@ -1975,7 +1989,7 @@ def whole_in_a_block(got, where):
             if not cell["shown"] or cell["text"] != text:
                 failures.append(f"{where}: cell {place} is {cell}, not {text!r}")
     # Chromium gives `"memory "`, WebKit `"memory" " "`.
-    labels = [up["cells"][p]["label"].replace('"', "").strip() for p in (6, 7)]
+    labels = [up["cells"][p]["label"].replace('"', "").strip() for p in (7, 8)]
     if labels != ["memory", "disk"]:
         failures.append(f"{where}: memory and disk are labelled {labels}")
     for row in got["rows"]:

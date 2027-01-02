@@ -905,6 +905,14 @@ fn update_and_reboot_is_two_arrows_round_a_circle() {
     assert!(!UPDATE.contains("M12 3 18 9"));
 }
 
+#[test]
+fn offline_is_an_unplugged_ethernet_cable() {
+    // A jack, a gap, then a plug with its cable: OpenBridge has no such icon.
+    assert!(UNPLUGGED.starts_with("M2 4h8v4H8v2h2v8H2V4z"));
+    assert!(UNPLUGGED.contains("M14 6h3V3h4v3h2v10h-2v6h-4v-6h-3V6z"));
+    assert!(UNPLUGGED.ends_with("m2 8v4h1v-4h-1z"));
+}
+
 /// Used reads in its total's unit, the unit once: "616.1 MiB/3.8 GiB" did not fit its column at
 /// 1280px, where a worker is a line.
 #[test]
@@ -1064,6 +1072,7 @@ fn workers_show_what_runs_where() {
     let head = [
         r#"<table class="workers"><thead><tr>"#.to_string(),
         column("Worker", super::SERVER),
+        column("Online", super::DOT),
         column("IP", super::ETHERNET),
         column("Arch", super::CHIP),
         column("Labels", super::TAG),
@@ -1086,18 +1095,29 @@ fn workers_show_what_runs_where() {
     let sweep_button = button("Sweep (last swept 1m 23s ago, 3.0 GiB freed)", super::BROOM);
     let update_button = button("Update and reboot", super::UPDATE);
     let terminal_button = button("Terminal", super::TERMINAL);
+    let online = r#"<td role="img" aria-label="Online" title="Online" class="online"><span class="dot"></span></td>"#;
+    let offline = format!(
+        r#"<td role="img" aria-label="Offline" title="Offline" class="online"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{}"></path></svg></td>"#,
+        super::UNPLUGGED
+    );
     // Down, a worker is its url; up, the name it gives itself, and its url in the title. Its IP is
-    // where the boss reaches it.
-    let rows = concat!(
-        r#"<tr class="down"><td title="http://worker-b:7358" class="worker">worker-b:7358</td><td title="worker-b" class="address">worker-b</td>"#,
+    // where the boss reaches it. Online is a green dot; offline, an unplugged cable.
+    let rows = [
+        r#"<tr class="down"><td title="http://worker-b:7358" class="worker">worker-b:7358</td>"#,
+        offline.as_str(),
+        r#"<td title="worker-b" class="address">worker-b</td>"#,
         r#"<td colspan="6" title="could not reach http://worker-b:7358/events" class="problem">could not reach http://worker-b:7358/events</td>"#,
         r#"<td class="since">down 1m 23s</td><td class="tasks"></td><td class="buttons">"#,
-    );
-    let up = concat!(
-        r#"</td></tr><tr class="up"><td title="rack-1, http://worker-a:7358" class="worker">rack-1</td><td title="worker-a" class="address">worker-a</td>"#,
+    ]
+    .concat();
+    let up = [
+        r#"</td></tr><tr class="up"><td title="rack-1, http://worker-a:7358" class="worker">rack-1</td>"#,
+        online,
+        r#"<td title="worker-a" class="address">worker-a</td>"#,
         r#"<td>x86_64</td><td title="x86" class="labels">x86</td><td>0.1.0</td><td>1/2</td>"#,
         r#"<td title="3.9 GiB of 7.5 GiB used" data-label="memory">3.9/7.5 GiB</td>"#,
-    );
+    ]
+    .concat();
     let tail = concat!(
         r#"<td class="since">up 1m 23s</td>"#,
         r#"<td title="app 000000 unit" class="tasks"><a href="/task/00000000-0000-0000-0000-000000000003">app 000000 unit</a></td>"#,
@@ -1119,7 +1139,7 @@ fn workers_show_what_runs_where() {
             None
         )),
         [
-            &head, rows, switch_on, &forget, up, disk, tail, switch_on, &forget, end
+            &head, &rows, switch_on, &forget, &up, disk, tail, switch_on, &forget, end
         ]
         .concat()
     );
@@ -1140,10 +1160,10 @@ fn workers_show_what_runs_where() {
         admin(&workers),
         [
             &head,
-            rows,
+            &rows,
             switch_on,
             &forget,
-            up,
+            &up,
             disk,
             tail,
             switch_on,
@@ -1163,7 +1183,7 @@ fn workers_show_what_runs_where() {
         admin(&disabled),
         [
             &head,
-            rows,
+            &rows,
             switch_on,
             &forget,
             &up_disabled,
@@ -1188,7 +1208,7 @@ fn workers_show_what_runs_where() {
     assert_eq!(
         admin(&updating),
         [
-            &head, rows, says, switch_on, &forget, up, disk, tail, says, switch_on, &forget, end
+            &head, &rows, says, switch_on, &forget, &up, disk, tail, says, switch_on, &forget, end
         ]
         .concat()
     );
@@ -1207,10 +1227,10 @@ fn workers_show_what_runs_where() {
         admin(&low),
         [
             &head,
-            rows,
+            &rows,
             switch_on,
             &forget,
-            up,
+            &up,
             r#"<td title="224 GiB of 233 GiB used" data-label="disk"><span class="state low">low</span> 224/233 GiB</td>"#,
             &sweeping("sweeping"),
             switch_on,
@@ -1227,10 +1247,10 @@ fn workers_show_what_runs_where() {
         admin(&low),
         [
             &head,
-            rows,
+            &rows,
             switch_on,
             &forget,
-            up,
+            &up,
             r#"<td title="224 GiB of 233 GiB used" data-label="disk"><span class="state low">low</span> 224/233 GiB</td>"#,
             &sweeping("waiting to sweep"),
             switch_on,
@@ -1248,10 +1268,10 @@ fn workers_show_what_runs_where() {
         admin(&unswept),
         [
             &head,
-            rows,
+            &rows,
             switch_on,
             &forget,
-            up,
+            &up,
             disk,
             tail,
             switch_on,
@@ -1281,7 +1301,7 @@ fn workers_show_what_runs_where() {
             None
         )),
         [
-            &head, rows, switch_on, &forget, &up, disk, tail, switch_on, &forget, end
+            &head, &rows, switch_on, &forget, &up, disk, tail, switch_on, &forget, end
         ]
         .concat()
     );

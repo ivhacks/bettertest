@@ -1142,6 +1142,31 @@ code {
     fill-rule: evenodd;
 }
 
+.workers td.online {
+    text-align: center;
+}
+
+.workers td.online svg {
+    margin-inline: auto;
+}
+
+/* Pass green, a solid fill: an online worker. It pulses as a running cell does. */
+.workers .online .dot {
+    display: block;
+    width: 10px;
+    height: 10px;
+    margin-inline: auto;
+    border-radius: 50%;
+    background: var(--pass);
+    animation: pulse 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .workers .online .dot {
+        animation: none;
+    }
+}
+
 .workers .glyph {
     display: inline-grid;
     place-items: center;
@@ -1344,6 +1369,18 @@ main > .hint {
     text-align: right;
 }
 
+/* The name is 17px of code beside a 30px button. The same line box as the button puts their middles
+   together. */
+.secrets td code {
+    display: inline-block;
+    line-height: 30px;
+    vertical-align: middle;
+}
+
+.secrets .actions button {
+    vertical-align: middle;
+}
+
 /* They wrap onto more lines where the page is too narrow for one. */
 .users .actions button {
     margin: 3px 6px 3px 0;
@@ -1419,7 +1456,7 @@ select {
         white-space: normal;
     }
 
-    .workers td:is(:empty, :not(.worker, .problem, [data-label], .since, .tasks, .buttons)) {
+    .workers td:is(:empty, :not(.worker, .online, .problem, [data-label], .since, .tasks, .buttons)) {
         display: none;
     }
 
@@ -1428,7 +1465,7 @@ select {
         border-left: none;
     }
 
-    .workers :is(.worker, .buttons) {
+    .workers :is(.worker, .online, .buttons) {
         order: -1;
     }
 

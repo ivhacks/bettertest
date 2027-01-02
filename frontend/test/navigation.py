@@ -970,8 +970,8 @@ SECRETS_LAYOUT = """() => {
         }),
         code: [...hint.querySelectorAll('code')].map((c) => ({
             text: c.textContent, lines: c.getClientRects().length,
-            mono: getComputedStyle(c).fontFamily.split(',')[0]
-                === getComputedStyle(c).getPropertyValue('--mono').trim().split(',')[0],
+            mono: getComputedStyle(c).fontFamily.split(',')[0].replaceAll('"', '')
+                === getComputedStyle(c).getPropertyValue('--mono').trim().split(',')[0].replaceAll('"', ''),
         })),
     };
 }"""

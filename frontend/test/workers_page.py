@@ -12,7 +12,8 @@ ends in an ellipsis, the whole of it in the cell's title, and a host longer than
 a DNS name) does the same rather than widen its column. The rows are one line each, as tall as
 each other, their cells under their headings, so they read as one table; the columns stay put as
 the uptime counts each second; the page never scrolls sideways. At 320 and 390px, where each
-worker is a block, nothing is cut short either.
+worker is a block, nothing is cut short either. An online worker shows a pulsing green dot; an
+offline one, an unplugged ethernet cable. With reduced motion the dot stays still.
 """
 
 import copy
@@ -404,6 +405,76 @@ TICKING = {
 }
 
 
+# Pass green #288d60, as rgb.
+PASS = "rgb(40, 141, 96)"
+
+PRESENCE = """() => [...document.querySelectorAll('table.workers tbody tr')].map(row => {
+    const cell = row.querySelector('td.online');
+    const mark = cell && (cell.querySelector('.dot') || cell.querySelector('svg'));
+    const box = mark ? mark.getBoundingClientRect() : {width: 0, height: 0};
+    const style = mark ? getComputedStyle(mark) : null;
+    const cellStyle = cell ? getComputedStyle(cell) : null;
+    return {
+        down: row.classList.contains('down'),
+        label: cell && cell.getAttribute('aria-label'),
+        role: cell && cell.getAttribute('role'),
+        title: cell && cell.getAttribute('title'),
+        shown: !!(cell && cellStyle.display !== 'none' && cell.getBoundingClientRect().width),
+        width: box.width,
+        height: box.height,
+        fill: style && (style.backgroundColor || style.fill),
+        animation: style && style.animationName,
+        outline: style && style.outlineStyle,
+        border: style && style.borderTopWidth,
+        stroke: mark && mark.querySelector('path') ? getComputedStyle(mark.querySelector('path')).stroke : 'none',
+    };
+})"""
+
+
+def online_and_offline(engines, base):
+    """An up worker's Online cell is a pulsing pass-green dot; a down one's, an unplugged cable.
+    Reduced motion leaves the dot still. Both marks show on a phone too."""
+    failures = []
+    for name, engine in engines:
+        for width, motion in [(1280, "no-preference"), (1280, "reduce"), (320, "no-preference"), (390, "reduce")]:
+            context = engine.new_context(
+                viewport={"width": width, "height": 900},
+                reduced_motion=motion,
+            )
+            page = context.new_page()
+            settle(page, f"{base}/workers")
+            got = page.evaluate(PRESENCE)
+            where = f"{name} {width}px {motion}"
+            if len(got) != len(EXTREMES):
+                failures.append(f"{where}: {len(got)} rows, expected {len(EXTREMES)}")
+                context.close()
+                continue
+            for (w, _), row in zip(EXTREMES, got):
+                want = "Offline" if w.get("info") is None else "Online"
+                if not row["shown"]:
+                    failures.append(f"{where}: {w['url']} hides its Online cell")
+                if row["role"] != "img" or row["label"] != want or row["title"] != want:
+                    failures.append(f"{where}: {w['url']} is {row['label']!r} titled {row['title']!r}, expected {want}")
+                if row["down"] != (want == "Offline"):
+                    failures.append(f"{where}: {w['url']} row down={row['down']} but {want}")
+                if min(row["width"], row["height"]) < 8:
+                    failures.append(f"{where}: {w['url']} mark is {row['width']}x{row['height']}")
+                if want == "Online":
+                    if row["fill"] != PASS:
+                        failures.append(f"{where}: {w['url']} dot is {row['fill']}, not {PASS}")
+                    if row["outline"] not in (None, "none") or row["border"] not in (None, "0px"):
+                        failures.append(f"{where}: {w['url']} dot has outline {row['outline']} border {row['border']}")
+                    pulsing = row["animation"] not in (None, "none")
+                    if motion == "reduce" and pulsing:
+                        failures.append(f"{where}: {w['url']} still pulses ({row['animation']})")
+                    if motion != "reduce" and not pulsing:
+                        failures.append(f"{where}: {w['url']} does not pulse")
+                elif row["stroke"] not in (None, "none"):
+                    failures.append(f"{where}: {w['url']} cable has stroke {row['stroke']}")
+            context.close()
+    assert not failures, "\n".join(failures)
+
+
 def columns_stay_put(engines, base):
     """Over four ticks of the uptime ("up 9m 50s" to "up 9m 54s"), every heading keeps its place."""
     failures = []
@@ -447,7 +518,7 @@ def main():
             chromium = playwright.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             webkit = playwright.webkit.launch()
             engines = [("chromium", chromium), ("webkit", webkit)]
-            for test in [on_a_line, in_blocks, columns_stay_put]:
+            for test in [on_a_line, in_blocks, columns_stay_put, online_and_offline]:
                 try:
                     test(engines, base)
                     print(f"PASS {test.__name__}")
