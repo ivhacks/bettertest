@@ -17,6 +17,7 @@ The boss is shell.py's stand-in. Like shell.py, it runs in Playwright's image (s
 """
 
 import json
+import queue
 import sys
 
 import shell
@@ -105,7 +106,6 @@ def histories():
     return {
         f"/api{PAGE}/events": (page_of(runs(), older=True), []),
         f"/api{PAGE}/events?before={last}": (page_of([run(3, "fail")], newest=False), []),
-        "/api/pipeline/app/task_history/live/events": (page_of(runs()), joining()),
         "/api/pipeline/app/task_history/starting/events": starting(),
         "/api/pipeline/app/task_history/new/events": (page_of([], task="new"), []),
     }
@@ -157,10 +157,17 @@ def a_click_anywhere_on_a_row_opens_its_log(browser, base):
 
 
 def a_new_run_joins_at_the_top(browser, base):
+    # The boss says each thing once the page has shown the one before: on a timer, a slow page's
+    # run had passed before the test looked for it pending.
+    told = queue.Queue()
+    events = iter(told.get, None)
+    shell.HISTORIES["/api/pipeline/app/task_history/live/events"] = (page_of(runs()), events)
     page = opened(browser, base + "/pipeline/app/task_history/live", ".history a")
     first = f"{SHOWN} .history a:first-of-type"
-    for word in ("pending", "running", "passed"):
+    for word, event in zip(("pending", "running", "passed"), joining(), strict=True):
+        told.put(event)
         page.wait_for_selector(f"{first}[href*='0000001e']:has-text('{word}')")
+    told.put(None)
     assert texts(page, 0)[1:4] == ["42s", "passed", "00001e"], texts(page, 0)
     # Over, it counts no further.
     page.wait_for_timeout(1_500)
