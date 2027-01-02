@@ -469,6 +469,7 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         tasks: vec![task("prepare"), task_after("build", &["prepare"])],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let r = Running {
@@ -478,6 +479,7 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     };
     assert!(run_all(&r, &pipeline).await);
     until_holds(&holds, 1).await;
@@ -495,6 +497,7 @@ async fn a_run_holds_the_workers_it_used_until_it_is_over() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     };
     r.hold_where_it_ran();
     until_holds(&holds, 1).await;
@@ -766,6 +769,7 @@ async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
         tasks: vec![task("t")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
@@ -776,6 +780,7 @@ async fn a_task_takes_a_worker_its_run_held_while_it_waited() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     };
     let labels = ["x86".to_string()];
     let held_meanwhile = async {
@@ -919,6 +924,7 @@ async fn set_up_on(boss: &Shared, image: Option<&str>) -> (bool, Vec<String>, Du
         }],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let r = Running {
@@ -928,6 +934,7 @@ async fn set_up_on(boss: &Shared, image: Option<&str>) -> (bool, Vec<String>, Du
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     };
     let started = std::time::Instant::now();
     let ran = run_all(&r, &pipeline);
@@ -1191,6 +1198,7 @@ async fn a_disabled_worker_gets_no_task_until_re_enabled() {
         tasks: vec![task("build")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = Arc::new(boss.db().insert_run("app", &pipeline, None).unwrap());
     let task_id = run.tasks[0].id;
@@ -1202,6 +1210,7 @@ async fn a_disabled_worker_gets_no_task_until_re_enabled() {
         cancelled,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     });
     let claiming = spawn({
         let running = running.clone();

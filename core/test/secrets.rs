@@ -152,6 +152,7 @@ async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them()
         ],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let r = Running {
@@ -161,6 +162,7 @@ async fn a_task_gets_only_the_secrets_it_declares_and_its_log_never_shows_them()
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     };
     let passed = run_all(&r, &pipeline).await;
     assert!(!passed, "check has secrets the boss does not");

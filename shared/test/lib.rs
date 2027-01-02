@@ -838,6 +838,7 @@ fn an_empty_snapshot_comes_back_from_the_wire() {
                 tasks: vec![],
                 sandboxes: BTreeMap::new(),
                 groups: Default::default(),
+                constants: Default::default(),
             })),
             runs,
         };

@@ -66,6 +66,7 @@ fn a_rewound_task_is_pending_again_and_keeps_only_its_log() {
         tasks: vec![task("cut_short")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("app", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
@@ -117,6 +118,7 @@ fn a_run_comes_with_the_newest_older_run_of_its_pipeline_that_is_over() {
             tasks: vec![],
             sandboxes: Default::default(),
             groups: Default::default(),
+            constants: Default::default(),
         };
         let run = db.insert_run(pipeline, &empty, None);
         let id = run.unwrap().id;
@@ -148,6 +150,7 @@ fn a_carried_task_s_log_is_the_one_of_the_task_that_ran() {
         tasks: vec![task("unit")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let ran = db.insert_run("app", &pipeline, None).unwrap();
     let task = ran.tasks[0].clone();
@@ -177,6 +180,7 @@ fn a_run_keeps_whether_each_task_was_disabled() {
         tasks: vec![task("on"), off],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("app", &pipeline, None).unwrap();
     assert!(!run.tasks[0].disabled);
@@ -192,6 +196,7 @@ fn two_tasks(db: &Db) -> (Uuid, Uuid) {
         tasks: vec![task("old"), task("newer")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("app", &pipeline, None).unwrap();
     let ids: Vec<Uuid> = run.tasks.iter().map(|t| t.id).collect();
@@ -249,6 +254,7 @@ fn retention_takes_a_hundred_tasks_at_a_time() {
         tasks: (0..101).map(|i| task(&format!("t{i}"))).collect(),
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("app", &pipeline, None).unwrap();
     let artifact = Artifact {
@@ -314,6 +320,7 @@ fn running_tasks_are_never_expired() {
         tasks: vec![task("forever")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("app", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
@@ -425,6 +432,7 @@ fn runs_without_tasks_read_back_in_place() {
             tasks: tasks.iter().map(|name| task(name)).collect(),
             sandboxes: BTreeMap::new(),
             groups: Default::default(),
+            constants: Default::default(),
         };
         db.insert_run("app", &pipeline, None).unwrap()
     };
@@ -514,6 +522,7 @@ fn a_db_the_0_2_0_release_made_opens_with_its_runs() {
         tasks: vec![task("select1")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("sqlite", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
@@ -683,6 +692,7 @@ fn a_db_with_legacy_test_columns_opens_and_runs_cleanly() {
         tasks: vec![task("lint")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("app", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
@@ -701,6 +711,7 @@ fn a_playwright_trace_goes_with_the_artifacts() {
         tasks: vec![task("e2e"), task("unit")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("app", &pipeline, None).unwrap();
     let [e2e, unit] = [0, 1].map(|i| run.tasks[i].id);
@@ -729,6 +740,7 @@ fn a_playwright_report_alone_goes_once_its_days_are_up() {
         tasks: vec![task("e2e")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("app", &pipeline, None).unwrap();
     let e2e = run.tasks[0].id;
@@ -753,6 +765,7 @@ fn a_db_opens_again_as_it_is() {
         tasks: vec![task("select1")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("sqlite", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
@@ -785,6 +798,7 @@ fn a_run_s_tasks_take_consecutive_ids() {
         tasks: ["one", "a", "b", "c"].map(task).into(),
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let ids = |run: &Run| -> Vec<u128> {
         let tasks = run.tasks.iter();
@@ -815,6 +829,7 @@ fn an_ended_task_s_log_is_packed_into_a_fraction_of_the_room() {
         tasks: vec![task("round1")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = db.insert_run("sqlite", &pipeline, None).unwrap();
     let id = run.tasks[0].id;
@@ -1018,6 +1033,7 @@ fn the_latest_run_with_an_artifact_counts_a_carried_task_s() {
         tasks: vec![task("deb")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let ran = db.insert_run("app", &pipeline, None).unwrap();
     let built = ran.tasks[0].id;

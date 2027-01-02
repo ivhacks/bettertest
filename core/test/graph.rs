@@ -28,6 +28,7 @@ fn pipeline(tasks: &[(&str, &str, &[&str])]) -> Pipeline {
         tasks: tasks.collect(),
         sandboxes: BTreeMap::new(),
         groups: Default::default(),
+        constants: Default::default(),
     }
 }
 

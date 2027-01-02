@@ -3,6 +3,7 @@
 
 use super::*;
 use axum::extract::Multipart;
+use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 use std::{path::Path, process::Command};
@@ -441,13 +442,73 @@ impl Forge {
         let (files, posted) = (root.clone(), statuses.clone());
         let slow = Arc::new(AtomicBool::new(false));
         let late = slow.clone();
-        let serve = move |AxumPath(path): AxumPath<String>| async move {
+        let serve = move |method: axum::http::Method,
+                          uri: axum::http::Uri,
+                          headers: HeaderMap,
+                          AxumPath(path): AxumPath<String>,
+                          body: axum::body::Bytes| async move {
             if late.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
+            // Pushes, and fetches by sha with --depth, need git's smart HTTP.
+            let query = uri.query().unwrap_or_default().to_string();
+            if method == axum::http::Method::POST || query.contains("service=git-") {
+                let header = |name: header::HeaderName| {
+                    headers
+                        .get(name)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                let mut git = tokio::process::Command::new("git");
+                git.arg("http-backend")
+                    .env("GIT_PROJECT_ROOT", &*files)
+                    .env("GIT_HTTP_EXPORT_ALL", "1")
+                    .env("PATH_INFO", format!("/{path}"))
+                    .env("REQUEST_METHOD", method.as_str())
+                    .env("QUERY_STRING", &query)
+                    .env("CONTENT_TYPE", header(header::CONTENT_TYPE));
+                if let Some(encoding) = headers.get(header::CONTENT_ENCODING) {
+                    git.env(
+                        "HTTP_CONTENT_ENCODING",
+                        encoding.to_str().unwrap_or_default(),
+                    );
+                }
+                use tokio::io::AsyncWriteExt;
+                let mut child = git
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut stdin = child.stdin.take().unwrap();
+                let _ = stdin.write_all(&body).await;
+                drop(stdin);
+                let out = child.wait_with_output().await.unwrap().stdout;
+                let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(0);
+                let mut status = StatusCode::OK;
+                let mut response_headers = HeaderMap::new();
+                for line in String::from_utf8_lossy(&out[..split]).split("\r\n") {
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("status") {
+                            status = value.trim().parse().unwrap_or(StatusCode::OK);
+                        } else if let (Ok(name), Ok(value)) = (
+                            header::HeaderName::try_from(name),
+                            header::HeaderValue::try_from(value.trim()),
+                        ) {
+                            response_headers.insert(name, value);
+                        }
+                    }
+                }
+                let mut response = axum::response::Response::new(axum::body::Body::from(
+                    out[split + 4..].to_vec(),
+                ));
+                *response.status_mut() = status;
+                *response.headers_mut() = response_headers;
+                return response;
+            }
             match fs::read(files.join(&path)) {
-                Ok(bytes) => (StatusCode::OK, bytes),
-                Err(_) => (StatusCode::NOT_FOUND, vec![]),
+                Ok(bytes) => bytes.into_response(),
+                Err(_) => StatusCode::NOT_FOUND.into_response(),
             }
         };
         let status = move |AxumPath(sha): AxumPath<String>, Json(body): Json<Value>| async move {
@@ -456,7 +517,7 @@ impl Forge {
         };
         let app = Router::new()
             .route("/api/v1/repos/team/app/statuses/{sha}", post(status))
-            .route("/{*path}", get(serve));
+            .route("/{*path}", axum::routing::any(serve));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/team/app.git", listener.local_addr().unwrap());
         spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -483,6 +544,7 @@ impl Forge {
         let (work, bare_path) = (self.work.to_str().unwrap(), bare.to_str().unwrap());
         git(&self.root, &["clone", "--quiet", "--bare", work, bare_path]);
         git(&bare, &["update-server-info"]);
+        git(&bare, &["config", "http.receivepack", "true"]);
         git(&self.work, &["rev-parse", "HEAD"])
     }
 
@@ -2063,6 +2125,7 @@ async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
         ],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let r = Running {
@@ -2072,6 +2135,7 @@ async fn a_task_in_a_sandbox_the_pipeline_lacks_fails_without_its_siblings() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     };
     assert!(!run_all(&r, &pipeline).await);
     let kept = boss.db().run(run.id).unwrap().unwrap();
@@ -3103,6 +3167,7 @@ async fn a_big_run_starts_its_tasks_without_copying_them_all_for_each() {
         tasks: (0..2000).map(|i| task(&format!("t{i}"))).collect(),
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = (boss.db()).insert_run("app", &pipeline, None).unwrap();
     let r = Running {
@@ -3112,6 +3177,7 @@ async fn a_big_run_starts_its_tasks_without_copying_them_all_for_each() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     };
     let (started, waited) = (std::time::Instant::now(), waited_for_cpu());
     // No worker has the label: every task fails at once, saying so.
@@ -3582,4 +3648,156 @@ async fn multiple_runs_saturate_all_workers_in_priority_order() {
     timeout(Duration::from_secs(15), drain).await.unwrap();
     assert!(done.contains(&run1.id) && done.contains(&run2.id));
     assert!(lock(&boss.waiting).is_empty());
+}
+
+/// A stand-in worker that, for each task, fetches the commit it is told from the repo it is told,
+/// as a pipedef's clone task does, and logs the files it finds there.
+async fn cloning_worker(boss: Arc<Mutex<String>>) -> String {
+    let start_task = move |mut form: Multipart| {
+        let boss = boss.clone();
+        async move {
+            let (mut commit, mut repo) = (String::new(), String::new());
+            while let Some(field) = form.next_field().await.unwrap() {
+                let name = field.name().unwrap_or_default().to_string();
+                let value = field.text().await.unwrap();
+                match name.as_str() {
+                    "commit" => commit = value,
+                    "repo" => repo = value,
+                    _ => {}
+                }
+            }
+            let _ = &boss;
+            let url = repo.clone();
+            let dir = std::env::temp_dir().join(format!("clone-{}", Uuid::new_v4().simple()));
+            fs::create_dir_all(&dir).unwrap();
+            let d = dir.to_str().unwrap();
+            git(&dir, &["init", "--quiet"]);
+            let fetched = Command::new("git")
+                .args(["-C", d, "fetch", "--quiet", "--depth", "1", &url, &commit])
+                .output()
+                .unwrap();
+            let mut lines = vec![format!("repo {repo} commit {commit}")];
+            let code = if fetched.status.success() {
+                let files = git(&dir, &["ls-tree", "--name-only", "FETCH_HEAD"]);
+                lines.push(format!("files: {}", files.replace('\n', " ")));
+                for f in ["master.txt", "feature.txt"] {
+                    let out = Command::new("git")
+                        .args(["-C", d, "show", &format!("FETCH_HEAD:{f}")])
+                        .output()
+                        .unwrap();
+                    if out.status.success() {
+                        lines.push(format!(
+                            "{f}={}",
+                            String::from_utf8_lossy(&out.stdout).trim()
+                        ));
+                    }
+                }
+                0
+            } else {
+                lines.push(String::from_utf8_lossy(&fetched.stderr).trim().to_string());
+                1
+            };
+            fs::remove_dir_all(&dir).ok();
+            let mut body = String::new();
+            for line in lines {
+                body += &format!("event: stdout\ndata: {line}\n\n");
+            }
+            body += &format!("event: exit\ndata: {code}\n\n");
+            ([(header::CONTENT_TYPE, "text/event-stream")], body)
+        }
+    };
+    let app = Router::new().route("/start-task", post(start_task));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// Serves the boss over plain HTTP on a port of its own. Its url.
+async fn serve_boss(boss: &Shared) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let service = router(boss.clone()).into_make_service_with_connect_info::<tls::Peer>();
+    spawn(async move {
+        axum::serve(tls::PlainListener(listener), service)
+            .await
+            .unwrap();
+    });
+    url
+}
+
+const REBASING: &str = "import bettertest\nbettertest.AUTO_REBASE = True\nfrom bettertest import task\n\n@task()\ndef clone():\n    pass\n";
+
+/// A forge with main, and a branch feature off it that changes feature.txt; then main changes
+/// master.txt. Returns the forge and feature's commit.
+async fn branched(feature: &str, master: &str) -> (Forge, String) {
+    let forge = Forge::new().await;
+    forge.commit(&[
+        (".bettertest/app.py", REBASING),
+        ("master.txt", "base"),
+        ("feature.txt", "base"),
+    ]);
+    git(&forge.work, &["checkout", "--quiet", "-b", "feature"]);
+    let sha = forge.commit(&[("feature.txt", feature)]);
+    git(&forge.work, &["checkout", "--quiet", "main"]);
+    forge.commit(&[("master.txt", master)]);
+    (forge, sha)
+}
+
+async fn pushed_run(forge: &Forge, sha: &str) -> (Shared, Run) {
+    let at = Arc::new(Mutex::new(String::new()));
+    let worker = cloning_worker(at.clone()).await;
+    let repo = Repo::new(&forge.url).unwrap();
+    let mut owned = Arc::into_inner(boss(workers(&[(&worker, &["x86"], 0, 4)]))).unwrap();
+    owned.repos = vec![Arc::new(repo)];
+    let boss = Arc::new(owned);
+    *lock(&at) = serve_boss(&boss).await;
+    boss.fetch(&boss.repos[0]).await;
+    let mut events = boss.events.subscribe();
+    let push =
+        json!({"ref": "refs/heads/feature", "after": sha, "repository": {"full_name": "team/app"}});
+    let Json(runs) = push_hook(State(boss.clone()), HeaderMap::new(), Json(push))
+        .await
+        .unwrap();
+    let run = runs[0].clone();
+    finished(&mut events, run.id).await;
+    let run = boss.db().run(run.id).unwrap().unwrap();
+    (boss, run)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_rebase_runs_tasks_on_the_rebased_tree() {
+    let (forge, sha) = branched("feature", "master").await;
+    let (boss, run) = pushed_run(&forge, &sha).await;
+    let log = log_text(&boss, run.tasks[0].id).join("\n");
+    assert_eq!(run.state, RunState::Pass, "{log}");
+    assert!(log.contains("master.txt=master"), "{log}");
+    assert!(log.contains("feature.txt=feature"), "{log}");
+    assert!(!log.contains("repo /git/"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflicting_rebase_fails_the_run_before_any_task_runs() {
+    let (forge, _sha) = branched("feature", "other").await;
+    git(&forge.work, &["checkout", "--quiet", "feature"]);
+    let sha = forge.commit(&[("master.txt", "feature")]);
+    git(&forge.work, &["checkout", "--quiet", "main"]);
+    let bare = forge.root.join("team/app.git");
+    fs::remove_dir_all(&bare).ok();
+    git(
+        &forge.root,
+        &["clone", "--quiet", "--bare", "work", "team/app.git"],
+    );
+    git(&bare, &["update-server-info"]);
+    git(&bare, &["config", "http.receivepack", "true"]);
+    let (boss, run) = pushed_run(&forge, &sha).await;
+    let log = log_text(&boss, run.tasks[0].id).join("\n");
+    assert_eq!(run.state, RunState::Fail, "{log}");
+    assert!(
+        run.tasks.iter().all(|t| t.state != TaskState::Pass),
+        "{:?} {log}",
+        states(&run)
+    );
+    assert!(log.contains("conflicts in master.txt"), "{log}");
+    assert!(!log.contains("commit "), "a task ran: {log}");
 }

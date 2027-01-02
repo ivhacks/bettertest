@@ -66,6 +66,7 @@ fn pipeline() -> Pipeline {
         tasks: vec![task("compile"), task("unit"), task("e2e")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     }
 }
 
@@ -134,6 +135,7 @@ fn a_run_draws_the_pipedef_it_ran() {
         tasks: vec![task("python_a"), task("python_b"), task("shared")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let branch = Run {
         id: id(1),
@@ -2408,6 +2410,7 @@ fn graph_view_draws_groups_and_edges() {
             ("compile".into(), "#3b82f6".into()),
             ("verify".into(), "#ef4444".into()),
         ]),
+        constants: Default::default(),
     };
     let run = Run {
         id: id(1),
@@ -2471,6 +2474,7 @@ fn graph_view_of_empty_pipeline_is_empty() {
         tasks: vec![],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = Run {
         id: id(1),
@@ -2502,6 +2506,7 @@ fn layers_computes_topological_depth() {
         ],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     assert_eq!(pipeline.layers(), vec![0, 1, 1, 2]);
 }

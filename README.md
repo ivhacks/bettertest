@@ -144,6 +144,7 @@ above it.
   workers whose labels cover the task. Workers take more labels when started:
   `./bettertest worker --label gpu`. For one particular machine, give it a label of its own.
 - A task with no image and no vm runs straight on the worker.
+- Constants are a pipedef's settings, a finite list: `bettertest.AUTO_REBASE = True` (or `AUTO_REBASE = True`) rebases each run's commit onto the repo's default branch before any task runs, and fails the run if the rebase conflicts. An unknown constant, or a value of the wrong type, fails to load.
 - A worker runs one task at a time, since it may have hardware on it that two tests at once would
   break. Plain compute takes more: `./bettertest worker --tasks 8`.
 
