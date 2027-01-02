@@ -551,6 +551,62 @@ pub fn task_crumbs(run: &Run, task: &TaskRun) -> Html {
     }
 }
 
+/// Where the history of `pipeline`'s task `task` is.
+pub fn history_href(pipeline: &str, task: &str) -> String {
+    format!("/pipeline/{pipeline}/task_history/{task}")
+}
+
+/// The path to a task's history.
+pub fn history_crumbs(history: &HistorySnapshot) -> Html {
+    html! {
+        <>
+            <a href={format!("/pipeline/{}", history.pipeline)}>{ &history.pipeline }</a>
+            <span>{ &history.task }</span>
+            <span>{ "History" }</span>
+        </>
+    }
+}
+
+/// A task's runs, newest first, a row each: all of it a link to the task's page in that run. A
+/// task that has not started has no worker and no times yet. `when` says a time as people read it.
+pub fn history(history: &HistorySnapshot, now: u64, when: impl Fn(u64) -> String) -> Html {
+    let older = history.runs.last().and_then(|run| run.tasks.last());
+    let older = older.filter(|_| history.older);
+    let here = history_href(&history.pipeline, &history.task);
+    let runs = history.runs.iter();
+    let rows = runs.flat_map(|run| run.tasks.iter().map(move |task| (run, task)));
+    let rows = rows.map(|(run, task)| {
+        html! {
+            <a key={task.id.to_string()} href={format!("/task/{}", task.id)}>
+                <span class={classes!("cell", state_name(task))}></span>
+                <span>{ outcome(task) }</span>
+                <code>{ short_id(run.id) }</code>
+                <code>{ for run.commit.as_ref().map(Commit::label) }</code>
+                <code>{ for task.worker.as_deref().map(worker_name) }</code>
+                <code>{ for task.started.map(&when) }</code>
+                <code>{ for task.runtime(now).map(duration) }</code>
+            </a>
+        }
+    });
+    let titles = ["", "", "Run", "Commit", "Worker", "Started", "Took"];
+    html! {
+        <>
+            if history.runs.is_empty() {
+                <p class="empty">{ "No runs yet" }</p>
+            } else {
+                <div class="history">
+                    <div class="titles">{ for titles.map(|title| html! { <span>{ title }</span> }) }</div>
+                    { for rows }
+                </div>
+            }
+            <p class="older">
+                if !history.newest { <a href={here.clone()}>{ "Newest" }</a> }
+                if let Some(task) = older { <a href={format!("{here}?before={}", task.id)}>{ "Older" }</a> }
+            </p>
+        </>
+    }
+}
+
 /// Where a run's results are: on its pipeline's page, in place of the grid.
 fn run_href(run: &Run) -> String {
     format!("/pipeline/{}?run={}", run.pipeline, run.id)

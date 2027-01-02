@@ -34,6 +34,11 @@ fn tap_targets_take_a_finger() {
 }
 
 #[test]
+fn a_task_s_history_lists_its_runs_and_opens_them() {
+    playwright("test/task_history.py");
+}
+
+#[test]
 fn run_page_and_grid_fit_a_phone() {
     playwright("test/run_page.py");
 }
@@ -185,8 +190,15 @@ mod urls {
         assert_eq!(kind("/pipeline/app?run=1#log"), "pipeline");
         assert_eq!(kind("/task/1#x"), "task");
         assert_eq!(kind("/login?next=/workers"), "login");
+        // Under a pipeline's path, but not in the place of its grid, which is kept.
+        assert_eq!(
+            kind("/pipeline/app/task_history/unit?before=1"),
+            "task_history"
+        );
+        assert_eq!(kind("/login?next=/pipeline/app/task_history/unit"), "login");
         assert!(kept("/") && kept("/pipeline/app?run=1") && kept("/secrets"));
         assert!(!kept("/task/1") && !kept("/login"));
+        assert!(!kept("/pipeline/app/task_history/unit"));
     }
 
     #[test]
@@ -195,6 +207,8 @@ mod urls {
             "/",
             "/pipeline/app",
             "/pipeline/app?run=1",
+            "/pipeline/app/task_history/unit",
+            "/pipeline/app/task_history/unit?before=1",
             "/task/1",
             "/workers",
             "/secrets",
@@ -205,6 +219,7 @@ mod urls {
             "",
             "/pipeline",
             "/pipeline/a/b",
+            "/pipeline/a/task_history",
             "//elsewhere/x",
             "/api/run/1",
             "/workers/",

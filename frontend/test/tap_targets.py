@@ -21,6 +21,7 @@ import disabled_task
 import pipeline_page
 import run_page
 import shell
+import task_history
 
 WIDTHS = [320, 390]
 FINGER = 44
@@ -104,6 +105,7 @@ def pages():
         (f"/pipeline/many_tasks?run={many}", ".results"),
         (f"/task/{task}", ".log"),
         (f"/task/{disabled_task.OFF}", "button.play"),
+        (task_history.PAGE, ".history a"),
         ("/workers", "table.workers button"),
         ("/settings", "input"),
         ("/users", "table.users .cert button"),
@@ -370,6 +372,7 @@ def main():
     shell.require_fresh_dist()
     shell.PIPELINES["many_tasks"] = shell.part("Pipeline", pipeline_page.body())
     shell.PIPELINES["selftest"] = shell.part("Pipeline", run_page.body())
+    shell.HISTORIES.update(task_history.histories())
     shell.TASKS[disabled_task.OFF] = shell.snapshot(disabled_task.skipped_off())
     # Rows, so their buttons are measured too: Forget on each worker, a user's on theirs.
     shell.WORKERS = shell.part("Workers", run_page.WORKERS)
