@@ -69,6 +69,7 @@ fn a_task_s_history_outlives_changes_to_its_code() {
             tasks,
             sandboxes: Default::default(),
             groups: Default::default(),
+            constants: Default::default(),
         };
         let commit = Commit {
             sha: sha.into(),

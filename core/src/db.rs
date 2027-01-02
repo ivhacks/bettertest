@@ -365,11 +365,13 @@ impl Db {
         task: &str,
         name: &str,
     ) -> rusqlite::Result<Option<Uuid>> {
+        // The + keeps sqlite off the index on names, with which it would read and sort the task's
+        // whole history: from the pipeline's newest run back, it stops at the first that will do.
         let sql = "SELECT pl_runs.id FROM pl_runs
              JOIN task_runs ON task_runs.pl_run_id = pl_runs.id
              JOIN task_artifacts
                ON task_artifacts.task_run_id = COALESCE(task_runs.carried_from, task_runs.id)
-             WHERE pl_runs.pipeline = ?1 AND task_runs.name = ?2
+             WHERE pl_runs.pipeline = ?1 AND +task_runs.name = ?2
                AND task_runs.state = 'pass' AND task_artifacts.name = ?3
              ORDER BY pl_runs.rowid DESC LIMIT 1";
         self.one(sql, (pipeline, task, name), |row| text(row, 0, uuid))
@@ -377,9 +379,10 @@ impl Db {
 
     /// The worker on which `task` of `pipeline` last passed.
     pub fn last_passed_on(&self, pipeline: &str, task: &str) -> rusqlite::Result<Option<String>> {
+        // The + as in the query above.
         let sql = "SELECT task_runs.worker FROM pl_runs
              JOIN task_runs ON task_runs.pl_run_id = pl_runs.id
-             WHERE pl_runs.pipeline = ?1 AND task_runs.name = ?2
+             WHERE pl_runs.pipeline = ?1 AND +task_runs.name = ?2
                AND task_runs.state = 'pass' AND task_runs.worker IS NOT NULL
              ORDER BY pl_runs.rowid DESC LIMIT 1";
         self.one(sql, (pipeline, task), |row| row.get(0))
