@@ -29,6 +29,14 @@ pub struct Task {
     // The group this task belongs to, if any: shown as a colored box in the graph view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    // Those of `needs` of which one is enough (either()): it starts once one of them has passed,
+    // on a worker that has that one's labels too. A task sent to a worker has only the one chosen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub either: Vec<String>,
+    // It keeps its build directories on its worker (@cache): the boss runs it where it last
+    // passed, when that worker is free.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cached: bool,
 }
 
 /// What a container starts from.

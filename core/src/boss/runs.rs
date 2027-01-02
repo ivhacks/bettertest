@@ -613,7 +613,10 @@ fn playable(run: &Run, pipeline: &Pipeline, id: Uuid) -> Result<usize, Failure> 
     }
     let graph = Graph::new(pipeline);
     let needs = graph.needs.get(at).into_iter().flatten();
-    let mut needed = needs.filter_map(|&n| run.tasks.get(n));
+    let either = graph.either.get(at).map_or(&[][..], Vec::as_slice);
+    let one = (either.iter().filter_map(|&n| run.tasks.get(n))).any(|t| t.state == TaskState::Pass);
+    let mut needed =
+        (needs.filter(|n| !one || !either.contains(n))).filter_map(|&n| run.tasks.get(n));
     if let Some(missing) = needed.find(|t| t.state != TaskState::Pass) {
         let missing = &missing.name;
         let why = format!("{name} depends on {missing}, which has not passed");
@@ -723,12 +726,30 @@ impl Running {
 
     /// Runs task `id`, which shares no Sandbox, in one of its own if it asks for one, and returns
     /// how it ended.
-    pub(super) async fn run_alone(&self, id: Uuid, task: &Task) -> TaskState {
-        let worker = match self.claim(id, None, &task.labels).await {
-            Ok(worker) => worker,
+    pub(super) async fn run_alone(
+        &self,
+        id: Uuid,
+        task: &Task,
+        choices: Option<Arc<Mutex<Choices>>>,
+    ) -> TaskState {
+        let home = (task.cached)
+            .then(|| {
+                self.boss
+                    .db()
+                    .last_passed_on(&self.run.pipeline, &task.name)
+            })
+            .and_then(|home| home.ok().flatten());
+        let claimed = self.claim_among(id, None, &task.labels, Prefer { home, choices });
+        let (worker, chosen) = match claimed.await {
+            Ok(claimed) => claimed,
             Err(why) => return self.unclaimed(id, why).await,
         };
+        let narrowed = chosen.map(|chosen| Task {
+            either: vec![chosen],
+            ..task.clone()
+        });
         let mut io = BossTask::new(self, id);
+        let task = narrowed.as_ref().unwrap_or(task);
         let ran = client::execute_task(&worker, &self.source, None, task, &mut io);
         let passed = ran.await && self.kept(id);
         drop(io);

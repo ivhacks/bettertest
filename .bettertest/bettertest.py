@@ -54,9 +54,12 @@ from bettertest import (
 # An enrolled worker with the x86 label and docker. The packages build in a container. A vm is the cloud image's own URL; the worker downloads it.
 class Label(Labels):
     x86 = "x86"
+    # A worker whose user may open /dev/kvm (worker --label kvm). Without it vms are emulated, slowly.
+    kvm = "kvm"
 
 
 X86 = [Label.x86]
+X86_KVM = [Label.x86, Label.kvm]
 
 IMAGE = "debian:trixie"
 # The two images build_image and playwright_image build, each saved as a `docker save` tarball and
@@ -67,9 +70,9 @@ PLAYWRIGHT_IMAGE = "bettertest-playwright.tar"
 
 # independent: the checks of a distro may take their turns in any order.
 DEBIAN_IMAGE = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
-DEBIAN = Sandbox(labels=X86, vm=DEBIAN_IMAGE, independent=True)
+DEBIAN = Sandbox(labels=X86_KVM, vm=DEBIAN_IMAGE, independent=True)
 FEDORA = Sandbox(
-    labels=X86,
+    labels=X86_KVM,
     vm="https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2",
     independent=True,
 )
@@ -141,7 +144,16 @@ def clone():
             env=env,
         )
         subprocess.run(
-            ["git", "-C", repo, "archive", "--format=tar", "-o", str(Path.cwd() / SOURCE), "FETCH_HEAD"],
+            [
+                "git",
+                "-C",
+                repo,
+                "archive",
+                "--format=tar",
+                "-o",
+                str(Path.cwd() / SOURCE),
+                "FETCH_HEAD",
+            ],
             check=True,
         )
     artifact(SOURCE, name=SOURCE)
@@ -188,19 +200,26 @@ with group("Build", "#da8b45"):
     @task(labels=X86)
     def build_image(source: Path = depends(clone, SOURCE)):
         unpack(source)
-        docker_build("bettertest-build", ".bettertest/build.Dockerfile", ".", BUILD_IMAGE)
+        docker_build(
+            "bettertest-build", ".bettertest/build.Dockerfile", ".", BUILD_IMAGE
+        )
 
     @task(labels=X86)
     def playwright_image(source: Path = depends(clone, SOURCE)):
         unpack(source)
         docker_build(
-            "bettertest-playwright", ".bettertest/playwright.Dockerfile", ".bettertest", PLAYWRIGHT_IMAGE
+            "bettertest-playwright",
+            ".bettertest/playwright.Dockerfile",
+            ".bettertest",
+            PLAYWRIGHT_IMAGE,
         )
 
     # Chromium timing the pages, in the image playwright_image built. One container, so its
     # measurements take turns rather than slow each other down, against one boss that
     # frontend/test/speed.py starts there.
-    PAGES = Sandbox(labels=X86, image=Artifact(playwright_image, PLAYWRIGHT_IMAGE), independent=True)
+    PAGES = Sandbox(
+        labels=X86, image=Artifact(playwright_image, PLAYWRIGHT_IMAGE), independent=True
+    )
 
     @task(labels=X86, image=Artifact(build_image, BUILD_IMAGE))
     def packages(source: Path = depends(clone, SOURCE)):
@@ -523,7 +542,9 @@ with group("Arm", "#f78166"):
         run('uname -a && test "$(uname -m)" = aarch64')
 
     @task(sandbox=ARM, depends=[boot_arm])
-    def arm_runs(binary: Path = depends(arm_binary), source: Path = depends(clone, SOURCE)):
+    def arm_runs(
+        binary: Path = depends(arm_binary), source: Path = depends(clone, SOURCE)
+    ):
         unpack(source)
         # Both ways: a file from the worker in, and one from the vm out, as an artifact.
         Path("there.txt").write_text("from the worker\n")
@@ -554,7 +575,7 @@ with group("Arm", "#f78166"):
 
 with group("Intern", "#d2a8ff"):
 
-    @task(labels=X86, vm=DEBIAN_IMAGE, timeout=900)
+    @task(labels=X86_KVM, vm=DEBIAN_IMAGE, timeout=900)
     def intern(
         binary: Path = depends(packages, "bettertest"),
         source: Path = depends(clone, SOURCE),

@@ -16,6 +16,8 @@ fn make_task(name: &str, group: Option<&str>, needs: &[&str]) -> Task {
         timeout: None,
         disabled: false,
         group: group.map(str::to_string),
+        either: vec![],
+        cached: false,
     }
 }
 

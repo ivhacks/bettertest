@@ -12,7 +12,7 @@ import tempfile
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, overload
 
 Arch = Literal["x86_64", "aarch64"]
 _Task = TypeVar("_Task", bound=Callable[..., None])
@@ -55,6 +55,13 @@ class _Dependency:
         self.name = name
 
 
+class _Either:
+    """What either() leaves as a parameter's default, until the task runs."""
+
+    def __init__(self, choices: tuple[_Dependency, ...]):
+        self.choices = choices
+
+
 def depends(task: Callable[..., None], name: str | None = None) -> Any:
     """The default of a task's parameter: a file that `task` publishes with artifact(). The task starts once `task` has passed, and gets the file's path on the worker:
 
@@ -65,6 +72,27 @@ def depends(task: Callable[..., None], name: str | None = None) -> Any:
     `name` says which artifact, for a `task` that publishes several.
     """
     return _Dependency(task, name)
+
+
+def either(*choices: _Dependency) -> Any:
+    """The default of a task's parameter: a file of any one of these tasks, each written with
+    depends(). For the same binary built once per architecture:
+
+        @task(image="alpine")
+        def test_app(app: Path = either(depends(build_arm), depends(build_x86))):
+            copy(app, "/usr/local/bin/app")
+
+    The task starts as soon as one of them has passed, and gets only the file of the one chosen.
+    It runs on a worker that has the labels of that one too, so a task that takes build_arm's
+    binary runs on an arm worker. Tasks after that also run on x86 workers, once build_x86 has
+    passed. One of them failing fails the run but stops none of these tasks: they are skipped
+    only when none of them passed.
+    """
+    if len(choices) < 2 or not all(isinstance(c, _Dependency) for c in choices):
+        raise TypeError(
+            "either() takes two or more depends(...), like either(depends(a), depends(b))"
+        )
+    return _Either(choices)
 
 
 class Sandbox:
@@ -426,6 +454,11 @@ def dump_json() -> str:
         }
         if task_group is not None:
             task_dict["group"] = task_group
+        if choices := _choices(name, fn):
+            task_dict["either"] = [_name(c.task) for c in choices]
+        if kept := getattr(fn, "bettertest_cache", None):
+            kept.check(name, fn)
+            task_dict["cached"] = True
         tasks[name] = task_dict
     unused = sorted(set(sandbox_names.values()) - set(used))
     if unused:
@@ -486,7 +519,9 @@ def _name(task: Any) -> str:
     )
 
 
-def _dependencies(owner: str, fn: Callable[..., None]) -> dict[str, _Dependency]:
+def _dependencies(
+    owner: str, fn: Callable[..., None]
+) -> dict[str, _Dependency | _Either]:
     """The files task `fn`, called `owner`, asks for, by parameter."""
     asked = {}
     for name, parameter in inspect.signature(fn).parameters.items():
@@ -495,7 +530,7 @@ def _dependencies(owner: str, fn: Callable[..., None]) -> dict[str, _Dependency]
                 f"{owner}: its parameter {name} is positional-only, and tasks get theirs by name:"
                 " leave out the /"
             )
-        if isinstance(parameter.default, _Dependency):
+        if isinstance(parameter.default, _Dependency | _Either):
             asked[name] = parameter.default
         elif parameter.default is parameter.empty and parameter.kind not in (
             parameter.VAR_POSITIONAL,
@@ -513,13 +548,40 @@ def _needs(owner: str, fn: Callable[..., None]) -> list[str]:
     files it asks for, and the one that publishes its image, or its Sandbox's."""
     own = fn.bettertest_task  # ty: ignore[missing-attribute]
     needs = list(_listed(f"{owner}: depends", own["depends"]))
-    for dependency in _dependencies(owner, fn).values():
+    choices = _choices(owner, fn)
+    asked = [d for d in _dependencies(owner, fn).values() if isinstance(d, _Dependency)]
+    for dependency in [*asked, *choices]:
         if dependency.name is not None:
             _artifact_name(owner, dependency.name)
         needs.append(dependency.task)
     images = [own["image"], own["sandbox"] and own["sandbox"].image]
     needs += [image.task for image in images if isinstance(image, Artifact)]
-    return list(dict.fromkeys(_name(needed) for needed in needs))
+    names = [_name(needed) for needed in needs]
+    for choice in (_name(c.task) for c in choices):
+        if names.count(choice) > 1:
+            raise ValueError(
+                f"{owner} names {choice} in either() and depends on it otherwise too:"
+                " name it once"
+            )
+    return list(dict.fromkeys(names))
+
+
+def _choices(owner: str, fn: Callable[..., None]) -> list[_Dependency]:
+    """The alternatives of `owner`'s either(), if it has one."""
+    found = [
+        d.choices for d in _dependencies(owner, fn).values() if isinstance(d, _Either)
+    ]
+    if not found:
+        return []
+    if len(found) > 1:
+        raise ValueError(f"{owner}: a task has one either() at most")
+    for task in [fn, *(c.task for c in found[0])]:
+        if getattr(task, "bettertest_task", {}).get("sandbox") is not None:
+            raise ValueError(
+                f"{owner}: either() places a task by the labels of the one it chooses:"
+                " neither it nor those may be in a Sandbox"
+            )
+    return list(found[0])
 
 
 def _image(owner: str, image: str | Artifact | None) -> str | dict | None:
@@ -546,7 +608,26 @@ def _start(name: str) -> None:
     """Runs task `name`, with the files it depends on."""
     fn = _pipedef[name]
     asked = _dependencies(name, fn).items()
-    fn(**{parameter: _depended_on(needed) for parameter, needed in asked})
+    given = {parameter: _depended_on(_chosen(needed)) for parameter, needed in asked}
+    kept = getattr(fn, "bettertest_cache", None)
+    if kept is None:
+        fn(**given)
+    else:
+        source = given.get(kept.source)
+        if source is None:
+            source = inspect.signature(fn).parameters[kept.source].default
+        kept.run(name, fn, source, given)
+
+
+def _chosen(needed: _Dependency | _Either) -> _Dependency:
+    """The one dependency `needed` comes to: of an either(), the one the boss chose."""
+    if isinstance(needed, _Dependency):
+        return needed
+    files = _task_files("Can't get the artifact of an either()")
+    for choice in needed.choices:
+        if _name(choice.task) == files.get("chose"):
+            return choice
+    raise LookupError("the boss chose none of this task's either(): update the boss")
 
 
 def _depended_on(needed: _Dependency) -> Path:
@@ -709,7 +790,20 @@ def copy(local: str | Path, remote: str) -> None:
         _scp(sandbox, local, f"bt@127.0.0.1:{remote}")
 
 
-def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
+@overload
+def cache(name: str, *, key_files: Sequence[str], path: str) -> None: ...
+@overload
+def cache(
+    *, keep: Sequence[str], path: str = "/src", source: str = "source"
+) -> Callable[[_Task], _Task]: ...
+def cache(
+    name: str | None = None,
+    *,
+    key_files: Sequence[str] = (),
+    path: str | None = None,
+    keep: Sequence[str] | None = None,
+    source: str = "source",
+) -> Callable[[_Task], _Task] | None:
     """Keep directory `path` of this task's container on the worker, for later tasks and runs
     there: a cache, like cargo's registry. It is keyed by `name` and the contents of `key_files`
     (paths where the task runs, like "Cargo.lock"), so a changed lock file starts an empty one. Call
@@ -718,7 +812,35 @@ def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
     Tasks that run at the same time with the same key share the one directory, read and write:
     use it for tools that lock their own cache (cargo, npm, pip). A worker's sweep removes keys
     no task has used for two weeks, and the least recently used ones while its disk stays low.
+
+    As a decorator, @cache reuses a build's work from run to run:
+
+        @task(image="rust:alpine")
+        @cache(keep=["target"])
+        def build(source: Path = depends(clone)):
+            run("cd /src && cargo build")
+            artifact("/src/target/debug/app", name="app")
+
+    Before the body runs, it unpacks the tarball `source` names into `path` in the container.
+    Every file there is the tarball's, and what an earlier run left is gone, but for the
+    directories `keep` lists (relative to `path`), which are as this task last left them on this
+    worker (links to them; empty at first). `path` must not be in the image. Files whose contents did not change keep their old modification times, so cargo and
+    make rebuild only what changed. The boss runs the task where it last passed, if that worker
+    is free.
+
+    Only one task at a time uses them; another running then on the same worker starts from
+    nothing. So does the run after one that failed, or was cut short, and the first after the
+    image or `keep` changed.
     """
+    if keep is not None or name is None:
+        if name is not None or key_files or keep is None:
+            raise TypeError(
+                'cache("name", key_files=[...], path=...) goes in a task body, and'
+                " @cache(keep=[...]) on a task"
+            )
+        return _Kept(keep, "/src" if path is None else path, source).decorate
+    if path is None:
+        raise TypeError("cache() needs the path of the directory to keep")
     sandbox = _sandbox()
     if sandbox["kind"] != "container":
         raise RuntimeError("cache() needs the task to run in a container")
@@ -734,6 +856,25 @@ def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
         digest.update(f"{key_file}\0{len(contents)}\0".encode())
         digest.update(contents)
     kept = f"{name}-{digest.hexdigest()[:16]}"
+    host = _kept_dir(sandbox, kept)
+    # The worker mounts its caches there in every container (see worker.rs). A link is there
+    # already where a task before this one in the same container called cache() for `path`.
+    run(
+        f"{_unlinkable(path)} ln -sfn /.bettertest-caches/{os.path.basename(host)} {shlex.quote(path)}"
+    )
+
+
+def _unlinkable(path: str) -> str:
+    import shlex
+
+    linked = shlex.quote(path)
+    return (
+        f'mkdir -p "$(dirname {linked})"'
+        f" && {{ [ -L {linked} ] || [ ! -e {linked} ] || rmdir {linked}; }} &&"
+    )
+
+
+def _kept_dir(sandbox: dict, kept: str) -> str:
     host = os.path.join(sandbox["caches"], kept)
     try:
         os.mkdir(host)
@@ -746,14 +887,233 @@ def cache(name: str, *, key_files: Sequence[str], path: str) -> None:
         os.utime(host)
     except PermissionError:
         pass  # Another user's, not opened to everyone: it only goes sooner.
-    # The worker mounts its caches there in every container (see worker.rs). A link is there
-    # already where a task before this one in the same container called cache() for `path`.
-    linked = shlex.quote(path)
-    run(
-        f'mkdir -p "$(dirname {linked})"'
-        f" && {{ [ -L {linked} ] || [ ! -e {linked} ] || rmdir {linked}; }}"
-        f" && ln -sfn /.bettertest-caches/{kept} {linked}"
-    )
+    return host
+
+
+# What a path in @cache may be: it goes into shell commands as it is.
+_PART = r"\.?[\w+\-][\w.+\-]*"
+_KEPT_PATH = re.compile(rf"{_PART}(/{_PART})*", re.ASCII)
+
+
+class _Kept:
+    """A task's @cache."""
+
+    def __init__(self, keep: Sequence[str], path: str, source: str):
+        keep = _listed("@cache: keep", keep)
+        if not keep:
+            raise ValueError(
+                "@cache: keep lists the directories to keep, like ['target']"
+            )
+        for kept in keep:
+            if not isinstance(kept, str) or not _KEPT_PATH.fullmatch(kept):
+                raise ValueError(
+                    f"@cache: {kept!r} in keep is not a plain path inside the sources, like"
+                    " 'build/target'"
+                )
+            if any(
+                kept == o and keep.count(o) > 1 or kept.startswith(f"{o}/")
+                for o in keep
+            ):
+                raise ValueError(f"@cache: {kept} is kept twice")
+        if not (
+            isinstance(path, str)
+            and path.startswith("/")
+            and _KEPT_PATH.fullmatch(path[1:])
+        ):
+            raise ValueError(
+                f"@cache: path is a plain absolute path, like '/src', not {path!r}"
+            )
+        self.keep = sorted(keep)
+        self.path = path
+        self.source = source
+
+    def decorate(self, fn: _Task) -> _Task:
+        fn.bettertest_cache = self  # ty: ignore[missing-attribute]
+        return fn
+
+    def check(self, owner: str, fn: Callable[..., None]) -> None:
+        own = fn.bettertest_task  # ty: ignore[missing-attribute]
+        if own["sandbox"] is not None or own["image"] is None:
+            raise ValueError(
+                f"{owner}: @cache needs a container of the task's own (image=)"
+            )
+        # What a task with secrets writes to the directories kept would stay on the disk.
+        if own["secrets"]:
+            raise ValueError(
+                f"{owner}: @cache is for builds, and a task with secrets has none"
+            )
+        if self.source not in inspect.signature(fn).parameters:
+            raise ValueError(
+                f"{owner}: @cache unpacks the tarball of parameter {self.source}, which it lacks:"
+                f" give it {self.source}: Path = depends(clone), or name another with source="
+            )
+
+    def run(
+        self, owner: str, fn: Callable[..., None], source: Any, given: dict
+    ) -> None:
+        import fcntl
+        import hashlib
+        import time
+
+        sandbox = _sandbox()
+        files = _inside("@cache")
+        own = fn.bettertest_task  # ty: ignore[missing-attribute]
+        # The path too: builds remember where they ran.
+        key = json.dumps(
+            [files.get("pipeline"), owner, own["image"], self.path, self.keep],
+            default=str,
+        )
+        kept = f"{owner}-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+        host = _kept_dir(sandbox, kept)
+        lock = os.open(host, os.O_RDONLY)
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # Its own container holds it this once; waiting would hold up the run.
+                base = f"/tmp/.bettertest-uncached-{os.urandom(8).hex()}"
+                run(f"mkdir {base}")
+                self.prepare(base, source, files, {})
+                fn(**given)
+                return
+            marker = os.path.join(host, "kept.json")
+            try:
+                with open(marker) as f:
+                    before = json.load(f)
+                # Gone until this task passes, so a task killed midway leaves no cache.
+                os.unlink(marker)
+            except (OSError, ValueError):
+                before = {}
+            if not isinstance(before, dict):
+                before = {}
+            base = f"/.bettertest-caches/{kept}"
+            now = self.prepare(base, source, files, before)
+            fn(**given)
+            # When it ended: the next run's changed files must be newer than what this one built.
+            now["at"] = int(time.time())
+            written = os.path.join(host, ".kept.json")
+            with open(written, "w") as f:
+                json.dump(now, f)
+            try:
+                os.chmod(written, 0o666)
+            except PermissionError:
+                pass
+            os.replace(written, marker)
+            try:
+                os.utime(host)
+            except PermissionError:
+                pass
+        finally:
+            os.close(lock)
+
+    def prepare(self, base: str, source: Any, files: dict, before: dict) -> dict:
+        """Puts the sources in `path`, with links to what is kept in `base`/tree if `before` says
+        the last task there passed."""
+        import hashlib
+        import posixpath
+        import tarfile
+        import time
+
+        now = int(time.time())
+        old = before.get("files") or {}
+        # Times are whole seconds: what changes now must look newer than what was built before.
+        if old and not (isinstance(before.get("at"), int) and before["at"] < now):
+            old = {}
+        members: dict[str, Any] = {}
+        digests: dict[str, str] = {}
+        with tarfile.open(source) as tar:
+            for member in tar:
+                name = posixpath.normpath(member.name)
+                if name == ".":
+                    continue
+                if name.startswith(("/", "../")) or name == "..":
+                    raise ValueError(f"@cache: {member.name} leads out of the sources")
+                if any(name == k or name.startswith(k + "/") for k in self.keep):
+                    raise ValueError(
+                        f"@cache: the sources hold {name}, which keep would keep"
+                    )
+                above = posixpath.dirname(name)
+                while above:
+                    members.setdefault(above, None)
+                    above = posixpath.dirname(above)
+                if member.isdir():
+                    members[name] = None
+                    continue
+                if member.isfile():
+                    content = tar.extractfile(member)
+                    assert content is not None
+                    digest = hashlib.sha256(content.read()).hexdigest()
+                elif member.issym():
+                    digest = "link " + member.linkname
+                else:
+                    raise ValueError(
+                        f"@cache: {member.name} is no file, directory or symlink"
+                    )
+                if any(k.startswith(name + "/") for k in self.keep):
+                    raise ValueError(f"@cache: {name} in the sources is no directory")
+                members[name] = member
+                digests[name] = f"{member.mode & 0o777:o} {digest}"
+            # A directory is as old as the newest change in it, so build scripts that watch one
+            # see no change where there is none. Deepest first.
+            inside: dict[str, Any] = {}
+            for name in sorted(members, reverse=True):
+                if name not in digests:
+                    below = inside.get(name, hashlib.sha256()).hexdigest()
+                    digests[name] = "dir " + below
+                above = posixpath.dirname(name)
+                into = inside.setdefault(above, hashlib.sha256())
+                into.update(f"{name}\0{digests[name]}\n".encode())
+            stamps: dict[str, tuple[str, int]] = {}
+            for name, digest in digests.items():
+                was = old.get(name)
+                stamps[name] = (digest, was[1] if was and was[0] == digest else now)
+            staged = os.path.join(files["dir"], "cached-source.tar")
+            with tarfile.open(staged, "w", format=tarfile.GNU_FORMAT) as out:
+                for name in sorted(members):
+                    member = members[name]
+                    entry = tarfile.TarInfo(name)
+                    entry.mtime = stamps[name][1]
+                    if member is None:
+                        entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+                        out.addfile(entry)
+                        continue
+                    entry.mode = member.mode & 0o777
+                    if member.issym():
+                        entry.type, entry.linkname = tarfile.SYMTYPE, member.linkname
+                        out.addfile(entry)
+                    else:
+                        entry.size = member.size
+                        out.addfile(entry, tar.extractfile(member))
+        tarball = f"/tmp/.bettertest-source-{os.urandom(8).hex()}.tar"
+        copy(staged, tarball)
+        os.unlink(staged)
+        # path is a real directory, so that builds record it as where they ran. Only the
+        # directories kept are links.
+        steps = [f"mkdir {self.path}", f"cd {self.path}", f"tar -xf {tarball}"]
+        if not old:
+            steps.append(f"rm -rf {base}/tree")
+        for k in self.keep:
+            above = posixpath.dirname(k) or "."
+            # Linking it in would make the directory above look changed.
+            steps.append(
+                f"mkdir -p {base}/tree/{k} {above} && touch -r {above} {tarball}"
+                f" && ln -s {base}/tree/{k} {k} && touch -r {tarball} {above}"
+            )
+        steps.append(f"rm {tarball}")
+        changed = sum(
+            1
+            for digest, at in stamps.values()
+            if at == now and not digest.startswith("dir")
+        )
+        if old:
+            print(
+                f"@cache: reusing {', '.join(self.keep)}; files changed: {changed}",
+                flush=True,
+            )
+        else:
+            print("@cache: nothing kept from before, starting from scratch", flush=True)
+        run(" && ".join(steps))
+        return {"at": now, "files": stamps}
 
 
 def _scp(sandbox: dict, source: str | Path, destination: str | Path) -> None:
@@ -789,7 +1149,39 @@ def artifact(path: str | Path, *, name: str) -> None:
     """
     _artifact_name("artifact()", name)
     print(f"$ artifact {path}", flush=True)
-    _publish(path, name)
+    published = _publish(path, name)
+    # The next task here that depends on it need not fetch it back from the boss.
+    files = _inside("artifact()")
+    if files.get("task") and os.path.isfile(published):
+        _remember(_last(files, files["task"], name), Path(published))
+
+
+def _last(files: dict, task: str, name: str | None) -> Path | None:
+    """Where this worker keeps the latest copy it had of artifact `name` of `task` in this
+    pipeline, whichever run's: offered to the boss, which sends nothing if it is the same."""
+    if not (files.get("downloads") and files.get("pipeline") and files.get("boss")):
+        return None
+    import hashlib
+
+    where = [files["boss"], files.get("boss_address"), files["pipeline"], task, name]
+    key = hashlib.sha256(json.dumps(where).encode()).hexdigest()
+    return Path(files["downloads"], "last-" + key)
+
+
+def _remember(last: Path | None, file: Path) -> None:
+    if last is None:
+        return
+    try:
+        last.mkdir(parents=True, exist_ok=True)
+        new = last / f".{os.urandom(8).hex()}"
+        os.link(file, new)
+        new.replace(last / file.name)
+        for other in last.iterdir():
+            if other.name != file.name and not other.name.startswith("."):
+                other.unlink(missing_ok=True)
+        os.utime(last)
+    except OSError:
+        pass  # Only a saving: the next fetch downloads it whole.
 
 
 def _publish(path: str | Path, name: str) -> str:
@@ -926,7 +1318,8 @@ def _fetch(
             shutil.copyfile(kept, directory / kept.name)
             os.utime(kept.parent)
             return directory / kept.name
-        return _download(files, url, directory, name, announce, kept)
+        last = _last(files, source[1], name) if source[0] == "this-run" else None
+        return _download(files, url, directory, name, announce, kept, last)
 
 
 # The run views are drawn for. Set by the glue script; None outside views.
@@ -994,6 +1387,7 @@ def _download(
     name: str | None,
     announce: str | None,
     kept: Path | None,
+    last: Path | None = None,
 ) -> Path:
     """Fetches the artifact at `url` into `directory`, and into `kept` for later tasks when it is
     kept."""
@@ -1021,9 +1415,27 @@ def _download(
     # A locked-down boss lets a running task read what its run needs, by this token.
     token = files.get("boss_token")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
+    # A copy of its own first, so the bytes offered are the bytes used.
+    held = directory / ".held"
+    held_name = None
+    try:
+        if last is not None and last.is_dir():
+            import hashlib
+
+            held_name = next(n for n in os.listdir(last) if _ARTIFACT_NAME.fullmatch(n))
+            directory.mkdir(exist_ok=True)
+            shutil.copyfile(last / held_name, held)
+            with open(held, "rb") as f:
+                digest = hashlib.sha256()
+                while chunk := f.read(1 << 20):
+                    digest.update(chunk)
+            headers["If-None-Match"] = f'"{digest.hexdigest()}"'
+    except (OSError, StopIteration):
+        held_name = None  # Gone meanwhile.
     connection.request("GET", parsed.path, headers=headers)
     response = connection.getresponse()
-    if response.status != 200:
+    same = response.status == 304 and held_name is not None
+    if response.status != 200 and not same:
         # The boss says why it has no such file. Its message is the whole story.
         raise LookupError(response.read().decode())
     # The boss says what a task's only artifact is called.
@@ -1032,8 +1444,19 @@ def _download(
     directory.mkdir(exist_ok=True)
     # The file appears under its name only once complete, so a half download is never used.
     partial = path.with_name(f".{path.name}.partial")
-    with response, open(partial, "wb") as f:
-        shutil.copyfileobj(response, f)
+    if same:
+        response.close()
+        held.replace(partial)
+    else:
+        held.unlink(missing_ok=True)
+        with response, open(partial, "wb") as f:
+            shutil.copyfileobj(response, f)
+        # http.client ends a body cut short as if it were whole: what is left of its length says so.
+        if response.length:
+            partial.unlink()
+            raise ConnectionError(
+                f"the download of {fetched} was cut short, {response.length} bytes missing"
+            )
     if kept is not None:
         # For the next task on this worker that asks for it, under a hidden name until complete.
         kept = kept.parent / fetched
@@ -1041,6 +1464,7 @@ def _download(
         partial.replace(kept)
         shutil.copyfile(kept, partial)
         os.chmod(kept, 0o666)
+        _remember(last, kept)
     partial.rename(path)
     if announce:
         run = response.headers.get("bettertest-run", "").replace("-", "")[:6]

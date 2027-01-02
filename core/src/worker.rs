@@ -230,6 +230,8 @@ struct StartTask {
     // The commit the run tests, as a run of a pipeline in a git repo does, and that repo's url.
     commit: Option<String>,
     repo: Option<String>,
+    // The alternative of the task's either() that the boss chose for this worker.
+    chose: Option<String>,
     // When the boss speaks HTTPS: the name its certificate is for.
     boss_name: Option<String>,
     // What to show the boss when fetching artifacts, so a locked-down boss lets the
@@ -1000,6 +1002,7 @@ async fn start_task(
             },
             "commit" => req.commit = Some(text),
             "repo" => req.repo = Some(text),
+            "chose" => req.chose = Some(text),
             "boss_token" => req.boss_token = Some(text),
             "boss_name" => req.boss_name = Some(text),
             "secrets" => match serde_json::from_str(&text) {
@@ -1078,6 +1081,9 @@ async fn start_task(
             "downloads": workdir::dir("downloads").map_err(internal)?,
             "commit": req.commit,
             "repo": req.repo,
+            "pipeline": req.pipeline,
+            "chose": req.chose,
+            "task": task,
         },
         "task": task,
     }));

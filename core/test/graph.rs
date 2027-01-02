@@ -21,6 +21,8 @@ fn pipeline(tasks: &[(&str, &str, &[&str])]) -> Pipeline {
         secrets: vec![],
         disabled: false,
         group: None,
+        either: vec![],
+        cached: false,
     });
     Pipeline {
         tasks: tasks.collect(),
@@ -127,4 +129,25 @@ fn what_a_task_builds_on_is_found_through_other_tasks() {
     assert_eq!(graph.built_on(2), [0]);
     assert_eq!(graph.built_on(1), Vec::<usize>::new());
     assert_eq!(again(&pipeline, "read"), ["write", "elsewhere", "read"]);
+}
+
+/// A task that takes either of two is ready with one, and doomed only without both.
+#[test]
+fn a_task_of_either_waits_for_one() {
+    let mut pipeline = pipeline(&[
+        ("a", "", &[]),
+        ("b", "", &[]),
+        ("c", "", &[]),
+        ("t", "", &["a", "b", "c"]),
+    ]);
+    pipeline.tasks[3].either = vec!["a".into(), "b".into()];
+    let graph = Graph::new(&pipeline);
+    let fate = |a, b, c| graph.fates(&[a, b, c, Pending])[3];
+    assert_eq!(fate(Running, Running, Pass), Some(Waits));
+    assert_eq!(fate(Pass, Running, Pass), Some(Ready));
+    assert_eq!(fate(Fail, Pass, Pass), Some(Ready));
+    assert_eq!(fate(Fail, Running, Pass), Some(Waits));
+    assert_eq!(fate(Fail, Skipped, Running), Some(Doomed));
+    assert_eq!(fate(Pass, Pass, Running), Some(Waits));
+    assert_eq!(fate(Pass, Pass, Fail), Some(Doomed));
 }

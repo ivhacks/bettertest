@@ -339,7 +339,7 @@ async fn the_trace_viewer_runs_the_boss_s_script_first() {
 async fn of_run(boss: &Shared, run: &str, task: &str, name: &str) -> (StatusCode, String) {
     let [run, task, name] = [run, task, name].map(str::to_string);
     let path = AxumPath((run, task, name));
-    let answer = get_run_artifact(State(boss.clone()), path).await;
+    let answer = get_run_artifact(State(boss.clone()), path, HeaderMap::new()).await;
     let response = answer.unwrap_or_else(|failure| failure.into_response());
     let status = response.status();
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
@@ -368,6 +368,24 @@ async fn a_later_task_gets_an_artifact_of_its_run_or_why_not() {
 
     let got = of_run(&boss, &id, "compile", "app.deb").await;
     assert_eq!(got, (StatusCode::OK, "deb".to_string()));
+    // A worker that holds the same bytes is sent none.
+    let sum = format!(
+        "\"{}\"",
+        crate::client::sha256(&dir.join("app.deb")).unwrap()
+    );
+    for (held, status) in [(sum.as_str(), 304), ("\"other\"", 200)] {
+        let mut asked = HeaderMap::new();
+        asked.insert(header::IF_NONE_MATCH, held.parse().unwrap());
+        let named = AxumPath((id.clone(), "compile".into(), "app.deb".into()));
+        let answer = get_run_artifact(State(boss.clone()), named, asked.clone()).await;
+        assert_eq!(answer.unwrap().status(), status);
+        let only = AxumPath((id.clone(), "compile".into()));
+        let answer = get_only_artifact(State(boss.clone()), only, asked)
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), status);
+        assert_eq!(answer.headers()["bettertest-artifact"], "app.deb");
+    }
     let other = of_run(&boss, &id, "compile", "app.rpm").await;
     let published = "compile published no artifact named 'app.rpm'. It published: app.deb.";
     assert_eq!(other, (StatusCode::NOT_FOUND, published.to_string()));
