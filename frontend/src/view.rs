@@ -567,8 +567,9 @@ pub fn history_crumbs(history: &HistorySnapshot) -> Html {
     }
 }
 
-/// A task's runs, newest first, a row each: all of it a link to the task's page in that run. A
-/// task that has not started has no worker and no times yet. `when` says a time as people read it.
+/// A task's runs, newest first, a row each: all of it a link to the task's page in that run. How
+/// long it ran, or has been running by `now`, comes first: it is what people look for here. A task
+/// that has not started has no worker and no times yet. `when` says a time as people read it.
 pub fn history(history: &HistorySnapshot, now: u64, when: impl Fn(u64) -> String) -> Html {
     let older = history.runs.last().and_then(|run| run.tasks.last());
     let older = older.filter(|_| history.older);
@@ -579,16 +580,16 @@ pub fn history(history: &HistorySnapshot, now: u64, when: impl Fn(u64) -> String
         html! {
             <a key={task.id.to_string()} href={format!("/task/{}", task.id)}>
                 <span class={classes!("cell", state_name(task))}></span>
+                <span class="runtime">{ task.runtime(now).map_or("–".into(), duration) }</span>
                 <span>{ outcome(task) }</span>
                 <code>{ short_id(run.id) }</code>
                 <code>{ for run.commit.as_ref().map(Commit::label) }</code>
                 <code>{ for task.worker.as_deref().map(worker_name) }</code>
                 <code>{ for task.started.map(&when) }</code>
-                <code>{ for task.runtime(now).map(duration) }</code>
             </a>
         }
     });
-    let titles = ["", "", "Run", "Commit", "Worker", "Started", "Took"];
+    let titles = ["", "Run Time", "", "Run", "Commit", "Worker", "Started"];
     html! {
         <>
             if history.runs.is_empty() {

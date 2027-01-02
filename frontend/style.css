@@ -1043,7 +1043,7 @@ code {
    red shows where. Only a commit's branch and a worker's name, as long as anyone made them, wrap. */
 .history {
     display: grid;
-    grid-template-columns: 12px max-content max-content minmax(0, 1fr) minmax(0, 1fr) max-content max-content;
+    grid-template-columns: 12px max-content max-content max-content minmax(0, 1fr) minmax(0, 1fr) max-content;
     column-gap: 16px;
     overflow-wrap: anywhere;
 }
@@ -1053,7 +1053,20 @@ code {
     grid-column: 1 / -1;
     grid-template-columns: subgrid;
     align-items: center;
-    min-height: 32px;
+    min-height: 40px;
+}
+
+/* What people come here for: how long each run took. The rest stands back. */
+.history .runtime {
+    font: 24px/1 var(--mono);
+}
+
+.history code {
+    color: var(--muted);
+}
+
+.history a:is(:hover, :focus-visible, :active) code {
+    color: inherit;
 }
 
 .history .titles {
@@ -1588,8 +1601,8 @@ select {
         order: 1;
     }
 
-    /* A task's run: its swatch down the left of its facts. Every row alike: state, run and how long
-       it took, then below them when it started, its commit and its worker. */
+    /* A task's run: its swatch down the left of its facts. Every row alike: how long it took,
+       its state and run, then below them when it started, its commit and its worker. */
     .history .titles,
     .history code:empty {
         display: none;
@@ -1599,6 +1612,7 @@ select {
         position: relative;
         display: flex;
         flex-wrap: wrap;
+        align-items: baseline;
         gap: 0 16px;
         padding: 8px 0 8px 24px;
     }
@@ -1615,11 +1629,11 @@ select {
         order: 1;
     }
 
-    .history code:nth-child(6) {
+    .history code:nth-child(7) {
         order: 2;
     }
 
-    .history code:is(:nth-child(4), :nth-child(5)) {
+    .history code:is(:nth-child(5), :nth-child(6)) {
         order: 3;
     }
 

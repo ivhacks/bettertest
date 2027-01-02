@@ -398,8 +398,8 @@ fn runs_show_their_commit() {
     );
 }
 
-/// A row a run, newest first, each one link to the task's page in it. One that has not started has
-/// neither worker nor times.
+/// A row a run, newest first, each one link to the task's page in it, how long it took first: a
+/// running one's by now. One that has not started has neither worker nor times.
 #[test]
 fn a_task_s_history_is_a_row_a_run() {
     let run = |n: u128, commit, task| Run {
@@ -424,24 +424,38 @@ fn a_task_s_history_is_a_row_a_run() {
         worker: Some("http://rig:7358".into()),
         ..TaskRun::default()
     };
+    let running = TaskRun {
+        id: id(3),
+        state: TaskState::Running,
+        started: Some(48_000),
+        ..TaskRun::default()
+    };
     let pending = TaskRun::pending(id(2), String::new());
     let mut shown = HistorySnapshot {
         now: 0,
         pipeline: "app".into(),
         task: "unit".into(),
         newest: true,
-        runs: vec![run(2, None, pending), run(1, Some(commit), failed)],
+        runs: vec![
+            run(3, None, running),
+            run(2, None, pending),
+            run(1, Some(commit), failed),
+        ],
         older: false,
     };
     let html = |shown: &HistorySnapshot| to_html(&history(shown, 90_000, |ms| format!("at {ms}")));
     let rows = concat!(
-        r#"<div class="history"><div class="titles"><span></span><span></span><span>Run</span>"#,
-        r#"<span>Commit</span><span>Worker</span><span>Started</span><span>Took</span></div>"#,
+        r#"<div class="history"><div class="titles"><span></span><span>Run Time</span><span></span>"#,
+        r#"<span>Run</span><span>Commit</span><span>Worker</span><span>Started</span></div>"#,
+        r#"<a href="/task/00000000-0000-0000-0000-000000000003"><span class="cell running"></span>"#,
+        r#"<span class="runtime">42s</span><span>running</span><code>000003</code><code></code>"#,
+        r#"<code></code><code>at 48000</code></a>"#,
         r#"<a href="/task/00000000-0000-0000-0000-000000000002"><span class="cell pending"></span>"#,
-        r#"<span>pending</span><code>000002</code><code></code><code></code><code></code><code></code></a>"#,
+        r#"<span class="runtime">–</span><span>pending</span><code>000002</code><code></code>"#,
+        r#"<code></code><code></code></a>"#,
         r#"<a href="/task/00000000-0000-0000-0000-000000000001"><span class="cell fail"></span>"#,
-        r#"<span>failed</span><code>000001</code><code>main @ 3fe66e3</code><code>rig:7358</code>"#,
-        r#"<code>at 1000</code><code>1m 23s</code></a></div>"#,
+        r#"<span class="runtime">1m 23s</span><span>failed</span><code>000001</code>"#,
+        r#"<code>main @ 3fe66e3</code><code>rig:7358</code><code>at 1000</code></a></div>"#,
     );
     assert_eq!(html(&shown), format!(r#"{rows}<p class="older"></p>"#));
     (shown.newest, shown.older) = (false, true);
