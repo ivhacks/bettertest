@@ -214,8 +214,16 @@ MISFITS = """(least) => {
     for (const e of [document.documentElement, main]) {
         if (e.scrollWidth > e.clientWidth) found.push(`${e.tagName} scrolls sideways`);
     }
+    // A failed row's swatch once took every tap on a tablet's screen, as its cell in the grid does
+    // those beside it.
+    const under = (x, y) => document.elementFromPoint(x, y);
+    if (!under(0, 0).closest('header')) found.push(`a press on the header hits ${under(0, 0).className}`);
     for (const row of main.querySelectorAll('.history a')) {
         const box = row.getBoundingClientRect();
+        const middle = [box.left + box.width / 2, box.top + box.height / 2];
+        if (middle[1] < innerHeight && !row.contains(under(...middle))) {
+            found.push(`a press on ${row.textContent} hits another`);
+        }
         if (box.height < least) found.push(`a row ${box.height}px tall`);
         const facts = [...row.children].map(e => {
             const range = document.createRange();

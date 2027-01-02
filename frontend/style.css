@@ -1714,7 +1714,7 @@ select {
         padding-block: 0;
     }
 
-    .cell.fail::after {
+    .grid .cell.fail::after {
         content: "";
         position: absolute;
         inset: 0 min(0px, 50% - 22px);
