@@ -404,6 +404,7 @@ fn grouped(groups: &[(&str, usize, &[&str])]) -> Pipeline {
         groups: (groups.iter())
             .map(|(group, ..)| (group.to_string(), "#22c55e".to_string()))
             .collect(),
+        constants: Default::default(),
     }
 }
 
@@ -570,6 +571,7 @@ fn layout_is_deterministic_and_topology_invariant_on_resize() {
             ("Arm".into(), "#f78166".into()),
             ("Intern".into(), "#d2a8ff".into()),
         ]),
+        constants: Default::default(),
     };
     let run = make_run(&pipeline);
 
@@ -612,6 +614,7 @@ fn group_level_cycle_layers_cleanly_and_renders_return_wire() {
             ("Alpha".into(), "#38bdf8".into()),
             ("Beta".into(), "#f97316".into()),
         ]),
+        constants: Default::default(),
     };
     let run = make_run(&pipeline);
     let layout = layout_graph(&pipeline, GraphViewport::desktop());
@@ -670,6 +673,7 @@ fn three_tier_downgrade_crossover_preserves_small_lists_and_densifies_huge_group
             ("Fuzz".into(), "#2ea44f".into()),
             ("Release".into(), "#ec4899".into()),
         ]),
+        constants: Default::default(),
     };
     let run = make_run(&pipeline);
     let layout = layout_graph(&pipeline, GraphViewport::desktop());
@@ -731,6 +735,7 @@ fn hover_subgraph_highlights_exact_upstream_and_downstream_tasks() {
             ("Arm".into(), "#f78166".into()),
             ("Other".into(), "#8b949e".into()),
         ]),
+        constants: Default::default(),
     };
     let run = make_run(&pipeline);
     let layout = layout_graph(&pipeline, GraphViewport::desktop());

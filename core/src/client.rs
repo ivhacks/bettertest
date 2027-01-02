@@ -146,6 +146,8 @@ pub struct FromBoss<'a> {
     /// The url of the repo the run's pipeline is in, credentials included, for a task that
     /// clones it. None for a pipeline that is a file.
     pub repo: Option<&'a str>,
+    /// The rebased commit the task runs on, when AUTO_REBASE rebased the run: `commit()` in pylib.
+    pub commit: Option<&'a str>,
     /// Says why, once the run is cancelled.
     pub cancelled: watch::Receiver<Option<String>>,
 }
@@ -334,7 +336,12 @@ pub async fn run_task(
             ("pipeline", Some(boss.run.pipeline.clone())),
             ("run", Some(boss.run.id.to_string())),
             ("boss_port", Some(boss.port.to_string())),
-            ("commit", boss.run.commit.as_ref().map(|c| c.sha.clone())),
+            (
+                "commit",
+                boss.commit
+                    .map(str::to_string)
+                    .or_else(|| boss.run.commit.as_ref().map(|c| c.sha.clone())),
+            ),
             ("repo", boss.repo.map(str::to_string)),
             ("boss_token", boss.token.map(str::to_string)),
             ("boss_name", boss.name.map(str::to_string)),

@@ -304,6 +304,21 @@ A pipeline that lives in a git repo is tied to commits. Every run records the co
 - The boss sends workers no source, only the pipedef and, in `start-task`, the commit and the repo's url with its credentials. So a worker needs git only where a task clones (on the worker itself, or in the task's image), and reaches the forge from there.
 - The python library is the boss's, whatever the commit: a pipedef at an old commit runs against today's API.
 
+### Constants
+
+A pipedef sets pipeline-wide settings with constants, a finite list the library checks. Set one as an attribute of the library, or assign the name at the pipedef's top level:
+
+```python
+import bettertest
+
+bettertest.AUTO_REBASE = True
+# or: AUTO_REBASE = True
+```
+
+Setting or reading a name that is not a constant (`bettertest.RANDOM_THING`, `from bettertest import RANDOM_THING`) fails to load, naming it and the nearest constant. A value of the wrong type fails too. The list is `_CONSTANTS` in pylib.
+
+- `AUTO_REBASE` (bool, default `False`). When true, before any task runs, the boss rebases the run's commit onto the repo's default branch in its mirror. The rebased commit is pushed to the forge under `refs/bettertest/<sha>`, so the tasks' clone fetches it from the repo url as it fetches any commit, and every task runs on the rebased source. The run still records the commit it was started for. If the rebase conflicts, the run fails before any task runs, and every task's log says which files conflict. A pipeline that is not in a git repo fails the same way. If the forge refuses the push (a token that cannot write), the run fails saying so.
+
 ### Restarts
 
 A finished run can be restarted whole (`POST /api/restart/{run}`, the Run button on the task page): a new run of the whole pipeline. No restart makes a new run of one task. Play on a disabled task a normal run skipped starts that task in place, in its own run (`POST /api/start-task/{task}`), whether or not the run is still going: the task goes to the run's one schedule, no longer left out, like any task of it: it shares a Sandbox that is up, a restart runs it again, and the run ends once its other tasks and that one have. A run that was over is running again, and gets a schedule again, as one a restart cut short does; its other tasks keep their results. A restart is a new run at the same commit, with the pipedef as that commit has it (a pipedef file is read as it is now).

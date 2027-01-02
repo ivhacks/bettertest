@@ -242,6 +242,7 @@ fn go(
         run,
         source: source.into(),
         holds: Holds::default(),
+        rebased: Arc::new(Mutex::new(None)),
     };
     running.hold_where_it_ran();
     spawn(execute_run(running, pipeline, plays, link));
@@ -642,7 +643,23 @@ async fn execute_run(
     r.boss
         .report(name, commit, "pending", "running", link.as_deref())
         .await;
-    Schedule::new(&r, &pipeline, played).run().await;
+    // AUTO_REBASE: the commit rebased onto the default branch before any task runs. A rebase that
+    // conflicts fails the run here, and no task runs.
+    let refused = match auto_rebase(&r, &pipeline).await {
+        Ok(()) => false,
+        Err(why) => {
+            for task in &r.run.tasks {
+                r.boss.log(task.id, why.clone());
+                r.boss
+                    .set_task_state(&r.run, task.id, TaskState::Skipped)
+                    .await;
+            }
+            true
+        }
+    };
+    if !refused {
+        Schedule::new(&r, &pipeline, played).run().await;
+    }
     let (boss, run) = (&r.boss, &*r.run);
     let interrupted = {
         let mut going = lock(&boss.going);
@@ -666,12 +683,60 @@ async fn execute_run(
     finish(boss, run, reason.as_deref(), link.as_deref()).await;
 }
 
+/// AUTO_REBASE: rebases the run's commit onto the repo's default branch, unless that was done
+/// already (a resumed run), and has every task run on the rebased commit, put on the forge for the tasks to fetch.
+/// Err is why the run fails before any task runs: the rebase conflicts, or could not be done.
+async fn auto_rebase(r: &Running, pipeline: &Pipeline) -> Result<(), String> {
+    if !pipeline.constants.auto_rebase {
+        return Ok(());
+    }
+    let (Ok(Pipedef::Repo(repo)), Some(commit)) =
+        (r.boss.pipedef(&r.run.pipeline), r.run.commit.as_ref())
+    else {
+        return Err("AUTO_REBASE is on, but this pipeline is not in a git repo".into());
+    };
+    let rebased = match repo.rebased_for(r.run.id).await {
+        Some(rebased) => rebased,
+        None => match repo.rebase(&commit.sha).await? {
+            crate::repo::Rebased::Commit(rebased) => {
+                repo.keep_rebased_for(r.run.id, &rebased).await?;
+                rebased
+            }
+            crate::repo::Rebased::Conflicts(files) => {
+                return Err(format!(
+                    "AUTO_REBASE: rebasing {} onto {} conflicts in {}; no task ran",
+                    commit.label(),
+                    repo.head()
+                        .await
+                        .map(|head| head.branch)
+                        .unwrap_or("the default branch".into()),
+                    files.join(", ")
+                ));
+            }
+        },
+    };
+    // On the forge, where the tasks' clone fetches it from the repo url, as it fetches any commit.
+    if rebased != commit.sha {
+        repo.publish_rebased(&rebased).await.map_err(|e| {
+            format!(
+                "AUTO_REBASE: could not put the rebased commit on {}: {e}; no task ran",
+                repo.public
+            )
+        })?;
+    }
+    *lock(&r.rebased) = Some(rebased);
+    Ok(())
+}
+
 /// What every task of a run needs to run: the boss, the run, the pipedef's source, the run's
 /// cancel, and the pipeline's sandboxes that are up. Cloned into each task, cheaply.
 #[derive(Clone)]
 pub(super) struct Running {
     pub(super) boss: Shared,
     pub(super) run: Arc<Run>,
+    // AUTO_REBASE: the rebased commit every task runs on. None until rebased, and for a run that
+    // is not rebased.
+    pub(super) rebased: Arc<Mutex<Option<String>>>,
     pub(super) source: Arc<str>,
     pub(super) cancelled: watch::Receiver<Option<String>>,
     pub(super) spanning: Spanning,
@@ -831,6 +896,8 @@ struct BossTask<'a> {
     hidden: Vec<String>,
     // The url of the repo the run's pipeline is in, credentials included.
     repo: Option<String>,
+    // The rebased commit the task runs on, when AUTO_REBASE rebased the run.
+    commit: Option<String>,
 }
 
 impl<'a> BossTask<'a> {
@@ -844,12 +911,14 @@ impl<'a> BossTask<'a> {
             Ok(Pipedef::Repo(repo)) => Some(repo.url().to_string()),
             _ => None,
         };
+        let commit = lock(&r.rebased).clone();
         BossTask {
             r,
             id,
             token,
             hidden: vec![],
             repo,
+            commit,
         }
     }
 }
@@ -923,6 +992,7 @@ impl client::TaskIo for BossTask<'_> {
             port: self.r.boss.port,
             token: self.token.as_deref(),
             repo: self.repo.as_deref(),
+            commit: self.commit.as_deref(),
             cancelled: self.r.cancelled.clone(),
         })
     }

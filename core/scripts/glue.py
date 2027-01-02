@@ -18,6 +18,8 @@ os.closerange(3, os.sysconf("SC_OPEN_MAX"))
 
 library = types.ModuleType("bettertest")
 exec(json.loads(sys.stdin.readline()), library.__dict__)
+# Its constants, which a pipedef sets as attributes: see _Constants in the library.
+library.__class__ = library._Constants
 sys.modules["bettertest"] = library
 
 command = sys.argv[1]
@@ -44,6 +46,13 @@ try:
 except BaseException as e:
     # Every task of the worker's raises it.
     broken = e
+    # `from bettertest import RANDOM_THING` says only "cannot import name": say why instead.
+    if isinstance(e, ImportError) and e.name and e.name.startswith("bettertest"):
+        import re
+
+        missing = re.search(r"cannot import name '(\w+)' from 'bettertest'", str(e))
+        if missing and missing[1].isupper() and not hasattr(library, missing[1]):
+            broken = ImportError(library._unknown_constant(missing[1]))
 if command != "start":
     # One line too, because views go on reading stdin: the boss's answers to log().
     library._run = json.loads(sys.stdin.readline())["run"]

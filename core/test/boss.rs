@@ -70,6 +70,7 @@ fn pipeline() -> Pipeline {
         ],
         sandboxes: [("BOX".into(), sandbox)].into(),
         groups: Default::default(),
+        constants: Default::default(),
     }
 }
 
@@ -794,6 +795,7 @@ async fn parallel_tasks() -> (bool, Vec<String>) {
         tasks: (0..40).map(in_box).collect(),
         sandboxes: [("box".to_string(), sandbox)].into(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = boss.db().insert_run("app", &pipeline, None).unwrap();
     let r = Running {
@@ -803,6 +805,7 @@ async fn parallel_tasks() -> (bool, Vec<String>) {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     };
     let passed = run_all(&r, &pipeline).await;
     let mut started = vec![];
@@ -848,6 +851,7 @@ async fn a_sandbox_s_tasks_hand_their_slot_on() {
         tasks: vec![in_box("a"), in_box("b"), in_box("c")],
         sandboxes: [("box".to_string(), sandbox)].into(),
         groups: Default::default(),
+        constants: Default::default(),
     };
     let run = boss.db().insert_run("app", &pipeline, None).unwrap();
     let r = Running {
@@ -857,6 +861,7 @@ async fn a_sandbox_s_tasks_hand_their_slot_on() {
         cancelled: watch::channel(None).1,
         spanning: Spanning::default(),
         holds: Holds::default(),
+        rebased: Default::default(),
     };
     assert!(run_all(&r, &pipeline).await);
     let name = |task| {
@@ -1092,6 +1097,7 @@ fn one_task() -> Pipeline {
         tasks: vec![task("compile")],
         sandboxes: Default::default(),
         groups: Default::default(),
+        constants: Default::default(),
     }
 }
 
@@ -1114,6 +1120,7 @@ async fn a_freed_slot_goes_to_the_oldest_run_waiting_for_it() {
             cancelled: cancelled.clone(),
             spanning: Spanning::default(),
             holds: Holds::default(),
+            rebased: Default::default(),
         };
         let task = compile(run);
         spawn(async move { running.claim(task, None, &["x86".to_string()]).await })

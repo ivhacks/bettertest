@@ -11,6 +11,7 @@ use bettertest_shared::Commit;
 use reqwest::{Client, Url};
 use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::process::Command;
+use uuid::Uuid;
 
 const PIPEDEFS: &str = ".bettertest/";
 
@@ -283,7 +284,112 @@ fn status_call(
     request.build().map_err(text)
 }
 
-/// Refuses anything but a commit id, or HEAD: anything else could be read by git as an option.
+/// How rebasing `sha` onto the default branch went.
+pub enum Rebased {
+    /// The rebased commit, kept in the mirror under `refs/bettertest/`.
+    Commit(String),
+    /// It conflicts, in these files.
+    Conflicts(Vec<String>),
+}
+
+/// Where rebased commits are kept, as refs, so git never prunes them.
+const REBASED: &str = "refs/bettertest/";
+
+impl Repo {
+    /// Rebases commit `sha` onto the default branch, as of the last fetch, and keeps the result
+    /// under `refs/bettertest/<result>`. A commit already on the default branch stays as it is.
+    pub async fn rebase(&self, sha: &str) -> Result<Rebased, String> {
+        checked(sha)?;
+        let base = self
+            .git(&["symbolic-ref", "--short", "HEAD"])
+            .await?
+            .trim()
+            .to_string();
+        let base_ref = format!("refs/heads/{base}");
+        let tree = workdir::sibling(
+            &self.dir,
+            &format!("rebase-{}", uuid::Uuid::new_v4().simple()),
+        );
+        let tree_path = tree.to_string_lossy().into_owned();
+        let done = self.rebase_in(sha, &base, &base_ref, &tree_path).await;
+        let _ = self
+            .git(&["worktree", "remove", "--force", &tree_path])
+            .await;
+        let _ = std::fs::remove_dir_all(&tree);
+        let _ = self.git(&["worktree", "prune"]).await;
+        done
+    }
+
+    async fn rebase_in(
+        &self,
+        sha: &str,
+        base: &str,
+        base_ref: &str,
+        tree: &str,
+    ) -> Result<Rebased, String> {
+        self.git(&["worktree", "add", "--quiet", "--detach", tree, sha])
+            .await?;
+        let rebase = self
+            .git(&[
+                "-C",
+                tree,
+                "-c",
+                "user.name=bettertest",
+                "-c",
+                "user.email=bettertest@bettertest.dev",
+                "rebase",
+                "--quiet",
+                base_ref,
+            ])
+            .await;
+        if let Err(e) = rebase {
+            let files = self
+                .git(&["-C", tree, "diff", "--name-only", "--diff-filter=U"])
+                .await
+                .unwrap_or_default();
+            let files: Vec<String> = files.lines().map(str::to_string).collect();
+            let _ = self.git(&["-C", tree, "rebase", "--abort"]).await;
+            if files.is_empty() {
+                return Err(format!("could not rebase onto {base}: {e}"));
+            }
+            return Ok(Rebased::Conflicts(files));
+        }
+        let rebased = self
+            .git(&["-C", tree, "rev-parse", "HEAD"])
+            .await?
+            .trim()
+            .to_string();
+        self.git(&["update-ref", &format!("{REBASED}{rebased}"), &rebased])
+            .await?;
+        Ok(Rebased::Commit(rebased))
+    }
+
+    /// The rebased commit kept for run `run`, if its rebase was done.
+    pub async fn rebased_for(&self, run: Uuid) -> Option<String> {
+        let name = format!("{REBASED}runs/{run}");
+        let sha = self.git(&["rev-parse", "--verify", "--quiet", &name]).await;
+        sha.ok().map(|sha| sha.trim().to_string())
+    }
+
+    /// Remembers that run `run` runs on rebased commit `sha`.
+    pub async fn keep_rebased_for(&self, run: Uuid, sha: &str) -> Result<(), String> {
+        self.git(&["update-ref", &format!("{REBASED}runs/{run}"), sha])
+            .await
+            .map(drop)
+    }
+
+    /// Puts rebased commit `sha` on the forge, under `refs/bettertest/<sha>`, so a task's clone
+    /// fetches it from the repo url as it fetches any commit. Nothing else on the forge moves.
+    pub async fn publish_rebased(&self, sha: &str) -> Result<(), String> {
+        checked(sha)?;
+        let url = self.public.as_str();
+        let refspec = format!("{sha}:{REBASED}{sha}");
+        self.remote(&["push", "--quiet", url, &refspec])
+            .await
+            .map(drop)
+    }
+}
+
 fn checked(sha: &str) -> Result<(), String> {
     let hex = !sha.is_empty() && sha.len() <= 64 && sha.chars().all(|c| c.is_ascii_hexdigit());
     if hex || sha == "HEAD" {

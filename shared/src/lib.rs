@@ -103,6 +103,17 @@ pub struct Pipeline {
     // Groups that tasks belong to, by name: each a hex color (#rrggbb).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub groups: HashMap<String, String>,
+    // The pipedef's constants (see pylib): AUTO_REBASE and any added later.
+    #[serde(default)]
+    pub constants: Constants,
+}
+
+/// A pipedef's constants, a finite list the library checks. All off by default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Constants {
+    /// Rebase the run's commit onto the repo's default branch before any task runs.
+    #[serde(default, rename = "AUTO_REBASE")]
+    pub auto_rebase: bool,
 }
 
 // One execution of a pipeline. A run captures its own tasks when it is created, so

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
@@ -168,6 +169,50 @@ def repo() -> str | None:
     """The url of the git repo this task's pipeline is in, credentials included, as the boss was
     given it: what a task that clones the repo clones from. None for a pipeline that is a file."""
     return _files.get("repo") if _files is not None else None
+
+
+# Constants: the pipedef's settings for the boss, a finite list, each with its default and type.
+# A pipedef sets one as an attribute of the library, `bettertest.AUTO_REBASE = True`, or by
+# assigning the name at its top level, `AUTO_REBASE = True`.
+_CONSTANTS: dict[str, bool] = {
+    # Rebase the run's commit onto the repo's default branch before any task runs, and run every
+    # task on the rebased source. A rebase that conflicts fails the run, and no task runs.
+    "AUTO_REBASE": False,
+}
+
+
+def _unknown_constant(name: str) -> str:
+    import difflib  # here, not at the top: only a mistake needs it
+
+    known = ", ".join(_CONSTANTS)
+    close = difflib.get_close_matches(name, _CONSTANTS, n=1)
+    meant = f"; did you mean {close[0]}?" if close else ""
+    return f"{name} is not a bettertest constant{meant} The constants are: {known}"
+
+
+def _constant(name: str, value: object) -> None:
+    default = _CONSTANTS[name]
+    if type(value) is not type(default):
+        raise TypeError(
+            f"{name} is {type(default).__name__}, not {value!r}"
+        )
+
+
+class _Constants(types.ModuleType):
+    """The library as a pipedef sees it: setting an attribute that is not a constant fails, and so
+    does reading one that is neither the library's nor a constant."""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name in _CONSTANTS:
+            _constant(name, value)
+        elif not hasattr(self, name):
+            raise AttributeError(_unknown_constant(name))
+        super().__setattr__(name, value)
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise AttributeError(_unknown_constant(name))
 
 
 # The pipedef's namespace, set by the glue script. A task is called what the pipedef calls it there.
@@ -469,6 +514,16 @@ def dump_json() -> str:
     }
     if _groups:
         result["groups"] = _groups
+    constants = dict(_CONSTANTS)
+    library = sys.modules["bettertest"].__dict__
+    for name in _CONSTANTS:
+        if name in library:
+            constants[name] = library[name]
+        # Assigned at the top level, AUTO_REBASE = True, it wins over the library's attribute.
+        if name in _pipedef:
+            _constant(name, _pipedef[name])
+            constants[name] = _pipedef[name]
+    result["constants"] = constants
     return json.dumps(result)
 
 

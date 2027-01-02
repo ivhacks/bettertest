@@ -1972,3 +1972,54 @@ print(json.dumps([first, get()]))
         ])
     );
 }
+
+#[test]
+fn constants_are_a_finite_typed_list() {
+    let task = "from bettertest import task\n\n@task()\ndef a():\n    pass\n";
+    let parsed = |head: &str| run(parse(&format!("{head}{task}")));
+    assert!(!parsed("").unwrap().constants.auto_rebase);
+    assert!(
+        parsed("import bettertest\nbettertest.AUTO_REBASE = True\n")
+            .unwrap()
+            .constants
+            .auto_rebase
+    );
+    assert!(
+        parsed("import bettertest as bt\nbt.AUTO_REBASE = True\n")
+            .unwrap()
+            .constants
+            .auto_rebase
+    );
+    assert!(
+        parsed("AUTO_REBASE = True\n")
+            .unwrap()
+            .constants
+            .auto_rebase
+    );
+
+    let unknown = parsed("import bettertest\nbettertest.AUTO_REBAS = True\n").unwrap_err();
+    assert!(
+        unknown.contains("AUTO_REBAS is not a bettertest constant; did you mean AUTO_REBASE?"),
+        "{unknown}"
+    );
+    let unknown = parsed("import bettertest\nbettertest.RANDOM_THING = True\n").unwrap_err();
+    assert!(
+        unknown.contains("RANDOM_THING is not a bettertest constant"),
+        "{unknown}"
+    );
+    let unknown = parsed("import bettertest\nprint(bettertest.RANDOM_THING)\n").unwrap_err();
+    assert!(
+        unknown.contains("RANDOM_THING is not a bettertest constant"),
+        "{unknown}"
+    );
+    let unknown = parsed("from bettertest import RANDOM_THING\n").unwrap_err();
+    assert!(
+        unknown.contains("RANDOM_THING is not a bettertest constant"),
+        "{unknown}"
+    );
+
+    let wrong = parsed("import bettertest\nbettertest.AUTO_REBASE = 1\n").unwrap_err();
+    assert!(wrong.contains("AUTO_REBASE is bool, not 1"), "{wrong}");
+    let wrong = parsed("AUTO_REBASE = \"yes\"\n").unwrap_err();
+    assert!(wrong.contains("AUTO_REBASE is bool, not 'yes'"), "{wrong}");
+}
